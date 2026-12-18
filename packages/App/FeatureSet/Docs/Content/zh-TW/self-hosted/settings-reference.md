@@ -307,14 +307,14 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` | `externalClickhouse.isHostHttps` | npm start / helm upgrade |
 | `CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_READ_HOST` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_HOST` | A ClickHouse endpoint the server sends its reads to: dashboards, searches and the analytics API. Inserts, deletes, migrations, what acts on what it reads, and the reads of ClickHouse's own system tables still go to CLICKHOUSE_HOST. Unset, everything goes to CLICKHOUSE_HOST. | text |  | `externalClickhouse.readReplica.host` | npm start / helm upgrade |
 | `CLICKHOUSE_READ_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_READ_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_READ_PORT` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_READ_USER` |  | a secret |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_READ_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_PASSWORD` | The password of the user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_PASSWORD. | a secret |  | `externalClickhouse.readReplica.password` | npm start / helm upgrade |
+| `CLICKHOUSE_READ_PORT` | The port of CLICKHOUSE_READ_HOST; unset, CLICKHOUSE_PORT. | a whole number |  | `externalClickhouse.readReplica.port` | npm start / helm upgrade |
+| `CLICKHOUSE_READ_USER` | CLICKHOUSE_READ_USERNAME's other name, which it wins over. | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_USERNAME` | The user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_USER. | a secret |  | `externalClickhouse.readReplica.username` | npm start / helm upgrade |
 | `CLICKHOUSE_SHARDING_KEY` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |

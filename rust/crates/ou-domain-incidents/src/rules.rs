@@ -26,6 +26,7 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{CreateBy, InteractionProps, PgService};
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -218,11 +219,7 @@ async fn matches_legacy_filter(
         return Ok(false);
     }
 
-    let wanted_monitor_type = filter
-        .monitor_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let wanted_monitor_type = wanted_monitor_type(filter.monitor_type.as_deref());
 
     let has_monitor_criteria = !filter.monitor_label_ids.is_empty()
         || filter.monitor_name_pattern.is_some()
@@ -239,7 +236,7 @@ async fn matches_legacy_filter(
                 continue;
             }
             if let Some(mtype) = wanted_monitor_type {
-                if !monitor.monitor_type.eq_ignore_ascii_case(mtype) {
+                if !is_of_monitor_type(&monitor.monitor_type, mtype) {
                     continue;
                 }
             }
@@ -286,6 +283,34 @@ async fn matches_legacy_filter(
     }
 
     Ok(true)
+}
+
+/// The monitor type an alert grouping rule's `monitorType` column names, trimmed: `None` when it
+/// names none. Setup Health's chains read the column with it too
+/// (`who_is_told::record_rules`), so the two agree on what the rule groups.
+pub(crate) fn wanted_monitor_type(column: Option<&str>) -> Option<&str> {
+    column.map(str::trim).filter(|wanted| !wanted.is_empty())
+}
+
+/// Whether a monitor is of the type a rule's `monitorType` column names: the same type in any
+/// case.
+pub(crate) fn is_of_monitor_type(monitor_type: &str, wanted: &str) -> bool {
+    monitor_type.eq_ignore_ascii_case(wanted)
+}
+
+/// Whether the record's monitors' types meet a `monitorType` condition: each type as a text, in
+/// any case, a pattern by PostgreSQL - one of them for "is", "contains" or "matches", none of
+/// them for "is not", "does not contain" or "does not match". "Monitor type is Website" holds of
+/// a Website monitor; Node's grouping engine compared the pattern the condition stands for with
+/// the type as written, so it never did (#15374). Setup Health's chains ask a condition on the
+/// monitor's type with it too (`who_is_told::record_rules`).
+pub(crate) async fn monitor_types_meet(
+    pool: &PgPool,
+    operator: &str,
+    monitor_types: &[&str],
+    value: &Value,
+) -> Result<bool, DomainError> {
+    match_collection_text_operator(pool, operator, monitor_types, value).await
 }
 
 async fn evaluate_criteria_json(
@@ -379,7 +404,7 @@ async fn evaluate_single_filter(
                 .iter()
                 .map(|m| m.monitor_type.as_str())
                 .collect();
-            match_collection_text_operator(pool, operator, &types, value).await
+            monitor_types_meet(pool, operator, &types, value).await
         }
         "incidentTitlePattern"
         | "alertTitlePattern"
@@ -2562,7 +2587,7 @@ pub async fn apply_runbook_rules(
             },
         });
         let idempotency_key = format!("runbook-exec:{exec_id}");
-        if let Err(err) = sqlx::query(
+        let queued = sqlx::query(
             r#"INSERT INTO "ou_jobs"
                ("queue", "payload", "status", "max_attempts", "idempotency_key", "available_at")
                VALUES ($1, $2, 'queued', 1, $3, NOW())
@@ -2572,8 +2597,12 @@ pub async fn apply_runbook_rules(
         .bind(payload)
         .bind(&idempotency_key)
         .execute(pool)
-        .await
-        {
+        .await;
+        count_enqueue(
+            QueueName::Runbook.as_str(),
+            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+        );
+        if let Err(err) = queued {
             tracing::warn!(
                 runbook_execution_id = %exec_id,
                 error = %err,

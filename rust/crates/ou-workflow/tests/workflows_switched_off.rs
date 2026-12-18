@@ -414,6 +414,7 @@ async fn start(starting_value: &str) -> Fallible<Option<Server>> {
         huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(16)),
         member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
         auth_resolver: None,
+        cluster_key_authorization: None,
     }
     .with_server_products(products)
     .with_auth_resolver(resolver);

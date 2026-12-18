@@ -24,7 +24,8 @@ use uuid::Uuid;
 use super::on_its_way::{find_turn_on_its_way, Problem};
 use super::span_tree::{analyze_trace, AnalyzableSpan, PerformanceFinding, PerformanceFindingType};
 use super::start_gate::{
-    is_everyones_blocker, repository_choices, suggestion_blocker, Refusals, ResolutionFacts,
+    is_everyones_blocker, repository_choices, suggestion_blocker, PolicyAsk, Refusals,
+    ResolutionFacts,
 };
 use super::subject_run::{enqueue, has_connected_repository, is_ai_enabled, SubjectRun};
 use super::suggested_fixes::SuggestedFixes;
@@ -488,10 +489,18 @@ pub async fn suggestion_for_trace(
             let locations = code_locations(&trace.spans, &worth_fixing);
             let facts = ResolutionFacts {
                 stack_trace: performance_stack_trace(&locations),
-                service_name: service,
+                service_name: service.clone(),
             };
+            let context = task_context(trace_id, service.as_deref(), &worth_fixing, locations);
             let start = start_gate
-                .check(reader, project_id, &facts, &use_of.allowance)
+                .check(
+                    reader,
+                    project_id,
+                    &facts,
+                    &use_of.allowance,
+                    &PolicyAsk::of(CodeFixTaskType::FixPerformance),
+                    &context,
+                )
                 .await;
             if use_of.usable.is_empty() && !is_everyones_blocker(start.blocker.as_ref()) {
                 return Ok(TracePerformanceFixSuggestion::none());
@@ -605,6 +614,7 @@ pub async fn create_from_trace(
                 no_connected_repository: NO_CONNECTED_REPOSITORY_FOR_PERFORMANCE_FIX_MESSAGE,
                 pick_a_repository: PICK_A_REPOSITORY_FOR_THE_FIX_MESSAGE,
             },
+            &PolicyAsk::of(CodeFixTaskType::FixPerformance),
         )
         .await?;
     enqueue(
