@@ -7,6 +7,7 @@ use crate::support::{
     schedule, Probe, TestResult, WITHIN,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::app_metrics::worker;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{
     CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
@@ -375,6 +376,22 @@ async fn a_stalled_job_goes_back_and_one_that_stalls_too_often_fails() -> TestRe
     assert_eq!(probe.runs(), 1);
     assert_eq!(probe.payloads()[0]["stalledCounter"], 1);
     assert_eq!(job_row(&pool, orphan).await?, ("completed".to_string(), 1));
+    // Counted as Node's queue worker counted them: a stalled job of its queue that went back,
+    // and its run once it did.
+    let of_the_queue = [
+        ("messaging.system", "bullmq"),
+        ("messaging.destination.name", "Worker"),
+    ];
+    assert!(worker::JOB_STALLED_COUNT.sum_of(&of_the_queue) >= 1.0);
+    assert_eq!(
+        worker::JOB_COUNT.sum_of(&[
+            ("messaging.system", "bullmq"),
+            ("messaging.destination.name", "Worker"),
+            ("messaging.operation.name", "Test:Orphan"),
+            ("outcome", "success"),
+        ]),
+        1.0
+    );
     assert_eq!(job_row(&pool, stalled_before).await?.0, "dead_letter");
     let why: String = sqlx::query_scalar(
         r#"SELECT "last_error" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,

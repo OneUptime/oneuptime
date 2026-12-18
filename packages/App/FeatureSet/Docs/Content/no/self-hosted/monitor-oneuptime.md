@@ -252,7 +252,7 @@ Jobbens feil står i loggene til tjenesten som kjører den.
 
 ### OneUptimeQueueBacklogGrowing
 
-Mer enn 1 000 jobber venter i en kø, og flere enn for 30 minutter siden: Workerne tar dem saktere enn de kommer. Varselet utløses etter 15 minutter.
+Mer enn 1 000 jobber venter i en kø, og flere enn for 30 minutter siden: Workerne tar dem saktere enn de kommer. Varselet utløses etter 15 minutter. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sende
 
 ### Bakgrunnsjobber og køer
 
-Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak, varslinger, vakttilkallinger, resultatene fra monitorene og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobben.
+Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak, varslinger, vakttilkallinger, resultatene fra monitorene og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobben. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

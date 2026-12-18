@@ -6,7 +6,7 @@
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_jobs::{EnqueueJob, NackOutcome};
-use ou_runtime::app_metrics::cron;
+use ou_runtime::app_metrics::{cron, worker};
 use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     execute_scheduled_job, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
@@ -417,6 +417,123 @@ async fn a_job_queued_with_its_own_backoff_is_tried_again_after_it() -> TestResu
             .await?
             .ok_or("not claimed")?;
         queue.ack(claimed.id, "test").await?;
+    }
+    Ok(())
+}
+
+/// Each job a worker runs is counted in the background jobs metrics of the Monitor OneUptime
+/// page, as Node's queue worker counted it: running while it runs, how long it waited to start,
+/// a retry when it is one, and once when it ends, by how it ended.
+#[tokio::test]
+async fn each_job_a_worker_runs_is_counted_in_the_worker_metrics() -> TestResult {
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = WorkerRuntime::new(
+        config,
+        Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(1_000)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    let dictionary = runtime.dictionary();
+    dictionary.register_handler(
+        "Job:CountedRuns",
+        None,
+        FnJobHandler::new("ok", |_| async { Ok(()) }),
+    );
+    dictionary.register_handler(
+        "Job:CountedFailures",
+        None,
+        FnJobHandler::new("fails", |_| async {
+            Err(HandlerError::Failed("the server refused it".to_string()))
+        }),
+    );
+    dictionary.register_handler(
+        "Job:CountedTimeouts",
+        None,
+        FnJobHandler::new("late", |_| async {
+            Err(HandlerError::Timeout("it ran out of time".to_string()))
+        }),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    let queued = |name: &str, max_attempts: i32| {
+        let mut job = EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({ "jobName": name, "data": {} }),
+        );
+        job.max_attempts = max_attempts;
+        job
+    };
+
+    queue.enqueue(&queued("Job:CountedRuns", 1)).await?;
+    runtime.process_next_job(QueueName::Worker).await?;
+    let failing = queue
+        .enqueue(&queued("Job:CountedFailures", 2))
+        .await?
+        .ok_or("not queued")?;
+    runtime.process_next_job(QueueName::Worker).await?;
+    queue.make_due_now(failing);
+    runtime.process_next_job(QueueName::Worker).await?;
+    queue.enqueue(&queued("Job:CountedTimeouts", 1)).await?;
+    runtime.process_next_job(QueueName::Worker).await?;
+
+    let job = |name: &'static str| {
+        [
+            ("messaging.system", "bullmq"),
+            ("messaging.destination.name", "Worker"),
+            ("messaging.operation.name", name),
+        ]
+    };
+    let run = |name: &'static str, outcome: &'static str| {
+        [
+            ("messaging.system", "bullmq"),
+            ("messaging.destination.name", "Worker"),
+            ("messaging.operation.name", name),
+            ("outcome", outcome),
+        ]
+    };
+    assert_eq!(
+        worker::JOB_COUNT.sum_of(&run("Job:CountedRuns", "success")),
+        1.0
+    );
+    assert_eq!(
+        worker::JOB_COUNT.sum_of(&run("Job:CountedFailures", "failure")),
+        2.0
+    );
+    assert_eq!(
+        worker::JOB_COUNT.sum_of(&run("Job:CountedTimeouts", "timeout")),
+        1.0
+    );
+    assert_eq!(
+        worker::JOB_DURATION.count_of(&run("Job:CountedFailures", "failure")),
+        2
+    );
+    // The second attempt of the failing job is a retry; no other run is.
+    assert_eq!(
+        worker::JOB_RETRY_COUNT.sum_of(&job("Job:CountedFailures")),
+        1.0
+    );
+    assert_eq!(worker::JOB_RETRY_COUNT.sum_of(&job("Job:CountedRuns")), 0.0);
+    for name in [
+        "Job:CountedRuns",
+        "Job:CountedFailures",
+        "Job:CountedTimeouts",
+    ] {
+        // How long each run waited for a worker, and none still running.
+        assert!(
+            worker::JOB_WAIT_DURATION.count_of(&job(name)) >= 1,
+            "{name}"
+        );
+        assert_eq!(worker::JOB_ACTIVE.sum_of(&job(name)), 0.0, "{name}");
     }
     Ok(())
 }

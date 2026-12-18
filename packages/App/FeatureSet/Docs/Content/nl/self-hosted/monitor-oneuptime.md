@@ -252,7 +252,7 @@ De fouten van de taak staan in de logs van de service die haar uitvoert.
 
 ### OneUptimeQueueBacklogGrowing
 
-Er wachten meer dan 1.000 taken in een wachtrij, en meer dan er 30 minuten geleden wachtten: de workers pakken ze langzamer op dan ze binnenkomen. De waarschuwing gaat na 15 minuten af.
+Er wachten meer dan 1.000 taken in een wachtrij, en meer dan er 30 minuten geleden wachtten: de workers pakken ze langzamer op dan ze binnenkomen. De waarschuwing gaat na 15 minuten af. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan
 
 ### Achtergrondtaken en wachtrijen
 
-De taken die OneUptime in Valkey in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak.
+De taken die OneUptime in Valkey in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |

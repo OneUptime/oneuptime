@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-किसी क्यू में 1,000 से ज़्यादा जॉब प्रतीक्षा कर रहे हैं, और 30 मिनट पहले से ज़्यादा: worker उन्हें उतनी तेज़ी से नहीं लेते जितनी तेज़ी से वे आते हैं। यह 15 मिनट बाद सक्रिय होता है।
+किसी क्यू में 1,000 से ज़्यादा जॉब प्रतीक्षा कर रहे हैं, और 30 मिनट पहले से ज़्यादा: worker उन्हें उतनी तेज़ी से नहीं लेते जितनी तेज़ी से वे आते हैं। यह 15 मिनट बाद सक्रिय होता है। This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### बैकग्राउंड जॉब और क्यू
 
-वे जॉब जिन्हें OneUptime Valkey में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब।
+वे जॉब जिन्हें OneUptime Valkey में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब। This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

@@ -15,6 +15,7 @@ pub mod driver;
 pub mod execution;
 pub mod external_calendars;
 pub mod job_failures;
+mod job_metrics;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod node_dates;
@@ -154,6 +155,7 @@ use ou_config::{ConfigWarning, EnvSource};
 use ou_jobs::{
     retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobFailure, NackOutcome, PgJobQueue,
 };
+use ou_runtime::app_metrics::worker as worker_metrics;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1921,6 +1923,7 @@ impl WorkerRuntime {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now);
+        let mut counted = job_metrics::CountedJob::start(queue, &job_name, &claimed);
 
         // 1. Unknown job name -> apply rolling-upgrade UnknownWorkerJob policy,
         // but a run a server of another release schedules (or may) goes back
@@ -1944,6 +1947,13 @@ impl WorkerRuntime {
             )
             .await;
 
+            counted.ended(match &action {
+                UnknownJobAction::SkippedClaimedByOtherRelease { .. }
+                | UnknownJobAction::RetiredOrphanSchedule { .. }
+                | UnknownJobAction::SkippedRegistryUnavailable => worker_metrics::Outcome::Success,
+                UnknownJobAction::DelayedForOtherReplica { .. } => worker_metrics::Outcome::Delayed,
+                UnknownJobAction::FailedUnrecoverable { .. } => worker_metrics::Outcome::Failure,
+            });
             match &action {
                 UnknownJobAction::SkippedClaimedByOtherRelease { .. }
                 | UnknownJobAction::RetiredOrphanSchedule { .. }
@@ -2018,6 +2028,9 @@ impl WorkerRuntime {
                 Some(Arc::clone(&self.run_recorder)),
             )
             .await;
+            // As Node's queue job ended: a run that returned succeeded, whatever its record
+            // says of its time limit.
+            counted.ended_with(exec_res.as_ref().err().map(|failure| &failure.error));
 
             let legacy_schedules_retired =
                 if self.dictionary.is_dispatched(&job_name) && is_scheduled_run {
@@ -2101,6 +2114,7 @@ impl WorkerRuntime {
             Ok(Err(err)) => Err(err),
             Err(_) => Err(HandlerError::Timeout(format!("{job_name} timed out"))),
         };
+        counted.ended_with(res.as_ref().err());
 
         match res {
             Ok(()) => {

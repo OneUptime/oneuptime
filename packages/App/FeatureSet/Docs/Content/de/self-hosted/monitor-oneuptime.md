@@ -252,7 +252,7 @@ Die Fehler des Jobs stehen in den Logs des Dienstes, der ihn ausführt.
 
 ### OneUptimeQueueBacklogGrowing
 
-Mehr als 1.000 Jobs warten in einer Warteschlange, und mehr als vor 30 Minuten: Die Worker nehmen sie langsamer an, als sie kommen. Die Warnung wird nach 15 Minuten ausgelöst.
+Mehr als 1.000 Jobs warten in einer Warteschlange, und mehr als vor 30 Minuten: Die Worker nehmen sie langsamer an, als sie kommen. Die Warnung wird nach 15 Minuten ausgelöst. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an 
 
 ### Hintergrundjobs und Warteschlangen
 
-Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job.
+Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |

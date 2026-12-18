@@ -252,7 +252,7 @@ Gli errori del job sono nei log del servizio che lo esegue.
 
 ### OneUptimeQueueBacklogGrowing
 
-Più di 1.000 job attendono in una coda, e più di quanti ne attendessero 30 minuti fa: i worker li prendono più lentamente di quanto arrivino. Scatta dopo 15 minuti.
+Più di 1.000 job attendono in una coda, e più di quanti ne attendessero 30 minuti fa: i worker li prendono più lentamente di quanto arrivino. Scatta dopo 15 minuti. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un 
 
 ### Job in background e code
 
-I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job.
+I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
