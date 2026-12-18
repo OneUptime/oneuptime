@@ -10,6 +10,7 @@ use chrono::{
     Utc,
 };
 use ou_cache::CacheBackend;
+use ou_runtime::app_metrics::cron as cron_metrics;
 use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -1372,9 +1373,20 @@ impl BasicCronEntry {
         }
 
         loop {
-            if let Err(err) = self.task.tick().await {
-                tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
-            }
+            let started = Instant::now();
+            let outcome = match self.task.tick().await {
+                Ok(()) => cron_metrics::Outcome::Success,
+                Err(err) => {
+                    tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
+                    cron_metrics::Outcome::Error
+                }
+            };
+            cron_metrics::record_run(
+                &self.job_name,
+                cron_metrics::Runner::Timer,
+                outcome,
+                started.elapsed(),
+            );
             if !self.run_again_requested.swap(false, Ordering::SeqCst) {
                 break;
             }

@@ -1707,3 +1707,134 @@ async fn a_global_probe_that_stops_is_named_to_each_destination_once() -> TestRe
     );
     Ok(())
 }
+
+/// A connected global probe whose checks `Probe:UpdateBehind` found late at
+/// readings `late_for_seconds` apart, the longest-waiting one due 10 minutes
+/// before the last.
+async fn probe_late(
+    pool: &PgPool,
+    name: &str,
+    connection: &str,
+    late_for_seconds: Option<i64>,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let last = Utc::now() - Duration::seconds(30);
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "name", "key", "probeVersion", "isGlobalProbe", "connectionStatus", "slug", "lastAlive",
+                                "checksLateSince", "checksLastLateAt", "checksLastLateDueAt")
+           VALUES ($1, 1, $2, $3, '1.0.0', TRUE, $4, $5, now(), $6, $7, $8)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(Uuid::new_v4().to_string())
+    .bind(connection)
+    .bind(format!("probe-{}", Uuid::new_v4().simple()))
+    .bind(late_for_seconds.map(|seconds| last - Duration::seconds(seconds)))
+    .bind(late_for_seconds.map(|_| last))
+    .bind(late_for_seconds.map(|_| last - Duration::minutes(10)))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn the_global_probes_behind_are_read_and_told_to_each_destination() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    let eu = probe_late(&pool, "eu-west", "connected", None).await?;
+    probe_late(&pool, "us-east", "connected", None).await?;
+    // Late once only: not behind. Disconnected: never behind, Disconnected says more.
+    probe_late(&pool, "ap-south", "connected", Some(10)).await?;
+    probe_late(&pool, "old", "disconnected", Some(600)).await?;
+
+    let read = || ou_workers::probe_behind::read_global_probes_behind(&pool);
+    assert!(read().await?.is_empty());
+    // One look of the job, the global probes behind read from the server.
+    let tell = |now: chrono::DateTime<Utc>| {
+        let deps = &deps;
+        let sender = &sender;
+        async move {
+            let behind = ou_workers::probe_behind::read_global_probes_behind(&deps.pool)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.global_probes = Some(GlobalProbesCount {
+                    total: 4,
+                    reporting: 3,
+                });
+                signals.global_probes_behind = Some(behind.clone());
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+    assert_eq!(tell(now).await?, (0, Vec::new()));
+    assert_eq!(
+        server_alert_state(&pool).await?["globalProbesBehind"]["told"],
+        "working"
+    );
+
+    // eu-west's checks are found late at readings two minutes apart: behind.
+    sqlx::query(
+        r#"UPDATE "Probe" SET "checksLateSince" = now() - interval '150 seconds',
+                              "checksLastLateAt" = now() - interval '30 seconds',
+                              "checksLastLateDueAt" = now() - interval '10 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(eu)
+    .execute(&pool)
+    .await?;
+    let behind = read().await?;
+    assert_eq!(behind.len(), 1, "{behind:?}");
+    assert_eq!((behind[0].id, behind[0].work), (eu, "monitorChecks"));
+    assert!(behind[0].behind_by_ms.is_some_and(|by| by >= 9 * 60 * 1000));
+    assert_eq!(
+        tell(now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["Global probe eu-west of status.example.com is behind".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:globalProbesBehind");
+    assert!(received[0].body["words"].as_str().is_some_and(|words| words.starts_with(
+        "Global probe eu-west of status.example.com is behind: its monitors are checked less often than set. See OneUptime Health"
+    )));
+
+    // It keeps up again: told on the next look.
+    sqlx::query(
+        r#"UPDATE "Probe" SET "checksLateSince" = NULL, "checksLastLateAt" = NULL, "checksLastLateDueAt" = NULL
+           WHERE "_id" = $1"#,
+    )
+    .bind(eu)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["Global probes of status.example.com keep up again".to_string()]
+        )
+    );
+    Ok(())
+}

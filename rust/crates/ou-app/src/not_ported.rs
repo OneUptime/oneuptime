@@ -419,13 +419,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a rule of this kind is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/rule-run/:ruleType/:ruleId/run",
-        ],
-        issue: 14664,
-    },
-    NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/detection-rule/retrohunt",

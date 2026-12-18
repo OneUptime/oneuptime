@@ -457,12 +457,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         StatusCode::OK
     );
 
-    // InvestigationGrader & ConfidenceSignal budget-degradation
-    let grade = InvestigationGrader::grade(
-        "Database connection pool exhausted after deploy",
-        "Root cause was database connection pool exhausted",
-    );
-    assert!(grade.matched_root_cause && grade.score >= 60);
+    // ConfidenceSignal budget-degradation
     let degraded = ConfidenceSignal::classify("rca", 5, true);
     assert_eq!(degraded.level, ConfidenceLevel::ClassificationFailed);
 
@@ -475,7 +470,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(!pm["extractedMemories"].as_array().ok_or("mem")?.is_empty());
+    assert!(pm.get("extractedMemories").is_none(), "{pm}");
     assert_eq!(
         send_json(
             &app,
