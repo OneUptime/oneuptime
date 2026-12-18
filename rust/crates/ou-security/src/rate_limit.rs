@@ -2205,7 +2205,13 @@ impl SecurityBlocklistFeedRateLimit {
     /// or one shared bucket, `invalid`, for a path whose feed id is no UUID.
     pub fn resolve_feed_key(raw_feed_id: &str) -> String {
         let trimmed = raw_feed_id.trim();
-        if trimmed.len() == 36 && uuid::Uuid::try_parse(trimmed).is_ok() {
+        // `ObjectID.isValidUUID`: eight, four, four, four and twelve hex digits, joined by `-`.
+        let is_uuid = trimmed.len() == 36
+            && trimmed.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            });
+        if is_uuid {
             trimmed.to_ascii_lowercase()
         } else {
             "invalid".to_string()
