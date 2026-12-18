@@ -33,6 +33,9 @@ use ou_domain_incidents::hooks::{
     register_model_hooks as register_record_hooks, IncidentsHookDeps,
 };
 use ou_domain_platform::public_dashboard::get_slo_history_metric_name;
+use ou_domain_platform::security_data_hooks::{
+    register_model_hooks as register_platform_hooks, SecurityDataHookDeps,
+};
 use ou_domain_platform::slo_metrics::{
     SLO_BURN_RATE_METRIC, SLO_ERROR_BUDGET_REMAINING_PERCENT_METRIC,
     SLO_ERROR_BUDGET_REMAINING_SECONDS_METRIC, SLO_METRICS, SLO_SLI_PERCENT_METRIC,
@@ -127,10 +130,10 @@ async fn fresh_ch() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClie
     Ok(Some((db, ch)))
 }
 
-/// The records' service as the server composes it for what the job writes: the base model
-/// hooks and the incidents' and alerts' own - their number, first state, owners, label and
-/// owner rules, feed, on-call pages and follow-up job, which goes to the job queue.
-async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+/// The hooks the server composes for what the job writes: the base model hooks and the
+/// incidents' and alerts' own - their number, first state, owners, label and owner rules, feed,
+/// on-call pages and follow-up job, which goes to the job queue.
+async fn record_hooks(pool: &PgPool) -> TestResult<PgHookRegistry> {
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
@@ -143,14 +146,24 @@ async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
             .with_postgres(pool.clone())
             .with_encryption_secret(ENCRYPTION_SECRET),
     )?;
-    Ok(Arc::new(PgService::new(
+    Ok(hooks)
+}
+
+/// The records' service with `hooks`.
+fn service_with(pool: &PgPool, hooks: PgHookRegistry) -> Arc<PgService> {
+    Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: ENCRYPTION_SECRET.to_string(),
             hooks,
             ..PgServiceConfig::default()
         },
-    )))
+    ))
+}
+
+/// The records' service as the server composes it for what the job writes ([`record_hooks`]).
+async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    Ok(service_with(pool, record_hooks(pool).await?))
 }
 
 async fn deps_for(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDeps> {
@@ -1444,13 +1457,19 @@ async fn raised(
 type Stamps = [Option<DateTime<Utc>>; 4];
 
 async fn rule_stamps(pool: &PgPool, rule_id: Uuid) -> TestResult<Stamps> {
-    let row = sqlx::query(
+    source_stamps(pool, "ServiceLevelObjectiveBurnRateRule", rule_id).await
+}
+
+/// The lifecycle stamps of the rule or tier `id` of `table`.
+async fn source_stamps(pool: &PgPool, table: &str, id: Uuid) -> TestResult<Stamps> {
+    let sql = format!(
         r#"SELECT "lastAlertCreatedAt", "lastIncidentCreatedAt", "lastAlertResolvedAt", "lastIncidentResolvedAt"
-           FROM "ServiceLevelObjectiveBurnRateRule" WHERE "_id" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_one(pool)
-    .await?;
+           FROM "{table}" WHERE "_id" = $1"#
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
     Ok([
         row.try_get("lastAlertCreatedAt")?,
         row.try_get("lastIncidentCreatedAt")?,
@@ -2527,5 +2546,325 @@ async fn a_request_slo_s_fast_burn() -> TestResult {
 
     let [alert_created, ..] = rule_stamps(&pool, rule_id).await?;
     assert!(alert_created.is_some(), "the rule raised its alert");
+    Ok(())
+}
+
+// ============================================================================
+// What a rule, a tier or the SLO resolves once it stops raising it (#14958)
+// ============================================================================
+
+/// The job's deps on the records' service with the platform's own hooks too - the SLO's, its
+/// burn rate rules' and its policy tiers' among them - as the server composes them: a change
+/// of a rule, a tier or the SLO through the API resolves what it stops raising.
+async fn deps_with_slo_hooks(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDeps> {
+    let mut hooks = record_hooks(pool).await?;
+    register_platform_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    Ok(ExecutorDeps::new(
+        pool.clone(),
+        service_with(pool, hooks),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone()))
+}
+
+/// What a burn rate rule and a policy tier of a burning SLO raised in one evaluation.
+struct RaisedRecords {
+    deps: ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    rule_id: Uuid,
+    tier_id: Uuid,
+    rule_alert: Uuid,
+    rule_incident: Uuid,
+    tier_alert: Uuid,
+}
+
+/// An SLO burning 100x with its budget spent, whose burn rate rule raises an alert and
+/// declares an incident and whose tier at 0% raises an alert, both saved through the API's
+/// service and evaluated once.
+async fn raise_by_a_rule_and_a_tier(
+    pool: &PgPool,
+    ch: &ClickHouseClient,
+) -> TestResult<RaisedRecords> {
+    let deps = deps_with_slo_hooks(pool, ch).await?;
+    let project_id = seed_project(pool).await?;
+    let alert_severity = seed_alert_states(pool, project_id).await?;
+    seed_incident_states(pool, project_id).await?;
+    let (slo_id, _, _) = seed_burning_slo(pool, project_id).await?;
+    let rule = deps
+        .service
+        .create(
+            find_table("ServiceLevelObjectiveBurnRateRule").ok_or("the rule table")?,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "name": "Fast burn",
+                "burnRateThreshold": 5,
+                "longWindowInMinutes": 60,
+                "shortWindowInMinutes": 5,
+                "isEnabled": true,
+                "shouldCreateAlert": true,
+                "alertSeverityId": alert_severity.to_string(),
+                "shouldCreateIncident": true
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let tier = deps
+        .service
+        .create(
+            find_table("ServiceLevelObjectiveErrorBudgetPolicyTier").ok_or("the tier table")?,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "name": "Freeze",
+                "thresholdPercentage": 0,
+                "isEnabled": true,
+                "shouldCreateAlert": true,
+                "alertSeverityId": alert_severity.to_string()
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let (rule_id, tier_id) = (id_of(&rule.record)?, id_of(&tier.record)?);
+    run_job(&deps).await?;
+    let rule_fingerprint = format!("slo:{slo_id}:burn-rule:{rule_id}");
+    let tier_fingerprint = format!("slo:{slo_id}:policy-tier:{tier_id}");
+    Ok(RaisedRecords {
+        rule_alert: the_one(raised(pool, "Alert", project_id, &rule_fingerprint).await?)?,
+        rule_incident: the_one(raised(pool, "Incident", project_id, &rule_fingerprint).await?)?,
+        tier_alert: the_one(raised(pool, "Alert", project_id, &tier_fingerprint).await?)?,
+        deps,
+        project_id,
+        slo_id,
+        rule_id,
+        tier_id,
+    })
+}
+
+fn the_one(records: Vec<Uuid>) -> TestResult<Uuid> {
+    match records[..] {
+        [record] => Ok(record),
+        _ => Err(format!("one record: {records:?}").into()),
+    }
+}
+
+/// How many times the feed of the `kind` record (`Alert`, `Incident`) told that it moved
+/// into another state: what the state timeline's service posts, and a write round it does not.
+async fn state_changes_told(pool: &PgPool, kind: &str, record_id: Uuid) -> TestResult<i64> {
+    let sql = format!(
+        r#"SELECT COUNT(*) FROM "{kind}Feed"
+           WHERE "{lower}Id" = $1 AND "{lower}FeedEventType" = '{kind}StateChanged'"#,
+        lower = kind.to_lowercase()
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Updates the `table` row `id` with `data` as the API does.
+async fn update_through_the_api(
+    deps: &ExecutorDeps,
+    table: &str,
+    id: Uuid,
+    data: Value,
+) -> TestResult {
+    deps.service
+        .update_one_by_id(
+            find_table(table).ok_or("the table")?,
+            id,
+            object(data)?,
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Deletes the `table` row `id` as the API does.
+async fn delete_through_the_api(deps: &ExecutorDeps, table: &str, id: Uuid) -> TestResult {
+    deps.service
+        .delete_one_by_id(
+            find_table(table).ok_or("the table")?,
+            id,
+            false,
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// A burn rate rule switched to raise no more alerts resolves the alert it raised, in Node's
+/// words, through the state timeline's service - so the alert's feed tells of the move - and
+/// forgets it had one open, without a resolve stamp that would hold it back once it raises
+/// alerts again. Its incident stays open, and the tier's alert is the tier's. Disabled, the rule
+/// resolves its incident too, saying so, and the alert is not resolved twice.
+#[test]
+fn a_burn_rate_rule_that_stops_raising_resolves_what_it_raised() -> TestResult {
+    on_a_deep_stack(a_burn_rate_rule_that_stops_raising)
+}
+
+async fn a_burn_rate_rule_that_stops_raising() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+    let rule = "ServiceLevelObjectiveBurnRateRule";
+    let told = state_changes_told(&pool, "Alert", raised.rule_alert).await?;
+
+    update_through_the_api(
+        &raised.deps,
+        rule,
+        raised.rule_id,
+        json!({ "shouldCreateAlert": false }),
+    )
+    .await?;
+    let alerts_off = "Alert auto-resolved because the SLO burn rate rule that created it no longer raises alerts.";
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.rule_alert)
+            .await?
+            .as_deref(),
+        Some(alerts_off)
+    );
+    assert_eq!(
+        state_changes_told(&pool, "Alert", raised.rule_alert).await?,
+        told + 1
+    );
+    assert_eq!(
+        resolved_with(&pool, "Incident", raised.rule_incident).await?,
+        None
+    );
+    assert_eq!(resolved_with(&pool, "Alert", raised.tier_alert).await?, None);
+    let [alert_open, incident_open, alert_resolved, incident_resolved] =
+        rule_stamps(&pool, raised.rule_id).await?;
+    assert!(alert_open.is_none() && incident_open.is_some());
+    assert!(alert_resolved.is_none() && incident_resolved.is_none());
+
+    update_through_the_api(&raised.deps, rule, raised.rule_id, json!({ "isEnabled": false }))
+        .await?;
+    assert_eq!(
+        resolved_with(&pool, "Incident", raised.rule_incident)
+            .await?
+            .as_deref(),
+        Some("Incident auto-resolved because the SLO burn rate rule that declared it was disabled.")
+    );
+    assert_eq!(
+        state_changes_told(&pool, "Alert", raised.rule_alert).await?,
+        told + 1
+    );
+    assert_eq!(rule_stamps(&pool, raised.rule_id).await?, [None; 4]);
+    assert_eq!(resolved_with(&pool, "Alert", raised.tier_alert).await?, None);
+    Ok(())
+}
+
+/// An archived SLO is evaluated no more: what its tier and its rule raised is resolved, saying
+/// the SLO was archived, and the tier and the rule forget they had it open.
+#[test]
+fn an_archived_slo_resolves_what_its_tier_and_its_rule_raised() -> TestResult {
+    on_a_deep_stack(an_archived_slo)
+}
+
+async fn an_archived_slo() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+
+    update_through_the_api(
+        &raised.deps,
+        "ServiceLevelObjective",
+        raised.slo_id,
+        json!({ "isArchived": true }),
+    )
+    .await?;
+    for (kind, record) in [
+        ("Alert", raised.rule_alert),
+        ("Incident", raised.rule_incident),
+        ("Alert", raised.tier_alert),
+    ] {
+        assert_eq!(
+            resolved_with(&pool, kind, record).await?.as_deref(),
+            Some("Auto-resolved because the Service Level Objective was archived."),
+            "{kind} {record}"
+        );
+    }
+    assert_eq!(rule_stamps(&pool, raised.rule_id).await?, [None; 4]);
+    assert_eq!(
+        source_stamps(
+            &pool,
+            "ServiceLevelObjectiveErrorBudgetPolicyTier",
+            raised.tier_id
+        )
+        .await?,
+        [None; 4]
+    );
+    Ok(())
+}
+
+/// A deleted rule resolves what it raised, saying so - but its alert, resolved by hand and moved
+/// on to the project's Postmortem state after Resolved, is past its resolve and left there,
+/// untold. A deleted SLO resolves what its tier raised.
+#[test]
+fn a_deleted_rule_and_a_deleted_slo_resolve_what_they_raised() -> TestResult {
+    on_a_deep_stack(a_deleted_rule_and_a_deleted_slo)
+}
+
+async fn a_deleted_rule_and_a_deleted_slo() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+    let postmortem = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" (
+               "_id", "version", "projectId", "name", "color", "isCreatedState", "isResolvedState", "order",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Postmortem', '#6b7280', false, false, 3, 'System', NOW(), NOW())"#,
+    )
+    .bind(postmortem)
+    .bind(raised.project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Alert" SET "currentAlertStateId" = $2 WHERE "_id" = $1"#)
+        .bind(raised.rule_alert)
+        .bind(postmortem)
+        .execute(&pool)
+        .await?;
+    let told = state_changes_told(&pool, "Alert", raised.rule_alert).await?;
+
+    delete_through_the_api(
+        &raised.deps,
+        "ServiceLevelObjectiveBurnRateRule",
+        raised.rule_id,
+    )
+    .await?;
+    assert_eq!(
+        resolved_with(&pool, "Incident", raised.rule_incident)
+            .await?
+            .as_deref(),
+        Some("Auto-resolved because the SLO burn rate rule that created it was deleted.")
+    );
+    let alert_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(raised.rule_alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(alert_state, postmortem);
+    assert_eq!(
+        state_changes_told(&pool, "Alert", raised.rule_alert).await?,
+        told
+    );
+    assert_eq!(resolved_with(&pool, "Alert", raised.tier_alert).await?, None);
+
+    delete_through_the_api(&raised.deps, "ServiceLevelObjective", raised.slo_id).await?;
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert)
+            .await?
+            .as_deref(),
+        Some("Auto-resolved because the Service Level Objective was disabled or deleted.")
+    );
     Ok(())
 }
