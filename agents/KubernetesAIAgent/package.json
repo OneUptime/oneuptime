@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/kubernetes-ai-agent",
-  "version": "18.7.5",
+  "version": "18.7.6",
   "description": "OneUptime Kubernetes AI agent — runs the kubectl commands OneUptime AI asks for inside your cluster, with its own ServiceAccount (read-only unless you allow fixes).",
   "repository": {
     "type": "git",
