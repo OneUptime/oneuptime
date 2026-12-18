@@ -4,21 +4,24 @@
 
 use async_trait::async_trait;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, CreateBy, DbError, PlanType};
+use ou_db_pg::{find_table, DbError};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::monitor_records::{
     build_website_monitor, is_monitor_checking_address, monitoring_interval_for_minutes,
-    nearest_interval_minutes, parse_website_address, pick_website_monitor_seeds,
-    MonitorCheckingFacts, RecordWords, SeedSeverity, SeedStatus, WebsiteAddress,
-    WebsiteMonitorSeeds, MONITORS_CHECKING_ADDRESS_READ_LIMIT, WEBSITE_MONITOR_SEEDS_MISSING,
+    parse_website_address, read_check_every_minutes, MonitorCheckingFacts, RecordWords,
+    WebsiteAddress, MONITORS_CHECKING_ADDRESS_READ_LIMIT, WEBSITE_MONITOR_SEEDS_MISSING,
+};
+use super::reads::{
+    create_with_free_name, describe_monitor_price, read_as_person, read_monitor_seeds,
+    read_setup_records_language, row_flag, row_id,
 };
 use super::words::{text, CardWords, PluralTemplate, Sentence, SentenceValue};
 use super::{
-    arg_bool, arg_number, arg_string, create_permissions, ActionFailure, ActionResult, Prepared,
-    SetupAction, SetupActionContext, SetupRefusal,
+    arg_bool, arg_string, create_permissions, ActionFailure, ActionResult, Prepared, SetupAction,
+    SetupActionContext, SetupRefusal,
 };
 
 /// The tool's name (`SET_UP_WEBSITE_MONITORING_TOOL_NAME`).
@@ -26,12 +29,6 @@ pub const SET_UP_WEBSITE_MONITORING: &str = "set_up_website_monitoring";
 
 /// Where it runs in a plan (`SETUP_PLAN_ORDER.websiteMonitoring`).
 const PLAN_ORDER: u32 = 20;
-
-/// How often a monitor is checked when nobody said (`DEFAULT_CHECK_EVERY_MINUTES`).
-const DEFAULT_CHECK_EVERY_MINUTES: i64 = 5;
-
-/// The most of a project's statuses and severities a read takes (`LIMIT_PER_PROJECT`).
-const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// What the model is told of an address that is none (`NOT_AN_ADDRESS`).
 pub const NOT_AN_ADDRESS: &str = "That is not a web address a website monitor can check. Ask the person for the address, such as example.com or https://example.com/health, and propose the setup again.";
@@ -71,11 +68,6 @@ const MONITOR_GOES_OFFLINE: &str =
 /// `AI_ACTION_LINES.monitorOwnerEmailed`.
 const MONITOR_OWNER_EMAILED: &str =
     "You own this monitor, so you are emailed when its status changes.";
-/// `AI_ACTION_LINES.monitorBilledOnFreePlan`.
-const MONITOR_BILLED_ON_FREE_PLAN: &str =
-    "On the Free plan, this monitor is billed as you use it, at {{price}} a month.";
-/// What a monitor costs a month on the Free plan (`ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH`).
-const ACTIVE_MONITOR_PRICE: &str = "$1";
 /// `PROBE_AGREEMENT_SENTENCES.some`.
 const PROBE_AGREEMENT_SOME: &str =
     "A status change needs {{required}} of {{count}} connected probes to agree.";
@@ -84,14 +76,11 @@ const PROBE_AGREEMENT_BOTH: &str = "A status change needs both connected probes 
 /// `PROBE_AGREEMENT_SENTENCES.all`.
 const PROBE_AGREEMENT_ALL: &str = "A status change needs all {{count}} connected probes to agree.";
 /// The chip under the answer (`AI_TOOL_CITATIONS.setUpMonitor`).
-const SET_UP_MONITOR_CITATION: &str = "Set up monitor \"{{name}}\"";
+pub(crate) const SET_UP_MONITOR_CITATION: &str = "Set up monitor \"{{name}}\"";
 /// What the model is told of a test page (`OUTSIDE_CHAT_TEST_PAGE_OFFERS.self`): this server's
 /// answers draw no card with Node's test page button, so the person is pointed to the page in
 /// OneUptime where they send one, as an MCP client's agent is.
 const TEST_PAGE_OFFER: &str = "To check that a page reaches them, the person can send themselves one: Send me a test page, under User Settings > Notification Methods in OneUptime. No test page was sent.";
-/// How many names a create tries, its own included, before it gives up (`FREE_NAME_ATTEMPTS`).
-const FREE_NAME_ATTEMPTS: u32 = 10;
-
 /// `set_up_website_monitoring`.
 #[derive(Debug, Clone, Copy)]
 pub struct SetUpWebsiteMonitoring;
@@ -124,125 +113,6 @@ fn monitor_checks_address_already(
 /// The address a call names (`readAddress`).
 fn read_address(args: &Map<String, Value>) -> Option<WebsiteAddress> {
     parse_website_address(arg_string(args, "address").unwrap_or_default())
-}
-
-/// The minutes between checks a call asks for: Create Monitor's nearest (`readCheckEveryMinutes`).
-fn read_check_every_minutes(args: &Map<String, Value>) -> i64 {
-    nearest_interval_minutes(arg_number(
-        args,
-        "checkEveryMinutes",
-        DEFAULT_CHECK_EVERY_MINUTES,
-        1,
-        24 * 60,
-    ))
-}
-
-/// An id a read row holds.
-fn row_id(row: &Map<String, Value>, column: &str) -> Option<Uuid> {
-    row.get(column)
-        .and_then(ou_db_pg::relation_id::read)
-        .and_then(|id| Uuid::parse_str(&id).ok())
-}
-
-/// A boolean a read row holds; false when it holds none.
-fn row_flag(row: &Map<String, Value>, column: &str) -> bool {
-    row.get(column).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// The project's rows of `table`, read as the person.
-async fn read_as_person(
-    ctx: &SetupActionContext,
-    table: &str,
-    query: Map<String, Value>,
-    select: &[&str],
-    sort: Option<(&str, &str)>,
-    limit: u32,
-) -> Result<Vec<Map<String, Value>>, DbError> {
-    let descriptor = find_table(table)
-        .ok_or_else(|| DbError::Database(format!("the table {table} is not known")))?;
-    let mut query = query;
-    query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-    let select: Map<String, Value> = select
-        .iter()
-        .map(|column| ((*column).to_string(), Value::Bool(true)))
-        .collect();
-    let sort = sort.map(|(column, order)| {
-        let mut sort = Map::new();
-        sort.insert(column.to_string(), json!(order));
-        sort
-    });
-    let found = ctx
-        .service
-        .find_by(
-            descriptor,
-            query,
-            Some(&select),
-            sort.as_ref(),
-            0,
-            limit,
-            &ctx.props,
-            false,
-        )
-        .await?;
-    Ok(found.rows)
-}
-
-/// The statuses and severities a new monitor's criteria name, read as the person and picked as
-/// the guided setup picks them (`readWebsiteMonitorSeeds`); `None` when the project lacks one.
-async fn read_website_monitor_seeds(
-    ctx: &SetupActionContext,
-) -> Result<Option<WebsiteMonitorSeeds>, DbError> {
-    let (statuses, incident_severities, alert_severities) = tokio::try_join!(
-        read_as_person(
-            ctx,
-            "MonitorStatus",
-            Map::new(),
-            &["_id", "isOperationalState", "isOfflineState"],
-            Some(("priority", "ASC")),
-            LIMIT_PER_PROJECT,
-        ),
-        read_as_person(
-            ctx,
-            "IncidentSeverity",
-            Map::new(),
-            &["_id", "name", "isArchived"],
-            Some(("order", "ASC")),
-            LIMIT_PER_PROJECT,
-        ),
-        read_as_person(
-            ctx,
-            "AlertSeverity",
-            Map::new(),
-            &["_id", "isArchived"],
-            Some(("order", "ASC")),
-            LIMIT_PER_PROJECT,
-        ),
-    )?;
-    let statuses: Vec<SeedStatus> = statuses
-        .iter()
-        .filter_map(|row| {
-            Some(SeedStatus {
-                id: row_id(row, "_id")?,
-                is_operational_state: row_flag(row, "isOperationalState"),
-                is_offline_state: row_flag(row, "isOfflineState"),
-            })
-        })
-        .collect();
-    let severities = |rows: &[Map<String, Value>]| -> Vec<SeedSeverity> {
-        rows.iter()
-            .filter_map(|row| {
-                Some(SeedSeverity {
-                    id: row_id(row, "_id")?,
-                    is_archived: row_flag(row, "isArchived"),
-                })
-            })
-            .collect()
-    };
-    Ok(pick_website_monitor_seeds(
-        &statuses,
-        &severities(&incident_severities),
-        &severities(&alert_severities),
-    ))
 }
 
 /// The name of the incident severity a new monitor's criteria open, read as the person
@@ -300,22 +170,6 @@ async fn count_new_monitor_locations(ctx: &SetupActionContext) -> Option<i64> {
             None
         }
     }
-}
-
-/// The language a setup's records are worded in (`readSetupRecordsLanguage`): the one the
-/// request said, else the one saved on the person's account, else English.
-async fn read_setup_records_language(ctx: &SetupActionContext) -> Option<String> {
-    if let Some(language) = ctx.language {
-        return Some(language.to_string());
-    }
-    let user_id = ctx.user_id()?;
-    sqlx::query_scalar::<_, Option<String>>(r#"SELECT "language" FROM "User" WHERE "_id" = $1"#)
-        .bind(user_id)
-        .fetch_optional(&ctx.pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
 }
 
 /// The project's newest Website and API monitors, read as the person (`readWebsiteMonitors`).
@@ -467,62 +321,6 @@ fn describe_website_monitoring(
     sentences
 }
 
-/// What a monitor adds to the bill on OneUptime Cloud's Free plan
-/// (`describeMonitorPriceForPerson`); nothing on a plan that includes monitors, or an install
-/// that does not bill.
-fn describe_monitor_price(ctx: &SetupActionContext) -> Option<Sentence> {
-    (ctx.billing_enabled && ctx.props.current_plan == Some(PlanType::Free)).then(|| {
-        Sentence::of(
-            MONITOR_BILLED_ON_FREE_PLAN,
-            vec![("price", text(ACTIVE_MONITOR_PRICE))],
-        )
-    })
-}
-
-/// `name`, numbered as a create that finds it taken numbers it (`getNumberedName`).
-fn numbered_name(name: &str, number: u32) -> String {
-    if number <= 1 {
-        return name.to_string();
-    }
-    format!("{} {number}", name.trim())
-}
-
-/// Creates the monitor as the person, its name numbered where the project requires unique names
-/// and another monitor has it (`createWithFreeName`), the person picked as its owner.
-async fn create_monitor(
-    ctx: &SetupActionContext,
-    monitor: Map<String, Value>,
-) -> Result<Map<String, Value>, ActionFailure> {
-    let table = find_table("Monitor")
-        .ok_or_else(|| ActionFailure::Failed("the Monitor table is not known".to_string()))?;
-    let base_name = monitor
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let mut props = ctx.props.clone();
-    props.tenant_id = Some(ctx.project_id.to_string());
-    let mut number = 1;
-    loop {
-        let mut data = monitor.clone();
-        data.insert("name".to_string(), json!(numbered_name(&base_name, number)));
-        data.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-        let mut create = CreateBy::new(data, props.clone());
-        // The person owns it, as the card said - a master admin too, whom the server never makes
-        // the owner of what they create.
-        if let Some(user_id) = ctx.user_id() {
-            create
-                .misc_data_props
-                .insert("ownerUsers".to_string(), json!([user_id.to_string()]));
-        }
-        match ctx.service.create_with(table, create).await {
-            Ok(created) => return Ok(created.record),
-            Err(DbError::NameTaken { .. }) if number < FREE_NAME_ATTEMPTS => number += 1,
-            Err(error) => return Err(ActionFailure::from(error)),
-        }
-    }
-}
-
 /// How many enabled locations check a monitor, counted as the person.
 async fn count_monitor_locations(ctx: &SetupActionContext, monitor_id: Uuid) -> Option<i64> {
     let table = find_table("MonitorProbe")?;
@@ -600,7 +398,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
                 words: CardWords::default(),
             };
         };
-        let incident_severity_name = match read_website_monitor_seeds(ctx).await {
+        let incident_severity_name = match read_monitor_seeds(ctx).await {
             Ok(Some(seeds)) => read_incident_severity_name(ctx, seeds.incident_severity_id).await,
             _ => None,
         };
@@ -642,7 +440,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
                 &checking, &address,
             )));
         }
-        if let Ok(None) = read_website_monitor_seeds(ctx).await {
+        if let Ok(None) = read_monitor_seeds(ctx).await {
             return Some(SetupRefusal::told(WEBSITE_MONITOR_SEEDS_MISSING));
         }
         None
@@ -666,7 +464,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
         }
         let is_api = arg_bool(args, "isApi") == Some(true);
         let minutes = read_check_every_minutes(args);
-        let seeds = read_website_monitor_seeds(ctx)
+        let seeds = read_monitor_seeds(ctx)
             .await?
             .ok_or_else(|| ActionFailure::BadData(WEBSITE_MONITOR_SEEDS_MISSING.to_string()))?;
         let language = read_setup_records_language(ctx).await;
@@ -677,7 +475,13 @@ impl SetupAction for SetUpWebsiteMonitoring {
             monitoring_interval_for_minutes(minutes),
             &RecordWords::for_language(language.as_deref()),
         );
-        let created = create_monitor(ctx, monitor).await?;
+        // The person owns it, as the card said - a master admin too, whom the server never makes
+        // the owner of what they create.
+        let mut misc_data_props = Map::new();
+        if let Some(user_id) = ctx.user_id() {
+            misc_data_props.insert("ownerUsers".to_string(), json!([user_id.to_string()]));
+        }
+        let created = create_with_free_name(ctx, "Monitor", monitor, misc_data_props).await?;
         let monitor_id = row_id(&created, "_id")
             .ok_or_else(|| ActionFailure::Failed("the new monitor has no id".to_string()))?;
         let incident_severity_name =
@@ -753,6 +557,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup_actions::monitor_records::WebsiteMonitorSeeds;
 
     fn address(typed: &str) -> Result<WebsiteAddress, &'static str> {
         parse_website_address(typed).ok_or("an address")
@@ -859,11 +664,5 @@ mod tests {
             Some(("Teammate's".to_string(), false))
         );
         Ok(())
-    }
-
-    #[test]
-    fn a_taken_name_is_numbered() {
-        assert_eq!(numbered_name("example.com", 1), "example.com");
-        assert_eq!(numbered_name("example.com", 2), "example.com 2");
     }
 }

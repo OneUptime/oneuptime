@@ -223,7 +223,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.",
+        answer: "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/telemetry-ai/fix",
         ],
@@ -345,10 +345,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reverting or retrying a fix that did not work in production is not served by this OneUptime server yet.",
+        answer: "Retrying a fix that did not work in production is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-agent-task-pull-request/retry-regressed-fix",
-            "POST /api/ai-agent-task-pull-request/revert-pull-request",
         ],
         issue: 14464,
     },
@@ -365,6 +364,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/setup/test",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
+        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /identity/vercel/sso",
+        ],
+        issue: 15042,
     },
     NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
@@ -415,10 +422,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "DataSecurityIssuePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
+        missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
         table: "DatabaseServer",
@@ -475,6 +482,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 15134,
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "SecurityBlock",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

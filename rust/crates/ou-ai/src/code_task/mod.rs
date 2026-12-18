@@ -41,6 +41,7 @@ pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
+mod revert;
 mod routes;
 pub(crate) mod runner;
 mod runners;
@@ -54,7 +55,7 @@ mod writes;
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
 pub(crate) use source_links::{match_frames, normalize_path, Frame};
 pub(crate) use writes::{
-    read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+    read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
 };
 
 use std::collections::HashMap;
@@ -79,6 +80,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::billing::AiBilling;
+use crate::code_fix::exception_fix::ExceptionFixes;
 use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
@@ -156,6 +158,9 @@ pub struct CodeTaskApiState {
     /// What reads the traces, logs and profiles a person adds to a request, as they may read
     /// them.
     telemetry: Option<Arc<dyn TelemetryReads>>,
+    /// What starts an exception's own AI task, as its page starts it: Fix with AI on an
+    /// exception finding starts one too.
+    exception_fixes: Option<ExceptionFixes>,
 }
 
 impl CodeTaskApiState {
@@ -186,6 +191,7 @@ impl CodeTaskApiState {
             keeps_connection_tokens_off_global_runners: false,
             live: None,
             telemetry: None,
+            exception_fixes: None,
         }
     }
 
@@ -199,6 +205,13 @@ impl CodeTaskApiState {
     /// it, each is refused, saying so.
     pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
         self.telemetry = Some(telemetry);
+        self
+    }
+
+    /// Starts an exception's own AI task, from an exception finding's Fix with AI, with
+    /// `fixes`; without them, such a fix is refused.
+    pub fn with_exception_fixes(mut self, fixes: ExceptionFixes) -> Self {
+        self.exception_fixes = Some(fixes);
         self
     }
 
@@ -256,6 +269,25 @@ impl CodeTaskApiState {
     /// What reads the traces, logs and profiles a person may read.
     pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
         self.telemetry.as_ref()
+    }
+
+    /// What starts an exception's own AI task, when this server starts them.
+    pub(crate) fn exception_fixes(&self) -> Option<&ExceptionFixes> {
+        self.exception_fixes.as_ref()
+    }
+
+    /// The checks of a fix on Code's own state (`CodeFixReadiness`): the repository a fix's
+    /// stack trace, code locations or service resolve to, read with Code's own readers.
+    pub(crate) fn fix_readiness(&self) -> readiness::CodeFixReadiness {
+        readiness::CodeFixReadiness::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+            Arc::clone(&self.projects),
+            Arc::clone(&self.providers),
+            self.billing.clone(),
+            self.keeps_connection_tokens_off_global_runners,
+        )
+        .with_readers(self.readers.clone())
     }
 
     /// Which services a repository serves, worked out as OneUptime itself, reading the

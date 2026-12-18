@@ -1,9 +1,12 @@
 //! Each request the ingest routes refuse is counted in `telemetry.ingest.rejected.count`, as
 //! Node's `TelemetryIngestRefusalRecorder`, `TelemetryIngestUnknownKeyRefusals` and
 //! `TelemetryIngestionDisabled` counted it: under every signal (`all`), the surface it came by
-//! and why; a refusal by the telemetry queue under the surface of the signal it refused. The
-//! counters are this process's, and nextest runs each test in a process of its own.
+//! and why; a refusal by the telemetry queue under the surface of the signal it refused. A
+//! refusal of a key it knows is counted against the key, for its row of
+//! `TelemetryIngestionKeyRefusal`. The counters and the recorder are this process's, and nextest
+//! runs each test in a process of its own.
 
+use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ou_ingest::auth::{
     authenticate_telemetry_token, check_project_signal_shed_429, ingestion_disabled_ok_response,
@@ -13,9 +16,50 @@ use ou_ingest::auth::{
 use ou_ingest::otlp_bridge::{count_batch, OverBudget};
 use ou_runtime::app_metrics::telemetry_ingest::REJECTED_COUNT;
 use ou_telemetry::auth::{BudgetLimits, BudgetSignal, InMemoryBudgetGate, InMemoryQueueShedder};
+use ou_telemetry::key_refusals::{self, KeyRefusalBatch, KeyRefusalRecorder, KeyRefusalWriter};
+use parking_lot::Mutex;
 use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The rows a recorder wrote.
+#[derive(Default)]
+struct Rows(Mutex<Vec<KeyRefusalBatch>>);
+
+#[async_trait]
+impl KeyRefusalWriter for Rows {
+    async fn add_refusals(&self, batches: Vec<KeyRefusalBatch>) -> Result<(), String> {
+        self.0.lock().extend(batches);
+        Ok(())
+    }
+}
+
+/// A recorder for the process, writing to the rows it gives.
+fn recorder() -> (Arc<KeyRefusalRecorder>, Arc<Rows>) {
+    let rows = Arc::new(Rows::default());
+    let recorder = KeyRefusalRecorder::new(rows.clone());
+    key_refusals::install(Some(Arc::clone(&recorder)));
+    (recorder, rows)
+}
+
+/// The written rows, as (key, reason, surface, count), sorted.
+fn written(rows: &Rows) -> Vec<(String, &'static str, &'static str, i64)> {
+    let mut written: Vec<_> = rows
+        .0
+        .lock()
+        .iter()
+        .map(|row| {
+            (
+                row.ingestion_key_id.clone(),
+                row.reason.as_str(),
+                row.surface,
+                row.count,
+            )
+        })
+        .collect();
+    written.sort();
+    written
+}
 
 fn rejected(surface: &str, reason: &str) -> f64 {
     REJECTED_COUNT.sum_of(&[
@@ -27,6 +71,7 @@ fn rejected(surface: &str, reason: &str) -> f64 {
 
 #[tokio::test]
 async fn each_refusal_of_the_key_guard_is_counted_by_its_surface_and_reason() -> TestResult {
+    let (recorder, rows) = recorder();
     let store = InMemoryTelemetryKeyStore::new();
     let fluent = TelemetryIngestSurface::Fluent;
     let none = HeaderMap::new();
@@ -121,22 +166,63 @@ async fn each_refusal_of_the_key_guard_is_counted_by_its_surface_and_reason() ->
         Some(StatusCode::TOO_MANY_REQUESTS)
     );
     assert_eq!(rejected("fluent", "key-requests-per-minute"), 1.0);
+
+    // Each refusal of a key it knows is its key's, for its page: a missing or unknown key is
+    // no key's.
+    recorder.flush_all().await;
+    assert_eq!(
+        written(&rows),
+        [
+            ("k-blocked".to_string(), "project-blocked", "fluent", 1),
+            (
+                "k-browser".to_string(),
+                "browser-key-not-allowed-here",
+                "fluent",
+                1
+            ),
+            (
+                "k-browser".to_string(),
+                "origin-not-allowed",
+                "session-replay",
+                1
+            ),
+            ("k-expired".to_string(), "key-expired", "fluent", 1),
+            (
+                "k-limited".to_string(),
+                "key-requests-per-minute",
+                "fluent",
+                1
+            ),
+            (
+                "k-mobile".to_string(),
+                "mobile-key-not-allowed-here",
+                "fluent",
+                1
+            ),
+            ("k-off".to_string(), "key-disabled", "fluent", 1),
+            ("k-unpaid".to_string(), "payment-required", "fluent", 1),
+        ]
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn the_queue_counts_under_its_signals_surface_and_a_budget_under_the_routes() -> TestResult {
+    let (recorder, rows) = recorder();
+    let key = TelemetryKeyPolicy::server("k-1", "p-1", "secret-1");
+    let other = TelemetryKeyPolicy::server("k-2", "p-2", "secret-2");
+
     // The queue nearly full for every project's logs, then one project's traces backlogged.
     let shedding = SheddingController::new();
     shedding.set_shed(IngestSignal::Logs, Some(5));
-    assert!(check_project_signal_shed_429(&shedding, "p-1", IngestSignal::Logs).is_err());
+    assert!(check_project_signal_shed_429(&shedding, &key, IngestSignal::Logs).is_err());
     assert_eq!(rejected("otel-logs", "queue-full"), 1.0);
     shedding.set_shed(IngestSignal::Logs, None);
     let shedder = Arc::new(InMemoryQueueShedder::new());
     shedder.shed_project("p-1", BudgetSignal::Traces, 5);
     let shedding = shedding.with_queue_shedder(shedder);
-    assert!(check_project_signal_shed_429(&shedding, "p-1", IngestSignal::Traces).is_err());
-    assert!(check_project_signal_shed_429(&shedding, "p-2", IngestSignal::Traces).is_ok());
+    assert!(check_project_signal_shed_429(&shedding, &key, IngestSignal::Traces).is_err());
+    assert!(check_project_signal_shed_429(&shedding, &other, IngestSignal::Traces).is_ok());
     assert_eq!(rejected("otel-traces", "queue-backlogged"), 1.0);
 
     // A budget's refusal, under the route the batch came by; a batch dropped is no refusal.
@@ -170,6 +256,15 @@ async fn the_queue_counts_under_its_signals_surface_and_a_budget_under_the_route
     .await;
     assert!(matches!(dropped, Ok(None)));
     assert_eq!(rejected("loki", "project-daily-budget"), 1.0);
+    recorder.flush_all().await;
+    assert_eq!(
+        written(&rows),
+        [
+            ("k-1".to_string(), "project-daily-budget", "loki", 1),
+            ("k-1".to_string(), "queue-backlogged", "otel-traces", 1),
+            ("k-1".to_string(), "queue-full", "otel-logs", 1),
+        ]
+    );
 
     // Answered while ingestion is switched off: every signal, over HTTP.
     let answer = ingestion_disabled_ok_response();

@@ -320,7 +320,7 @@ async fn wave3e_hook_filled_not_null_models_succeed_via_pg_service_create() -> T
             table_desc("SecurityBlocklistFeed")?,
             json!({
                 "name": "Edge Firewall Feed",
-                "firewall": "Palo Alto",
+                "firewall": "PaloAlto",
                 "allowedSourceAddresses": "198.51.100.1, 2001:db8::/32"
             })
             .as_object()

@@ -34,6 +34,7 @@ pub mod server;
 pub mod setup_health_tool;
 pub mod telemetry_tools;
 mod toolbox;
+pub mod workflow_runs;
 pub mod workflow_tools;
 
 use axum::Router;
@@ -137,6 +138,7 @@ pub use server::{
     SUPPORTED_PROTOCOL_VERSIONS,
 };
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
+pub use workflow_runs::{McpWorkflowRuns, WorkflowRunAsk, WorkflowRunRefusal};
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,
 /// OAuth 2.1 + PKCE + DCR + CIMD, RFC 9728/8414 discovery metadata, live SSE events, and webhooks.
