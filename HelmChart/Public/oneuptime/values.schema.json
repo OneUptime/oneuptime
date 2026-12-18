@@ -1391,7 +1391,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -5936,7 +5937,8 @@
                                 "integer",
                                 "null"
                             ],
-                            "minimum": 1
+                            "minimum": 1,
+                            "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                         }
                     },
                     "additionalProperties": false
@@ -7825,7 +7827,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -8596,7 +8599,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9152,7 +9156,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9385,7 +9390,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": "object"
@@ -10177,7 +10183,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -11307,7 +11314,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "podDisruptionBudget": {
                     "type": "object",
@@ -12645,7 +12653,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": [

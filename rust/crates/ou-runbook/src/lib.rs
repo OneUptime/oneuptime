@@ -113,8 +113,8 @@ pub use kubectl_step::{
     format_request_timeout, kubectl_request_timeout_ms, SERVICE_ACCOUNT_DIR,
 };
 pub use pg_store::{
-    sha256_hex, PgRunbookServerState, PgRunbookStore, PgRunbookStoreError, PresentedIngestKey,
-    StepRunnerResolution,
+    sha256_hex, AiAgentTable, PgRunbookServerState, PgRunbookStore, PgRunbookStoreError,
+    PresentedIngestKey, StepRunnerResolution,
 };
 pub use runner_runtime::{
     build_metrics_router, compute_next_poll_delay_ms, is_retryable_ingest_status,

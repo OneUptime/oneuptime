@@ -170,6 +170,7 @@ const RUN_HERE: &[&str] = &[
     "query_alerts",
     "search_alerts",
     "get_alert_timeline",
+    "get_ai_investigation",
     "query_monitors",
     "query_slos",
     "query_on_call_policies",
@@ -338,6 +339,10 @@ fn the_investigating_tools_are_offered_read_only_and_in_nodes_toolsets() -> Test
         ("query_alerts", &["alerts"]),
         ("search_alerts", &["alerts"]),
         ("get_alert_timeline", &["alerts"]),
+        (
+            "get_ai_investigation",
+            &["incidents", "alerts", "closed-loop"],
+        ),
         ("query_monitors", &["monitors"]),
         ("query_slos", &["slos"]),
         ("query_on_call_policies", &["on-call"]),
