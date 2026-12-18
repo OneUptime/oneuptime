@@ -24,9 +24,6 @@ CLICKHOUSE_INSERT_JSON_COMPACT	OneUptime sends rows to ClickHouse as JSONEachRow
 CRITICAL_WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 DATABASE_QUERY_TIMEOUT_MS	OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
-DATABASE_READ_REPLICA_PASSWORD	Nothing in this release of OneUptime reads it.
-DATABASE_READ_REPLICA_PORT	Nothing in this release of OneUptime reads it.
-DATABASE_READ_REPLICA_USERNAME	Nothing in this release of OneUptime reads it.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	The test server sends no telemetry of its own, so there is nothing to turn off.
 ENABLE_PROFILING_FOR_TEST_SERVER	The test server has no profiler, so there is nothing to turn on.
 ERROR_STACK_TRACE_LIMIT	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.

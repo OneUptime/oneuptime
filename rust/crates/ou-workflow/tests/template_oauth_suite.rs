@@ -116,6 +116,7 @@ async fn run(
             started_by_user_id: None,
             caller_run_as: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
         })
         .await
 }

@@ -3,10 +3,9 @@
 //! each incident and alert into the policies it pages and whom they reach - with the breaks
 //! worked out by the same rules as a monitor's card (`getWhoIsToldBreaks`).
 //!
-//! What owner and label rules inherit from resources other than the monitor is still to be
-//! worked out (#14672): the chains say when a rule asks it
-//! ([`ProjectChains::leaves_out_resources`]), and Setup Health refuses the answers they would
-//! change.
+//! An owner or label rule that inherits from the hosts, Kubernetes clusters, Docker and Podman
+//! hosts or services what opens is about reads them as its create attaches them
+//! ([`super::resources`]), once per monitor.
 
 use super::context::{read_project_context, ProjectContext, ServerSettings};
 use super::criteria::{
@@ -28,6 +27,7 @@ use super::record_rules::{
     first_matching_rule, matching_on_call_rules, matching_rules, read_enabled_rules, DraftRecord,
     InheritSource, RecordRule, RuleEngine, RuleMonitor,
 };
+use super::resources::{labels_of, RecordResources, ResourcesRead};
 use crate::readiness::PersonReadiness;
 use crate::state::{DomainError, IncidentsDomainState};
 use sqlx::{PgPool, Row};
@@ -151,17 +151,6 @@ impl RulesOfKind {
             episode_labels,
         })
     }
-
-    /// Whether an owner or label rule inherits from a resource other than the monitor
-    /// (`inheritsFromResources`, `doLabelRulesInheritFromResources`): then what opens is about
-    /// the resources its monitor names or was linked to (`attachResources`).
-    fn inherits_from_resources(&self) -> bool {
-        self.owners
-            .iter()
-            .chain(&self.labels)
-            .flat_map(|rule| rule.inherits_from.iter())
-            .any(|source| *source != InheritSource::Monitors)
-    }
 }
 
 /// Episode rules as read, or none when they could not be (`readRulesIf`).
@@ -183,6 +172,8 @@ struct Resolve<'a> {
     /// pages is no break.
     alert_incident_rules: Vec<RecordRule>,
     owners: OwnersReached,
+    /// What each monitor's records are about besides the monitor, read once per monitor.
+    resources: ResourcesRead,
 }
 
 /// A record about to open, as its create holds it before its rules run.
@@ -231,22 +222,93 @@ fn rule_monitor(monitor: &MonitorOfChain) -> RuleMonitor {
     }
 }
 
-/// Who a matched owner rule's inherited sources are owned by, of those a resolve reads: the
-/// monitor's owners (`InheritedOwnersCache`).
+/// The sources the matched rules inherit from, each once, in the switches' order.
+fn inherit_sources(matched: &[&RecordRule]) -> Vec<InheritSource> {
+    InheritSource::ALL
+        .into_iter()
+        .filter(|source| {
+            matched
+                .iter()
+                .any(|rule| rule.inherits_from.contains(source))
+        })
+        .collect()
+}
+
+/// What a record from the monitor is about besides the monitor, when one of the sources is
+/// another resource; nothing is read otherwise.
+async fn resources_for(
+    resources: &mut ResourcesRead,
+    pool: &PgPool,
+    project: Uuid,
+    sources: &[InheritSource],
+    monitor: &MonitorOfChain,
+) -> RecordResources {
+    if sources
+        .iter()
+        .all(|source| *source == InheritSource::Monitors)
+    {
+        return RecordResources::default();
+    }
+    resources
+        .of(
+            pool,
+            project,
+            &monitor.id,
+            &monitor.monitor_type,
+            monitor.monitor_steps.as_ref(),
+        )
+        .await
+}
+
+/// Who a matched owner rule's inherited sources are owned by (`InheritedOwnersCache.read`):
+/// the monitor's owners, and the owners of the hosts, Kubernetes clusters, Docker and Podman
+/// hosts and services what opens is about - each source's resources' together. A source the
+/// record has no resource of is left out.
 async fn inherited_owners(
     owners: &mut OwnersReached,
+    resources: &mut ResourcesRead,
     pool: &PgPool,
+    project: Uuid,
     matched: &[&RecordRule],
     monitor: &MonitorOfChain,
 ) -> Result<HashMap<InheritSource, OwnerIdLists>, DomainError> {
-    let inherits_monitor = matched
-        .iter()
-        .any(|rule| rule.inherits_from.contains(&InheritSource::Monitors));
-    if !inherits_monitor {
-        return Ok(HashMap::new());
+    let sources = inherit_sources(matched);
+    let about = resources_for(resources, pool, project, &sources, monitor).await;
+    let mut inherited = HashMap::new();
+    for source in sources {
+        let ids: Vec<String> = match source {
+            InheritSource::Monitors => vec![monitor.id.clone()],
+            _ => about.ids(source).to_vec(),
+        };
+        if ids.is_empty() {
+            continue;
+        }
+        inherited.insert(source, owners.owners_of(pool, source, &ids).await?);
     }
-    let read = owners.monitor_owners(pool, &monitor.id).await?;
-    Ok(HashMap::from([(InheritSource::Monitors, read)]))
+    Ok(inherited)
+}
+
+/// The labels a matched label rule's inherited sources hold (`readInheritedLabels`): the
+/// monitor's, and those of the hosts, Kubernetes clusters, Docker and Podman hosts and
+/// services what opens is about, each resource's in turn.
+async fn inherited_labels(
+    resources: &mut ResourcesRead,
+    pool: &PgPool,
+    project: Uuid,
+    matched: &[&RecordRule],
+    monitor: &MonitorOfChain,
+) -> Result<HashMap<InheritSource, Vec<String>>, DomainError> {
+    let sources = inherit_sources(matched);
+    let about = resources_for(resources, pool, project, &sources, monitor).await;
+    let mut inherited = HashMap::from([(InheritSource::Monitors, monitor.label_ids.clone())]);
+    for source in sources {
+        let ids = about.ids(source);
+        if source == InheritSource::Monitors || ids.is_empty() {
+            continue;
+        }
+        inherited.insert(source, labels_of(pool, source, ids).await?);
+    }
+    Ok(inherited)
 }
 
 impl Resolve<'_> {
@@ -289,8 +351,15 @@ impl Resolve<'_> {
                 .is_empty();
         // 2. Owner rules, and who it is owned by.
         let owner_matched = matching_rules(self.pool, &rules.owners, &record).await?;
-        let inherited =
-            inherited_owners(&mut self.owners, self.pool, &owner_matched, monitor).await?;
+        let inherited = inherited_owners(
+            &mut self.owners,
+            &mut self.resources,
+            self.pool,
+            project,
+            &owner_matched,
+            monitor,
+        )
+        .await?;
         let additions = owner_rule_additions(&owner_matched, &inherited);
         let device_id = device_id_for_monitor(monitor.monitor_steps.as_ref(), step_id);
         let device = if opening.with_device_owners {
@@ -313,9 +382,19 @@ impl Resolve<'_> {
         .await?;
         // 3. Label rules: their labels are the record's when its on-call rules match.
         let label_matched = matching_rules(self.pool, &rules.labels, &record).await?;
-        let inherited_labels: HashMap<InheritSource, Vec<String>> =
-            HashMap::from([(InheritSource::Monitors, monitor.label_ids.clone())]);
-        let plan = match label_plan(self.pool, project, &label_matched, &inherited_labels).await {
+        let planned = match inherited_labels(
+            &mut self.resources,
+            self.pool,
+            project,
+            &label_matched,
+            monitor,
+        )
+        .await
+        {
+            Ok(inherited) => label_plan(self.pool, project, &label_matched, &inherited).await,
+            Err(error) => Err(error),
+        };
+        let plan = match planned {
             Ok(plan) => plan,
             Err(error) => {
                 // A plan that cannot be read adds nothing, as the create labels nothing.
@@ -632,15 +711,11 @@ impl Resolve<'_> {
     }
 }
 
-/// Every monitor's chain at once, and whether it leaves something out (`ProjectChains`).
+/// Every monitor's chain at once (`ProjectChains`).
 #[derive(Debug, Clone, Default)]
 pub struct ProjectChains {
     /// Each monitor's chain, in the order they were handed.
     pub chains: Vec<WhoIsToldResult>,
-    /// An owner or label rule inherits from a resource other than the monitor - a host, a
-    /// Kubernetes cluster, a Docker or Podman host, a service - which this resolve does not
-    /// read yet (`attachResources`): what such a rule adds is left out of the chains.
-    pub leaves_out_resources: bool,
 }
 
 /// Every monitor's chain at once (`resolveProject`): what the project shares is read once -
@@ -662,8 +737,6 @@ pub async fn resolve_project(
     let alert_rules = RulesOfKind::read(pool, project, RecordKind::Alert).await?;
     let alert_incident_rules =
         read_enabled_rules(pool, project, RecordKind::Alert, RuleEngine::AlertIncident).await?;
-    let leaves_out_resources =
-        incident_rules.inherits_from_resources() || alert_rules.inherits_from_resources();
     let context = read_project_context(pool, state, server, project).await?;
     let now = state.clock.now();
     let mut resolve = Resolve {
@@ -674,6 +747,7 @@ pub async fn resolve_project(
         alert_rules,
         alert_incident_rules,
         owners: OwnersReached::default(),
+        resources: ResourcesRead::default(),
     };
     for person in readiness.unwrap_or_default() {
         resolve.paging.keep_readiness(person);
@@ -682,8 +756,5 @@ pub async fn resolve_project(
     for monitor in monitors {
         chains.push(resolve.monitor(monitor).await?);
     }
-    Ok(ProjectChains {
-        chains,
-        leaves_out_resources,
-    })
+    Ok(ProjectChains { chains })
 }

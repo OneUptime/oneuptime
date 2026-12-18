@@ -210,6 +210,7 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
                 started_by_user_id: None,
                 caller_run_as: Some(self.caller_run_as.clone()),
                 timeout_ms: None,
+                fail_on_unresolved_references: false,
             },
             None,
         )
