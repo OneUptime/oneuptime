@@ -783,7 +783,9 @@ mod tests {
         let error = framing_of(Some("LogErrorPattern"));
         assert!(error.starts_with("IMPORTANT — this is PREVENTIVE TRIAGE of an error log"));
         assert!(error.contains("Never repeat personal data or secrets you read in a log line."));
-        assert!(error.ends_with("when torn between code-fault and anything else, pick the other one."));
+        assert!(
+            error.ends_with("when torn between code-fault and anything else, pick the other one.")
+        );
         assert!(framing_of(Some("LogMissingLogging")).ends_with(
             "user-error and expected-denial do not apply to logging findings: do not use them."
         ));

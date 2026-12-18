@@ -1563,7 +1563,10 @@ async fn the_logs_lane_files_error_missing_and_noisy_logs() -> TestResult {
     };
 
     let error = of(format!("log-error:{checkout}:"))?;
-    assert_eq!(error.try_get::<String, _>("insightType")?, "LogErrorPattern");
+    assert_eq!(
+        error.try_get::<String, _>("insightType")?,
+        "LogErrorPattern"
+    );
     assert_eq!(
         error.try_get::<String, _>("title")?,
         "checkout logged \"payment <num> failed for order <uuid>\" 30 times in an hour"
@@ -1627,7 +1630,10 @@ async fn the_logs_lane_files_error_missing_and_noisy_logs() -> TestResult {
     assert_eq!(evidence["log"]["serviceSpanCount"], 150);
 
     let noisy = of(format!("log-noisy:{chatty}:"))?;
-    assert_eq!(noisy.try_get::<String, _>("insightType")?, "LogNoisyPattern");
+    assert_eq!(
+        noisy.try_get::<String, _>("insightType")?,
+        "LogNoisyPattern"
+    );
     assert_eq!(
         noisy.try_get::<String, _>("title")?,
         "\"cache refreshed for tenant <num>\" is 79% of chatty's logs"

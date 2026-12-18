@@ -20,11 +20,11 @@ use uuid::Uuid;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
 use super::lane_look::{LookKindDetector, SharedLook};
+use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
 use super::profiles::ProfileHotspotDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
-use super::logs::LogLook;
 use super::traces::TraceLook;
 use super::{
     DetectorContext, InsightCandidate, InsightDetector, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING,

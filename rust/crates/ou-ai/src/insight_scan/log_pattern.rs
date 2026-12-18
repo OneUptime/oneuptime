@@ -117,15 +117,14 @@ fn placeholder_at(text: &str, start: usize) -> Option<usize> {
     if characters.next() != Some((0, '<')) {
         return None;
     }
-    let mut length = 0;
     for (index, character) in characters {
-        if character == '>' && length > 0 {
+        // `+`: at least one letter between the brackets.
+        if character == '>' && index > 1 {
             return Some(index + 1);
         }
         if !character.is_ascii_lowercase() {
             return None;
         }
-        length += 1;
     }
     None
 }
@@ -160,7 +159,11 @@ fn is_js_whitespace(character: char) -> bool {
 pub fn literal_runs(pattern: &str) -> Vec<String> {
     let mut runs: Vec<&str> = Vec::new();
     for segment in segments(pattern) {
-        runs.extend(segment.split(is_js_whitespace).filter(|run| !run.is_empty()));
+        runs.extend(
+            segment
+                .split(is_js_whitespace)
+                .filter(|run| !run.is_empty()),
+        );
     }
     // Counted in UTF-16 units, never fewer than the code points ClickHouse cuts by.
     if pattern.encode_utf16().count() >= LOG_ERROR_PATTERN_MAX_LENGTH {
@@ -234,10 +237,22 @@ mod tests {
 
     #[test]
     fn the_rules_are_nodes_in_its_order() {
-        let names: Vec<&str> = LOG_ERROR_PATTERN_RULES.iter().map(|rule| rule.name).collect();
+        let names: Vec<&str> = LOG_ERROR_PATTERN_RULES
+            .iter()
+            .map(|rule| rule.name)
+            .collect();
         assert_eq!(
             names,
-            ["timestamp", "uuid", "url", "email", "ip", "hex", "number", "whitespace"]
+            [
+                "timestamp",
+                "uuid",
+                "url",
+                "email",
+                "ip",
+                "hex",
+                "number",
+                "whitespace"
+            ]
         );
         // Plain replacements: neither engine substitutes anything in them.
         assert!(LOG_ERROR_PATTERN_RULES

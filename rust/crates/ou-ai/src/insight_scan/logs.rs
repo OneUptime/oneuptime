@@ -52,8 +52,8 @@ use super::trace_insight::{
     TraceInsightWindow, TraceOperationReading, TRACE_INSIGHT_OPERATION_ROWS,
 };
 use super::traces::{
-    to_failed_span_sample, to_operation_reading, ClickHouseTraceReads, OperationRow,
-    OperationSort, ServiceSpanHealth, SpanRow, TraceReads,
+    to_failed_span_sample, to_operation_reading, ClickHouseTraceReads, OperationRow, OperationSort,
+    ServiceSpanHealth, SpanRow, TraceReads,
 };
 use super::{clickhouse_time, DetectorContext, InsightCandidate};
 
@@ -65,8 +65,11 @@ const SEARCH_TEXT_MIN_LENGTH: usize = 6;
 const MAX_CODE_TEXT_LENGTH: usize = 500;
 
 /// The attributes a log line records an exception in (`LOG_EXCEPTION_ATTRIBUTE_KEYS`).
-pub const LOG_EXCEPTION_ATTRIBUTE_KEYS: [&str; 3] =
-    ["exception.type", "exception.message", "exception.stacktrace"];
+pub const LOG_EXCEPTION_ATTRIBUTE_KEYS: [&str; 3] = [
+    "exception.type",
+    "exception.message",
+    "exception.stacktrace",
+];
 
 /// The attributes that say where in the code a line was logged, the older and the newer
 /// OpenTelemetry names (`LOG_CODE_*_ATTRIBUTE_KEYS`).
@@ -269,8 +272,21 @@ pub fn sanitize_pattern(pattern: &str) -> String {
 fn is_edge_glue(character: char) -> bool {
     matches!(
         character,
-        ' ' | '\t' | '\r' | '\n' | '"' | '\'' | ':' | ',' | ';' | '=' | '(' | ')' | '[' | ']'
-            | '{' | '}'
+        ' ' | '\t'
+            | '\r'
+            | '\n'
+            | '"'
+            | '\''
+            | ':'
+            | ','
+            | ';'
+            | '='
+            | '('
+            | ')'
+            | '['
+            | ']'
+            | '{'
+            | '}'
     )
 }
 
@@ -585,10 +601,7 @@ async fn read_error_logs(
     );
     let mut evidence = Vec::new();
     for reading in picked {
-        let Some((_, row)) = readings
-            .iter()
-            .find(|(candidate, _)| *candidate == reading)
-        else {
+        let Some((_, row)) = readings.iter().find(|(candidate, _)| *candidate == reading) else {
             continue;
         };
         let code_locations = match reads
@@ -748,7 +761,8 @@ async fn read_noisy_log(
         .iter()
         .map(to_service_pattern_reading)
         .collect();
-    let Some(finding) = pick_noisy_pattern(&readings, sample.sampled_log_count, look.reading.log_count)
+    let Some(finding) =
+        pick_noisy_pattern(&readings, sample.sampled_log_count, look.reading.log_count)
     else {
         return Ok(None);
     };
@@ -1001,7 +1015,9 @@ impl LogReads for ClickHouseLogReads<'_> {
             statement.push_param(ChParamType::String, *severity);
         }
         statement
-            .push_sql(")) AS errorCnt, countIf(ifNull(traceId, '') != '') AS tracedCnt FROM LogItemV3")
+            .push_sql(
+                ")) AS errorCnt, countIf(ifNull(traceId, '') != '') AS tracedCnt FROM LogItemV3",
+            )
             .push_sql(" WHERE projectId = ")
             .push_param(ChParamType::String, project_id.to_string())
             .push_sql(" AND time >= ")
@@ -1211,9 +1227,17 @@ impl LogReads for ClickHouseLogReads<'_> {
             .push_sql(" AND primaryEntityId = ")
             .push_param(ChParamType::String, service_id)
             .push_sql(" AND retentionDate >= now() AND notEmpty(trimBoth(ifNull(body, ''))) LIMIT ")
-            .push_param(ChParamType::UInt64, LOG_INSIGHT_NOISY_SAMPLE_SIZE.to_string())
-            .push_sql(") GROUP BY pattern) WHERE pattern != '' ORDER BY cnt DESC, pattern ASC LIMIT ")
-            .push_param(ChParamType::UInt64, LOG_INSIGHT_NOISY_PATTERN_ROWS.to_string());
+            .push_param(
+                ChParamType::UInt64,
+                LOG_INSIGHT_NOISY_SAMPLE_SIZE.to_string(),
+            )
+            .push_sql(
+                ") GROUP BY pattern) WHERE pattern != '' ORDER BY cnt DESC, pattern ASC LIMIT ",
+            )
+            .push_param(
+                ChParamType::UInt64,
+                LOG_INSIGHT_NOISY_PATTERN_ROWS.to_string(),
+            );
         let rows = self.rows(&statement).await?;
         let sampled_log_count = rows
             .iter()

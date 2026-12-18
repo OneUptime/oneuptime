@@ -454,7 +454,8 @@ pub fn has_pattern_words(pattern: &str) -> bool {
 }
 
 fn is_token_character(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '+' | '/' | '=' | '.' | '<' | '>')
+    character.is_ascii_alphanumeric()
+        || matches!(character, '_' | '-' | '+' | '/' | '=' | '.' | '<' | '>')
 }
 
 /// `maskLogPatternTokens`: a message with what is left of tokens masked - every run of 24 or
@@ -464,7 +465,9 @@ pub fn mask_log_pattern_tokens(pattern: &str) -> String {
     let mut run = String::new();
     let flush = |run: &mut String, out: &mut String| {
         let is_token = run.chars().count() >= LOG_INSIGHT_TOKEN_RUN_LENGTH
-            && run.chars().any(|character| character.is_ascii_digit() || character == '<');
+            && run
+                .chars()
+                .any(|character| character.is_ascii_digit() || character == '<');
         if is_token {
             out.push_str(LOG_INSIGHT_MASKED_TOKEN);
         } else {
@@ -566,7 +569,10 @@ pub fn pick_noisy_pattern(
                 && reading.count.is_finite()
                 && reading.count > 0.0
                 && !reading.severities.is_empty()
-                && !reading.severities.iter().any(|severity| is_error_severity(severity))
+                && !reading
+                    .severities
+                    .iter()
+                    .any(|severity| is_error_severity(severity))
                 && has_pattern_words(&reading.pattern)
         })
         .collect();
@@ -574,7 +580,8 @@ pub fn pick_noisy_pattern(
     let top = candidates.first()?;
     let percent = top.count.min(sampled_log_count) / sampled_log_count * 100.0;
     let estimated_count = js_round(percent / 100.0 * log_count);
-    if percent < LOG_INSIGHT_MIN_NOISY_PERCENT || estimated_count < LOG_INSIGHT_MIN_NOISY_PATTERN_LOGS
+    if percent < LOG_INSIGHT_MIN_NOISY_PERCENT
+        || estimated_count < LOG_INSIGHT_MIN_NOISY_PATTERN_LOGS
     {
         return None;
     }
@@ -694,13 +701,24 @@ fn count(value: f64) -> String {
 
 /// `plural`: "1 time", "20 times".
 fn plural(value: f64, one: &str, other: &str) -> String {
-    let rounded = if value.is_finite() { js_round(value) } else { 0.0 };
-    format!("{} {}", count(value), if rounded == 1.0 { one } else { other })
+    let rounded = if value.is_finite() {
+        js_round(value)
+    } else {
+        0.0
+    };
+    format!(
+        "{} {}",
+        count(value),
+        if rounded == 1.0 { one } else { other }
+    )
 }
 
 /// `shortenLogPattern`: a message as a title names it, on one line, cut with "...".
 pub fn shorten_log_pattern(pattern: Option<&str>) -> String {
-    truncate_pattern(pattern.unwrap_or_default(), LOG_INSIGHT_TITLE_PATTERN_LENGTH)
+    truncate_pattern(
+        pattern.unwrap_or_default(),
+        LOG_INSIGHT_TITLE_PATTERN_LENGTH,
+    )
 }
 
 /// A log severity's number, lowest first (`LogSeverityNumber`); none for a text that is no
@@ -775,7 +793,10 @@ impl LogCodeLocation {
                 .and_then(Value::as_str)
                 .filter(|name| !name.is_empty())
                 .map(str::to_string),
-            line_number: value.get("lineNumber").and_then(Value::as_f64).map(|line| line as i64),
+            line_number: value
+                .get("lineNumber")
+                .and_then(Value::as_f64)
+                .map(|line| line as i64),
         })
     }
 
@@ -946,7 +967,10 @@ impl LogInsightEvidence {
         Some(Self {
             service_id,
             kind,
-            gap: log.get("gap").and_then(Value::as_str).and_then(LogLoggingGap::parse),
+            gap: log
+                .get("gap")
+                .and_then(Value::as_str)
+                .and_then(LogLoggingGap::parse),
             window_start_time: text("windowStartTime").unwrap_or_default(),
             window_end_time: text("windowEndTime").unwrap_or_default(),
             log_count: figure("logCount").unwrap_or(0.0),
@@ -966,15 +990,25 @@ impl LogInsightEvidence {
             failed_span_count: figure("failedSpanCount"),
             failed_sample_size: figure("failedSampleSize"),
             sample_trace_id: text("sampleTraceId"),
-            error: log.get("error").and_then(TraceInsightErrorEvidence::from_json),
-            code_locations: log.get("codeLocations").and_then(Value::as_array).map(|items| {
-                items.iter().filter_map(LogCodeLocation::from_json).collect()
-            }),
+            error: log
+                .get("error")
+                .and_then(TraceInsightErrorEvidence::from_json),
+            code_locations: log
+                .get("codeLocations")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(LogCodeLocation::from_json)
+                        .collect()
+                }),
         })
     }
 
     fn noisy_percent(&self) -> f64 {
-        self.pattern_percent.filter(|percent| percent.is_finite()).unwrap_or(0.0)
+        self.pattern_percent
+            .filter(|percent| percent.is_finite())
+            .unwrap_or(0.0)
     }
 
     fn failed_share(&self) -> String {
@@ -998,12 +1032,12 @@ impl LogInsightEvidence {
             .as_deref()
             .filter(|id| !id.is_empty())
             .or_else(|| {
-            self.sample_trace_ids
-                .as_ref()
-                .and_then(|ids| ids.first())
-                .map(String::as_str)
-                .filter(|id| !id.is_empty())
-        })
+                self.sample_trace_ids
+                    .as_ref()
+                    .and_then(|ids| ids.first())
+                    .map(String::as_str)
+                    .filter(|id| !id.is_empty())
+            })
     }
 }
 
@@ -1053,7 +1087,10 @@ pub fn log_insight_severity(evidence: &LogInsightEvidence) -> &'static str {
     match evidence.kind {
         LogInsightKind::Error => {
             if pattern_count >= LOG_INSIGHT_HIGH_ERROR_PATTERN_COUNT
-                || evidence.severities().iter().any(|severity| severity == "Fatal")
+                || evidence
+                    .severities()
+                    .iter()
+                    .any(|severity| severity == "Fatal")
             {
                 SEVERITY_HIGH
             } else {
@@ -1095,7 +1132,10 @@ fn describe_at(severities: &[String]) -> String {
 pub fn describe_log_problem(evidence: &LogInsightEvidence) -> String {
     match evidence.kind {
         LogInsightKind::Error => {
-            let traces = match evidence.trace_count.filter(|traces| *traces != 0.0 && !traces.is_nan()) {
+            let traces = match evidence
+                .trace_count
+                .filter(|traces| *traces != 0.0 && !traces.is_nan())
+            {
                 Some(traces) => format!(" It was logged in {}.", plural(traces, "trace", "traces")),
                 None => String::new(),
             };
@@ -1117,7 +1157,10 @@ pub fn describe_log_problem(evidence: &LogInsightEvidence) -> String {
         LogInsightKind::MissingLogging => {
             if evidence.gap == Some(LogLoggingGap::SilentFailures) {
                 let recorded = match &evidence.error {
-                    Some(error) => format!(" The failed spans recorded: {}.", describe_trace_error(error)),
+                    Some(error) => format!(
+                        " The failed spans recorded: {}.",
+                        describe_trace_error(error)
+                    ),
                     None => String::new(),
                 };
                 return format!(
@@ -1184,7 +1227,10 @@ pub fn build_log_insight_detail(service_name: &str, evidence: &LogInsightEvidenc
                 &[&errors],
             ));
         }
-        if let Some(traces) = evidence.trace_count.filter(|traces| *traces != 0.0 && !traces.is_nan()) {
+        if let Some(traces) = evidence
+            .trace_count
+            .filter(|traces| *traces != 0.0 && !traces.is_nan())
+        {
             let traces = plural(traces, "trace", "traces");
             lines.push(line(&["- Logged in ", ""], &[&traces]));
         }
@@ -1194,7 +1240,10 @@ pub fn build_log_insight_detail(service_name: &str, evidence: &LogInsightEvidenc
             .and_then(|ids| ids.first())
             .filter(|id| !id.is_empty())
         {
-            lines.push(line(&["- A request that logged it: trace `", "`"], &[trace_id]));
+            lines.push(line(
+                &["- A request that logged it: trace `", "`"],
+                &[trace_id],
+            ));
         }
     }
 
@@ -1223,7 +1272,11 @@ pub fn build_log_insight_detail(service_name: &str, evidence: &LogInsightEvidenc
             if let Some(operation) = has_text(evidence.operation_name.as_deref()) {
                 lines.push(line(&["- Operation: `", "`"], &[operation]));
             }
-            let requests = plural(evidence.operation_span_count.unwrap_or(0.0), "request", "requests");
+            let requests = plural(
+                evidence.operation_span_count.unwrap_or(0.0),
+                "request",
+                "requests",
+            );
             let failed = count(evidence.failed_span_count.unwrap_or(0.0));
             let share = evidence.failed_share();
             lines.push(line(
@@ -1246,7 +1299,10 @@ pub fn build_log_insight_detail(service_name: &str, evidence: &LogInsightEvidenc
         } else {
             let logs = plural(evidence.log_count, "log", "logs");
             let spans = plural(evidence.service_span_count.unwrap_or(0.0), "span", "spans");
-            lines.push(line(&["- In the last hour: ", " and ", ""], &[&logs, &spans]));
+            lines.push(line(
+                &["- In the last hour: ", " and ", ""],
+                &[&logs, &spans],
+            ));
             let traced = evidence.traced_log_count.unwrap_or(0.0);
             let traced_count = count(traced);
             let share = format_trace_percent(traced_log_percent(evidence.log_count, traced));
@@ -1356,10 +1412,18 @@ pub fn build_log_fix_evidence_note(evidence: &LogInsightEvidence) -> String {
     if let Some(pattern) = has_text(evidence.pattern.as_deref()) {
         lines.push(format!("Message pattern: {pattern}"));
     }
-    if let Some(search) = evidence.search_text.as_deref().filter(|text| !text.is_empty()) {
+    if let Some(search) = evidence
+        .search_text
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
         lines.push(format!("Words to search the code for: {search}"));
     }
-    if let Some(operation) = evidence.operation_name.as_deref().filter(|name| !name.is_empty()) {
+    if let Some(operation) = evidence
+        .operation_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
         lines.push(format!("Operation: {operation}"));
     }
     lines.push(format!(
@@ -1372,7 +1436,10 @@ pub fn build_log_fix_evidence_note(evidence: &LogInsightEvidence) -> String {
     ));
     let finite = |value: Option<f64>| value.filter(|value| value.is_finite());
     if let Some(errors) = finite(evidence.error_log_count) {
-        lines.push(format!("Error and Fatal logs of the service: {}", count(errors)));
+        lines.push(format!(
+            "Error and Fatal logs of the service: {}",
+            count(errors)
+        ));
     }
     if let Some(lines_of) = finite(evidence.pattern_count) {
         lines.push(if evidence.kind == LogInsightKind::Noisy {
@@ -1420,7 +1487,11 @@ pub fn build_log_fix_evidence_note(evidence: &LogInsightEvidence) -> String {
             "What the failed spans recorded: {}",
             describe_trace_error(error)
         ));
-        if let Some(stack_trace) = error.stack_trace.as_deref().filter(|trace| !trace.is_empty()) {
+        if let Some(stack_trace) = error
+            .stack_trace
+            .as_deref()
+            .filter(|trace| !trace.is_empty())
+        {
             lines.push("Stack trace:".to_string());
             lines.push(stack_trace.to_string());
         }
@@ -1511,7 +1582,10 @@ mod tests {
         LogPatternReading {
             pattern: text.to_string(),
             count,
-            severities: severities.iter().map(|severity| (*severity).to_string()).collect(),
+            severities: severities
+                .iter()
+                .map(|severity| (*severity).to_string())
+                .collect(),
             search_text: String::new(),
             trace_count: 0.0,
             sample_trace_ids: Vec::new(),
@@ -1538,7 +1612,10 @@ mod tests {
         assert_eq!(LOG_INSIGHT_MIN_NOISY_PERCENT, 25.0);
         assert_eq!(LOG_INSIGHT_NOISY_SAMPLE_SIZE, 100_000);
         assert_eq!(LogInsightKind::Error.insight_type(), "LogErrorPattern");
-        assert_eq!(LogInsightKind::MissingLogging.insight_type(), "LogMissingLogging");
+        assert_eq!(
+            LogInsightKind::MissingLogging.insight_type(),
+            "LogMissingLogging"
+        );
         assert_eq!(LogInsightKind::Noisy.insight_type(), "LogNoisyPattern");
         assert_eq!(LogInsightKind::parse("error"), None);
         assert_eq!(LogLoggingGap::parse("NoChildSpans"), None);
@@ -1595,7 +1672,7 @@ mod tests {
             ..untraced.clone()
         }));
         assert_eq!(
-            pick_no_trace_context_services(&[untraced.clone()], &excluded),
+            pick_no_trace_context_services(std::slice::from_ref(&untraced), &excluded),
             [SERVICE_A]
         );
 
@@ -1605,7 +1682,10 @@ mod tests {
             traced_log_count: 100.0,
             ..reading(SERVICE_B)
         };
-        assert_eq!(pick_silent_failure_services(&[failing.clone()], &excluded), [SERVICE_B]);
+        assert_eq!(
+            pick_silent_failure_services(std::slice::from_ref(&failing), &excluded),
+            [SERVICE_B]
+        );
         assert!(pick_silent_failure_services(
             &[LogServiceReading {
                 traced_log_count: 99.0,
@@ -1664,8 +1744,14 @@ mod tests {
         let identifier = "OrderProcessingServiceImplementation.process failed for <uuid>";
         assert_eq!(mask_log_pattern_tokens(identifier), identifier);
         let run = format!("{}1", "a".repeat(LOG_INSIGHT_TOKEN_RUN_LENGTH - 2));
-        assert_eq!(mask_log_pattern_tokens(&format!("x {run} y")), format!("x {run} y"));
-        assert_eq!(mask_log_pattern_tokens(&format!("x {run}23 y")), "x <token> y");
+        assert_eq!(
+            mask_log_pattern_tokens(&format!("x {run} y")),
+            format!("x {run} y")
+        );
+        assert_eq!(
+            mask_log_pattern_tokens(&format!("x {run}23 y")),
+            "x <token> y"
+        );
         assert_eq!(mask_log_pattern_tokens(""), "");
     }
 
@@ -1678,7 +1764,13 @@ mod tests {
             pattern("Cache write rejected by redis", 300.0, &["Error"]),
         ]);
         let names: Vec<&str> = picked.iter().map(|row| row.pattern.as_str()).collect();
-        assert_eq!(names, ["Database connection reset by peer", "Cache write rejected by redis"]);
+        assert_eq!(
+            names,
+            [
+                "Database connection reset by peer",
+                "Cache write rejected by redis"
+            ]
+        );
         let with_exception = LogPatternReading {
             has_exception: true,
             ..pattern("TypeError: x is undefined at y", 50.0, &["Error"])
@@ -1702,8 +1794,18 @@ mod tests {
             noisy.map(|found| (found.reading.pattern, found.percent, found.estimated_count)),
             Some(("cache hit for key <uuid>".to_string(), 30.0, 120_000.0))
         );
-        assert!(pick_noisy_pattern(&[pattern("cache hit for key", 24_999.0, &["Debug"])], 100_000.0, 1_000_000.0).is_none());
-        assert!(pick_noisy_pattern(&[pattern("cache hit for key", 9000.0, &["Debug"])], 10_000.0, 10_000.0).is_none());
+        assert!(pick_noisy_pattern(
+            &[pattern("cache hit for key", 24_999.0, &["Debug"])],
+            100_000.0,
+            1_000_000.0
+        )
+        .is_none());
+        assert!(pick_noisy_pattern(
+            &[pattern("cache hit for key", 9000.0, &["Debug"])],
+            10_000.0,
+            10_000.0
+        )
+        .is_none());
         // An error is an error log, never a noisy one; the next message down is read instead.
         let fallback = pick_noisy_pattern(
             &[
@@ -1761,16 +1863,39 @@ mod tests {
         );
         assert_eq!(log_insight_severity(&error), "High");
         assert_eq!(
-            log_insight_fingerprint(LogInsightKind::Error, &SERVICE_A.to_uppercase(), error.pattern.as_deref(), None, None),
+            log_insight_fingerprint(
+                LogInsightKind::Error,
+                &SERVICE_A.to_uppercase(),
+                error.pattern.as_deref(),
+                None,
+                None
+            ),
             format!("log-error:{SERVICE_A}:Payment provider returned <num>")
         );
         assert_eq!(
-            log_insight_fingerprint(LogInsightKind::MissingLogging, SERVICE_A, None, Some(LogLoggingGap::SilentFailures), Some("GET /orders/123")),
-            format!("log-missing-logging:{SERVICE_A}:SilentFailures:{}", normalize_span_name("GET /orders/123"))
+            log_insight_fingerprint(
+                LogInsightKind::MissingLogging,
+                SERVICE_A,
+                None,
+                Some(LogLoggingGap::SilentFailures),
+                Some("GET /orders/123")
+            ),
+            format!(
+                "log-missing-logging:{SERVICE_A}:SilentFailures:{}",
+                normalize_span_name("GET /orders/123")
+            )
         );
-        assert_eq!(describe_log_severities(&error.severities.clone().unwrap_or_default()), "Error and Fatal");
         assert_eq!(
-            describe_log_severities(&["Warning".to_string(), "Debug".to_string(), "Information".to_string(), "Verbose".to_string()]),
+            describe_log_severities(&error.severities.clone().unwrap_or_default()),
+            "Error and Fatal"
+        );
+        assert_eq!(
+            describe_log_severities(&[
+                "Warning".to_string(),
+                "Debug".to_string(),
+                "Information".to_string(),
+                "Verbose".to_string()
+            ]),
             "Debug, Information and Warning"
         );
         let untraced = LogInsightEvidence {
@@ -1779,7 +1904,10 @@ mod tests {
             service_span_count: Some(800.0),
             ..LogInsightEvidence::new(SERVICE_A, LogInsightKind::MissingLogging, window(), 2400.0)
         };
-        assert_eq!(log_insight_title(&untraced, ""), "A service's logs carry no trace context");
+        assert_eq!(
+            log_insight_title(&untraced, ""),
+            "A service's logs carry no trace context"
+        );
         assert_eq!(log_insight_severity(&untraced), "Low");
         assert_eq!(
             describe_log_problem(&untraced),
@@ -1806,13 +1934,21 @@ mod tests {
         );
         let message = build_log_fix_request_message(&error, "payments", true);
         let lines: Vec<&str> = message.split('\n').collect();
-        assert_eq!(lines[0], "Fix why payments logs \"Payment provider returned <num>\"");
+        assert_eq!(
+            lines[0],
+            "Fix why payments logs \"Payment provider returned <num>\""
+        );
         assert!(lines[2].starts_with("OneUptime found this in the service's logs on its own. Over the last hour it logged this error 340 times at Error and Fatal: \"Payment provider returned <num>\". It was logged in 12 traces."));
         assert!(lines[4].ends_with("say why and change nothing."));
         assert!(lines[4].contains(LOG_FIX_PRIVACY_RULE));
         let note = build_log_fix_evidence_note(&error);
         assert!(note.starts_with("Message pattern: Payment provider returned <num>\nWords to search the code for: Payment provider returned\nWindow: 2026-10-24T08:00:00.000Z to 2026-10-24T09:00:00.000Z"), "{note}");
-        assert!(note.ends_with("Sample trace: 4bf92f3577b34da6a3ce929d0e0e4736\nCode: src/pay.ts:42 (charge)"), "{note}");
+        assert!(
+            note.ends_with(
+                "Sample trace: 4bf92f3577b34da6a3ce929d0e0e4736\nCode: src/pay.ts:42 (charge)"
+            ),
+            "{note}"
+        );
         assert_eq!(
             log_insight_stack_trace(&error).as_deref(),
             Some("    at charge (src/pay.ts:42)")
@@ -1838,19 +1974,31 @@ mod tests {
             }),
             ..LogInsightEvidence::new(SERVICE_B, LogInsightKind::MissingLogging, window(), 150.0)
         };
-        assert_eq!(LogInsightEvidence::from_json(&silent.to_json()), Some(silent));
-        assert_eq!(LogInsightEvidence::from_json(&json!({ "kind": "Error" })), None);
+        assert_eq!(
+            LogInsightEvidence::from_json(&silent.to_json()),
+            Some(silent)
+        );
+        assert_eq!(
+            LogInsightEvidence::from_json(&json!({ "kind": "Error" })),
+            None
+        );
     }
 
     #[test]
     fn a_silent_failures_stack_trace_keeps_its_first_twenty_lines() {
         let error = TraceInsightErrorEvidence {
-            stack_trace: Some((0..30).map(|line| format!("at f{line}")).collect::<Vec<_>>().join("\n")),
+            stack_trace: Some(
+                (0..30)
+                    .map(|line| format!("at f{line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             ..TraceInsightErrorEvidence::default()
         };
         let kept = to_silent_failure_error(Some(&error));
         assert_eq!(
-            kept.and_then(|kept| kept.stack_trace).map(|trace| trace.split('\n').count()),
+            kept.and_then(|kept| kept.stack_trace)
+                .map(|trace| trace.split('\n').count()),
             Some(20)
         );
         assert_eq!(to_silent_failure_error(None), None);
