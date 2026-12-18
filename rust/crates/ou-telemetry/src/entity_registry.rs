@@ -8,7 +8,7 @@
 //! `"InventoryItemRelationship"` (`runs-on`, `hosted-on`, `member-of`, `part-of`).
 
 use crate::correlation::{entity_key, EntityType};
-use crate::otlp_codec::KeyValue;
+use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::service_resolution::{
     extract_oneuptime_label_names, not_a_host_reason, SERVICE_ENTITY_TYPE,
 };
@@ -141,8 +141,248 @@ fn clamp_display(s: &str) -> String {
     s.trim().chars().take(100).collect()
 }
 
-fn clamp_desc(s: &str) -> String {
-    s.trim().chars().take(500).collect()
+/// `MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH`: the longest descriptive value kept, in UTF-16
+/// units; a joined `host.ip` or `host.mac` list has its own cap.
+pub const MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH: usize = 256;
+
+/// `MAX_INVENTORY_HOST_IP_ADDRESS_COUNT`: the most addresses a joined list keeps.
+pub const MAX_INVENTORY_HOST_IP_ADDRESS_COUNT: usize = 32;
+
+/// `MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH`: the longest a joined list is.
+pub const MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH: usize = 512;
+
+/// `descriptiveAttributeKeysByType`: what Inventory keeps of each kind beside its identity,
+/// last writer wins and never pruned - a host's is the catalogue of what its Attributes card
+/// and a CMDB export show; a platform's own name keeps the platform's spelling of it.
+pub fn descriptive_keys(entity_type: EntityType) -> &'static [&'static str] {
+    match entity_type {
+        EntityType::Host => &[
+            "os.type",
+            "os.name",
+            "os.description",
+            "os.version",
+            "host.arch",
+            "host.id",
+            "host.ip",
+            "host.mac",
+            "host.serial_number",
+            "device.manufacturer",
+            "device.model.name",
+            "device.firmware.version",
+            "device.type",
+            "device.location",
+            "cloud.provider",
+            "cloud.region",
+            "cloud.availability_zone",
+            "android.os.security_patch",
+            "oneuptime.agent.permissions.missing",
+        ],
+        EntityType::Service => &[
+            "telemetry.sdk.language",
+            "telemetry.sdk.name",
+            "telemetry.sdk.version",
+        ],
+        EntityType::KubernetesNode => &[
+            "k8s.node.name",
+            "k8s.node.uid",
+            "node.kubernetes.io/instance-type",
+        ],
+        EntityType::KubernetesPod => &["k8s.pod.name", "k8s.pod.uid"],
+        EntityType::Container => &[
+            "container.image.name",
+            "container.image.tag",
+            "container.image.tags",
+        ],
+        EntityType::ProxmoxCluster => &["proxmox.cluster.name"],
+        EntityType::ProxmoxNode => &["proxmox.node.name"],
+        EntityType::ProxmoxGuest => &["proxmox.guest.name", "proxmox.guest.type"],
+        EntityType::OpenStackCloud => &["openstack.cloud.name"],
+        EntityType::OpenStackHypervisor => &["openstack.hypervisor.name"],
+        // Where an instance runs is no part of what it is: a live migration moves it.
+        EntityType::OpenStackInstance => &[
+            "openstack.instance.name",
+            "openstack.instance.flavor",
+            "openstack.hypervisor.name",
+        ],
+        EntityType::CephCluster => &["ceph.cluster.name", "ceph.cluster.fsid"],
+        EntityType::StorageArray => &["storage.array.name", "storage.system"],
+        EntityType::XcpNgPool => &["xcp_ng.pool.name", "xen_orchestra.name"],
+        EntityType::DockerSwarmCluster => &["docker.swarm.cluster.name"],
+        EntityType::VMwareVCenter => &["vmware.vcenter.name"],
+        EntityType::VMwareCluster => &["vcenter.cluster.name"],
+        EntityType::VMwareHost => &["vcenter.host.name", "vcenter.cluster.name"],
+        EntityType::VMwareVirtualMachine => &[
+            "vcenter.vm.name",
+            "vcenter.vm_template.name",
+            "vcenter.host.name",
+            "vcenter.cluster.name",
+            "vcenter.datacenter.name",
+            "vcenter.resource_pool.name",
+        ],
+        EntityType::VMwareDatastore => &["vcenter.datastore.name"],
+        _ => &[],
+    }
+}
+
+/// `descriptiveAttributeAliases`: other spellings of a descriptive key, read in order when
+/// it is not there; the value is kept under the key itself.
+fn descriptive_aliases(key: &str) -> &'static [&'static str] {
+    match key {
+        "device.manufacturer" => &["host.manufacturer"],
+        "device.model.name" => &["host.model.name", "host.model"],
+        "device.firmware.version" => &["host.firmware.version", "host.bios.version"],
+        "host.serial_number" => &["device.serial_number"],
+        _ => &[],
+    }
+}
+
+/// `joinedListDescriptiveKeys`: the keys whose list is the fact, deduplicated and joined.
+const JOINED_LIST_DESCRIPTIVE_KEYS: [&str; 2] = ["host.ip", "host.mac"];
+
+/// A scalar as Node read it from the flattened attributes (`str`): a string trimmed, a number
+/// or a boolean as written.
+fn scalar_text(value: &AnyValue) -> Option<String> {
+    match value {
+        AnyValue::String(text) => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
+        AnyValue::Bool(flag) => Some(flag.to_string()),
+        AnyValue::Int(number) => Some(number.to_string()),
+        AnyValue::Double(number) => Some(crate::inventory::js::js_number_to_string(*number)),
+        _ => None,
+    }
+}
+
+/// The value of the resource attribute `key`, if any.
+fn raw_value<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a AnyValue> {
+    attributes
+        .iter()
+        .rev()
+        .find(|attribute| attribute.key == key)
+        .map(|attribute| &attribute.value)
+}
+
+/// `strOrFirst`: a scalar, or an array's first scalar.
+fn str_or_first(attributes: &[KeyValue], key: &str) -> Option<String> {
+    match raw_value(attributes, key)? {
+        AnyValue::Array(items) => items.iter().find_map(scalar_text),
+        value => scalar_text(value),
+    }
+}
+
+/// `descriptiveList`: a list attribute's items, an array's or a comma-separated scalar's,
+/// each split on its commas.
+fn descriptive_list(attributes: &[KeyValue], key: &str) -> Vec<String> {
+    match raw_value(attributes, key) {
+        Some(AnyValue::Array(items)) => items
+            .iter()
+            .flat_map(|item| match item {
+                AnyValue::String(text) => text.split(',').map(str::to_string).collect(),
+                AnyValue::Int(number) => vec![number.to_string()],
+                AnyValue::Double(number) => {
+                    vec![crate::inventory::js::js_number_to_string(*number)]
+                }
+                AnyValue::Bool(flag) => vec![flag.to_string()],
+                _ => Vec::new(),
+            })
+            .collect(),
+        Some(AnyValue::String(text)) => text.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `isPlaceholderMac`: an all-zero MAC, which is the absence of one - six pairs of zeros,
+/// each after the first led by at most one of `-`, `:` or `.` (`^0{2}([-:.]?0{2}){5}$`).
+fn is_placeholder_mac(value: &str) -> bool {
+    let mut characters = value.trim().chars().peekable();
+    for pair in 0..6 {
+        if pair > 0 && matches!(characters.peek(), Some('-' | ':' | '.')) {
+            characters.next();
+        }
+        for _ in 0..2 {
+            if characters.next() != Some('0') {
+                return false;
+            }
+        }
+    }
+    characters.next().is_none()
+}
+
+/// `normalizeHostIpAddresses` with the Inventory's caps: trimmed, blank ones dropped,
+/// deduplicated whatever their case, in their order, whole addresses only.
+pub fn join_inventory_addresses(items: &[String]) -> Option<String> {
+    const SEPARATOR: &str = ", ";
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut length = 0usize;
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || seen.contains(&trimmed.to_lowercase()) {
+            continue;
+        }
+        let with_separator =
+            trimmed.encode_utf16().count() + if kept.is_empty() { 0 } else { SEPARATOR.len() };
+        if length + with_separator > MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH {
+            break;
+        }
+        seen.insert(trimmed.to_lowercase());
+        kept.push(trimmed);
+        length += with_separator;
+        if kept.len() >= MAX_INVENTORY_HOST_IP_ADDRESS_COUNT {
+            break;
+        }
+    }
+    (!kept.is_empty()).then(|| kept.join(SEPARATOR))
+}
+
+/// `truncateDescriptiveAttributeValue`: at most [`MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH`]
+/// UTF-16 units, never half of a pair.
+pub fn truncate_descriptive_value(value: &str) -> String {
+    let mut units = 0usize;
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        let width = character.len_utf16();
+        if units + width > MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH {
+            break;
+        }
+        units += width;
+        out.push(character);
+    }
+    out
+}
+
+/// `descriptiveValueFor`: one descriptive value under its own key - from the key or else one
+/// of its other spellings, a list joined, anything else bounded.
+fn descriptive_value_for(attributes: &[KeyValue], key: &str) -> Option<String> {
+    let is_joined_list = JOINED_LIST_DESCRIPTIVE_KEYS.contains(&key);
+    for source in std::iter::once(key).chain(descriptive_aliases(key).iter().copied()) {
+        if is_joined_list {
+            let mut items = descriptive_list(attributes, source);
+            if key == "host.mac" {
+                items.retain(|item| !is_placeholder_mac(item));
+            }
+            if let Some(joined) = join_inventory_addresses(&items) {
+                return Some(joined);
+            }
+            continue;
+        }
+        if let Some(value) = str_or_first(attributes, source) {
+            return Some(truncate_descriptive_value(&value));
+        }
+    }
+    None
+}
+
+/// `descriptiveAttributesFor`: what Inventory keeps of an entity of `entity_type` beside its
+/// identity, read from the resource's own attributes.
+pub fn descriptive_attributes_for(
+    entity_type: EntityType,
+    attributes: &[KeyValue],
+) -> BTreeMap<String, String> {
+    descriptive_keys(entity_type)
+        .iter()
+        .filter_map(|key| {
+            descriptive_value_for(attributes, key).map(|value| (key.to_string(), value))
+        })
+        .collect()
 }
 
 /// Extracts all registry-eligible entities from resource attributes and resolved resource stamps.
@@ -157,11 +397,13 @@ pub fn extract_registry_entities(
     let mut out = Vec::new();
     let mut seen: HashSet<(EntityType, String)> = HashSet::new();
 
-    let mut push = |entity: ExtractedRegistryEntity| {
+    let mut push = |mut entity: ExtractedRegistryEntity| {
         if is_membership_only(entity.entity_type) {
             return;
         }
         if seen.insert((entity.entity_type, entity.entity_key.clone())) {
+            entity.descriptive_attributes =
+                descriptive_attributes_for(entity.entity_type, raw_attributes);
             out.push(entity);
         }
     };
@@ -172,18 +414,6 @@ pub fn extract_registry_entities(
         id.insert("service.name".to_string(), svc_name.to_string());
         if let Some(ns) = non_empty_attr(resource_attrs, "service.namespace") {
             id.insert("service.namespace".to_string(), ns.to_string());
-        }
-        let mut desc = BTreeMap::new();
-        for key in [
-            "service.version",
-            "deployment.environment.name",
-            "deployment.environment",
-            "telemetry.sdk.language",
-            "telemetry.sdk.name",
-        ] {
-            if let Some(val) = non_empty_attr(resource_attrs, key) {
-                desc.insert(key.to_string(), clamp_desc(val));
-            }
         }
         let svc_id = resource_stamps
             .get("oneuptime.service.id")
@@ -198,7 +428,7 @@ pub fn extract_registry_entities(
             entity_key: entity_key(project_id, EntityType::Service, &id),
             display_name: clamp_display(svc_name),
             identifying_attributes: id,
-            descriptive_attributes: desc,
+            descriptive_attributes: BTreeMap::new(),
             resource_type: svc_id.as_ref().map(|_| "Service"),
             resource_id: svc_id,
             link_only: false,
@@ -209,20 +439,6 @@ pub fn extract_registry_entities(
     if let Some(host_name) = non_empty_attr(resource_attrs, "host.name") {
         let mut id = BTreeMap::new();
         id.insert("host.name".to_string(), host_name.to_string());
-        let mut desc = BTreeMap::new();
-        for key in [
-            "os.type",
-            "os.description",
-            "os.version",
-            "host.arch",
-            "host.type",
-            "cloud.provider",
-            "cloud.region",
-        ] {
-            if let Some(val) = non_empty_attr(resource_attrs, key) {
-                desc.insert(key.to_string(), clamp_desc(val));
-            }
-        }
         let host_disqualified = not_a_host_reason(raw_attributes).is_some();
         let host_id = (!host_disqualified)
             .then(|| resource_stamps.get("oneuptime.host.id").cloned())
@@ -232,7 +448,7 @@ pub fn extract_registry_entities(
             entity_key: entity_key(project_id, EntityType::Host, &id),
             display_name: clamp_display(host_name),
             identifying_attributes: id,
-            descriptive_attributes: desc,
+            descriptive_attributes: BTreeMap::new(),
             resource_type: host_id.as_ref().map(|_| "Host"),
             resource_id: host_id,
             link_only: host_disqualified,
@@ -855,5 +1071,180 @@ pub async fn reconcile_entities_in_pg(
         .bind(coarse_day)
         .execute(pool)
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(key: &str, value: &str) -> KeyValue {
+        KeyValue {
+            key: key.to_string(),
+            value: AnyValue::String(value.to_string()),
+        }
+    }
+
+    fn list(key: &str, values: &[&str]) -> KeyValue {
+        KeyValue {
+            key: key.to_string(),
+            value: AnyValue::Array(
+                values
+                    .iter()
+                    .map(|value| AnyValue::String((*value).to_string()))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn map(attributes: &[KeyValue]) -> BTreeMap<String, String> {
+        attributes
+            .iter()
+            .map(|attribute| (attribute.key.clone(), attribute.value.to_attr_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_host_keeps_its_asset_facts_as_node_kept_them() {
+        let attributes = [
+            text("host.name", "web-01"),
+            text("os.type", "linux"),
+            text("os.description", " Ubuntu 24.04 "),
+            text("host.id", "abc"),
+            list(
+                "host.ip",
+                &["10.0.0.4", "FE80::1", "fe80::1, 10.0.0.5", " ", "10.0.0.4"],
+            ),
+            list("host.mac", &["00-00-00-00-00-00", "AA:BB:CC:DD:EE:FF"]),
+            // Another spelling of the make, and the serial number's.
+            text("host.manufacturer", "Dell"),
+            text("device.serial_number", "SN-1"),
+            text("android.os.security_patch", "2026-11-01"),
+            text("oneuptime.agent.permissions.missing", "none"),
+            text("host.type", "n2-standard-4"),
+            text("telemetry.sdk.language", "go"),
+        ];
+        let entities = extract_registry_entities(
+            "p1",
+            &map(&attributes),
+            &attributes,
+            "",
+            "",
+            &BTreeMap::new(),
+        );
+        let host = entities
+            .iter()
+            .find(|entity| entity.entity_type == EntityType::Host)
+            .map(|entity| entity.descriptive_attributes.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            host,
+            BTreeMap::from([
+                (
+                    "android.os.security_patch".to_string(),
+                    "2026-11-01".to_string()
+                ),
+                ("device.manufacturer".to_string(), "Dell".to_string()),
+                ("host.id".to_string(), "abc".to_string()),
+                (
+                    "host.ip".to_string(),
+                    "10.0.0.4, FE80::1, 10.0.0.5".to_string()
+                ),
+                ("host.mac".to_string(), "AA:BB:CC:DD:EE:FF".to_string()),
+                ("host.serial_number".to_string(), "SN-1".to_string()),
+                (
+                    "oneuptime.agent.permissions.missing".to_string(),
+                    "none".to_string()
+                ),
+                ("os.description".to_string(), "Ubuntu 24.04".to_string()),
+                ("os.type".to_string(), "linux".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn each_kind_keeps_its_own_keys_and_no_other() {
+        let attributes = [
+            text("service.name", "checkout"),
+            text("service.version", "1.2.3"),
+            text("telemetry.sdk.language", "nodejs"),
+            text("telemetry.sdk.version", "1.30.0"),
+            text("openstack.instance.name", "Web-1"),
+            text("openstack.instance.flavor", "m1.small"),
+            text("openstack.hypervisor.name", "compute1"),
+            list("container.image.tags", &[" ", "v2", "latest"]),
+        ];
+        assert_eq!(
+            descriptive_attributes_for(EntityType::Service, &attributes),
+            BTreeMap::from([
+                ("telemetry.sdk.language".to_string(), "nodejs".to_string()),
+                ("telemetry.sdk.version".to_string(), "1.30.0".to_string()),
+            ])
+        );
+        assert_eq!(
+            descriptive_attributes_for(EntityType::OpenStackInstance, &attributes),
+            BTreeMap::from([
+                (
+                    "openstack.hypervisor.name".to_string(),
+                    "compute1".to_string()
+                ),
+                (
+                    "openstack.instance.flavor".to_string(),
+                    "m1.small".to_string()
+                ),
+                ("openstack.instance.name".to_string(), "Web-1".to_string()),
+            ])
+        );
+        assert_eq!(
+            descriptive_attributes_for(EntityType::Container, &attributes),
+            BTreeMap::from([("container.image.tags".to_string(), "v2".to_string())])
+        );
+        assert!(descriptive_attributes_for(EntityType::KubernetesCluster, &attributes).is_empty());
+    }
+
+    #[test]
+    fn a_long_value_is_cut_and_a_long_list_stops_at_a_whole_address() {
+        let long = "x".repeat(300);
+        let cut = truncate_descriptive_value(&format!("{}😀", "a".repeat(255)));
+        assert_eq!(cut.encode_utf16().count(), 255);
+        assert_eq!(
+            descriptive_attributes_for(EntityType::Host, &[text("os.description", &long)])
+                .get("os.description")
+                .map(|value| value.len()),
+            Some(MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH)
+        );
+        let addresses: Vec<String> = (0..60).map(|n| format!("10.0.{n}.1")).collect();
+        let joined = join_inventory_addresses(&addresses).unwrap_or_default();
+        assert_eq!(
+            joined.split(", ").count(),
+            MAX_INVENTORY_HOST_IP_ADDRESS_COUNT
+        );
+        let wide: Vec<String> = (0..60)
+            .map(|n| format!("2001:db8::{n:04}:aaaa:bbbb"))
+            .collect();
+        let joined = join_inventory_addresses(&wide).unwrap_or_default();
+        assert!(joined.len() <= MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH);
+        assert!(joined.ends_with("bbbb"));
+        assert_eq!(join_inventory_addresses(&[" ".to_string()]), None);
+    }
+
+    #[test]
+    fn an_all_zero_mac_is_no_address() {
+        for zero in [
+            "00:00:00:00:00:00",
+            "00-00-00-00-00-00",
+            "000000000000",
+            " 0000.0000.0000 ",
+        ] {
+            assert!(is_placeholder_mac(zero), "{zero}");
+        }
+        for real in [
+            "00:00:00:00:00:01",
+            "00::00:00:00:00:00",
+            "00:00:00:00:00",
+            "aa:bb:cc:dd:ee:ff",
+        ] {
+            assert!(!is_placeholder_mac(real), "{real}");
+        }
     }
 }
