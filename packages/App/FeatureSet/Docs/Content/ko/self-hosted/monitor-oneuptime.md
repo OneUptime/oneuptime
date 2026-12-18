@@ -338,7 +338,7 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 ### HTTP 요청
 
-OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다.
+OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

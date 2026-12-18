@@ -338,7 +338,7 @@ Una métrica aparece en cuanto OneUptime la registra por primera vez: la de una 
 
 ### Solicitudes HTTP
 
-Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace a otro servidor. `http.route` es el patrón de la ruta, como `/api/monitor/:id`, o `unmatched` para una solicitud que ninguna ruta atendió: nunca la dirección en sí.
+Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace a otro servidor. `http.route` es el patrón de la ruta, como `/api/monitor/:id`, o `unmatched` para una solicitud que ninguna ruta atendió: nunca la dirección en sí. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |

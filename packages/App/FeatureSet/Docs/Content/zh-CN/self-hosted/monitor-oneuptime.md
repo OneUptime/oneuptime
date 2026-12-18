@@ -338,7 +338,7 @@ OneUptime 记录的关于自身的每个指标，按测量对象分类。名称�
 
 ### HTTP 请求
 
-OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。
+OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |

@@ -338,7 +338,7 @@ En måling dukker opp når OneUptime registrerer den for første gang: en sondem
 
 ### HTTP-forespørsler
 
-Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen.
+Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

@@ -338,7 +338,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### HTTP-запросы
 
-Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес.
+Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
