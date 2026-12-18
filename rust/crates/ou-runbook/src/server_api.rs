@@ -46,7 +46,8 @@ use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
-    seconds_until_window_end, window_index_for, ComponentKeyKind, RateLimitStore,
+    count_rate_limit_refusal, count_rate_limit_unavailable, seconds_until_window_end,
+    window_index_for, ComponentKeyKind, RateLimitGranularity, RateLimitStore,
     WrongComponentKeyLimit, WrongKeyRefusal, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
@@ -1146,12 +1147,35 @@ impl RunbookServerState {
         self.resource_ai_agents.read().get(&agent_id).cloned()
     }
 
+    /// [`Self::consume_uncounted_webhook_budget`], its refusals counted as `counted`'s and a
+    /// counter that could not be reached counted as unavailable
+    /// (`oneuptime.rate_limit.rejected.count`, `.unavailable.count`).
+    async fn consume_webhook_budget(
+        &self,
+        counted: WebhookCount,
+        bucket: &str,
+        limit: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(), WebhookBudgetRefusal> {
+        let consumed = self
+            .consume_uncounted_webhook_budget(bucket, limit, now)
+            .await;
+        match &consumed {
+            Ok(()) => {}
+            Err(WebhookBudgetRefusal::RateLimited(_)) => {
+                count_rate_limit_refusal(counted.scope(), counted.granularity());
+            }
+            Err(WebhookBudgetRefusal::CounterUnavailable) => count_rate_limit_unavailable(),
+        }
+        consumed
+    }
+
     /// Consumes 1 webhook budget slot from the shared `RateLimitStore` when configured, else
     /// from this process's `SlidingMinuteLimiter`. While the shared counter is configured but
     /// cannot be reached, the call is refused rather than counted by this process alone, which
     /// would let a caller past the limit once per replica (Node's
     /// `RunbookWebhookRateLimitOutcome.CounterUnavailable`).
-    async fn consume_webhook_budget(
+    async fn consume_uncounted_webhook_budget(
         &self,
         bucket: &str,
         limit: usize,
@@ -1681,6 +1705,33 @@ enum WebhookBudgetRefusal {
     RateLimited(u64),
     /// The shared counter is configured but could not be reached.
     CounterUnavailable,
+}
+
+/// What a webhook call is counted against (`RunbookWebhookRateLimit`'s counters).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebhookCount {
+    /// The caller's address, across every runbook (`consumeForAddress`).
+    Address,
+    /// The runbook the call would run (`consumeForRunbook`).
+    Runbook,
+}
+
+impl WebhookCount {
+    /// Node's name for the counter.
+    const fn scope(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Runbook => "runbook",
+        }
+    }
+
+    /// Whose count refused the call: the client's, or the runbook's own.
+    const fn granularity(self) -> RateLimitGranularity {
+        match self {
+            Self::Address => RateLimitGranularity::Address,
+            Self::Runbook => RateLimitGranularity::Fixed,
+        }
+    }
 }
 
 impl WebhookBudgetRefusal {
@@ -2278,6 +2329,7 @@ async fn handle_webhook_post(
     // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
     if let Err(refusal) = state
         .consume_webhook_budget(
+            WebhookCount::Address,
             &format!("ip:{}", client.key()),
             state.security.webhook_ip_per_minute,
             now,
@@ -2345,6 +2397,7 @@ async fn handle_webhook_post(
     // Step 6: Per-runbook rate-limit.
     if let Err(refusal) = state
         .consume_webhook_budget(
+            WebhookCount::Runbook,
             &format!("rb:{}", runbook.id),
             state.security.webhook_runbook_per_minute,
             now,

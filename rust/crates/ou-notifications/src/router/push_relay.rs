@@ -26,8 +26,8 @@ use axum::routing::post;
 use axum::{Extension, Json, Router};
 use ou_markdown::{fit_push_texts, utf16_len, MAX_PUSH_TEXT_BYTES};
 use ou_security::{
-    count_client_request, get_ipv6_network_rate_limit, window_index_for, ClientCounterSpec,
-    RateLimitClient, RateLimitStore,
+    count_client_request, count_rate_limit_refusal, get_ipv6_network_rate_limit, window_index_for,
+    ClientCounterSpec, RateLimitClient, RateLimitGranularity, RateLimitScopeName, RateLimitStore,
 };
 use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
@@ -36,6 +36,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// The push relay's count of each client, as the rate limit metrics name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PushRelayScope;
+
+impl RateLimitScopeName for PushRelayScope {
+    fn scope_name(&self) -> &'static str {
+        "push-relay"
+    }
+}
 
 /// What a server that does not relay pushes for others answers on every relay route
 /// (`PUSH_RELAY_NOT_SERVED_MESSAGE`).
@@ -284,19 +294,32 @@ impl RelayRouteRateLimit {
     /// answers whether it is refused: over its address's minute, or its IPv6 `/64`'s
     /// (`isRefusedByRateLimit`). A `/64` over its minute is refused before anything is
     /// counted, and an address over its own minute is not counted against its `/64`.
+    ///
+    /// Each refusal is counted as the shared count's are (`oneuptime.rate_limit.rejected.count`,
+    /// `push-relay`), by the count that refused it.
     pub fn is_refused(&self, client: &str, now: Instant) -> bool {
+        let refused_by = self.refused_by(client, now);
+        if let Some(granularity) = refused_by {
+            count_rate_limit_refusal(PushRelayScope.scope_name(), granularity);
+        }
+        refused_by.is_some()
+    }
+
+    /// [`Self::is_refused`]: the count that refused `client`'s request, if one did.
+    fn refused_by(&self, client: &str, now: Instant) -> Option<RateLimitGranularity> {
         let client = RateLimitClient::from_client_ip(client);
         if let Some(network) = &client.ipv6_network_64 {
             if self.per_ipv6_network.is_over_limit(network, now) {
-                return true;
+                return Some(RateLimitGranularity::Ipv6Network);
             }
         }
         if self.is_refused_by(&self.per_address, &client.address, now) {
-            return true;
+            return Some(RateLimitGranularity::Address);
         }
         client
             .ipv6_network_64
             .is_some_and(|network| self.is_refused_by(&self.per_ipv6_network, &network, now))
+            .then_some(RateLimitGranularity::Ipv6Network)
     }
 
     /// Asynchronous rate-limit check used by HTTP handlers: delegates to `shared_store`
@@ -310,7 +333,7 @@ impl RelayRouteRateLimit {
         let window_secs = RATE_LIMIT_WINDOW.as_secs();
         let window_index = window_index_for(store.now_ms(), window_secs);
         let spec = ClientCounterSpec {
-            scope: (),
+            scope: PushRelayScope,
             limit: self.per_address.max_requests,
             ipv6_network_limit: Some(self.per_ipv6_network.max_requests),
             key_prefix: format!("{}push-relay:{}:", self.key_prefix, self.route),

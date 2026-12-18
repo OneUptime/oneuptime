@@ -3339,6 +3339,10 @@ async fn count_round_request(
     let ttl = std::time::Duration::from_secs(ROUND_RATE_LIMIT_WINDOW_SECONDS * 2);
     match counters.increment_with_expiry(&key, ttl).await {
         Ok(count) if count > bucket.per_user_limit() => {
+            ou_security::count_rate_limit_refusal(
+                bucket.name(),
+                ou_security::RateLimitGranularity::Fixed,
+            );
             if count == bucket.per_user_limit() + 1 {
                 tracing::warn!(
                     "AutoRemediationRoundRateLimit: refused {} requests from user {user} for the rest of this window",
@@ -3352,6 +3356,7 @@ async fn count_round_request(
         }
         Ok(_) => Ok(()),
         Err(error) => {
+            ou_security::count_rate_limit_unavailable();
             tracing::warn!(
                 %error,
                 "AutoRemediationRoundRateLimit: rate limit counter unavailable, allowing {} requests unthrottled",

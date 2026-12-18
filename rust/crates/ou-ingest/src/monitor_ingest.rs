@@ -39,8 +39,9 @@ use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::{
-    get_ipv6_network_rate_limit, seconds_until_window_end, window_index_for, CacheRateLimitStore,
-    ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, RateLimitClient, RateLimitStore,
+    count_rate_limit_refusal, count_rate_limit_unavailable, get_ipv6_network_rate_limit,
+    seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientIpResolver,
+    DistinctRefusal, InMemoryRateLimitStore, RateLimitClient, RateLimitGranularity, RateLimitStore,
     RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::{Mutex, RwLock};
@@ -429,6 +430,8 @@ impl WrongIncomingRequestSecretLimit {
     /// Different wrong secrets one address may present to one monitor in a
     /// window (`WRONG_INCOMING_REQUEST_SECRETS_PER_ADDRESS`).
     pub const PER_ADDRESS: u64 = 10;
+    /// What the limit is called, in its refusals' count (`scope`).
+    pub const SCOPE: &'static str = "wrong incoming request secret";
     /// What the digest key is derived for
     /// (`WRONG_INCOMING_REQUEST_SECRET_DIGEST_LABEL`).
     pub const DIGEST_LABEL: &'static str = "oneuptime-wrong-incoming-request-secret-digest";
@@ -516,11 +519,16 @@ impl WrongIncomingRequestSecretLimit {
         );
         let first_in_window = match tokio::time::timeout(self.count_timeout, counting).await {
             Ok(Ok(DistinctRefusal::Allowed)) => return None,
-            Ok(Ok(
-                DistinctRefusal::Address { first_in_window }
-                | DistinctRefusal::Ipv6Network { first_in_window },
-            )) => first_in_window,
+            Ok(Ok(DistinctRefusal::Address { first_in_window })) => {
+                count_rate_limit_refusal(Self::SCOPE, RateLimitGranularity::Address);
+                first_in_window
+            }
+            Ok(Ok(DistinctRefusal::Ipv6Network { first_in_window })) => {
+                count_rate_limit_refusal(Self::SCOPE, RateLimitGranularity::Ipv6Network);
+                first_in_window
+            }
             Ok(Err(_)) | Err(_) => {
+                count_rate_limit_unavailable();
                 self.log_count_failed();
                 return None;
             }

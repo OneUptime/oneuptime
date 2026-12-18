@@ -154,6 +154,10 @@ async fn try_again_wait(state: &CodeTaskApiState, props: &InteractionProps) -> O
     let ttl = Duration::from_secs(u64::try_from(TRY_AGAIN_WINDOW_SECONDS * 2).unwrap_or(1800));
     match counters.increment_with_expiry(&key, ttl).await {
         Ok(count) if count > TRY_AGAIN_LIMIT => {
+            ou_security::count_rate_limit_refusal(
+                "try-again",
+                ou_security::RateLimitGranularity::Fixed,
+            );
             if count == TRY_AGAIN_LIMIT + 1 {
                 tracing::warn!(
                     user = %user,
@@ -164,6 +168,7 @@ async fn try_again_wait(state: &CodeTaskApiState, props: &InteractionProps) -> O
         }
         Ok(_) => None,
         Err(error) => {
+            ou_security::count_rate_limit_unavailable();
             tracing::warn!(
                 error = %error,
                 "the try-again rate limit counter is unavailable; allowing the request"
