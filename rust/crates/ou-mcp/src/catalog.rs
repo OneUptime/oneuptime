@@ -375,8 +375,7 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "who_is_told",
     // Closed loop (ClosedLoopTools)
     "get_pull_request_production_verdict",
-    // Each waits on its run route holding what Node checked before a run: #14674, #14675.
-    "trigger_runbook",
+    // Waits on its run route holding what Node checked before a run: #14675.
     "trigger_workflow",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
