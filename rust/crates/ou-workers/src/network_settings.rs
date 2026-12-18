@@ -10,8 +10,8 @@ use ou_admin::network_targets::{
     NetworkCheckSettings, NetworkEmailSettings, NetworkSettingsSource, EXPO_PUSH_API_URL,
 };
 use ou_config::EnvSource;
-use ou_notifications::email_service::MailService;
 use ou_notifications::email_providers::MailgunRegion;
+use ou_notifications::email_service::MailService;
 use ou_notifications::email_settings::{
     email_server_type, global_email_provider_server, global_smtp_config, is_aws_region,
     EmailServerType, MailTransportType, SMTP_AUTH_OAUTH,
@@ -77,7 +77,12 @@ impl HealthNetworkSettings {
     /// Where an email goes, as the mail service sends it with the server's own
     /// settings (`toServerEmailSettings`); `None` when they cannot be read.
     async fn email(&self) -> Option<NetworkEmailSettings> {
-        let read = self.mail.as_ref()?.read_server_email_settings().await.ok()?;
+        let read = self
+            .mail
+            .as_ref()?
+            .read_server_email_settings()
+            .await
+            .ok()?;
         match email_server_type(&read)? {
             EmailServerType::Sendgrid => Some(NetworkEmailSettings::Sendgrid),
             EmailServerType::CustomSmtp => {
@@ -115,11 +120,22 @@ impl HealthNetworkSettings {
     /// Microsoft Teams' sign-in and Graph origins, with the Teams app set up,
     /// in the cloud `MICROSOFT_TEAMS_CLOUD` names; none when it names no cloud.
     fn microsoft_teams_origins(&self) -> Vec<String> {
-        if self.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID").is_none() {
+        if self
+            .env
+            .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
+            .is_none()
+        {
             return Vec::new();
         }
-        match MicrosoftTeamsCloud::parse(self.env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref()) {
-            Ok(cloud) => vec![cloud.sign_in_origin().to_string(), cloud.graph_origin().to_string()],
+        match MicrosoftTeamsCloud::parse(self.env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
+        {
+            Ok(cloud) => {
+                let hosts = cloud.hosts();
+                vec![
+                    hosts.sign_in_origin.to_string(),
+                    hosts.graph_origin.to_string(),
+                ]
+            }
             Err(_) => Vec::new(),
         }
     }
@@ -142,7 +158,11 @@ impl HealthNetworkSettings {
         .bind(EXPO_PUSH_DEVICE_TYPES.map(str::to_string).to_vec())
         .fetch_optional(&self.pool)
         .await
-        .map_err(|err| tracing::debug!("Network check: the phones registered for pushes could not be read: {err}"))
+        .map_err(|err| {
+            tracing::debug!(
+                "Network check: the phones registered for pushes could not be read: {err}"
+            )
+        })
         .ok()
         .flatten();
         device?;
@@ -167,12 +187,15 @@ impl NetworkSettingsSource for HealthNetworkSettings {
         let telephony = ServerTelephonySettings::read(pool, env)
             .await
             .map_err(|err| err.to_string())?;
-        let extended = read_extended_settings(pool).await.map_err(|err| err.to_string())?;
-        let has_acme_certificate: Option<uuid::Uuid> =
-            sqlx::query_scalar(r#"SELECT "_id" FROM "AcmeCertificate" WHERE "deletedAt" IS NULL LIMIT 1"#)
-                .fetch_optional(pool)
-                .await
-                .map_err(|err| err.to_string())?;
+        let extended = read_extended_settings(pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        let has_acme_certificate: Option<uuid::Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "AcmeCertificate" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| err.to_string())?;
         let llm_rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "llmType", "baseUrl" FROM "LlmProvider"
                WHERE "deletedAt" IS NULL AND "isGlobalLlm" = TRUE
@@ -201,8 +224,12 @@ impl NetworkSettingsSource for HealthNetworkSettings {
             },
             call_and_sms_gateway_url: telephony.gateway_in_use().map(str::to_string),
             is_twilio_set_up: telephony.is_twilio_set_up(),
-            is_whatsapp_set_up: extended.set_up_problem(ServerExtendedChannel::WhatsApp).is_none(),
-            is_telegram_set_up: extended.set_up_problem(ServerExtendedChannel::Telegram).is_none(),
+            is_whatsapp_set_up: extended
+                .set_up_problem(ServerExtendedChannel::WhatsApp)
+                .is_none(),
+            is_telegram_set_up: extended
+                .set_up_problem(ServerExtendedChannel::Telegram)
+                .is_none(),
             is_slack_set_up: env.get_non_empty("SLACK_APP_CLIENT_ID").is_some(),
             microsoft_teams_origins: self.microsoft_teams_origins(),
             orders_certificates: self.is_on("PROVISION_SSL") || has_acme_certificate.is_some(),
@@ -216,7 +243,12 @@ impl NetworkSettingsSource for HealthNetworkSettings {
                     base_url
                         .map(|url| url.trim().to_string())
                         .filter(|url| !url.is_empty())
-                        .or_else(|| llm_type.as_deref().and_then(llm_default_base_url).map(str::to_string))
+                        .or_else(|| {
+                            llm_type
+                                .as_deref()
+                                .and_then(llm_default_base_url)
+                                .map(str::to_string)
+                        })
                 })
                 .collect(),
             license_server_url: (self.is_enterprise_edition

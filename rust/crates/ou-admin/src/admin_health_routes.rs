@@ -37,8 +37,6 @@
 //! - `POST /api/admin/health/actions/{kind}`
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -1379,8 +1377,8 @@ async fn read_network_page(
     network: Option<crate::network_check::NetworkCheckResult>,
 ) -> crate::network_page::NetworkPageAnswer {
     use crate::network_page::{
-        build, read_custom_domain_certificate_counts, read_custom_domain_counts,
-        NetworkPageFacts, NetworkPageVisitors, VisitorAddress,
+        build, read_custom_domain_certificate_counts, read_custom_domain_counts, NetworkPageFacts,
+        NetworkPageVisitors, VisitorAddress,
     };
     let now = Utc::now();
     let settings = state.health_settings();
@@ -1390,15 +1388,21 @@ async fn read_network_page(
     let unread = || async { Err::<(), String>("PostgreSQL is not attached".to_string()) };
     let (served, visitors, counts, certificates, issues) = tokio::join!(
         read_within(
-            async { Ok::<_, String>(crate::tls_certificates::check_served_certificate(tls, now, false).await) },
+            async {
+                Ok::<_, String>(
+                    crate::tls_certificates::check_served_certificate(tls, now, false).await,
+                )
+            },
             "the certificate people get at HOST",
         ),
         read_within(
             async {
                 match pool {
-                    Some(pool) => crate::shared_visitor_addresses::read_shared_visitor_addresses(pool, now)
-                        .await
-                        .map(Some),
+                    Some(pool) => {
+                        crate::shared_visitor_addresses::read_shared_visitor_addresses(pool, now)
+                            .await
+                            .map(Some)
+                    }
                     None => Ok(None),
                 }
             },
@@ -1407,7 +1411,9 @@ async fn read_network_page(
         read_within(
             async {
                 match pool {
-                    Some(pool) => read_custom_domain_counts(pool).await.map_err(|err| err.to_string()),
+                    Some(pool) => read_custom_domain_counts(pool)
+                        .await
+                        .map_err(|err| err.to_string()),
                     None => unread().await.map(|()| Default::default()),
                 }
             },
@@ -1427,11 +1433,13 @@ async fn read_network_page(
         read_within(
             async {
                 match pool {
-                    Some(pool) => crate::tls_certificates::read_primary_host_tls_certificate_issues(
-                        pool, cache, tls, now,
-                    )
-                    .await
-                    .map_err(|err| err.to_string()),
+                    Some(pool) => {
+                        crate::tls_certificates::read_primary_host_tls_certificate_issues(
+                            pool, cache, tls, now,
+                        )
+                        .await
+                        .map_err(|err| err.to_string())
+                    }
                     None => unread().await.map(|()| Vec::new()),
                 }
             },
@@ -1451,8 +1459,13 @@ async fn read_network_page(
                 .collect()
         }),
     };
-    let public_address = crate::tls_certificates::target_of(&tls.host, tls.is_https)
-        .map(|_| format!("{}://{}", if tls.is_https { "https" } else { "http" }, tls.host.trim().to_lowercase()));
+    let public_address = crate::tls_certificates::target_of(&tls.host, tls.is_https).map(|_| {
+        format!(
+            "{}://{}",
+            if tls.is_https { "https" } else { "http" },
+            tls.host.trim().to_lowercase()
+        )
+    });
     build(
         NetworkPageFacts {
             install_kind: Some(settings.install_kind),
@@ -1494,7 +1507,10 @@ pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Respo
 /// server's settings use, kept for a day (`runNetworkCheck`). A body asking for
 /// the address check too (`{ address: true }`) is answered with none: this
 /// release does not run it yet (#14868).
-pub(crate) async fn handle_post_network(State(state): State<AdminState>, headers: HeaderMap) -> Response {
+pub(crate) async fn handle_post_network(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Response {
     let Some(source) = state.network_settings() else {
         return server_error(
             &headers,
@@ -1505,7 +1521,10 @@ pub(crate) async fn handle_post_network(State(state): State<AdminState>, headers
         Ok(settings) => settings,
         Err(err) => {
             tracing::error!("The Network check could not read this server's settings: {err}");
-            return server_error(&headers, "The Network check could not read this server's settings.");
+            return server_error(
+                &headers,
+                "The Network check could not read this server's settings.",
+            );
         }
     };
     let targets = crate::network_targets::build(&settings);

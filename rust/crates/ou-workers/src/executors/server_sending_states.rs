@@ -267,7 +267,8 @@ impl ServerTelephonySettings {
     /// (`CallAndSmsProviders.getGateway`).
     pub fn gateway_in_use(&self) -> Option<&str> {
         let is_gateway = |provider: &str| {
-            provider.eq_ignore_ascii_case("Custom Gateway") || provider.eq_ignore_ascii_case("Gateway")
+            provider.eq_ignore_ascii_case("Custom Gateway")
+                || provider.eq_ignore_ascii_case("Gateway")
         };
         (is_gateway(self.provider_of(false)) || is_gateway(self.provider_of(true)))
             .then(|| non_empty(self.gateway_url.as_deref()))

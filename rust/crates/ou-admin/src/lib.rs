@@ -776,7 +776,10 @@ impl AdminState {
 
     /// Reaches each host the Network check asks about as `options` say: the
     /// server's outbound proxies, read from its environment.
-    pub fn with_network_check_options(mut self, options: network_check::NetworkCheckOptions) -> Self {
+    pub fn with_network_check_options(
+        mut self,
+        options: network_check::NetworkCheckOptions,
+    ) -> Self {
         self.network_check_options = Arc::new(options);
         self
     }

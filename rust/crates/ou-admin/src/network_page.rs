@@ -37,7 +37,9 @@ use sqlx::PgPool;
 use crate::certificate_order_failures::CertificateOrderFailureCause;
 use crate::certificates::is_internal_record_domain;
 use crate::health_catalogue::{catalogue, finding, install_kind_name, HealthFinding};
-use crate::network_check::{is_failure, NetworkCheckHostResult, NetworkCheckOutcome, NetworkCheckResult};
+use crate::network_check::{
+    is_failure, NetworkCheckHostResult, NetworkCheckOutcome, NetworkCheckResult,
+};
 use crate::shared_visitor_addresses::{shared_visitor_address_findings, SharedVisitorAddress};
 use crate::status_health::InstallationHealthLevel;
 use crate::tls_certificates::{
@@ -202,7 +204,11 @@ pub fn network_findings(
         }
     }
     if !unresolved.is_empty() {
-        let mut builder = finding(NETWORK_DNS_FAILED, InstallationHealthLevel::Warn, install_kind);
+        let mut builder = finding(
+            NETWORK_DNS_FAILED,
+            InstallationHealthLevel::Warn,
+            install_kind,
+        );
         if result.resolvers.is_empty() {
             builder = builder
                 .words(catalogue.word("network.dnsWithoutResolvers"))
@@ -231,7 +237,11 @@ pub fn network_findings(
 }
 
 /// One host's finding: its words by what happened, titled by its feature.
-fn host_finding(id: &str, host: &NetworkCheckHostResult, install_kind: InstallKind) -> HealthFinding {
+fn host_finding(
+    id: &str,
+    host: &NetworkCheckHostResult,
+    install_kind: InstallKind,
+) -> HealthFinding {
     let catalogue = catalogue();
     let entry = catalogue.finding(id).cloned().unwrap_or_default();
     let mut words = entry.words.clone();
@@ -267,10 +277,16 @@ fn host_finding(id: &str, host: &NetworkCheckHostResult, install_kind: InstallKi
     .value("port", host.target.port.to_string())
     .guide_path(catalogue.guide("network"));
     if words.contains("{{error}}") {
-        builder = builder.value("error", host.error.clone().unwrap_or_else(|| "-".to_string()));
+        builder = builder.value(
+            "error",
+            host.error.clone().unwrap_or_else(|| "-".to_string()),
+        );
     }
     if words.contains("{{issuer}}") {
-        builder = builder.value("issuer", host.issuer.clone().unwrap_or_else(|| "-".to_string()));
+        builder = builder.value(
+            "issuer",
+            host.issuer.clone().unwrap_or_else(|| "-".to_string()),
+        );
     }
     builder.build()
 }
@@ -325,7 +341,9 @@ pub fn build(facts: NetworkPageFacts, read_at: DateTime<Utc>) -> NetworkPageAnsw
     let custom_domains = custom_domains(&facts);
     NetworkPageAnswer {
         read_at: crate::health_history::iso(read_at),
-        install_kind: facts.install_kind.map(|kind| install_kind_name(kind).to_string()),
+        install_kind: facts
+            .install_kind
+            .map(|kind| install_kind_name(kind).to_string()),
         public_address: facts.public_address,
         address: facts.address,
         served_certificate: facts.served_certificate,
@@ -361,14 +379,17 @@ pub fn count_custom_domain_certificates(
             .as_deref()
             .and_then(CertificateOrderFailureCause::read);
         if let (Some(cause), true) = (cause, certificate.recent_order_failures > 0.0) {
-            match by_cause.iter_mut().find(|(known, _)| known == cause.as_str()) {
+            match by_cause
+                .iter_mut()
+                .find(|(known, _)| known == cause.as_str())
+            {
                 Some((_, domains)) => *domains += 1,
                 None => by_cause.push((cause.as_str().to_string(), 1)),
             }
         }
     }
     // Most domains first; a stable sort keeps the order they were met in for a tie.
-    by_cause.sort_by(|a, b| b.1.cmp(&a.1));
+    by_cause.sort_by_key(|(_, domains)| std::cmp::Reverse(*domains));
     NetworkPageCustomDomainCertificates {
         failing: kept
             .iter()
@@ -376,7 +397,9 @@ pub fn count_custom_domain_certificates(
             .count() as u64,
         expiring: kept
             .iter()
-            .filter(|certificate| matches!(certificate.status.as_str(), "expired" | "expiring_soon"))
+            .filter(|certificate| {
+                matches!(certificate.status.as_str(), "expired" | "expiring_soon")
+            })
             .count() as u64,
         uploaded_expiring,
         reasons: by_cause
@@ -386,6 +409,10 @@ pub fn count_custom_domain_certificates(
     }
 }
 
+/// A row of `AcmeCertificate` as the certificates are counted: its domain, when
+/// it expires and when it was issued.
+type AcmeCertificateRow = (Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// The kinds of page a custom domain serves, by their tables.
 const DOMAIN_TABLES: [&str; 3] = ["StatusPageDomain", "DashboardDomain", "FormDomain"];
 
@@ -393,7 +420,9 @@ const DOMAIN_TABLES: [&str; 3] = ["StatusPageDomain", "DashboardDomain", "FormDo
 /// them, those whose CNAME record was found pointing here, those served with
 /// a free certificate OneUptime got, and those served with one their owner
 /// uploaded.
-pub async fn read_custom_domain_counts(pool: &PgPool) -> Result<NetworkPageCustomDomainCounts, sqlx::Error> {
+pub async fn read_custom_domain_counts(
+    pool: &PgPool,
+) -> Result<NetworkPageCustomDomainCounts, sqlx::Error> {
     let mut counts = NetworkPageCustomDomainCounts::default();
     for table in DOMAIN_TABLES {
         let (total, verified, issued, uploaded): (i64, i64, i64, i64) =
@@ -427,7 +456,7 @@ pub async fn read_custom_domain_certificate_counts(
     settings: &TlsCertificateSettings,
     now: DateTime<Utc>,
 ) -> Result<NetworkPageCustomDomainCertificates, sqlx::Error> {
-    let rows: Vec<(Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let rows: Vec<AcmeCertificateRow> = sqlx::query_as(
         r#"SELECT "domain", "expiresAt", "issuedAt"
            FROM "AcmeCertificate"
            WHERE "deletedAt" IS NULL
@@ -510,7 +539,11 @@ mod tests {
     use super::*;
     use crate::network_check::{NetworkCheckService, NetworkCheckTarget};
 
-    fn host(service: NetworkCheckService, name: &str, outcome: NetworkCheckOutcome) -> NetworkCheckHostResult {
+    fn host(
+        service: NetworkCheckService,
+        name: &str,
+        outcome: NetworkCheckOutcome,
+    ) -> NetworkCheckHostResult {
         NetworkCheckHostResult {
             target: NetworkCheckTarget {
                 service,
@@ -541,9 +574,21 @@ mod tests {
         let found = network_findings(
             Some(&result(
                 vec![
-                    host(NetworkCheckService::Slack, "slack.com", NetworkCheckOutcome::DnsFailed),
-                    host(NetworkCheckService::Telegram, "api.telegram.org", NetworkCheckOutcome::DnsFailed),
-                    host(NetworkCheckService::Ai, "api.openai.com", NetworkCheckOutcome::Reachable),
+                    host(
+                        NetworkCheckService::Slack,
+                        "slack.com",
+                        NetworkCheckOutcome::DnsFailed,
+                    ),
+                    host(
+                        NetworkCheckService::Telegram,
+                        "api.telegram.org",
+                        NetworkCheckOutcome::DnsFailed,
+                    ),
+                    host(
+                        NetworkCheckService::Ai,
+                        "api.openai.com",
+                        NetworkCheckOutcome::Reachable,
+                    ),
                 ],
                 &["10.0.0.2"],
             )),
@@ -559,7 +604,11 @@ mod tests {
         );
         let without = network_findings(
             Some(&result(
-                vec![host(NetworkCheckService::Slack, "slack.com", NetworkCheckOutcome::DnsFailed)],
+                vec![host(
+                    NetworkCheckService::Slack,
+                    "slack.com",
+                    NetworkCheckOutcome::DnsFailed,
+                )],
                 &[],
             )),
             InstallKind::DockerCompose,
@@ -572,22 +621,42 @@ mod tests {
 
     #[test]
     fn each_host_that_fails_is_titled_by_its_feature_and_worded_by_what_happened() {
-        let mut smtp = host(NetworkCheckService::Email, "smtp.example.com", NetworkCheckOutcome::TimedOut);
+        let mut smtp = host(
+            NetworkCheckService::Email,
+            "smtp.example.com",
+            NetworkCheckOutcome::TimedOut,
+        );
         smtp.target.port = 587;
         smtp.target.uses_proxy = false;
-        let mut tls = host(NetworkCheckService::SmsAndCalls, "api.twilio.com", NetworkCheckOutcome::TlsFailed);
+        let mut tls = host(
+            NetworkCheckService::SmsAndCalls,
+            "api.twilio.com",
+            NetworkCheckOutcome::TlsFailed,
+        );
         tls.issuer = Some("Corp Inspection CA (Corp Ltd)".to_string());
         tls.error = Some("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_string());
-        let mut proxy = host(NetworkCheckService::Slack, "slack.com", NetworkCheckOutcome::ProxyFailed);
+        let mut proxy = host(
+            NetworkCheckService::Slack,
+            "slack.com",
+            NetworkCheckOutcome::ProxyFailed,
+        );
         proxy.error = Some("HTTP/1.1 403 Forbidden".to_string());
         let found = network_findings(
             Some(&result(
                 vec![
-                    host(NetworkCheckService::Ai, "api.openai.com", NetworkCheckOutcome::Refused),
+                    host(
+                        NetworkCheckService::Ai,
+                        "api.openai.com",
+                        NetworkCheckOutcome::Refused,
+                    ),
                     smtp,
                     tls,
                     proxy,
-                    host(NetworkCheckService::Push, "exp.host", NetworkCheckOutcome::NotChecked),
+                    host(
+                        NetworkCheckService::Push,
+                        "exp.host",
+                        NetworkCheckOutcome::NotChecked,
+                    ),
                 ],
                 &["10.0.0.2"],
             )),
@@ -614,10 +683,20 @@ mod tests {
             Some("Allow OneUptime's server to connect to smtp.example.com on port 587 in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.")
         );
         assert_eq!(found[2].title, "SMS and calls");
-        assert!(found[2].sentence.contains("issued by Corp Inspection CA (Corp Ltd)"), "{}", found[2].sentence);
+        assert!(
+            found[2]
+                .sentence
+                .contains("issued by Corp Inspection CA (Corp Ltd)"),
+            "{}",
+            found[2].sentence
+        );
         // In this install's words.
         assert!(
-            found[2].fix_sentence.as_deref().unwrap_or_default().contains("ssl.trustedCaBundle"),
+            found[2]
+                .fix_sentence
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ssl.trustedCaBundle"),
             "{:?}",
             found[2].fix_sentence
         );
@@ -630,7 +709,11 @@ mod tests {
 
     #[test]
     fn a_tls_failure_with_no_certificate_says_the_handshake_failed() {
-        let mut tls = host(NetworkCheckService::Updates, "oneuptime.com", NetworkCheckOutcome::TlsFailed);
+        let mut tls = host(
+            NetworkCheckService::Updates,
+            "oneuptime.com",
+            NetworkCheckOutcome::TlsFailed,
+        );
         tls.error = Some("ECONNRESET".to_string());
         let found = network_findings(Some(&result(vec![tls], &[])), InstallKind::DockerCompose);
         assert_eq!(
@@ -640,7 +723,12 @@ mod tests {
         assert_eq!(found[0].title, "Update check");
     }
 
-    fn certificate(domain: &str, status: &str, failures: f64, cause: Option<&str>) -> NetworkPageCertificateFact {
+    fn certificate(
+        domain: &str,
+        status: &str,
+        failures: f64,
+        cause: Option<&str>,
+    ) -> NetworkPageCertificateFact {
         NetworkPageCertificateFact {
             domain: domain.to_string(),
             is_primary_host: false,
@@ -700,7 +788,11 @@ mod tests {
                 }),
                 custom_domain_certificates: Some(NetworkPageCustomDomainCertificates::default()),
                 network: Some(result(
-                    vec![host(NetworkCheckService::Ai, "api.openai.com", NetworkCheckOutcome::Refused)],
+                    vec![host(
+                        NetworkCheckService::Ai,
+                        "api.openai.com",
+                        NetworkCheckOutcome::Refused,
+                    )],
                     &["10.0.0.2"],
                 )),
                 ..NetworkPageFacts::default()
@@ -718,7 +810,10 @@ mod tests {
         assert_eq!(json["customDomains"]["uploadedExpiring"], 0);
         assert_eq!(json["customDomains"]["reasons"], serde_json::json!([]));
         assert_eq!(json["network"]["hosts"][0]["outcome"], "refused");
-        assert_eq!(json["findings"]["outbound"][0]["id"], "network-unreachable-ai-api.openai.com-443");
+        assert_eq!(
+            json["findings"]["outbound"][0]["id"],
+            "network-unreachable-ai-api.openai.com-443"
+        );
         assert_eq!(json["findings"]["address"], serde_json::json!([]));
         // Either half of the custom domains unread: the card says they could not be read.
         let unread = build(NetworkPageFacts::default(), at);

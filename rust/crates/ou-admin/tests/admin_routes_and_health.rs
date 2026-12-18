@@ -4183,7 +4183,8 @@ impl ou_admin::network_targets::NetworkSettingsSource for NetworkSettingsOf {
 /// Outbound part, titled by the feature it is for. What it found is kept, so
 /// the page's GET reads it back without checking again.
 #[tokio::test]
-async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads_it() -> TestResult {
+async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads_it() -> TestResult
+{
     let Some((_db, pool)) = fresh_pg().await? else {
         return Ok(());
     };
@@ -4266,10 +4267,20 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
     assert_eq!(page["customDomains"]["total"], 0, "{page}");
 
     // Kept: the page's GET reads what the check found, never a new one.
-    let (st, _, read) = send(&router, Method::GET, "/api/admin/health/network", &headers, None).await?;
+    let (st, _, read) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(read["result"], checked["result"]);
-    assert_eq!(read["page"]["findings"]["outbound"], page["findings"]["outbound"]);
+    assert_eq!(
+        read["page"]["findings"]["outbound"],
+        page["findings"]["outbound"]
+    );
     let kept = cache
         .get(ou_admin::network_check::NETWORK_CHECK_CACHE_KEY)
         .await?

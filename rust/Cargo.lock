@@ -2186,6 +2186,7 @@ dependencies = [
  "ou-tz",
  "ou-wire",
  "parking_lot",
+ "percent-encoding",
  "rcgen",
  "serde",
  "serde_json",

@@ -286,7 +286,10 @@ pub fn without_repeats(targets: Vec<NetworkCheckTarget>) -> Vec<NetworkCheckTarg
 
 /// A target for a URL a setting holds - "https://api.example.com/v1" - or
 /// `None` for one that is not an http or https URL with a host (`getTargetOfUrl`).
-pub fn target_of_url(service: NetworkCheckService, url: Option<&str>) -> Option<NetworkCheckTarget> {
+pub fn target_of_url(
+    service: NetworkCheckService,
+    url: Option<&str>,
+) -> Option<NetworkCheckTarget> {
     let parsed = Url::parse(url?.trim()).ok()?;
     let is_tls = match parsed.scheme() {
         "https" => true,
@@ -435,7 +438,10 @@ impl NetworkCheckOptions {
             "KUBERNETES_CLUSTER_DOMAIN",
         ]
         .into_iter()
-        .filter_map(|name| env.get_non_empty(name).map(|value| (name.to_string(), value)))
+        .filter_map(|name| {
+            env.get_non_empty(name)
+                .map(|value| (name.to_string(), value))
+        })
         .collect();
         Self {
             step_timeout: NETWORK_CHECK_STEP_TIMEOUT,
@@ -601,7 +607,11 @@ async fn lookup(host: &str, port: u16, limit: Duration) -> Result<Vec<IpAddr>, S
 /// A TCP connection to the addresses `host` resolved to, each tried in turn,
 /// the whole within `limit`; a refusal is said before any other failure, as
 /// something answered.
-async fn connect(addresses: &[IpAddr], port: u16, limit: Duration) -> Result<TcpStream, StepFailure> {
+async fn connect(
+    addresses: &[IpAddr],
+    port: u16,
+    limit: Duration,
+) -> Result<TcpStream, StepFailure> {
     let attempt = async {
         let mut codes: Vec<String> = Vec::new();
         for address in addresses {
@@ -613,7 +623,10 @@ async fn connect(addresses: &[IpAddr], port: u16, limit: Duration) -> Result<Tcp
         let code = if codes.iter().any(|code| code == "ECONNREFUSED") {
             "ECONNREFUSED".to_string()
         } else {
-            codes.into_iter().next().unwrap_or_else(|| "Error".to_string())
+            codes
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "Error".to_string())
         };
         Err(StepFailure(code))
     };
@@ -634,7 +647,8 @@ fn connect_outcome(code: &str) -> NetworkCheckOutcome {
 
 /// The name a certificate is checked for, as rustls takes it.
 fn server_name(host: &str) -> Result<ServerName<'static>, StepFailure> {
-    ServerName::try_from(host.to_string()).map_err(|_| StepFailure("ERR_INVALID_ARG_VALUE".to_string()))
+    ServerName::try_from(host.to_string())
+        .map_err(|_| StepFailure("ERR_INVALID_ARG_VALUE".to_string()))
 }
 
 /// Who issued a certificate, as people read it: "Corp Inspection CA (Corp
@@ -656,7 +670,9 @@ fn describe_issuer(certificate: &CertificateDer<'_>) -> Option<String> {
             .collect(),
     );
     match (common_name.is_empty(), organization.is_empty()) {
-        (false, false) if common_name != organization => Some(format!("{common_name} ({organization})")),
+        (false, false) if common_name != organization => {
+            Some(format!("{common_name} ({organization})"))
+        }
         (false, _) => Some(common_name),
         (true, false) => Some(organization),
         (true, true) => None,
@@ -707,7 +723,9 @@ async fn shake_hands(
             match read.authorization_error {
                 None => Handshake {
                     outcome: NetworkCheckOutcome::Reachable,
-                    latency_ms: Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    latency_ms: Some(
+                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    ),
                     issuer,
                     error: None,
                 },
@@ -765,7 +783,12 @@ async fn open_tunnel(
             answer.extend_from_slice(&buffer[..read]);
             if let Some(end) = answer.windows(4).position(|window| window == b"\r\n\r\n") {
                 let head: String = answer[..end].iter().map(|b| char::from(*b)).collect();
-                let status_line = head.split("\r\n").next().unwrap_or_default().trim().to_string();
+                let status_line = head
+                    .split("\r\n")
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 return match proxy_status(&status_line) {
                     Some(status) if status.starts_with('2') => Ok(()),
                     _ => Err(StepFailure(if status_line.is_empty() {
@@ -832,7 +855,10 @@ fn roots_for(target: &NetworkCheckTarget, options: &NetworkCheckOptions) -> Trus
 }
 
 /// One host. Never fails: what went wrong is its outcome (`checkHost`).
-pub async fn check_host(target: &NetworkCheckTarget, options: &NetworkCheckOptions) -> NetworkCheckHostResult {
+pub async fn check_host(
+    target: &NetworkCheckTarget,
+    options: &NetworkCheckOptions,
+) -> NetworkCheckHostResult {
     let blank = NetworkCheckHostResult {
         target: target.clone(),
         outcome: NetworkCheckOutcome::Failed,
@@ -953,8 +979,7 @@ async fn check_through_proxy(
         let addresses = lookup(&proxy_host, proxy_port, limit).await?;
         let socket = connect(&addresses, proxy_port, limit).await?;
         let stream: Box<dyn Stream> = if proxy.scheme() == "https" {
-            let config =
-                node_tls_config(CertificateCheck::Required).map_err(StepFailure)?;
+            let config = node_tls_config(CertificateCheck::Required).map_err(StepFailure)?;
             let name = server_name(&proxy_host)?;
             let connector = TlsConnector::from(Arc::new(config));
             match tokio::time::timeout(limit, connector.connect(name, socket)).await {
@@ -1004,9 +1029,13 @@ async fn check_through_proxy(
 }
 
 /// Every host, at once (`run`).
-pub async fn run(targets: Vec<NetworkCheckTarget>, options: &NetworkCheckOptions) -> NetworkCheckResult {
+pub async fn run(
+    targets: Vec<NetworkCheckTarget>,
+    options: &NetworkCheckOptions,
+) -> NetworkCheckResult {
     let targets = without_repeats(targets);
-    let hosts = futures::future::join_all(targets.iter().map(|target| check_host(target, options))).await;
+    let hosts =
+        futures::future::join_all(targets.iter().map(|target| check_host(target, options))).await;
     NetworkCheckResult {
         checked_at: crate::health_history::iso(Utc::now()),
         resolvers: options.resolvers.clone().unwrap_or_else(read_resolvers),
@@ -1077,10 +1106,15 @@ impl NetworkCheckStore {
                     }
                 }
                 Ok(None) => {}
-                Err(err) => tracing::debug!("Could not read the last Network check from Valkey: {err}"),
+                Err(err) => {
+                    tracing::debug!("Could not read the last Network check from Valkey: {err}")
+                }
             }
         }
-        self.kept.lock().clone().filter(|result| is_fresh(result, now))
+        self.kept
+            .lock()
+            .clone()
+            .filter(|result| is_fresh(result, now))
     }
 
     /// Keeps what a check found. Never fails (`save`).
@@ -1143,11 +1177,20 @@ mod tests {
 
     #[test]
     fn an_error_code_is_read_as_node_read_it() {
-        assert_eq!(outcome_of_error("ENOTFOUND"), NetworkCheckOutcome::DnsFailed);
+        assert_eq!(
+            outcome_of_error("ENOTFOUND"),
+            NetworkCheckOutcome::DnsFailed
+        );
         assert_eq!(outcome_of_error("etimeout"), NetworkCheckOutcome::DnsFailed);
-        assert_eq!(outcome_of_error("ECONNREFUSED"), NetworkCheckOutcome::Refused);
+        assert_eq!(
+            outcome_of_error("ECONNREFUSED"),
+            NetworkCheckOutcome::Refused
+        );
         assert_eq!(outcome_of_error("ETIMEDOUT"), NetworkCheckOutcome::TimedOut);
-        assert_eq!(outcome_of_error("EHOSTUNREACH"), NetworkCheckOutcome::NoRoute);
+        assert_eq!(
+            outcome_of_error("EHOSTUNREACH"),
+            NetworkCheckOutcome::NoRoute
+        );
         assert_eq!(
             outcome_of_error("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"),
             NetworkCheckOutcome::TlsFailed
@@ -1168,14 +1211,27 @@ mod tests {
             target_of_url(NetworkCheckService::Ai, Some(" https://api.openai.com/v1 ")),
             Some(target(NetworkCheckService::Ai, "api.openai.com", 443))
         );
-        let plain = target_of_url(NetworkCheckService::Updates, Some("http://updates.example:8080/x"));
-        assert_eq!(plain.as_ref().map(|t| (t.port, t.is_tls)), Some((8080, false)));
+        let plain = target_of_url(
+            NetworkCheckService::Updates,
+            Some("http://updates.example:8080/x"),
+        );
         assert_eq!(
-            target_of_url(NetworkCheckService::Push, Some("https://[2001:db8::1]/")).map(|t| t.host),
+            plain.as_ref().map(|t| (t.port, t.is_tls)),
+            Some((8080, false))
+        );
+        assert_eq!(
+            target_of_url(NetworkCheckService::Push, Some("https://[2001:db8::1]/"))
+                .map(|t| t.host),
             Some("2001:db8::1".to_string())
         );
-        assert_eq!(target_of_url(NetworkCheckService::Ai, Some("ftp://example.com")), None);
-        assert_eq!(target_of_url(NetworkCheckService::Ai, Some("not a url")), None);
+        assert_eq!(
+            target_of_url(NetworkCheckService::Ai, Some("ftp://example.com")),
+            None
+        );
+        assert_eq!(
+            target_of_url(NetworkCheckService::Ai, Some("not a url")),
+            None
+        );
         assert_eq!(target_of_url(NetworkCheckService::Ai, None), None);
     }
 
@@ -1217,7 +1273,10 @@ mod tests {
         assert_eq!(json["checkedAt"], "2026-12-18T10:00:00.000Z");
         assert_eq!(parse(&json), Some(result));
         // What is not a result reads as none, and a row that is not a host is left out.
-        assert_eq!(parse(&serde_json::json!({ "checkedAt": "yesterday" })), None);
+        assert_eq!(
+            parse(&serde_json::json!({ "checkedAt": "yesterday" })),
+            None
+        );
         let odd = serde_json::json!({
             "checkedAt": "2026-12-18T10:00:00.000Z",
             "hosts": [{ "service": "fax", "host": "x", "port": 1, "outcome": "reachable" },
@@ -1229,7 +1288,11 @@ mod tests {
 
     #[test]
     fn a_result_is_shown_for_a_day() {
-        let at = |text: &str| DateTime::parse_from_rfc3339(text).map(|t| t.with_timezone(&Utc)).unwrap_or_default();
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .map(|t| t.with_timezone(&Utc))
+                .unwrap_or_default()
+        };
         let result = NetworkCheckResult {
             checked_at: "2026-12-18T10:00:00.000Z".to_string(),
             resolvers: Vec::new(),
@@ -1242,15 +1305,22 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_is_shown_without_its_credentials_and_its_answer_is_read() -> Result<(), url::ParseError> {
+    fn a_proxy_is_shown_without_its_credentials_and_its_answer_is_read(
+    ) -> Result<(), url::ParseError> {
         let proxy = Url::parse("http://user:p%40ss@proxy.corp:3128")?;
         assert_eq!(describe_proxy(&proxy), "proxy.corp:3128");
         assert_eq!(proxy_credentials(&proxy).as_deref(), Some("user:p@ss"));
-        assert_eq!(proxy_status("HTTP/1.1 200 Connection established").as_deref(), Some("200"));
+        assert_eq!(
+            proxy_status("HTTP/1.1 200 Connection established").as_deref(),
+            Some("200")
+        );
         assert_eq!(proxy_status("HTTP/1.0 407").as_deref(), Some("407"));
         assert_eq!(proxy_status("HTTP/2 403 Forbidden").as_deref(), Some("403"));
         assert_eq!(proxy_status("SSH-2.0-OpenSSH"), None);
-        assert_eq!(resolvers_of("# comment\nnameserver 10.0.0.2\nsearch svc\nnameserver 1.1.1.1\n"), vec!["10.0.0.2", "1.1.1.1"]);
+        assert_eq!(
+            resolvers_of("# comment\nnameserver 10.0.0.2\nsearch svc\nnameserver 1.1.1.1\n"),
+            vec!["10.0.0.2", "1.1.1.1"]
+        );
         Ok(())
     }
 }

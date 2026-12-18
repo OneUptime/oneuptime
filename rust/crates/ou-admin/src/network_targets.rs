@@ -18,7 +18,9 @@ use std::fmt::Debug;
 
 use async_trait::async_trait;
 
-use crate::network_check::{target_of_url, without_repeats, NetworkCheckService, NetworkCheckTarget};
+use crate::network_check::{
+    target_of_url, without_repeats, NetworkCheckService, NetworkCheckTarget,
+};
 
 /// The ACME directory OneUptime orders certificates from (`LETS_ENCRYPT_ACME_URL`).
 pub const LETS_ENCRYPT_ACME_URL: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -44,8 +46,12 @@ pub const SMTP_SUBMISSION_PORT: u16 = 587;
 pub enum NetworkEmailSettings {
     Sendgrid,
     /// Amazon SES, in the region its settings name; `None` for one that is no AWS region.
-    AmazonSes { region: Option<String> },
-    Mailgun { is_eu: bool },
+    AmazonSes {
+        region: Option<String>,
+    },
+    Mailgun {
+        is_eu: bool,
+    },
     Postmark,
     Resend,
     /// Custom SMTP: a mail server, or Microsoft Graph, with an OAuth token URL.
@@ -118,7 +124,11 @@ pub fn email_targets(email: Option<&NetworkEmailSettings>) -> Vec<NetworkCheckTa
             None => Vec::new(),
         },
         NetworkEmailSettings::Mailgun { is_eu } => {
-            vec![of(if *is_eu { MAILGUN_EU_API_URL } else { MAILGUN_API_URL })]
+            vec![of(if *is_eu {
+                MAILGUN_EU_API_URL
+            } else {
+                MAILGUN_API_URL
+            })]
         }
         NetworkEmailSettings::Postmark => vec![of(POSTMARK_API_URL)],
         NetworkEmailSettings::Resend => vec![of(RESEND_API_URL)],
@@ -135,7 +145,9 @@ pub fn email_targets(email: Option<&NetworkEmailSettings>) -> Vec<NetworkCheckTa
                 targets.push(of(MICROSOFT_GRAPH_MAIL_URL));
             } else {
                 let host = host.trim().trim_start_matches('[').trim_end_matches(']');
-                let port = port.filter(|port| *port > 0).unwrap_or(SMTP_SUBMISSION_PORT);
+                let port = port
+                    .filter(|port| *port > 0)
+                    .unwrap_or(SMTP_SUBMISSION_PORT);
                 if !host.is_empty() {
                     targets.push(Some(NetworkCheckTarget {
                         service: NetworkCheckService::Email,
@@ -147,7 +159,10 @@ pub fn email_targets(email: Option<&NetworkEmailSettings>) -> Vec<NetworkCheckTa
                 }
             }
             if *is_microsoft_graph || *uses_oauth {
-                targets.push(target_of_url(NetworkCheckService::Email, token_url.as_deref()));
+                targets.push(target_of_url(
+                    NetworkCheckService::Email,
+                    token_url.as_deref(),
+                ));
             }
             targets
         }
@@ -162,24 +177,45 @@ pub fn build(settings: &NetworkCheckSettings) -> Vec<NetworkCheckTarget> {
         .map(Some)
         .collect();
     if let Some(gateway) = settings.call_and_sms_gateway_url.as_deref() {
-        targets.push(target_of_url(NetworkCheckService::SmsAndCalls, Some(gateway)));
+        targets.push(target_of_url(
+            NetworkCheckService::SmsAndCalls,
+            Some(gateway),
+        ));
     } else if settings.is_twilio_set_up {
-        targets.push(target_of_url(NetworkCheckService::SmsAndCalls, Some(TWILIO_API_URL)));
+        targets.push(target_of_url(
+            NetworkCheckService::SmsAndCalls,
+            Some(TWILIO_API_URL),
+        ));
     }
     if settings.is_whatsapp_set_up {
-        targets.push(target_of_url(NetworkCheckService::WhatsApp, Some(WHATSAPP_API_URL)));
+        targets.push(target_of_url(
+            NetworkCheckService::WhatsApp,
+            Some(WHATSAPP_API_URL),
+        ));
     }
     if settings.is_telegram_set_up {
-        targets.push(target_of_url(NetworkCheckService::Telegram, Some(TELEGRAM_API_URL)));
+        targets.push(target_of_url(
+            NetworkCheckService::Telegram,
+            Some(TELEGRAM_API_URL),
+        ));
     }
     if settings.is_slack_set_up {
-        targets.push(target_of_url(NetworkCheckService::Slack, Some(SLACK_API_URL)));
+        targets.push(target_of_url(
+            NetworkCheckService::Slack,
+            Some(SLACK_API_URL),
+        ));
     }
     for origin in &settings.microsoft_teams_origins {
-        targets.push(target_of_url(NetworkCheckService::MicrosoftTeams, Some(origin)));
+        targets.push(target_of_url(
+            NetworkCheckService::MicrosoftTeams,
+            Some(origin),
+        ));
     }
     if settings.orders_certificates {
-        targets.push(target_of_url(NetworkCheckService::Certificates, Some(LETS_ENCRYPT_ACME_URL)));
+        targets.push(target_of_url(
+            NetworkCheckService::Certificates,
+            Some(LETS_ENCRYPT_ACME_URL),
+        ));
     }
     targets.push(target_of_url(
         NetworkCheckService::Updates,
@@ -196,7 +232,10 @@ pub fn build(settings: &NetworkCheckSettings) -> Vec<NetworkCheckTarget> {
         NetworkCheckService::CheckIn,
         settings.check_in_url.as_deref(),
     ));
-    targets.push(target_of_url(NetworkCheckService::Push, settings.push_url.as_deref()));
+    targets.push(target_of_url(
+        NetworkCheckService::Push,
+        settings.push_url.as_deref(),
+    ));
     without_repeats(targets.into_iter().flatten().collect())
 }
 
@@ -228,7 +267,13 @@ mod tests {
         };
         assert_eq!(
             hosts(&build(&nothing)),
-            vec![("updates".to_string(), "oneuptime.com".to_string(), 443, true, true)]
+            vec![(
+                "updates".to_string(),
+                "oneuptime.com".to_string(),
+                443,
+                true,
+                true
+            )]
         );
         let everything = NetworkCheckSettings {
             email: Some(NetworkEmailSettings::Smtp {
@@ -258,19 +303,41 @@ mod tests {
         let found = hosts(&build(&everything));
         assert_eq!(
             found.first(),
-            Some(&("email".to_string(), "smtp.example.com".to_string(), 465, true, false))
+            Some(&(
+                "email".to_string(),
+                "smtp.example.com".to_string(),
+                465,
+                true,
+                false
+            ))
         );
         assert_eq!(
             found.get(1),
-            Some(&("email".to_string(), "login.example.com".to_string(), 443, true, true))
+            Some(&(
+                "email".to_string(),
+                "login.example.com".to_string(),
+                443,
+                true,
+                true
+            ))
         );
         let services: Vec<&str> = found.iter().map(|row| row.0.as_str()).collect();
         assert_eq!(
             services,
             vec![
-                "email", "email", "sms-and-calls", "whatsapp", "telegram", "slack",
-                "microsoft-teams", "microsoft-teams", "certificates", "ai", "license",
-                "check-in", "push"
+                "email",
+                "email",
+                "sms-and-calls",
+                "whatsapp",
+                "telegram",
+                "slack",
+                "microsoft-teams",
+                "microsoft-teams",
+                "certificates",
+                "ai",
+                "license",
+                "check-in",
+                "push"
             ]
         );
         // The gateway carries SMS and calls when it is set: Twilio is not asked about.
@@ -281,7 +348,13 @@ mod tests {
         };
         assert_eq!(
             hosts(&build(&gateway)),
-            vec![("sms-and-calls".to_string(), "gateway.local".to_string(), 8080, false, true)]
+            vec![(
+                "sms-and-calls".to_string(),
+                "gateway.local".to_string(),
+                8080,
+                false,
+                true
+            )]
         );
     }
 
@@ -290,15 +363,24 @@ mod tests {
         let of = |email: NetworkEmailSettings| hosts(&email_targets(Some(&email)));
         assert_eq!(of(NetworkEmailSettings::Sendgrid)[0].1, "api.sendgrid.com");
         assert_eq!(
-            of(NetworkEmailSettings::AmazonSes { region: Some("eu-west-1".to_string()) })[0].1,
+            of(NetworkEmailSettings::AmazonSes {
+                region: Some("eu-west-1".to_string())
+            })[0]
+                .1,
             "email.eu-west-1.amazonaws.com"
         );
         assert_eq!(
-            of(NetworkEmailSettings::AmazonSes { region: Some("cn-north-1".to_string()) })[0].1,
+            of(NetworkEmailSettings::AmazonSes {
+                region: Some("cn-north-1".to_string())
+            })[0]
+                .1,
             "email.cn-north-1.amazonaws.com.cn"
         );
         assert!(of(NetworkEmailSettings::AmazonSes { region: None }).is_empty());
-        assert_eq!(of(NetworkEmailSettings::Mailgun { is_eu: true })[0].1, "api.eu.mailgun.net");
+        assert_eq!(
+            of(NetworkEmailSettings::Mailgun { is_eu: true })[0].1,
+            "api.eu.mailgun.net"
+        );
         assert_eq!(
             of(NetworkEmailSettings::Smtp {
                 host: "[2001:db8::25]".to_string(),
@@ -308,7 +390,13 @@ mod tests {
                 uses_oauth: false,
                 token_url: None,
             }),
-            vec![("email".to_string(), "2001:db8::25".to_string(), 587, false, false)]
+            vec![(
+                "email".to_string(),
+                "2001:db8::25".to_string(),
+                587,
+                false,
+                false
+            )]
         );
         let graph = of(NetworkEmailSettings::Smtp {
             host: String::new(),
@@ -316,7 +404,9 @@ mod tests {
             is_secure: false,
             is_microsoft_graph: true,
             uses_oauth: false,
-            token_url: Some("https://login.microsoftonline.com/tenant/oauth2/v2.0/token".to_string()),
+            token_url: Some(
+                "https://login.microsoftonline.com/tenant/oauth2/v2.0/token".to_string(),
+            ),
         });
         assert_eq!(
             graph.iter().map(|row| row.1.as_str()).collect::<Vec<_>>(),
