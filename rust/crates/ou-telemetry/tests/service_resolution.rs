@@ -1544,17 +1544,21 @@ async fn issue_14129_otlp_unexplained_500_attaches_validated_request_id_referenc
     Ok(())
 }
 
-/// A database a collector reports, as discovery finds or creates it.
-fn collector_database(identifier: &str) -> ou_telemetry::discovery::DiscoveredResource {
-    let mut database = ou_telemetry::discovery::DiscoveredResource::new(
-        ou_telemetry::service_resolution::NonServiceResourceKind::DatabaseServer,
-        identifier,
-    );
-    database.on_create = vec![
-        ("dbSystem", "postgresql".to_string()),
-        ("discoverySource", "collector".to_string()),
-    ];
-    database
+/// What a collector's PostgreSQL receiver reports of the database at `address`.
+fn collector_database(
+    address: &str,
+) -> Result<ou_telemetry::discovery::DatabaseReport, Box<dyn std::error::Error>> {
+    let attributes =
+        [("server.address", address), ("server.port", "5432")].map(|(key, value)| KeyValue {
+            key: key.to_string(),
+            value: AnyValue::String(value.to_string()),
+        });
+    let batch = ou_telemetry::discovery::Batch {
+        receiver_system: Some("postgresql"),
+        ..ou_telemetry::discovery::Batch::of(TelemetryPillar::Metrics)
+    };
+    Ok(ou_telemetry::discovery::database_report(&attributes, batch)
+        .ok_or("a receiver's database")?)
 }
 
 #[tokio::test]
@@ -1580,21 +1584,21 @@ async fn a_project_gets_no_more_discovered_databases_than_database_server_auto_c
         .await?;
     }
     let first = store
-        .find_or_create_resource(&h.project_id, &collector_database("db-1"))
+        .find_or_create_database(&h.project_id, &collector_database("db-1.example.com")?)
         .await?;
     let second = store
-        .find_or_create_resource(&h.project_id, &collector_database("db-2"))
+        .find_or_create_database(&h.project_id, &collector_database("db-2.example.com")?)
         .await?;
     assert!(first.is_some() && second.is_some());
     // At its budget: no new row, and the ones it has are still found.
     let third = store
-        .find_or_create_resource(&h.project_id, &collector_database("db-3"))
+        .find_or_create_database(&h.project_id, &collector_database("db-3.example.com")?)
         .await?;
     assert!(third.is_none());
     let again = store
-        .find_or_create_resource(&h.project_id, &collector_database("db-1"))
+        .find_or_create_database(&h.project_id, &collector_database("db-1.example.com")?)
         .await?;
-    assert!(again.is_some());
+    assert_eq!(again, first);
     let made: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)::bigint FROM "DatabaseServer" WHERE "projectId" = $1::uuid AND "discoverySource" = 'collector' AND "isArchived" = false"#,
     )
@@ -1606,7 +1610,7 @@ async fn a_project_gets_no_more_discovered_databases_than_database_server_auto_c
     // 0 creates none, Node's 500 by default.
     let off = PgTelemetryServiceStore::new(h.pool.clone()).with_database_server_budget(0);
     assert!(off
-        .find_or_create_resource(&h.project_id, &collector_database("db-4"))
+        .find_or_create_database(&h.project_id, &collector_database("db-4.example.com")?)
         .await?
         .is_none());
     assert_eq!(
@@ -1616,5 +1620,107 @@ async fn a_project_gets_no_more_discovered_databases_than_database_server_auto_c
         ),
         500
     );
+    Ok(())
+}
+
+/// A store whose first row of a database is deleted before its heartbeat: as when a person
+/// deletes a discovered database while ingest still remembers its id.
+#[derive(Default)]
+struct DeletedDatabaseStore {
+    finds: AtomicUsize,
+    touched: Mutex<Vec<String>>,
+}
+
+const DELETED_DATABASE: &str = "11111111-1111-4111-8111-111111111111";
+const FOUND_AGAIN: &str = "22222222-2222-4222-8222-222222222222";
+
+#[async_trait::async_trait]
+impl TelemetryServiceStore for DeletedDatabaseStore {
+    async fn find_service(
+        &self,
+        _project_id: &str,
+        _service_name: &str,
+    ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+        Ok(None)
+    }
+
+    async fn create_service(
+        &self,
+        _project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        Err(ServiceResolutionError::NotFound(service_name.to_string()))
+    }
+
+    async fn find_or_create_database(
+        &self,
+        _project_id: &str,
+        _report: &ou_telemetry::discovery::DatabaseReport,
+    ) -> Result<Option<ou_telemetry::service_resolution::DatabaseFound>, ServiceResolutionError>
+    {
+        let id = if self.finds.fetch_add(1, Ordering::SeqCst) == 0 {
+            DELETED_DATABASE
+        } else {
+            FOUND_AGAIN
+        };
+        Ok(Some(ou_telemetry::service_resolution::DatabaseFound {
+            resolution: ServiceResolution {
+                service_id: id.to_string(),
+                retain_telemetry_data_for_days: None,
+                telemetry_retention_config: None,
+            },
+            cacheable: true,
+        }))
+    }
+
+    async fn touch_resource_maintenance(
+        &self,
+        _project_id: &str,
+        _resource: &ou_telemetry::discovery::DiscoveredResource,
+        resource_id: &str,
+        _labels: &[String],
+        _signal: TelemetryPillar,
+    ) -> bool {
+        self.touched.lock().push(resource_id.to_string());
+        resource_id != DELETED_DATABASE
+    }
+}
+
+#[tokio::test]
+async fn a_database_deleted_while_its_id_was_remembered_is_found_again() -> TestResult {
+    let store = Arc::new(DeletedDatabaseStore::default());
+    let resolver =
+        TelemetryServiceResolver::new(store.clone(), Arc::new(LocalCacheBackend::new(100)));
+    let policy = key("p1", TelemetryIngestionKeyType::Server);
+    let attributes = [
+        ("server.address", "orders-db.example.com"),
+        ("server.port", "5432"),
+    ]
+    .map(|(key, value)| KeyValue {
+        key: key.to_string(),
+        value: AnyValue::String(value.to_string()),
+    });
+    let batch = ou_telemetry::discovery::Batch {
+        receiver_system: Some("postgresql"),
+        ..ou_telemetry::discovery::Batch::of(TelemetryPillar::Metrics)
+    };
+    let resolved = resolver
+        .resolve_primary_entity("p1", &attributes, &RequestFiling::new(&policy, None), batch)
+        .await?;
+    // Its heartbeat found the row gone: the id was forgotten, and the database found again.
+    assert_eq!(resolved.database_id(), Some(FOUND_AGAIN));
+    assert_eq!(resolved.entity.id, FOUND_AGAIN);
+    assert_eq!(resolved.entity.entity_type, "DatabaseServer");
+    assert_eq!(
+        resolved.entity_name.as_deref(),
+        Some("PostgreSQL orders-db.example.com:5432")
+    );
+    assert_eq!(*store.touched.lock(), [DELETED_DATABASE, FOUND_AGAIN]);
+    // And the row found again is what is remembered now.
+    let again = resolver
+        .resolve_primary_entity("p1", &attributes, &RequestFiling::new(&policy, None), batch)
+        .await?;
+    assert_eq!(again.database_id(), Some(FOUND_AGAIN));
+    assert_eq!(store.finds.load(Ordering::SeqCst), 2);
     Ok(())
 }
