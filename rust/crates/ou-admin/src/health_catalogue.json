@@ -1248,6 +1248,12 @@
   "words": {
     "backgroundJobsFailing.one": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
     "backgroundJobsFailing.several": "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}",
+    "composeProbeMoreFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in config.env to {{value}} and give it the CPU to match, then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
+    "composeProbeMoreFix.invertedBatching": "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in config.env to keep throughput with fewer database queries.",
+    "customProbeFix.devicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY where it runs.",
+    "customProbeFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, run {{copies}} copies of it, each with PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}, and give them the CPU to match.",
+    "customProbeFix.devicePollsOneCopy": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set PROBE_NETWORK_DEVICE_POLL_CONCURRENCY to {{value}} where it runs, and give it the CPU to match.",
+    "customProbeFix.monitorChecks": "Give the probe more CPU and memory, or let it check more monitors at once: raise PROBE_MONITORING_WORKERS where it runs.",
     "datastoreError.authentication": "{{datastore}} authentication failed: it turned down the user name or password OneUptime connects with ({{error}}).",
     "datastoreError.database-missing": "{{datastore}} has no database by the name OneUptime connects to ({{error}}).",
     "datastoreError.disk-full": "{{datastore}} refuses writes because it cannot write to its disk ({{error}}).",
@@ -1264,6 +1270,14 @@
     "globalProbeDisconnected.fewer": "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
     "globalProbeDisconnected.unchecked": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
     "globalProbeDisconnected.unused": "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
+    "helmProbeFix.devicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in the Helm values.",
+    "helmProbeFix.devicePollsAutoscaled": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{minSetting}} to {{copies}}, which its autoscaler's maximum of {{max}} allows, and {{setting}} to {{value}} in the Helm values, and give them the CPU to match.",
+    "helmProbeFix.devicePollsAutoscaledRaiseMax": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{maxSetting}} and {{minSetting}} to {{copies}} and {{setting}} to {{value}} in the Helm values, and give them the CPU to match.",
+    "helmProbeFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{copiesSetting}} to {{copies}} and {{setting}} to {{value}} in the Helm values, and give it the CPU to match.",
+    "helmProbeFix.devicePollsOneCopy": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{setting}} in the Helm values to {{value}}, and give it the CPU to match.",
+    "helmProbeFix.invertedBatching": "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in the Helm values to keep throughput with fewer database queries.",
+    "helmProbeFix.monitorChecks": "Give the probe more CPU and memory, or let it check more monitors at once: raise {{setting}} in the Helm values.",
+    "helmProbeFix.monitorChecksAtMax": "Its autoscaler already runs as many replicas as it may ({{max}}): raise {{maxSetting}} in the Helm values, or let each check more monitors at once with {{setting}}, and give them the CPU and memory to match.",
     "instanceHealthLogWho.aMasterAdmin": "A master admin",
     "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
@@ -1294,6 +1308,24 @@
     "postgresTableBloat.heldBySessionFix": "Vacuum cannot remove them while {{session}} holds its transaction open. Once it has ended, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
     "postgresTableBloat.heldBySlotFix": "Vacuum cannot remove them while replication slot {{slot}} holds them back. Once its standby or consumer has caught up, or the slot is dropped, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
     "postgresTableBloat.neverVacuumed": "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and PostgreSQL has no record of vacuuming it.",
+    "probeFleet.clockSkewAhead": "Probe {{probe}}'s clock is {{amount}} ahead of OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+    "probeFleet.egressLostNotHolding": "Probe {{probe}} lost its internet access at {{time}} ({{error}}). Its checks of public addresses fail until it is back, and their monitors read as down.",
+    "probeReplicaDegradedFix.composeDevicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in config.env, then run npm start.",
+    "probeReplicaDegradedFix.composeStalls": "Give the server more CPU, or have the probe run fewer checks at once: lower {{setting}} in config.env, then run npm start.",
+    "probeReplicaDegradedFix.composeSyntheticChecks": "Let it run more synthetic checks at once: raise {{setting}} in config.env, then run npm start. Each check takes up to 1.5 GiB of memory, so give the server the memory for them.",
+    "probeReplicaDegradedFix.customStalls": "Give the probe more CPU where it runs, or have it run fewer checks at once: lower PROBE_MONITORING_WORKERS.",
+    "probeReplicaDegradedFix.customSyntheticChecks": "Let it run more synthetic checks at once: raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY where it runs, and give it the memory for them, up to 1.5 GiB each.",
+    "probeReplicaDegradedFix.droppedResults": "OneUptime did not take them in time: it was restarting or out of reach, or answered busy while its queue was full, and the probe's log says which. Fix that, then restart the probe: the count runs from when it started.",
+    "probeReplicaDegradedFix.helmStalls": "Give the probe more CPU: raise {{setting}} in the Helm values, and its CPU limit with it if it has one, then run helm upgrade.",
+    "probeReplicaDegradedFix.helmSyntheticChecks": "Let it run more synthetic checks at once: raise {{setting}} in the Helm values, and its memory limit to match, about 1.5 GiB for each, then run helm upgrade.",
+    "probeReplicaDegradedFix.helmSyntheticChecksMemory": "It runs as many synthetic checks at once as fit its memory limit: raise {{setting}} in the Helm values, about 1.5 GiB for each more, then run helm upgrade.",
+    "probeReplicaDegradedFix.quickstartDevicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    "probeReplicaDegradedFix.quickstartStalls": "Give the server more CPU, or have the probe run fewer checks at once: lower {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    "probeReplicaDegradedFix.quickstartSyntheticChecks": "Let it run more synthetic checks at once: raise {{setting}} in .env beside compose.quickstart.yml, and GLOBAL_PROBE_1_MEMORY_LIMIT with it if .env sets one, then run docker compose -f compose.quickstart.yml up -d. Each check takes up to 1.5 GiB of memory, so give the server the memory for them.",
+    "probeReplicaDegradedWords.device-polls": "Probe {{probe}} polls as many network devices at once as it may, on {{replicas}}: the other polls wait, so devices are polled late.",
+    "probeReplicaDegradedWords.dropped-results": "Probe {{probe}} dropped {{results}} it could not hand to OneUptime, on {{replicas}}: their monitors missed those checks.",
+    "probeReplicaDegradedWords.stalls": "Probe {{probe}} stalled for up to {{stall}} at a time, on {{replicas}}: it is short of CPU, so its checks can time out and their monitors seem down.",
+    "probeReplicaDegradedWords.synthetic-checks": "Probe {{probe}} has more synthetic checks than it runs at once, on {{replicas}}: they wait for a browser, or are refused once its queue is full, so their monitors are checked late or not at all.",
     "processLogFix.dockerCompose": "Read what it logged before it stopped: docker compose logs {{service}}.",
     "processLogFix.kubernetes": "Read what it logged before it stopped: kubectl logs --previous {{host}}.",
     "processLogFix.quickstart": "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs {{service}}.",
@@ -1313,6 +1345,8 @@
     "processSettingsDifferFix.kubernetes": "Set each of them once for every component in your Helm values, not in one component's extraEnv, and run helm upgrade. Pods that kept an old value of a Secret you changed take the new one on a restart: kubectl rollout restart deployment.",
     "processSettingsDifferFix.quickstart": "Set each of them once, in .env beside compose.quickstart.yml, take it out of compose.quickstart.yml or any compose file you add with -f where one service sets it, and run docker compose -f compose.quickstart.yml up -d --force-recreate so every container is recreated with it.",
     "processSettingsDifferFix.unknown": "Give each of them the same value in every process: once in config.env on Docker Compose, then npm start; once for every component in your Helm values on Kubernetes, then helm upgrade.",
+    "quickstartProbeMoreFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in .env beside compose.quickstart.yml to {{value}}, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match. Then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
+    "quickstartProbeMoreFix.invertedBatching": "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in .env beside compose.quickstart.yml to keep throughput with fewer database queries, then run docker compose -f compose.quickstart.yml up -d.",
     "raisedLogLevelAudit.ended": "{{who}} ended the raise of the log level of {{service}} to {{level}} before {{until}}: back to LOG_LEVEL.",
     "raisedLogLevelAudit.raised": "{{who}} raised the log level of {{service}} to {{level}} until {{until}}. It goes back to LOG_LEVEL by itself then.",
     "raisedLogLevelAudit.ranOut": "The raise of the log level of {{service}} to {{level}} ran out at {{until}}: back to LOG_LEVEL.",
@@ -1342,6 +1376,7 @@
   "sentences": {
     "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
     "clockSkewBehind": "The clock of the OneUptime app that checked is {{amount}} behind {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
+    "customChannelPagesEveryone": "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",
     "databaseMigratedBy": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know, and OneUptime {{version}} ran on it from {{time}}.",
     "globalRunnerSilentWithOthers": "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
     "notReceivingOngoing": "No OneUptime process has been able to take in and store data since {{from}}, for {{duration}}, so telemetry and heartbeats sent now are lost unless their senders send them again.",
@@ -1684,6 +1719,10 @@
       "one": "{{count}} minute",
       "other": "{{count}} minutes"
     },
+    "monitors": {
+      "one": "{{count}} monitor",
+      "other": "{{count}} monitors"
+    },
     "monitorsCheckedByNoOtherProbe": {
       "one": "{{count}} monitor is checked by no other probe",
       "other": "{{count}} monitors are checked by no other probe"
@@ -1711,6 +1750,10 @@
     "postgresTransactionIds": {
       "one": "{{count}} million transaction IDs",
       "other": "{{count}} million transaction IDs"
+    },
+    "probeDroppedResults": {
+      "one": "{{count}} check result",
+      "other": "{{count}} check results"
     },
     "processRestarts": {
       "one": "{{count}} time",
