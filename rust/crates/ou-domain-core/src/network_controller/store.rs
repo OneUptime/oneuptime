@@ -1,0 +1,348 @@
+//! Where a controller's traffic is kept: `NetworkTrafficUsageV1` in ClickHouse, as Node's
+//! `NetworkTrafficUsageAggregationService` reads and writes it for a connection's read.
+//!
+//! A read asks first what is already stored, so one that was cut off after it wrote writes
+//! nothing twice, and one whose place was lost carries on from the last window kept. Traffic
+//! of an appliance that was no network device when it was read is filed under the project;
+//! [`TrafficStore::refile`] moves it to the device once there is one.
+
+use super::usage::{UsageKind, WindowKey};
+use chrono::{DateTime, Duration, Utc};
+use ou_db_ch::{
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseInsertSettings,
+    ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
+};
+use ou_model_hooks::js;
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+/// The table, over every shard.
+pub const USAGE_TABLE: &str = "NetworkTrafficUsageV1";
+/// The table's rows on a shard: what a mutation changes.
+const USAGE_STORAGE_TABLE: &str = "NetworkTrafficUsageV1Local";
+/// How long one question may take (`NETWORK_TRAFFIC_USAGE_QUERY_TIMEOUT_SECONDS`).
+const QUERY_TIMEOUT_SECONDS: u32 = 45;
+
+/// The longest a stored window is (`MAX_NETWORK_TRAFFIC_USAGE_WINDOW_HOURS`).
+fn max_window() -> Duration {
+    Duration::hours(25)
+}
+
+/// Where the stored windows end (`NetworkTrafficUsageStoredEnds`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredEnds {
+    /// Of the uplinks' usage.
+    pub uplink: Option<DateTime<Utc>>,
+    /// Of the uplinks' loss and latency.
+    pub uplink_health: Option<DateTime<Utc>>,
+    /// Of each network's applications and clients.
+    pub analytics: HashMap<String, DateTime<Utc>>,
+}
+
+/// Traffic to move from the project to the devices its appliances now are
+/// (`NetworkTrafficUsageRefile`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refile {
+    /// The appliances' serials, each with its device: their uplinks' rows move.
+    pub appliances: Vec<(String, Uuid)>,
+    /// The Meraki networks, each with its device: their applications and clients move.
+    pub networks: Vec<(String, Uuid)>,
+}
+
+impl Refile {
+    /// Whether nothing moves.
+    pub fn is_empty(&self) -> bool {
+        self.appliances.is_empty() && self.networks.is_empty()
+    }
+}
+
+/// A connection's rows in the traffic table.
+#[derive(Debug, Clone, Copy)]
+pub struct TrafficStore<'a> {
+    /// The database.
+    pub client: &'a ClickHouseClient,
+    /// The cluster its tables are on (`CLICKHOUSE_CLUSTER_NAME`).
+    pub cluster: &'a str,
+    /// The connection's project.
+    pub project_id: Uuid,
+    /// The connection.
+    pub connection_id: Uuid,
+}
+
+fn text(statement: &mut Statement, value: &str) {
+    statement.push_text_param(value, ParamOptions::plain());
+}
+
+fn time(statement: &mut Statement, at: DateTime<Utc>) {
+    statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(at));
+}
+
+/// `kind IN (a, b)`.
+fn kind_in(statement: &mut Statement, kinds: [UsageKind; 2]) {
+    let [first, second] = kinds;
+    statement.push_sql("kind IN (");
+    text(statement, first.as_str());
+    statement.push_sql(", ");
+    text(statement, second.as_str());
+    statement.push_sql(")");
+}
+
+const UPLINK_KINDS: [UsageKind; 2] = [UsageKind::Uplink, UsageKind::UplinkHealth];
+const NETWORK_KINDS: [UsageKind; 2] = [UsageKind::Application, UsageKind::Client];
+
+/// The kind a row names.
+fn kind_of(text: &str) -> Option<UsageKind> {
+    [
+        UsageKind::Uplink,
+        UsageKind::UplinkHealth,
+        UsageKind::Application,
+        UsageKind::Client,
+    ]
+    .into_iter()
+    .find(|kind| kind.as_str() == text)
+}
+
+/// A positive whole number of milliseconds, as ClickHouse gives a 64-bit one: text.
+fn read_ms(row: &Map<String, Value>, key: &str) -> Option<i64> {
+    let number = row.get(key).map_or(f64::NAN, js::to_number);
+    (number.is_finite() && number > 0.0).then_some(number as i64)
+}
+
+fn read_text(row: &Map<String, Value>, key: &str) -> String {
+    row.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+impl TrafficStore<'_> {
+    fn settings(&self) -> QuerySettings {
+        QuerySettings {
+            max_execution_time_secs: Some(QUERY_TIMEOUT_SECONDS),
+            timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+            ..QuerySettings::default()
+        }
+        .with_bound_scan_memory(true)
+    }
+
+    async fn rows(
+        &self,
+        statement: &Statement,
+        what: &str,
+    ) -> Result<Vec<Map<String, Value>>, String> {
+        let rows = self
+            .client
+            .query_statement_json_values(statement, &self.settings())
+            .await
+            .map_err(|err| format!("{what}: {err}"))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| match row {
+                Value::Object(row) => Some(row),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// `kind AS usageKind` and the network a row's cursor is kept by: none for an uplink's.
+    fn select_window(statement: &mut Statement) {
+        statement.push_sql("SELECT kind AS usageKind, if(");
+        kind_in(statement, UPLINK_KINDS);
+        statement.push_sql(", '', controllerNetworkId) AS networkKey, ");
+    }
+
+    /// `findStoredWindowEnds`: where each cursor's stored windows end, of those past `since`.
+    pub async fn window_ends(&self, since: DateTime<Utc>) -> Result<StoredEnds, String> {
+        let mut statement = Statement::new();
+        Self::select_window(&mut statement);
+        statement.push_sql(&format!(
+            "toUnixTimestamp64Milli(max(windowEndAt)) AS lastWindowEndMs FROM {USAGE_TABLE} WHERE projectId = "
+        ));
+        text(&mut statement, &self.project_id.to_string());
+        statement.push_sql(" AND windowStartAt >= ");
+        time(&mut statement, since - max_window());
+        statement.push_sql(" AND windowEndAt > ");
+        time(&mut statement, since);
+        statement.push_sql(" AND connectionId = ");
+        text(&mut statement, &self.connection_id.to_string());
+        statement.push_sql(" GROUP BY usageKind, networkKey");
+        let rows = self
+            .rows(
+                &statement,
+                "Where the stored traffic ends could not be read",
+            )
+            .await?;
+        let mut ends = StoredEnds::default();
+        for row in &rows {
+            let Some(end) =
+                read_ms(row, "lastWindowEndMs").and_then(DateTime::from_timestamp_millis)
+            else {
+                continue;
+            };
+            match kind_of(&read_text(row, "usageKind")) {
+                Some(UsageKind::Uplink) => ends.uplink = ends.uplink.max(Some(end)),
+                Some(UsageKind::UplinkHealth) => {
+                    ends.uplink_health = ends.uplink_health.max(Some(end));
+                }
+                _ => {
+                    let network = read_text(row, "networkKey");
+                    if !network.is_empty() {
+                        let held = ends.analytics.entry(network).or_insert(end);
+                        *held = (*held).max(end);
+                    }
+                }
+            }
+        }
+        Ok(ends)
+    }
+
+    /// `findStoredWindowKeys`: which of `windows` are stored already.
+    pub async fn stored_windows(
+        &self,
+        windows: &[WindowKey],
+    ) -> Result<HashSet<WindowKey>, String> {
+        let starts = || windows.iter().map(WindowKey::start_ms);
+        let bounds = starts()
+            .min()
+            .zip(starts().max())
+            .and_then(|(first, last)| {
+                DateTime::from_timestamp_millis(first).zip(DateTime::from_timestamp_millis(last))
+            });
+        let Some((first, last)) = bounds else {
+            return Ok(HashSet::new());
+        };
+        let mut statement = Statement::new();
+        Self::select_window(&mut statement);
+        statement.push_sql(&format!(
+            "toUnixTimestamp64Milli(windowStartAt) AS windowStartMs FROM {USAGE_TABLE} WHERE projectId = "
+        ));
+        text(&mut statement, &self.project_id.to_string());
+        statement.push_sql(" AND windowStartAt >= ");
+        time(&mut statement, first);
+        statement.push_sql(" AND windowStartAt <= ");
+        time(&mut statement, last);
+        statement.push_sql(" AND connectionId = ");
+        text(&mut statement, &self.connection_id.to_string());
+        statement.push_sql(" GROUP BY usageKind, networkKey, windowStartMs");
+        let rows = self
+            .rows(&statement, "The stored traffic could not be read")
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                let kind = kind_of(&read_text(row, "usageKind"))?;
+                let start = DateTime::from_timestamp_millis(read_ms(row, "windowStartMs")?)?;
+                Some(WindowKey::new(kind, &read_text(row, "networkKey"), start))
+            })
+            .collect())
+    }
+
+    /// `NetworkTrafficUsageService.insertJsonRows`: one insert, acknowledged once flushed, so
+    /// the next read finds these windows stored.
+    pub async fn insert(&self, rows: &[Value]) -> Result<(), String> {
+        let mut body = String::new();
+        for row in rows {
+            body.push_str(&row.to_string());
+            body.push('\n');
+        }
+        let settings = ClickHouseInsertSettings {
+            async_insert: true,
+            wait_for_async_insert: true,
+            ..ClickHouseInsertSettings::default()
+        };
+        self.client
+            .insert_json_each_row_bytes_with_settings(USAGE_TABLE, body.as_bytes(), &settings)
+            .await
+            .map(|_| ())
+            .map_err(|err| format!("The traffic could not be stored: {err}"))
+    }
+
+    /// `buildRefileWhere`: the connection's rows filed under the project whose appliance or
+    /// network moves.
+    fn push_refile_where(&self, statement: &mut Statement, refile: &Refile, since: DateTime<Utc>) {
+        let serials: Vec<String> = refile
+            .appliances
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        let networks: Vec<String> = refile.networks.iter().map(|(key, _)| key.clone()).collect();
+        statement.push_sql(" WHERE projectId = ");
+        text(statement, &self.project_id.to_string());
+        statement.push_sql(" AND networkDeviceId = ");
+        text(statement, &self.project_id.to_string());
+        statement.push_sql(" AND windowStartAt >= ");
+        time(statement, since);
+        statement.push_sql(" AND connectionId = ");
+        text(statement, &self.connection_id.to_string());
+        statement.push_sql(" AND ((");
+        kind_in(statement, UPLINK_KINDS);
+        statement.push_sql(" AND has(");
+        statement.push_text_array_param(&serials, ParamOptions::plain());
+        statement.push_sql(", deviceSerial)) OR (");
+        kind_in(statement, NETWORK_KINDS);
+        statement.push_sql(" AND has(");
+        statement.push_text_array_param(&networks, ParamOptions::plain());
+        statement.push_sql(", controllerNetworkId)))");
+    }
+
+    /// `refile`: the rows moved to their devices; whether there were any to move.
+    pub async fn refile(&self, refile: &Refile, since: DateTime<Utc>) -> Result<bool, String> {
+        if refile.is_empty() {
+            return Ok(false);
+        }
+        let mut check = Statement::from_sql(format!("SELECT 1 AS found FROM {USAGE_TABLE}"));
+        self.push_refile_where(&mut check, refile, since);
+        check.push_sql(" LIMIT 1");
+        let found = self
+            .rows(&check, "The traffic to refile could not be looked for")
+            .await?;
+        if found.is_empty() {
+            return Ok(false);
+        }
+        let mut update = Statement::from_sql("ALTER TABLE ");
+        update.push_identifier(self.client.database());
+        update.push_sql(".");
+        update.push_identifier(USAGE_STORAGE_TABLE);
+        update.push_sql(&on_cluster(self.cluster));
+        update.push_sql(" UPDATE networkDeviceId = if(");
+        kind_in(&mut update, UPLINK_KINDS);
+        update.push_sql(", ");
+        push_transform(&mut update, "deviceSerial", &refile.appliances);
+        update.push_sql(", ");
+        push_transform(&mut update, "controllerNetworkId", &refile.networks);
+        update.push_sql(")");
+        self.push_refile_where(&mut update, refile, since);
+        self.client
+            .execute_statement(&update, &QuerySettings::background())
+            .await
+            .map_err(|err| format!("The traffic could not be refiled: {err}"))?;
+        Ok(true)
+    }
+}
+
+/// ` ON CLUSTER 'name'` (`onClusterClause`); nothing for a name that is none.
+fn on_cluster(cluster: &str) -> String {
+    let is_name = !cluster.is_empty()
+        && cluster
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'));
+    if is_name {
+        format!(" ON CLUSTER '{cluster}'")
+    } else {
+        String::new()
+    }
+}
+
+/// `transform(column, from, to, networkDeviceId)`: a moved row's device, else the one it has.
+fn push_transform(statement: &mut Statement, column: &str, moves: &[(String, Uuid)]) {
+    let from: Vec<String> = moves.iter().map(|(key, _)| key.clone()).collect();
+    let to: Vec<String> = moves.iter().map(|(_, device)| device.to_string()).collect();
+    statement.push_sql("transform(");
+    statement.push_sql(column);
+    statement.push_sql(", ");
+    statement.push_text_array_param(&from, ParamOptions::plain());
+    statement.push_sql(", ");
+    statement.push_text_array_param(&to, ParamOptions::plain());
+    statement.push_sql(", networkDeviceId)");
+}

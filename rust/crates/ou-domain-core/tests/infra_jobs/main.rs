@@ -8,6 +8,8 @@ mod auto_import;
 mod branding;
 mod connection_tests;
 mod controller_device_add;
+mod controller_read;
+mod device_management_read;
 mod discovered_device_age_out;
 mod discovered_inventory;
 mod discovery_imports;
