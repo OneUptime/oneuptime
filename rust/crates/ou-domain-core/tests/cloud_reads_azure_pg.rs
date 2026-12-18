@@ -18,6 +18,9 @@
 //! - a call Azure throttles is asked again after the wait it asked for;
 //! - a metric Azure does not serve for a machine is said, kept in the connection's state and not
 //!   asked for again for a day; a resource the inventory found to have no metrics is not asked;
+//! - a metric a person added for every machine rides in each machine's call; one added for a
+//!   machine alone is asked of that machine alone; one split by a dimension is read in a call of
+//!   its own, its busiest values, a series each stored with its value;
 //! - a refused credential fails the read.
 
 use async_trait::async_trait;
@@ -111,6 +114,17 @@ fn machine_answer(
     names: &str,
     value_of: impl Fn(&str) -> [f64; 2],
 ) -> Vec<Value> {
+    machine_answer_split(fake, names, "", value_of)
+}
+
+/// The same, split by a dimension: a series per value of it, the dimension named in lower case
+/// as Azure Monitor answers it.
+fn machine_answer_split(
+    fake: &FakeAzure,
+    names: &str,
+    split_by: &str,
+    value_of: impl Fn(&str) -> [f64; 2],
+) -> Vec<Value> {
     let unserved = fake.unserved.lock().clone();
     names
         .split(',')
@@ -119,11 +133,25 @@ fn machine_answer(
                 return json!({ "name": { "value": name }, "errorCode": "BadRequest",
                     "errorMessage": "Sampling type is not found: Total." });
             }
-            let field = if name == "Percentage CPU" {
+            let field = if name == "Percentage CPU" || name == "Data Disk Read Bytes/sec" {
                 "average"
             } else {
                 "total"
             };
+            if !split_by.is_empty() {
+                let series: Vec<Value> = ["0", "1"]
+                    .iter()
+                    .enumerate()
+                    .map(|(at, value)| {
+                        let mut point = serde_json::Map::new();
+                        point.insert("timeStamp".to_string(), Value::from("2026-12-18T09:00:00Z"));
+                        point.insert(field.to_string(), Value::from(at as f64 + 1.0));
+                        json!({ "metadatavalues": [{ "name": { "value": split_by.to_lowercase() }, "value": value }],
+                                "data": [Value::Object(point)] })
+                    })
+                    .collect();
+                return json!({ "name": { "value": name }, "unit": "BytesPerSecond", "errorCode": "Success", "timeseries": series });
+            }
             let [first, second] = value_of(name);
             let point = |at: &str, value: f64| {
                 let mut point = serde_json::Map::new();
@@ -243,6 +271,9 @@ async fn handle(
                   "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
                   "metricAvailabilities": [{ "timeGrain": "PT1M" }, { "timeGrain": "PT1H" }] },
                 { "name": { "value": "Network In Total" }, "unit": "Bytes", "primaryAggregationType": "Total",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+                { "name": { "value": "Data Disk Read Bytes/sec" }, "unit": "BytesPerSecond", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Maximum"],
                   "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
             ]}),
         );
@@ -290,9 +321,14 @@ async fn handle(
             }
         }
         let names = query_value(&query, "metricnames");
+        let split_by = query_value(&query, "%24filter")
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .to_string();
         return json_response(
             StatusCode::OK,
-            json!({ "value": machine_answer(&fake, &names, |_| [12.5, 40.0]) }),
+            json!({ "value": machine_answer_split(&fake, &names, &split_by, |_| [12.5, 40.0]) }),
         );
     }
     if path == format!("/azure/subscriptions/{SUBSCRIPTION}/resources") {
@@ -1077,5 +1113,206 @@ async fn an_app_is_tied_to_the_site_a_read_lists_and_let_go_once_it_is_gone() ->
         .iter()
         .any(|resource| resource.0 == SITE && resource.5));
     assert_eq!(tied_to(&w.pool, app_id).await?, None);
+    Ok(())
+}
+
+/// The connection's added metrics, as the resource's page keeps them.
+async fn set_added(w: &World, metrics: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "CloudConnection" SET "addedMetrics" = $2 WHERE "_id" = $1"#)
+        .bind(w.connection_id)
+        .bind(json!({ "metrics": metrics }))
+        .execute(&w.pool)
+        .await?;
+    Ok(())
+}
+
+fn data_disk_addition(scope: &str, extra: Value) -> Value {
+    let mut addition = json!({
+        "key": format!("{scope}|microsoft.compute/virtualmachines|||data disk read bytes/sec"),
+        "provider": "azure", "scope": scope, "resourceType": "Microsoft.Compute/virtualMachines",
+        "name": "Data Disk Read Bytes/sec", "aggregation": "Average", "grain": "PT1M",
+        "unit": "BytesPerSecond", "addedAt": "2026-12-18T09:00:00.000Z"
+    });
+    if let (Some(addition), Some(extra)) = (addition.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            addition.insert(key.clone(), value.clone());
+        }
+    }
+    addition
+}
+
+/// The metric names each single call of the machines asked, sorted: calls are made at once.
+fn names_asked(w: &World) -> Vec<String> {
+    let mut names: Vec<String> = w
+        .fake
+        .metric_queries
+        .lock()
+        .iter()
+        .map(|query| query_value(query, "metricnames"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_metric_added_for_every_machine_rides_in_its_call_and_is_stored_as_the_receiver_names_it(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    set_added(&w, json!([data_disk_addition("type", json!({}))])).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Served with the CPU's aggregation, it shares the CPU's call: no call more.
+    assert_eq!(
+        names_asked(&w),
+        vec![
+            "Network In Total".to_string(),
+            "Percentage CPU,Data Disk Read Bytes/sec".to_string()
+        ]
+    );
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_data_disk_read_bytes/sec_average"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    // Kept as an addition of the type's selection, read again once the additions change.
+    let kept = &pulled.state["azureMetricDefinitions"]["microsoft.compute/virtualmachines"];
+    assert_eq!(
+        kept["metrics"][2]["name"], "Data Disk Read Bytes/sec",
+        "{kept}"
+    );
+    assert_eq!(kept["metrics"][2]["added"], true, "{kept}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metric_added_for_one_machine_is_asked_of_that_machine_alone() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.third_vm.lock() = true;
+    set_added(
+        &w,
+        json!([data_disk_addition(
+            "resource",
+            json!({ "cloudResourceId": "c1d2e3f4-0000-4000-8000-000000000001", "azureResourceId": VM })
+        )]),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // The first machine's CPU call carries it, alone of the two: no batch holds them both. Their
+    // network call is the same, and is batched.
+    let singles = w.fake.metric_queries.lock().clone();
+    let first: Vec<String> = singles
+        .iter()
+        .filter(|query| query.contains("Data+Disk") || query.contains("Data%20Disk"))
+        .map(|query| query_value(query, "metricnames"))
+        .collect();
+    assert_eq!(
+        first,
+        vec!["Percentage CPU,Data Disk Read Bytes/sec".to_string()]
+    );
+    let batches = w.fake.batches.lock().clone();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(
+        query_value(&batches[0].1, "metricnames"),
+        "Network In Total"
+    );
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_data_disk_read_bytes/sec_average")
+            .iter()
+            .map(|(arm_id, _)| arm_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![VM, VM]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_split_addition_is_read_in_a_call_of_its_own_a_series_per_value_stored_with_it(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    set_added(
+        &w,
+        json!([data_disk_addition("type", json!({ "splitBy": "LUN" }))]),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // The key metrics' calls as they were, and one more for the split.
+    let queries = w.fake.metric_queries.lock().clone();
+    assert_eq!(
+        names_asked(&w),
+        vec![
+            "Data Disk Read Bytes/sec".to_string(),
+            "Network In Total".to_string(),
+            "Percentage CPU".to_string()
+        ]
+    );
+    let Some(split) = queries
+        .iter()
+        .find(|query| query_value(query, "metricnames") == "Data Disk Read Bytes/sec")
+    else {
+        return Ok(());
+    };
+    assert_eq!(query_value(split, "%24filter"), "LUN eq '*'");
+    assert_eq!(query_value(split, "top"), "10");
+    assert_eq!(query_value(split, "orderby"), "average desc");
+    assert_eq!(query_value(split, "ValidateDimensions"), "false");
+    assert_eq!(query_value(split, "aggregation"), "Average");
+    assert!(queries
+        .iter()
+        .filter(|query| !std::ptr::eq(*query, split))
+        .all(|query| query_value(query, "%24filter").is_empty()));
+    // A series per value, each with its value as the receiver files it.
+    let imported = w.ingest.imported.lock().clone();
+    let mut values: Vec<String> = Vec::new();
+    for payload in &imported {
+        for resource in payload["resourceMetrics"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            for entry in resource["scopeMetrics"][0]["metrics"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                if entry["name"] != "azure_data_disk_read_bytes/sec_average" {
+                    continue;
+                }
+                for point in entry["gauge"]["dataPoints"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    if let Some(value) = point["attributes"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|attribute| attribute["key"] == "metadata_lun")
+                        .and_then(|attribute| attribute["value"]["stringValue"].as_str())
+                    {
+                        values.push(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(values, vec!["0".to_string(), "1".to_string()]);
+    // A split stopped at its cap says nothing of queues unread.
+    assert!(
+        !warnings_of(&pulled)
+            .iter()
+            .any(|warning| warning.contains("or more queues")),
+        "{}",
+        pulled.summary
+    );
     Ok(())
 }
