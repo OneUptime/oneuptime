@@ -64,6 +64,7 @@ pub mod own_work;
 pub mod postgres_health;
 pub mod probe_fleet;
 pub mod probe_scheduling;
+pub mod probe_work_refusals;
 pub mod process_health;
 pub mod process_registry;
 pub mod raised_log_level_audit;
@@ -834,6 +835,7 @@ impl AdminState {
             .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
             .with_workspace_app_source(self.workspace_apps.clone())
+            .with_probe_scheduling_key(self.probe_scheduling_cache_key())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));

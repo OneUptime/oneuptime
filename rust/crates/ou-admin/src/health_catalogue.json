@@ -1838,6 +1838,10 @@
       "one": "{{count}} check result",
       "other": "{{count}} check results"
     },
+    "probes": {
+      "one": "{{count}} probe",
+      "other": "{{count}} probes"
+    },
     "processRestarts": {
       "one": "{{count}} time",
       "other": "{{count}} times"
