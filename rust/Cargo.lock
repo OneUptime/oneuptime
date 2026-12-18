@@ -2284,6 +2284,7 @@ dependencies = [
  "ou-ai",
  "ou-base-api",
  "ou-cache",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-model-hooks",
@@ -2639,6 +2640,13 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "ou-databases"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3768,6 +3776,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-data-classifier",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
@@ -3807,8 +3816,10 @@ dependencies = [
  "hmac 0.12.1",
  "ou-cache",
  "ou-config",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",
