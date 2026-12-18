@@ -1451,6 +1451,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.database.licensing(),
         crate::billing_enabled(context.env),
     )));
+    // Which Enterprise features work now: the custom channels are spoken of only while active.
+    let state = state.with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    ));
     // Where the server's WhatsApp and Telegram stand, for when either fails.
     let state = state.with_extended_channel_source(Arc::new(
         ou_workers::executors::server_sending_states::HealthExtendedChannels::new(

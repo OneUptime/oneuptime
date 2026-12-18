@@ -20,6 +20,7 @@ use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
 use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -1364,7 +1365,8 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
         ..SsrfPolicy::default()
     })
-    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _);
+    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _)
+    .with_enterprise_features(Arc::new(EveryFeature));
 
     let ok_out = dispatcher_ok
         .send_sms(
@@ -1570,7 +1572,8 @@ async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_
         .with_ssrf_policy(SsrfPolicy {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
             ..SsrfPolicy::default()
-        });
+        })
+        .with_enterprise_features(Arc::new(EveryFeature));
     let summary = UserNotificationService::new(dispatcher)
         .send_user_notification(&SendUserNotificationRequest {
             project_id,
@@ -1867,5 +1870,117 @@ async fn episode_owners_a_page_reached_are_left_out_and_a_stopped_send_does_not_
         notified(stopped).await?,
         "a send a stopped run left does not hold the episode back"
     );
+    Ok(())
+}
+
+/// A server whose license covers every Enterprise feature.
+#[derive(Debug)]
+struct EveryFeature;
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        true
+    }
+}
+
+// ============================================================================
+// #15174: custom channels are an Enterprise feature. While it is not active - on the Community
+// Edition, or under a license that leaves it out - a notification reaches no custom channel
+// (Node's `getChannelsThatAreOn` read none), and once it is, the channel gets it
+// ============================================================================
+
+#[tokio::test]
+async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_active(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Custom channels",
+        "on-call@acme.test",
+        "Olive Oncall",
+        None,
+        None,
+    )
+    .await?;
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, "{}").await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+           ("_id", "name", "secret", "webhookUrl", "isEnabled", "version")
+           VALUES ($1, 'Company app', 'channel-secret', $2, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(format!("{receiver}/channel"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           ("_id", "projectId", "userId", "eventType", "alertByEmail", "alertByCustomChannel", "version")
+           VALUES ($1, $2, $3, $4, FALSE, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(EVENT_INCIDENT_STATE_CHANGED)
+    .execute(&pool)
+    .await?;
+    let request = SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: "Incident Resolved".to_owned(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_owned()),
+            vars: Map::new(),
+            body: None,
+            language: None,
+        },
+        sms_message: "Incident Resolved".to_owned(),
+        call_message: "Incident Resolved".to_owned(),
+        push_title: "Incident Resolved".to_owned(),
+        push_body: "Resolved".to_owned(),
+        push_url: None,
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            ..NotificationAbout::default()
+        },
+    };
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "http://localhost",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+
+    // Not active: nothing is posted to the channel, and nothing is counted of it.
+    assert!(!dispatcher.custom_channels_are_active());
+    let summary = UserNotificationService::new(dispatcher.clone())
+        .send_user_notification(&request)
+        .await?;
+    assert_eq!((summary.succeeded, summary.failed), (0, 0));
+    assert!(received.lock().is_empty(), "{:?}", received.lock());
+
+    // A license that covers custom channels: the channel gets the notification.
+    let summary =
+        UserNotificationService::new(dispatcher.with_enterprise_features(Arc::new(EveryFeature)))
+            .send_user_notification(&request)
+            .await?;
+    assert_eq!((summary.succeeded, summary.failed), (1, 0));
+    let posted: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(posted, ["/channel"]);
     Ok(())
 }

@@ -278,11 +278,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
-    not_run(
-        "IncomingEmailMonitor:CheckOnlineStatus",
-        14514,
-        "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
-    ),
     partial(
         "InstanceHealth:RecordFindings",
         14998,
@@ -292,21 +287,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "LlmObservability:PullConnection",
         14466,
         "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
-    ),
-    partial(
-        "Monitor:KeepCurrentStateConsistent",
-        14514,
-        "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    partial(
-        "MonitorStatusTimeline:FollowUpStatusChanges",
-        14514,
-        "Bridges network sites and writes the feed item, under a type Node does not have, and posts to no Slack, Teams or Mattermost channel.",
-    ),
-    partial(
-        "MonitorTemplate:SweepTemplateChanges",
-        14514,
-        "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -322,11 +302,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "OpenStack:SendProjectNotices",
         14440,
         "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
-    ),
-    not_run(
-        "Probe:NotifyMajorReleaseBehind",
-        14514,
-        "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",

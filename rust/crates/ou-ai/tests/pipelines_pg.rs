@@ -22,6 +22,7 @@ use ou_ai::store::{
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt as _;
@@ -2071,6 +2072,23 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             .map(|s| s.status),
         Some("Dismissed".to_string())
     );
+
+    // A fix saved as a runbook: the runbook takes its project's label and owner rules, as
+    // `RunbookService.create` applied them to the one it made (#14664).
+    let rules = rules_for_every_new(&pool, &project_id.to_string(), "Runbook").await?;
+    let (st, saved) = send_json(
+        &app,
+        Method::POST,
+        "/auto-remediation/save-as-runbook",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "suggestionId": rem_id
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    let runbook = saved["runbookId"].as_str().ok_or("no runbookId")?;
+    assert_eq!(ruled(&pool, "Runbook", runbook).await?, took(&rules));
 
     // 4. AI Insights persisted to AIInsight.
     let insight_id = Uuid::new_v4().to_string();

@@ -418,21 +418,25 @@ pub fn extract_resource_entity_keys(
         push_key(entity_key(project_id, EntityType::OpenStackInstance, &id));
     }
 
-    // DatabaseServer row key (`oneuptime.database.server.id`, matches `EntityKey.keyForDatabaseServerRow`).
-    if let Some(db_row_id) = non_empty_attr(resource_attrs, "oneuptime.database.server.id") {
-        let mut id = BTreeMap::new();
-        id.insert(
-            "oneuptime.database.server.id".to_string(),
-            db_row_id.to_string(),
-        );
-        push_key(entity_key(project_id, EntityType::DatabaseServer, &id));
-    }
+    // A database's row is no entity the attributes name: its key is the row discovery found
+    // for them (`key_for_database_server_row`), whatever id they carry.
 
     // Keys of different entity types differ unless their hashes collide; the
     // first of any such pair is kept.
     let mut seen = HashSet::new();
     entity_keys.retain(|k| seen.insert(k.clone()));
     (entity_keys, scalar)
+}
+
+/// `keyForDatabaseServerRow`: the key that makes a row a database's telemetry, whatever
+/// endpoint it reported, or none.
+pub fn key_for_database_server_row(project_id: &str, database_server_id: &str) -> String {
+    let mut attrs = BTreeMap::new();
+    attrs.insert(
+        "oneuptime.database.server.id".to_string(),
+        database_server_id.to_string(),
+    );
+    entity_key(project_id, EntityType::DatabaseServer, &attrs)
 }
 
 /// Computes `database.server` endpoint key (engine-agnostic).

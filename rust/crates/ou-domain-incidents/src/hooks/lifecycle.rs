@@ -10,9 +10,10 @@ use super::{
     columns, find_rows, id_of, is_project_member, is_set, moment_of, now_text, object, project_of,
     refuse, table, IncidentsHookDeps,
 };
+use crate::maintenance_phase::EventPhase;
 use crate::maintenance_schedule::{parse_timezone, MaintenanceTemplateSchedule, RecurringInterval};
 use crate::monitor_pause::{
-    pause_monitors_on_maintenance_start, release_monitors_on_incident_resolve,
+    is_event_holding, pause_monitors_on_maintenance_start, release_monitors_on_incident_resolve,
     release_monitors_on_maintenance_end,
 };
 use crate::record_locks::{RecordLockGuard, RecordLocks};
@@ -482,8 +483,14 @@ pub(crate) async fn run_incident_state_change_follow_ups(
 
     // 4. Release monitors held by this incident when transitioning to a resolved state.
     if is_resolved {
-        if let Err(err) =
-            release_monitors_on_incident_resolve(pool, project_id, incident_id, starts_at).await
+        if let Err(err) = release_monitors_on_incident_resolve(
+            ctx.service,
+            pool,
+            project_id,
+            incident_id,
+            starts_at,
+        )
+        .await
         {
             tracing::error!(
                 project_id = %project_id,
@@ -734,20 +741,35 @@ pub(crate) async fn cascade_episode_state_to_members(
     moved
 }
 
+/// A maintenance event's move into the state it is in now.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MaintenanceMove {
+    /// The event.
+    pub event_id: Uuid,
+    /// The state it moved into.
+    pub state_id: Uuid,
+    /// The state it moved from; none for its first.
+    pub state_before: Option<Uuid>,
+    /// The timeline entry of the move.
+    pub timeline_id: Uuid,
+}
+
 /// Runs all post-lock follow-ups when a `ScheduledMaintenance` event changes its current state:
 /// - Clears `nextSubscriberNotificationBeforeTheEventAt` once started (Ongoing or later).
-/// - On start (Ongoing or custom state between Ongoing and Ended): pauses monitors and applies
-///   `changeMonitorStatusToId`.
-/// - On end (Ended, Completed/Resolved, or custom state after Ended): releases monitors and
-///   restores operational / most-severe remaining held status.
+/// - On its start, pauses its monitors and puts them in its `changeMonitorStatusToId`: the move
+///   into Ongoing, or - from a state it was not in progress in - into one of the project's own
+///   between Ongoing and Ended.
+/// - On its end, gives its monitors back: the move into Ended or Completed, or - while it holds
+///   them - into a state of the project's own after Ended. One moved on from Ended let go of
+///   them already, and giving them back again would show one that went down since as up.
 /// - Refreshes unresolved reminder schedule (`nextReminderNotificationAt`).
 pub(crate) async fn run_maintenance_state_change_follow_ups(
+    ctx: HookContext<'_>,
     pool: &PgPool,
     project_id: Uuid,
-    event_id: Uuid,
-    new_state_id: Uuid,
-    starts_at: DateTime<Utc>,
+    moved: MaintenanceMove,
 ) {
+    let event_id = moved.event_id;
     let states = match load_maintenance_states(pool, project_id).await {
         Ok(s) => s,
         Err(err) => {
@@ -755,27 +777,14 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
             return;
         }
     };
-    let Some(target) = states.iter().find(|s| s.id == new_state_id) else {
+    let state_of = |id: Uuid| states.iter().find(|state| state.id == id);
+    let Some(target) = state_of(moved.state_id) else {
         return;
     };
-    let ongoing_ord = states.iter().find(|s| s.is_ongoing).map(|s| s.order);
-    let ended_ord = states
-        .iter()
-        .find(|s| s.is_ended || s.is_resolved)
-        .map(|s| s.order);
+    let phase = EventPhase::of(&states, target);
+    let is_built_in = EventPhase::by_flags(target).is_some();
 
-    let has_ended =
-        target.is_ended || target.is_resolved || ended_ord.is_some_and(|e| target.order >= e);
-    let is_in_progress = !has_ended
-        && (target.is_ongoing
-            || match (ongoing_ord, ended_ord) {
-                (Some(o), Some(e)) => target.order >= o && target.order < e,
-                (Some(o), None) => target.order >= o,
-                _ => false,
-            });
-    let has_started = is_in_progress || has_ended;
-
-    if has_started {
+    if phase != EventPhase::NotStarted {
         if let Err(err) = sqlx::query(
             r#"UPDATE "ScheduledMaintenance"
                SET "nextSubscriberNotificationBeforeTheEventAt" = NULL,
@@ -798,27 +807,50 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
         }
     }
 
-    if is_in_progress {
-        if let Err(err) =
-            pause_monitors_on_maintenance_start(pool, project_id, event_id, starts_at).await
-        {
-            tracing::error!(
-                event_id = %event_id,
-                project_id = %project_id,
-                error = %err,
-                "Failed pausing monitors on maintenance start"
-            );
+    match phase {
+        EventPhase::NotStarted => {}
+        EventPhase::InProgress => {
+            let was_in_progress = moved
+                .state_before
+                .and_then(state_of)
+                .is_some_and(|before| EventPhase::of(&states, before) == EventPhase::InProgress);
+            if is_built_in || !was_in_progress {
+                if let Err(err) =
+                    pause_monitors_on_maintenance_start(ctx.service, pool, project_id, event_id)
+                        .await
+                {
+                    tracing::error!(
+                        event_id = %event_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "Failed pausing monitors on maintenance start"
+                    );
+                }
+            }
         }
-    } else if has_ended {
-        if let Err(err) =
-            release_monitors_on_maintenance_end(pool, project_id, event_id, starts_at).await
-        {
-            tracing::error!(
-                event_id = %event_id,
-                project_id = %project_id,
-                error = %err,
-                "Failed releasing monitors on maintenance end"
-            );
+        EventPhase::Over => {
+            let held_until_now = if is_built_in {
+                Ok(true)
+            } else {
+                let but = Some(moved.timeline_id);
+                is_event_holding(pool, project_id, event_id, but, &states).await
+            };
+            let released = match held_until_now {
+                Ok(true) => {
+                    release_monitors_on_maintenance_end(ctx.service, pool, project_id, event_id)
+                        .await
+                }
+                Ok(false) => Ok(()),
+                Err(err) => Err(err),
+            };
+            if let Err(err) = released {
+                tracing::error!(
+                    event_id = %event_id,
+                    project_id = %project_id,
+                    error = %err,
+                    "Failed releasing monitors on maintenance end"
+                );
+            }
         }
     }
 
