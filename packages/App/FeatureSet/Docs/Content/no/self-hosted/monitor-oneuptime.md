@@ -240,7 +240,7 @@ Jobbens feil står i loggene til workeren, under jobbens navn, eller i loggene t
 
 ### OneUptimeCronFailing
 
-En planlagt jobb feilet 3 ganger eller mer i løpet av 15 minutter. I en sonde henter disse jobbene monitorene den sjekker, og melder at den lever. Varselet utløses etter 5 minutter. This release counts the jobs the app servers run, and not yet the probes'.
+En planlagt jobb feilet 3 ganger eller mer i løpet av 15 minutter. I en sonde henter disse jobbene monitorene den sjekker, og melder at den lever. Varselet utløses etter 5 minutter.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak
 
 ### Planlagte jobber
 
-Jobbene OneUptime kjører etter en tidsplan, for eksempel sondenes henting av monitorene sine, eller oppryddingen av gamle data. `cron.job` er navnet på jobben. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+Jobbene OneUptime kjører etter en tidsplan, for eksempel sondenes henting av monitorene sine, eller oppryddingen av gamle data. `cron.job` er navnet på jobben.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

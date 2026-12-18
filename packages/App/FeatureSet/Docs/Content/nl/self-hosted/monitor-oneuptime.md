@@ -240,7 +240,7 @@ De fouten van de taak staan in de logs van de worker, onder de naam van de taak,
 
 ### OneUptimeCronFailing
 
-Een geplande taak is in 15 minuten 3 keer of vaker mislukt. In een sonde halen deze taken de monitors op die ze controleert, en melden ze dat ze leeft. De waarschuwing gaat na 5 minuten af. This release counts the jobs the app servers run, and not yet the probes'.
+Een geplande taak is in 15 minuten 3 keer of vaker mislukt. In een sonde halen deze taken de monitors op die ze controleert, en melden ze dat ze leeft. De waarschuwing gaat na 5 minuten af.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ De taken die OneUptime in Valkey in de wachtrij zet en op de achtergrond uitvoer
 
 ### Geplande taken
 
-De taken die OneUptime volgens een schema uitvoert, zoals het ophalen van hun monitors door de sondes, of het opruimen van oude gegevens. `cron.job` is de naam van de taak. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+De taken die OneUptime volgens een schema uitvoert, zoals het ophalen van hun monitors door de sondes, of het opruimen van oude gegevens. `cron.job` is de naam van de taak.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |

@@ -1352,13 +1352,13 @@ mod tests {
         }
     }
 
-    /// The probes run their scheduled jobs on timers of their own, which this release does not
-    /// count yet: each language's page says so above the table.
+    /// With the probes' scheduled jobs counted too, no language's page says this release leaves
+    /// a job out.
     #[test]
-    fn each_monitor_oneuptime_page_says_the_probes_scheduled_jobs_are_not_counted_yet() {
+    fn no_monitor_oneuptime_page_says_a_scheduled_job_is_not_counted() {
         for (language, note) in notes_before_each_table("| `oneuptime.cron.run.count`") {
-            for job in ["`Basic:Alive`", "`Probe:MonitorFetchList`"] {
-                assert!(note.contains(job), "{language}: {job}\n{note}");
+            for leaves_out in ["This release", "not yet"] {
+                assert!(!note.contains(leaves_out), "{language}: {note}");
             }
         }
     }

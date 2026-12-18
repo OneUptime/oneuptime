@@ -240,7 +240,7 @@ Los errores del trabajo están en los registros del worker, con el nombre del tr
 
 ### OneUptimeCronFailing
 
-Un trabajo programado falló 3 veces o más en 15 minutos. En una sonda, estos trabajos obtienen los monitores que comprueba e informan de que sigue activa. Se dispara tras 5 minutos. This release counts the jobs the app servers run, and not yet the probes'.
+Un trabajo programado falló 3 veces o más en 15 minutos. En una sonda, estos trabajos obtienen los monitores que comprueba e informan de que sigue activa. Se dispara tras 5 minutos.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ Los trabajos que OneUptime encola en Valkey y ejecuta en segundo plano: la inges
 
 ### Trabajos programados
 
-Los trabajos que OneUptime ejecuta según una programación, como la obtención de sus monitores por parte de las sondas o la limpieza de datos antiguos. `cron.job` es el nombre del trabajo. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+Los trabajos que OneUptime ejecuta según una programación, como la obtención de sus monitores por parte de las sondas o la limpieza de datos antiguos. `cron.job` es el nombre del trabajo.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |

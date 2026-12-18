@@ -240,7 +240,7 @@ Os erros da tarefa estão nos logs do worker, sob o nome da tarefa, ou nos logs 
 
 ### OneUptimeCronFailing
 
-Uma tarefa agendada falhou 3 vezes ou mais em 15 minutos. Numa sonda, essas tarefas buscam os monitores que ela verifica e informam que ela está viva. Ele dispara depois de 5 minutos. This release counts the jobs the app servers run, and not yet the probes'.
+Uma tarefa agendada falhou 3 vezes ou mais em 15 minutos. Numa sonda, essas tarefas buscam os monitores que ela verifica e informam que ela está viva. Ele dispara depois de 5 minutos.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ As tarefas que o OneUptime enfileira no Valkey e roda em segundo plano: ingestã
 
 ### Tarefas agendadas
 
-As tarefas que o OneUptime roda num agendamento, como a busca dos monitores pelas sondas, ou a limpeza de dados antigos. `cron.job` é o nome da tarefa. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+As tarefas que o OneUptime roda num agendamento, como a busca dos monitores pelas sondas, ou a limpeza de dados antigos. `cron.job` é o nome da tarefa.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

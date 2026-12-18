@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-یک کار زمان‌بندی‌شده در ۱۵ دقیقه ۳ بار یا بیشتر ناموفق شد. در یک پراب، این کارها مانیتورهایی را که پراب بررسی می‌کند می‌گیرند و زنده بودن آن را گزارش می‌دهند. پس از ۵ دقیقه فعال می‌شود. This release counts the jobs the app servers run, and not yet the probes'.
+یک کار زمان‌بندی‌شده در ۱۵ دقیقه ۳ بار یا بیشتر ناموفق شد. در یک پراب، این کارها مانیتورهایی را که پراب بررسی می‌کند می‌گیرند و زنده بودن آن را گزارش می‌دهند. پس از ۵ دقیقه فعال می‌شود.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### کارهای زمان‌بندی‌شده
 
-کارهایی که OneUptime طبق زمان‌بندی اجرا می‌کند، مانند گرفتن مانیتورها توسط پراب‌ها، یا پاک‌سازی داده‌های قدیمی. `cron.job` نام کار است. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+کارهایی که OneUptime طبق زمان‌بندی اجرا می‌کند، مانند گرفتن مانیتورها توسط پراب‌ها، یا پاک‌سازی داده‌های قدیمی. `cron.job` نام کار است.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

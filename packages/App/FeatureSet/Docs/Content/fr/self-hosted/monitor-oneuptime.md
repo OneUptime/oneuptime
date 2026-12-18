@@ -240,7 +240,7 @@ Les erreurs de la tâche se trouvent dans le journal du worker, sous le nom de l
 
 ### OneUptimeCronFailing
 
-Une tâche planifiée a échoué 3 fois ou plus en 15 minutes. Dans une sonde, ces tâches récupèrent les moniteurs qu'elle vérifie et signalent qu'elle est en vie. Elle se déclenche au bout de 5 minutes. This release counts the jobs the app servers run, and not yet the probes'.
+Une tâche planifiée a échoué 3 fois ou plus en 15 minutes. Dans une sonde, ces tâches récupèrent les moniteurs qu'elle vérifie et signalent qu'elle est en vie. Elle se déclenche au bout de 5 minutes.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arri�
 
 ### Tâches planifiées
 
-Les tâches que OneUptime exécute selon une planification, comme la récupération par les sondes de leurs moniteurs, ou le nettoyage des anciennes données. `cron.job` est le nom de la tâche. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+Les tâches que OneUptime exécute selon une planification, comme la récupération par les sondes de leurs moniteurs, ou le nettoyage des anciennes données. `cron.job` est le nom de la tâche.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

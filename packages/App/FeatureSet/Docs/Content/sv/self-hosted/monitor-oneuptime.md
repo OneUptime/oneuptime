@@ -240,7 +240,7 @@ Jobbets fel finns i arbetarens loggar, under jobbets namn, eller i de kritiska a
 
 ### OneUptimeCronFailing
 
-Ett schemalagt jobb misslyckades 3 gånger eller fler på 15 minuter. I en sond hämtar de här jobben de monitorer den kontrollerar och rapporterar att den lever. Larmet utlöses efter 5 minuter. This release counts the jobs the app servers run, and not yet the probes'.
+Ett schemalagt jobb misslyckades 3 gånger eller fler på 15 minuter. I en sond hämtar de här jobben de monitorer den kontrollerar och rapporterar att den lever. Larmet utlöses efter 5 minuter.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ De jobb som OneUptime köar i Valkey och kör i bakgrunden: intagning av telemet
 
 ### Schemalagda jobb
 
-De jobb som OneUptime kör enligt ett schema, till exempel sondernas hämtning av sina monitorer, eller rensningen av gamla data. `cron.job` är jobbets namn. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+De jobb som OneUptime kör enligt ett schema, till exempel sondernas hämtning av sina monitorer, eller rensningen av gamla data. `cron.job` är jobbets namn.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |

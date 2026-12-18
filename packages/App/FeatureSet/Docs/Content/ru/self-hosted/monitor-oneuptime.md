@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-Запланированное задание завершилось ошибкой 3 раза или больше за 15 минут. В зонде такие задания получают мониторы, которые он проверяет, и сообщают, что он жив. Срабатывает через 5 минут. This release counts the jobs the app servers run, and not yet the probes'.
+Запланированное задание завершилось ошибкой 3 раза или больше за 15 минут. В зонде такие задания получают мониторы, которые он проверяет, и сообщают, что он жив. Срабатывает через 5 минут.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Запланированные задания
 
-Задания, которые OneUptime выполняет по расписанию, например получение зондами своих мониторов или очистка старых данных. `cron.job` — имя задания. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+Задания, которые OneUptime выполняет по расписанию, например получение зондами своих мониторов или очистка старых данных. `cron.job` — имя задания.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |

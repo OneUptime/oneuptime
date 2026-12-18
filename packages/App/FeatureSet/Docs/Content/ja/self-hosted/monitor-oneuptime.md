@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-スケジュールされたジョブが、15 分間に 3 回以上失敗しました。プローブでは、これらのジョブがチェックするモニターを取得し、プローブが動いていることを報告します。5 分後に発火します。 This release counts the jobs the app servers run, and not yet the probes'.
+スケジュールされたジョブが、15 分間に 3 回以上失敗しました。プローブでは、これらのジョブがチェックするモニターを取得し、プローブが動いていることを報告します。5 分後に発火します。
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ OneUptime が Valkey のキューに入れ、バックグラウンドで実行�
 
 ### スケジュール済みジョブ
 
-OneUptime がスケジュールに従って実行するジョブ。プローブによるモニターの取得や、古いデータのクリーンアップなどです。`cron.job` はジョブの名前です。 This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
+OneUptime がスケジュールに従って実行するジョブ。プローブによるモニターの取得や、古いデータのクリーンアップなどです。`cron.job` はジョブの名前です。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
