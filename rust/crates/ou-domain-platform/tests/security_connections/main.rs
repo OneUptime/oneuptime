@@ -9,4 +9,5 @@ mod common;
 mod pushed;
 mod routes;
 mod runs;
+mod source_alerts;
 mod support;
