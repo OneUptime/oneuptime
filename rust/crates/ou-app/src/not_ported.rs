@@ -305,13 +305,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading what OneUptime protects is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-protected-entity/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block/destinations",
