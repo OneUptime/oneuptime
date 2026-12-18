@@ -110,12 +110,14 @@ pub async fn read_stored(
     let Some((analysis, analyzed_at, input_hash, llm_log_id)) = row else {
         return Ok(None);
     };
-    Ok(read_analysis(analysis.as_ref()).map(|record| StoredAnalysis {
-        record,
-        analyzed_at,
-        input_hash: input_hash.unwrap_or_default(),
-        llm_log_id,
-    }))
+    Ok(
+        read_analysis(analysis.as_ref()).map(|record| StoredAnalysis {
+            record,
+            analyzed_at,
+            input_hash: input_hash.unwrap_or_default(),
+            llm_log_id,
+        }),
+    )
 }
 
 /// `getProjectLanguageOf`: the language more than half of the members picked, or English.
@@ -130,7 +132,10 @@ pub fn project_language_of(member_languages: &[String]) -> String {
     counts
         .into_iter()
         .find(|(_, count)| count * 2 > member_languages.len())
-        .map_or_else(|| DEFAULT_LANGUAGE.to_string(), |(language, _)| language.to_string())
+        .map_or_else(
+            || DEFAULT_LANGUAGE.to_string(),
+            |(language, _)| language.to_string(),
+        )
 }
 
 /// `ProjectLanguage.getLanguage`: the language a project's people read in - the one more than
@@ -324,12 +329,7 @@ async fn write(
     // The project's AI context first: the team's notes on its systems, so the path to fixed is
     // the team's own.
     let ai_context = AiContextActivity::read(&deps.pool, project_id, &[]).await;
-    let prompt = issue_analysis_prompt(
-        &input.dossier,
-        &input.language,
-        namer,
-        ai_context.as_ref(),
-    );
+    let prompt = issue_analysis_prompt(&input.dossier, &input.language, namer, ai_context.as_ref());
     let response = ask(
         llm,
         CallRequest {
@@ -352,9 +352,8 @@ async fn write(
             return None;
         }
     };
-    let record = read_analysis_answer(&response.content).and_then(|answer| {
-        hold_analysis_to_facts(&answer, &input.built.facts, &input.language)
-    });
+    let record = read_analysis_answer(&response.content)
+        .and_then(|answer| hold_analysis_to_facts(&answer, &input.built.facts, &input.language));
     let Some(record) = record else {
         tracing::error!("DataSecurity AI: the analysis of issue {issue_id} of project {project_id} could not be read; nothing was kept.");
         return None;

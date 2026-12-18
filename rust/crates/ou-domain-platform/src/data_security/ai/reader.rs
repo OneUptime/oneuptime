@@ -117,7 +117,16 @@ impl Read<'_> {
         let select = select_of(columns);
         match self
             .service
-            .find_by(descriptor, query, Some(&select), None, 0, limit, self.props, false)
+            .find_by(
+                descriptor,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                self.props,
+                false,
+            )
             .await
         {
             Ok(found) => Some(found.rows),
@@ -133,7 +142,10 @@ impl Read<'_> {
 
 /// The facts of one source.
 fn facts_of(facts: &[Fact], source: FactSource) -> Vec<&Fact> {
-    facts.iter().filter(|fact| fact.source() == source).collect()
+    facts
+        .iter()
+        .filter(|fact| fact.source() == source)
+        .collect()
 }
 
 /// Every record id the facts rest on, each once.
@@ -305,10 +317,20 @@ pub async fn readable_fact_ids(
     );
     let can_read_owners = match data_store_id {
         Some(store_id) if owner_facts.iter().any(|fact| fact.record_ids.is_empty()) => {
-            read.can_read_any("the store's owners", "DataStoreOwnerUser", store_id, &["_id"])
-                .await
+            read.can_read_any(
+                "the store's owners",
+                "DataStoreOwnerUser",
+                store_id,
+                &["_id"],
+            )
+            .await
                 && read
-                    .can_read_any("the store's owners", "DataStoreOwnerTeam", store_id, &["_id"])
+                    .can_read_any(
+                        "the store's owners",
+                        "DataStoreOwnerTeam",
+                        store_id,
+                        &["_id"],
+                    )
                     .await
         }
         _ => false,

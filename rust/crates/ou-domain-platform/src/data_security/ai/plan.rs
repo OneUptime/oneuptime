@@ -244,9 +244,7 @@ impl ProposalKind {
             }
             Self::FixIssueGroupInCloud => ChangeSafety::ChangesCloudSettings,
             Self::ConfirmFindings | Self::AddDataType => ChangeSafety::RecordsJudgement,
-            Self::TurnOffDataType | Self::AddScanExclusion => {
-                ChangeSafety::ChangesWhatScansLookFor
-            }
+            Self::TurnOffDataType | Self::AddScanExclusion => ChangeSafety::ChangesWhatScansLookFor,
         }
     }
 
@@ -436,7 +434,10 @@ fn combine(rules: &[RuleFacts], work: Work) -> WorkDecision {
     if on.is_empty() {
         return OFF;
     }
-    let winning = if on.iter().any(|(_, autonomy)| *autonomy == Autonomy::Suggest) {
+    let winning = if on
+        .iter()
+        .any(|(_, autonomy)| *autonomy == Autonomy::Suggest)
+    {
         Autonomy::Suggest
     } else {
         Autonomy::WithoutAsking
@@ -643,7 +644,10 @@ mod tests {
 
     #[test]
     fn the_careful_answer_wins_and_names_the_rule_that_gave_it() {
-        let mut picking = rule("a", [None, Some("WithoutAsking"), Some("Off"), Some("bogus")]);
+        let mut picking = rule(
+            "a",
+            [None, Some("WithoutAsking"), Some("Off"), Some("bogus")],
+        );
         picking.llm_provider_id = "provider".to_string();
         let rules = RulesRead {
             rules_set_up: true,

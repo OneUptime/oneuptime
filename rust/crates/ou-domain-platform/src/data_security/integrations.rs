@@ -192,7 +192,9 @@ pub async fn on_issues_opened(
 /// AI on, and "Work on new Data Security issues" on. A read that fails is off, and the issues
 /// open and their owners hear of them either way.
 pub async fn is_automatic_ai_on(pool: &PgPool, project_id: Uuid) -> bool {
-    let switches: Result<Option<(Option<bool>, Option<bool>)>, sqlx::Error> = sqlx::query_as(
+    // Enable AI, and "Work on new Data Security issues", of a project that is there.
+    type Switches = Option<(Option<bool>, Option<bool>)>;
+    let switches: Result<Switches, sqlx::Error> = sqlx::query_as(
         r#"SELECT "enableAi", "enableAutomaticDataSecurityAi" FROM "Project"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -826,9 +828,11 @@ mod tests {
             one.as_str(),
             "**customers \\*prod\\*** (Restricted data), which you own, has a new Data Security issue:\n\n- **Critical**: Anyone on the internet can read it\n\n[Open the store](https://x/store) to see each issue and how to fix it."
         );
-        assert!(notice_markdown(&[&first, &second], "https://x/store", &[], None)
-            .as_str()
-            .contains("has 2 new Data Security issues:"));
+        assert!(
+            notice_markdown(&[&first, &second], "https://x/store", &[], None)
+                .as_str()
+                .contains("has 2 new Data Security issues:")
+        );
         assert_eq!(
             notice_subject("orders", 1),
             "Data Security: 1 new issue on orders"

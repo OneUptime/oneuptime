@@ -36,12 +36,7 @@ impl Data {
 
     /// A list of texts.
     pub fn texts<S: AsRef<str>>(texts: &[S]) -> Self {
-        Self::List(
-            texts
-                .iter()
-                .map(|text| Self::text(text.as_ref()))
-                .collect(),
-        )
+        Self::List(texts.iter().map(|text| Self::text(text.as_ref())).collect())
     }
 
     /// An object of `fields`, in their order.

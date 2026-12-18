@@ -112,7 +112,10 @@ impl DataTypeNamer {
 
     /// `nameOf`.
     pub fn name_of(&self, data_type_id: &str, kept: Option<&str>) -> String {
-        if let Some(info) = DATA_TYPE_CATALOG.iter().find(|info| info.id == data_type_id) {
+        if let Some(info) = DATA_TYPE_CATALOG
+            .iter()
+            .find(|info| info.id == data_type_id)
+        {
             return info.name.to_string();
         }
         let kept = Self::kept_name(data_type_id, kept);
@@ -123,7 +126,10 @@ impl DataTypeNamer {
                 kept
             };
         }
-        let own = self.custom.as_ref().and_then(|names| names.get(data_type_id));
+        let own = self
+            .custom
+            .as_ref()
+            .and_then(|names| names.get(data_type_id));
         if let Some(name) = own
             .map(|name| ou_database_agent::js::js_trim(name))
             .filter(|name| !name.is_empty())
@@ -469,7 +475,11 @@ fn remediation_steps(check_id: &str, kind: &str) -> Option<&'static [&'static st
 fn fill_remediation_text(text: &str, name: &str, region: &str) -> String {
     text.replace("{name}", name).replace(
         "{region}",
-        if region.is_empty() { "<region>" } else { region },
+        if region.is_empty() {
+            "<region>"
+        } else {
+            region
+        },
     )
 }
 
@@ -548,7 +558,9 @@ fn issue_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Marks) -> D
                     Some(Data::List(
                         steps
                             .iter()
-                            .map(|step| Data::text(fill_remediation_text(step, filled_name, &region)))
+                            .map(|step| {
+                                Data::text(fill_remediation_text(step, filled_name, &region))
+                            })
                             .collect(),
                     )),
                 )])
@@ -658,7 +670,12 @@ fn configuration_facts(store: &StoreRecord, marks: &mut Marks) -> Data {
 fn tag_facts(store: &StoreRecord, marks: &mut Marks) -> Vec<(String, Data)> {
     let mut tags: Vec<(String, Data)> = Vec::new();
     for (key, value) in store.cloud_tags.iter().take(MAX_TAGS) {
-        let name = customer_text(Some(key), MAX_TAG_LENGTH, &format!("store.tags.{key}"), marks);
+        let name = customer_text(
+            Some(key),
+            MAX_TAG_LENGTH,
+            &format!("store.tags.{key}"),
+            marks,
+        );
         if name.is_empty() {
             continue;
         }
@@ -681,7 +698,12 @@ fn tag_facts(store: &StoreRecord, marks: &mut Marks) -> Vec<(String, Data)> {
 
 /// `placeFacts`: where a telemetry issue's data was found - the data type and the attribute, log
 /// body or prompt it sits in; never a sample of what it wrote.
-fn place_facts(finding: &FindingRecord, namer: &DataTypeNamer, path: &str, marks: &mut Marks) -> Data {
+fn place_facts(
+    finding: &FindingRecord,
+    namer: &DataTypeNamer,
+    path: &str,
+    marks: &mut Marks,
+) -> Data {
     let data_type = namer.name_of(
         finding.data_type_id.as_deref().unwrap_or_default(),
         finding.data_type_name.as_deref(),
@@ -759,7 +781,11 @@ fn grant_facts(entry: &AccessRecord) -> GrantFacts<'_> {
 
 /// `rankGrants`: the riskiest first - what the fix removes, then public, then outside the
 /// connected accounts, then the most it allows, then the most lately used; of equals, by id.
-fn rank_grants<'a>(grants: &[&'a AccessRecord], check_id: &str, now: DateTime<Utc>) -> Vec<&'a AccessRecord> {
+fn rank_grants<'a>(
+    grants: &[&'a AccessRecord],
+    check_id: &str,
+    now: DateTime<Utc>,
+) -> Vec<&'a AccessRecord> {
     let mut ranked = grants.to_vec();
     ranked.sort_by(|a, b| {
         let removed = |entry: &AccessRecord| is_grant_removed_by_fix(check_id, &grant_facts(entry));
@@ -804,7 +830,11 @@ fn js_round(value: f64) -> f64 {
 /// `analysisFacts`: the facts of an issue - the ones the issue keeps, each with the records it
 /// was read from, and the same facts as OneUptime AI reads them, under the same ids, built in one
 /// pass so the two never disagree.
-pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Marks) -> AnalysisFacts {
+pub fn analysis_facts(
+    dossier: &Dossier,
+    namer: &DataTypeNamer,
+    marks: &mut Marks,
+) -> AnalysisFacts {
     let store = &dossier.store;
     let store_id = if store.id.is_empty() {
         dossier.issue.data_store_id.clone()
@@ -844,7 +874,10 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
 
     // The issue, as its check saw it.
     let issue = issue_facts(dossier, namer, marks);
-    let mut issue_sent = vec![("fact".to_string(), Data::text("the issue, as its check saw it"))];
+    let mut issue_sent = vec![(
+        "fact".to_string(),
+        Data::text("the issue, as its check saw it"),
+    )];
     if let Data::Object(fields) = issue {
         issue_sent.extend(fields);
     }
@@ -952,7 +985,9 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
                 environment: store.environment.clone().filter(|e| !e.is_empty()),
                 tags: tags
                     .iter()
-                    .map(|(key, value)| (key.clone(), value.as_text().unwrap_or_default().to_string()))
+                    .map(|(key, value)| {
+                        (key.clone(), value.as_text().unwrap_or_default().to_string())
+                    })
                     .collect(),
             },
         ),
@@ -960,7 +995,10 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
             "the store",
             vec![
                 ("name", Some(Data::text(&name))),
-                ("kind", Some(Data::text(store.kind.clone().unwrap_or_default()))),
+                (
+                    "kind",
+                    Some(Data::text(store.kind.clone().unwrap_or_default())),
+                ),
                 (
                     "provider",
                     Some(Data::text(store.provider.clone().unwrap_or_default())),
@@ -996,8 +1034,10 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
                 .and_then(Data::as_text)
                 .map(str::to_string),
         };
-        let mut place_sent =
-            vec![("fact".to_string(), Data::text("where the issue's data was found"))];
+        let mut place_sent = vec![(
+            "fact".to_string(),
+            Data::text("where the issue's data was found"),
+        )];
         if let Data::Object(fields) = place {
             place_sent.extend(fields);
         }
@@ -1060,7 +1100,10 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
                     "grantsToAccountsOutsideYours",
                     Some(Data::Number(count(external_grants))),
                 ),
-                ("grantsThatCanWrite", Some(Data::Number(count(write_grants)))),
+                (
+                    "grantsThatCanWrite",
+                    Some(Data::Number(count(write_grants))),
+                ),
                 (
                     "identitiesThatUsedTheirAccessInTheLast90Days",
                     Some(Data::Number(count(used_lately))),
@@ -1123,7 +1166,10 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
                         entry.is_external.then_some(Data::Bool(true)),
                     ),
                     ("lastUsed", Some(Data::text(recency_words(last_used)))),
-                    ("theFixRemovesIt", is_removed_by_fix.then_some(Data::Bool(true))),
+                    (
+                        "theFixRemovesIt",
+                        is_removed_by_fix.then_some(Data::Bool(true)),
+                    ),
                 ],
             ),
         );
@@ -1131,11 +1177,7 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
 
     let mut services = traced.clone();
     services.sort_by(|a, b| {
-        let at = |entry: &AccessRecord| {
-            entry
-                .last_used_at
-                .map_or(0, |at| at.timestamp_millis())
-        };
+        let at = |entry: &AccessRecord| entry.last_used_at.map_or(0, |at| at.timestamp_millis());
         at(b).cmp(&at(a)).then(a.id.cmp(&b.id))
     });
     for (index, entry) in services.into_iter().take(MAX_ANALYSIS_SERVICES).enumerate() {
@@ -1207,7 +1249,11 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
             .overlap_percent
             .filter(|overlap| overlap.is_finite())
             .map(js_round);
-        let kind = copy.other_store.kind.clone().filter(|kind| !kind.is_empty());
+        let kind = copy
+            .other_store
+            .kind
+            .clone()
+            .filter(|kind| !kind.is_empty());
         let environment = copy
             .other_store
             .environment
@@ -1235,7 +1281,10 @@ pub fn analysis_facts(dossier: &Dossier, namer: &DataTypeNamer, marks: &mut Mark
                 vec![
                     ("store", Some(Data::text(other))),
                     ("kind", Some(Data::text(kind.unwrap_or_default()))),
-                    ("environment", Some(Data::text(environment.unwrap_or_default()))),
+                    (
+                        "environment",
+                        Some(Data::text(environment.unwrap_or_default())),
+                    ),
                     ("valuesInCommonPercent", overlap.map(Data::Number)),
                 ],
             ),

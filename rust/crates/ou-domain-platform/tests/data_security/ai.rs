@@ -198,12 +198,19 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     assert!(said.contains("waits"), "{said}");
     assert!(h.mailbox.sent().is_empty());
     let jobs = h.take_jobs().await?;
-    assert_eq!(of(&jobs, "DataSecurity:NotifyOwners")[0]["attempt"], json!("2"));
+    assert_eq!(
+        of(&jobs, "DataSecurity:NotifyOwners")[0]["attempt"],
+        json!("2")
+    );
 
     // The Critical issue is analyzed; the rest are worked on as the defaults say.
     let public = issue_of(&h, "public-read").await?;
     let said = h
-        .ai_job("DataSecurity:AiEvaluateIssue", evaluate_job(&h, public), model.clone())
+        .ai_job(
+            "DataSecurity:AiEvaluateIssue",
+            evaluate_job(&h, public),
+            model.clone(),
+        )
         .await?;
     assert_eq!(
         said,
@@ -240,7 +247,11 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     assert_eq!(kept["aiAnalysisInputHash"].as_str().map(str::len), Some(64));
     let analysis = &kept["aiAnalysis"];
     assert_eq!(
-        (&analysis["version"], &analysis["verdict"], &analysis["language"]),
+        (
+            &analysis["version"],
+            &analysis["verdict"],
+            &analysis["language"]
+        ),
         (&json!(1), &json!("Real"), &json!("en"))
     );
     assert_eq!(
@@ -259,11 +270,25 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
             .unwrap_or_default()
     };
     assert_eq!(
-        [kind_of("S2"), kind_of("R0"), kind_of("R1"), kind_of("N1"), kind_of("O1")],
-        [json!("StoreExposure"), json!("Reach"), json!("Grant"), json!("NothingUsesIt"), json!("Owners")],
+        [
+            kind_of("S2"),
+            kind_of("R0"),
+            kind_of("R1"),
+            kind_of("N1"),
+            kind_of("O1")
+        ],
+        [
+            json!("StoreExposure"),
+            json!("Reach"),
+            json!("Grant"),
+            json!("NothingUsesIt"),
+            json!("Owners")
+        ],
         "{analysis}"
     );
-    assert!(facts.iter().any(|fact| fact["kind"] == "Grant" && fact["principal"] == "Everyone"));
+    assert!(facts
+        .iter()
+        .any(|fact| fact["kind"] == "Grant" && fact["principal"] == "Everyone"));
     let timeline = h
         .read(&format!(
             r#"SELECT "dataSecurityIssueFeedEventType" AS "type", "feedInfoInMarkdown" AS "said"
@@ -275,7 +300,11 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     let record = decisions(&h, public).await?;
     assert_eq!(record.len(), 1);
     assert_eq!(
-        (&record[0]["didAct"], &record[0]["didAnalyze"], &record[0]["skipReason"]),
+        (
+            &record[0]["didAct"],
+            &record[0]["didAnalyze"],
+            &record[0]["skipReason"]
+        ),
         (&json!(true), &json!(true), &Value::Null)
     );
     assert_eq!(
@@ -290,17 +319,27 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     for issue in &open {
         let id = Uuid::parse_str(issue["_id"].as_str().unwrap_or_default())?;
         if id != public {
-            h.ai_job("DataSecurity:AiEvaluateIssue", evaluate_job(&h, id), model.clone())
-                .await?;
+            h.ai_job(
+                "DataSecurity:AiEvaluateIssue",
+                evaluate_job(&h, id),
+                model.clone(),
+            )
+            .await?;
         }
     }
 
     // Asked again with nothing changed: no model call, and the record says why.
-    h.ai_job("DataSecurity:AiEvaluateIssue", evaluate_job(&h, public), model.clone())
-        .await?;
+    h.ai_job(
+        "DataSecurity:AiEvaluateIssue",
+        evaluate_job(&h, public),
+        model.clone(),
+    )
+    .await?;
     let analyzed = open
         .iter()
-        .filter(|issue| ["Critical", "High"].contains(&issue["severity"].as_str().unwrap_or_default()))
+        .filter(|issue| {
+            ["Critical", "High"].contains(&issue["severity"].as_str().unwrap_or_default())
+        })
         .count();
     assert_eq!(model.calls().len(), analyzed);
     let record = decisions(&h, public).await?;
@@ -320,8 +359,14 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     let (ada, bo) = (to("ada@example.com"), to("bo@example.com"));
     for html in [&ada, &bo] {
         assert!(html.contains("OneUptime AI: <strong>Real</strong>. The bucket policy lets anyone on the internet read it."), "{html}");
-        assert!(html.contains(&format!("/{}/data-security/ai", h.project)), "{html}");
-        assert!(html.contains("OneUptime AI looks at new issues as your AI rules allow."), "{html}");
+        assert!(
+            html.contains(&format!("/{}/data-security/ai", h.project)),
+            "{html}"
+        );
+        assert!(
+            html.contains("OneUptime AI looks at new issues as your AI rules allow."),
+            "{html}"
+        );
     }
     // The shortest path rests on who can reach the store, which Bo may not read.
     assert!(ada.contains("Shortest path to fixed: Block public access on the bucket, then review who can reach it."), "{ada}");
@@ -330,7 +375,8 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
 }
 
 #[tokio::test]
-async fn with_no_provider_the_record_says_so_and_the_email_goes_without_an_analysis() -> TestResult {
+async fn with_no_provider_the_record_says_so_and_the_email_goes_without_an_analysis() -> TestResult
+{
     let Some(h) = Harness::start().await? else {
         return Ok(());
     };
@@ -350,7 +396,11 @@ async fn with_no_provider_the_record_says_so_and_the_email_goes_without_an_analy
     let public = issue_of(&h, "public-read").await?;
     let record = decisions(&h, public).await?;
     assert_eq!(
-        (&record[0]["didAct"], &record[0]["skipReason"], &record[0]["entries"][0]),
+        (
+            &record[0]["didAct"],
+            &record[0]["skipReason"],
+            &record[0]["entries"][0]
+        ),
         (
             &json!(false),
             &json!("NothingToDo"),
@@ -370,8 +420,10 @@ async fn with_no_provider_the_record_says_so_and_the_email_goes_without_an_analy
     assert_eq!(said, format!("Emailed 2 owners of store {store}"));
     let sent = h.mailbox.sent();
     assert_eq!(sent.len(), 2);
-    assert!(sent.iter().all(|(_, _, html)| !html.contains("OneUptime AI:")
-        && html.contains("OneUptime AI looks at new issues as your AI rules allow.")));
+    assert!(sent
+        .iter()
+        .all(|(_, _, html)| !html.contains("OneUptime AI:")
+            && html.contains("OneUptime AI looks at new issues as your AI rules allow.")));
     Ok(())
 }
 
@@ -389,12 +441,22 @@ async fn with_ai_off_the_email_goes_at_once_and_nothing_is_worked_on() -> TestRe
         .iter()
         .all(|(_, _, html)| !html.contains("OneUptime AI")));
     let jobs = h.take_jobs().await?;
-    assert!(of(&jobs, "DataSecurity:AiEvaluateIssue").is_empty(), "{jobs:?}");
-    assert!(of(&jobs, "DataSecurity:NotifyOwners").is_empty(), "{jobs:?}");
+    assert!(
+        of(&jobs, "DataSecurity:AiEvaluateIssue").is_empty(),
+        "{jobs:?}"
+    );
+    assert!(
+        of(&jobs, "DataSecurity:NotifyOwners").is_empty(),
+        "{jobs:?}"
+    );
     // Asked anyway, it does nothing and writes nothing.
     let public = issue_of(&h, "public-read").await?;
     let said = h
-        .ai_job("DataSecurity:AiEvaluateIssue", evaluate_job(&h, public), model.clone())
+        .ai_job(
+            "DataSecurity:AiEvaluateIssue",
+            evaluate_job(&h, public),
+            model.clone(),
+        )
         .await?;
     assert!(said.contains("off"), "{said}");
     assert!(model.calls().is_empty());
@@ -422,8 +484,12 @@ async fn the_projects_ai_rules_decide_what_is_worked_on_and_on_which_provider() 
     evaluate_project(&h.deps, h.project, Utc::now()).await?;
     h.take_jobs().await?;
     let public = issue_of(&h, "public-read").await?;
-    h.ai_job("DataSecurity:AiEvaluateIssue", evaluate_job(&h, public), model.clone())
-        .await?;
+    h.ai_job(
+        "DataSecurity:AiEvaluateIssue",
+        evaluate_job(&h, public),
+        model.clone(),
+    )
+    .await?;
     let calls = model.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].llm_provider_id, Some(provider));
@@ -451,8 +517,12 @@ async fn the_projects_ai_rules_decide_what_is_worked_on_and_on_which_provider() 
         .read(r#"SELECT "_id" FROM "DataSecurityIssue" WHERE "checkId" <> 'public-read' AND "status" = 'Open' LIMIT 1"#)
         .await?;
     let other = Uuid::parse_str(other[0]["_id"].as_str().unwrap_or_default())?;
-    h.ai_job("DataSecurity:AiEvaluateIssue", evaluate_job(&h, other), model.clone())
-        .await?;
+    h.ai_job(
+        "DataSecurity:AiEvaluateIssue",
+        evaluate_job(&h, other),
+        model.clone(),
+    )
+    .await?;
     assert_eq!(model.calls().len(), 1);
     let record = decisions(&h, other).await?;
     assert_eq!(
@@ -471,8 +541,8 @@ async fn a_held_email_goes_after_ten_minutes_whatever_is_still_worked_on() -> Te
     evaluate_project(&h.deps, h.project, Utc::now()).await?;
     let jobs = h.take_jobs().await?;
     let mut notice = of(&jobs, "DataSecurity:NotifyOwners")[0].clone();
-    notice["openedAt"] = json!((Utc::now() - Duration::minutes(11))
-        .to_rfc3339_opts(SecondsFormat::Millis, true));
+    notice["openedAt"] =
+        json!((Utc::now() - Duration::minutes(11)).to_rfc3339_opts(SecondsFormat::Millis, true));
     notice["attempt"] = json!("9");
     let said = h.job("DataSecurity:NotifyOwners", notice).await?;
     assert_eq!(said, format!("Emailed 2 owners of store {store}"));

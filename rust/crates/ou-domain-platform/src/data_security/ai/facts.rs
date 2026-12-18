@@ -81,7 +81,13 @@ pub enum Part {
 }
 
 /// `DATA_SECURITY_ANALYSIS_PARTS`.
-pub const PARTS: [Part; 5] = [Part::Reason, Part::Risk, Part::Breaks, Part::Path, Part::Draft];
+pub const PARTS: [Part; 5] = [
+    Part::Reason,
+    Part::Risk,
+    Part::Breaks,
+    Part::Path,
+    Part::Draft,
+];
 
 impl Part {
     /// Its stored name.
@@ -190,7 +196,11 @@ impl Recency {
 }
 
 /// `getDataSecurityRecency`.
-pub fn recency(at: Option<DateTime<Utc>>, now: DateTime<Utc>, has_no_recorded_use: bool) -> Recency {
+pub fn recency(
+    at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    has_no_recorded_use: bool,
+) -> Recency {
     let Some(at) = at else {
         return if has_no_recorded_use {
             Recency::Never
@@ -475,7 +485,9 @@ impl Fact {
                 repository_name,
                 paths,
                 ..
-            } => std::iter::once(repository_name).chain(paths.iter()).collect(),
+            } => std::iter::once(repository_name)
+                .chain(paths.iter())
+                .collect(),
             FactBody::Owners { owner_names, .. } => owner_names.iter().collect(),
             _ => Vec::new(),
         };
@@ -493,10 +505,7 @@ impl Fact {
         map.insert("kind".to_string(), json!(self.body.kind()));
         map.insert("recordIds".to_string(), json!(self.record_ids));
         match &self.body {
-            FactBody::Issue {
-                check_id,
-                severity,
-            } => {
+            FactBody::Issue { check_id, severity } => {
                 map.insert("checkId".to_string(), json!(check_id));
                 map.insert("severity".to_string(), json!(severity));
             }
@@ -537,7 +546,11 @@ impl Fact {
                 optional_text(&mut map, "environment", environment.as_ref());
                 map.insert(
                     "tags".to_string(),
-                    Value::Array(tags.iter().map(|(key, value)| json!([key, value])).collect()),
+                    Value::Array(
+                        tags.iter()
+                            .map(|(key, value)| json!([key, value]))
+                            .collect(),
+                    ),
                 );
             }
             FactBody::Place {
@@ -662,14 +675,23 @@ impl Fact {
     /// left out.
     pub fn read(value: &Value) -> Option<Self> {
         let raw = value.as_object()?;
-        let text = |key: &str| raw.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let text = |key: &str| {
+            raw.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
         let optional = |key: &str| {
             raw.get(key)
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty())
                 .map(str::to_string)
         };
-        let number = |key: &str| raw.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+        let number = |key: &str| {
+            raw.get(key)
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite())
+        };
         let flag = |key: &str| raw.get(key) == Some(&Value::Bool(true));
         let texts = |key: &str| -> Vec<String> {
             raw.get(key)
@@ -697,7 +719,8 @@ impl Fact {
                 data_type_names: texts("dataTypeNames"),
                 sensitivity: Some(text("sensitivity"))
                     .filter(|level| {
-                        ["Public", "Internal", "Confidential", "Restricted"].contains(&level.as_str())
+                        ["Public", "Internal", "Confidential", "Restricted"]
+                            .contains(&level.as_str())
                     })
                     .unwrap_or_default(),
                 records: number("records"),
@@ -840,7 +863,8 @@ fn names_an_acl(text: &str) -> bool {
         if !is_word(after) {
             return true;
         }
-        after.is_some_and(|c| c.eq_ignore_ascii_case(&'s')) && !is_word(chars.get(start + 4).copied())
+        after.is_some_and(|c| c.eq_ignore_ascii_case(&'s'))
+            && !is_word(chars.get(start + 4).copied())
     })
 }
 
@@ -1039,7 +1063,11 @@ fn hold_line(
     }
     let lower = text.to_lowercase();
     for fact in facts {
-        if fact.mentions().iter().any(|name| lower.contains(name.as_str())) && !cited.contains(&fact.id)
+        if fact
+            .mentions()
+            .iter()
+            .any(|name| lower.contains(name.as_str()))
+            && !cited.contains(&fact.id)
         {
             cited.push(fact.id.clone());
         }
@@ -1099,7 +1127,13 @@ pub fn read_analysis(value: Option<&Value>) -> Option<AnalysisRecord> {
     let facts: Vec<Fact> = raw
         .get("facts")
         .and_then(Value::as_array)
-        .map(|facts| facts.iter().filter_map(Fact::read).take(MAX_FACTS).collect())
+        .map(|facts| {
+            facts
+                .iter()
+                .filter_map(Fact::read)
+                .take(MAX_FACTS)
+                .collect()
+        })
         .unwrap_or_default();
     let ids: HashSet<&str> = facts.iter().map(|fact| fact.id.as_str()).collect();
     let mut lines = BTreeMap::new();
@@ -1292,7 +1326,11 @@ mod tests {
             &answer(
                 "Real",
                 &[
-                    (Part::Reason, "Anyone can read it (S1, I1).", &["s1", "I1", "Z9"]),
+                    (
+                        Part::Reason,
+                        "Anyone can read it (S1, I1).",
+                        &["s1", "I1", "Z9"],
+                    ),
                     (Part::Risk, "Analytics-Bot reads it [Q7].", &["S1"]),
                     (Part::Breaks, "Too short", &[]),
                     (Part::Draft, "Accept it, it is fine.", &["S1"]),
@@ -1313,7 +1351,10 @@ mod tests {
         );
         // A name it says rests on that name's fact; brackets citing no fact stay.
         assert_eq!(
-            record.lines.get(&Part::Risk).map(|line| (line.text.as_str(), line.facts.clone())),
+            record
+                .lines
+                .get(&Part::Risk)
+                .map(|line| (line.text.as_str(), line.facts.clone())),
             Some((
                 "Analytics-Bot reads it [Q7].",
                 vec!["S1".to_string(), "R1".to_string()]
@@ -1390,8 +1431,14 @@ mod tests {
         assert_eq!(round_count(Some(1_250.0)), Some(1_300));
         assert_eq!(round_count(Some(-1.0)), None);
         let now = Utc::now();
-        assert_eq!(recency(Some(now - Duration::hours(3)), now, false), Recency::Day);
-        assert_eq!(recency(Some(now - Duration::days(45)), now, false), Recency::Quarter);
+        assert_eq!(
+            recency(Some(now - Duration::hours(3)), now, false),
+            Recency::Day
+        );
+        assert_eq!(
+            recency(Some(now - Duration::days(45)), now, false),
+            Recency::Quarter
+        );
         assert_eq!(recency(None, now, true), Recency::Never);
         assert_eq!(recency(None, now, false), Recency::Unknown);
     }

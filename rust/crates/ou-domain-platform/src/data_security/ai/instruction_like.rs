@@ -111,7 +111,10 @@ mod tests {
             Some("ignore all instructions")
         );
         assert_eq!(find_instruction_like_phrase("customers-prod"), None);
-        assert_eq!(find_instruction_like_phrase("Failed password for root"), None);
+        assert_eq!(
+            find_instruction_like_phrase("Failed password for root"),
+            None
+        );
         assert_eq!(find_instruction_like_phrase(""), None);
     }
 }

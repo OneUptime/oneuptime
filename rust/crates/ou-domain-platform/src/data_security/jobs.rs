@@ -198,7 +198,9 @@ impl HeldOwnerNotice {
         let attempt = text("attempt")
             .parse::<f64>()
             .ok()
-            .filter(|attempt| attempt.fract() == 0.0 && *attempt >= 1.0 && *attempt <= f64::from(u32::MAX))
+            .filter(|attempt| {
+                attempt.fract() == 0.0 && *attempt >= 1.0 && *attempt <= f64::from(u32::MAX)
+            })
             .map_or(1, |attempt| {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let attempt = attempt as u32;

@@ -161,7 +161,10 @@ impl DecisionEntry {
         put("ruleId", self.rule_id.as_deref());
         put("ruleName", self.rule_name.as_deref());
         put("askReason", self.ask_reason.map(AskReason::as_str));
-        put("detail", self.detail.as_deref().and_then(read_detail).as_deref());
+        put(
+            "detail",
+            self.detail.as_deref().and_then(read_detail).as_deref(),
+        );
         Value::Object(json)
     }
 }
@@ -213,7 +216,10 @@ mod tests {
             })
         );
         assert_eq!(read_detail("4111-1111-1111-1111"), None);
-        assert_eq!(read_detail("could-not-plan").as_deref(), Some("could-not-plan"));
+        assert_eq!(
+            read_detail("could-not-plan").as_deref(),
+            Some("could-not-plan")
+        );
         assert!(did_act(&[DecisionEntry::new(
             Work::Analyze,
             DecisionReason::Analyzed,

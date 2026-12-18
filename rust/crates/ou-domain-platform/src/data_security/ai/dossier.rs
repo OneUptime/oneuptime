@@ -365,7 +365,7 @@ async fn read_copies(
             ))
         })
         .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|(overlap, _)| std::cmp::Reverse(*overlap));
     Ok(found
         .into_iter()
         .take(MAX_ANALYSIS_COPIES)
@@ -414,7 +414,11 @@ fn response_action_reach(action: &str) -> (&'static [&'static str], &'static [&'
     use crate::data_security::kinds::kind as k;
     match action {
         "Block public access" => (
-            &[k::AWS_S3_BUCKET, k::AZURE_STORAGE_ACCOUNT, k::GCP_STORAGE_BUCKET],
+            &[
+                k::AWS_S3_BUCKET,
+                k::AZURE_STORAGE_ACCOUNT,
+                k::GCP_STORAGE_BUCKET,
+            ],
             &["public-read", "public-write", "public-access-not-blocked"],
         ),
         "Revoke sharing" => (
@@ -512,7 +516,11 @@ async fn read_responses(
     };
     Ok(actions
         .into_iter()
-        .filter(|action| response_action_reach(action).1.contains(&issue.check_id.as_str()))
+        .filter(|action| {
+            response_action_reach(action)
+                .1
+                .contains(&issue.check_id.as_str())
+        })
         .map(|action| {
             let reason = if action == "Block public access" && is_public_by_design {
                 Some("PublicByDesign")
@@ -558,7 +566,12 @@ async fn read_proposals(
 /// `FeedPersonName.readNames` of one owner: someone only invited by the name typed with their
 /// invitation, a member by their name - never their address - and "Somebody" when it cannot be
 /// read.
-async fn owner_name(service: &PgService, project_id: Uuid, user_id: Uuid, name: Option<&str>) -> String {
+async fn owner_name(
+    service: &PgService,
+    project_id: Uuid,
+    user_id: Uuid,
+    name: Option<&str>,
+) -> String {
     match pending_invitee_name(service, &user_id.to_string(), &project_id.to_string()).await {
         Ok(Some(invited)) => {
             let name = ou_model_hooks::feed::display_name(invited.as_deref());
@@ -728,7 +741,8 @@ mod tests {
 
     #[test]
     fn a_stores_tags_are_read_in_the_order_node_reads_them() {
-        let tags = json!({ "team": "a", "Name": "b", "env": "c", "10": "d", "2": "e", "owner": "f" });
+        let tags =
+            json!({ "team": "a", "Name": "b", "env": "c", "10": "d", "2": "e", "owner": "f" });
         let keys: Vec<String> = tags
             .as_object()
             .map(jsonb_entries)

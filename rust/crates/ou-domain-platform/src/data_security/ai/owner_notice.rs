@@ -121,7 +121,8 @@ pub async fn send(
     }
     let is_ai_working = is_automatic_ai_on(pool, notice.project_id).await;
     let waited_for = now.signed_duration_since(notice.opened_at);
-    let max_wait = chrono::Duration::from_std(OWNER_NOTICE_MAX_WAIT).unwrap_or(chrono::Duration::MAX);
+    let max_wait =
+        chrono::Duration::from_std(OWNER_NOTICE_MAX_WAIT).unwrap_or(chrono::Duration::MAX);
     if is_ai_working
         && waited_for < max_wait
         && is_any_still_worked_on(pool, notice, &issues).await?
@@ -212,6 +213,7 @@ async fn is_any_still_worked_on(
 /// Each owner's lines for each issue (`analysisLinesFor`): the analysis the issue keeps, as the
 /// owner may read it - none when they may not read the issue, or nothing of the analysis they may
 /// read. Each issue's analysis, and each owner's permissions, are read once.
+#[derive(Debug)]
 pub struct OwnerAnalysisLines<'a> {
     deps: &'a ExecutorDeps,
     project_id: Uuid,
@@ -286,10 +288,7 @@ pub fn owner_notice_analysis_lines(view: &AnalysisView) -> Vec<MarkdownText> {
             &["OneUptime AI: **", "**. ", ""],
             &[MarkdownArg::Text(verdict), MarkdownArg::Text(&reason.text)],
         ),
-        None => FeedMarkdown::template(
-            &["OneUptime AI: **", "**."],
-            &[MarkdownArg::Text(verdict)],
-        ),
+        None => FeedMarkdown::template(&["OneUptime AI: **", "**."], &[MarkdownArg::Text(verdict)]),
     }];
     if let Some(path) = view.lines.get(&Part::Path) {
         lines.push(FeedMarkdown::template(

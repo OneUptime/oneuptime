@@ -187,7 +187,9 @@ mod tests {
     fn every_set_column_must_hold_without_regard_to_case() {
         assert!(rule_matches(&rule(json!({})), &issue()));
         assert!(rule_matches(
-            &rule(json!({ "dataSecurityChecks": ["PUBLIC-READ"], "dataStoreLabels": [{ "_id": "abc" }] })),
+            &rule(
+                json!({ "dataSecurityChecks": ["PUBLIC-READ"], "dataStoreLabels": [{ "_id": "abc" }] })
+            ),
             &issue()
         ));
         assert!(!rule_matches(

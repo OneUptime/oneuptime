@@ -8,9 +8,7 @@ use crate::data_security::jobs::AI_EVALUATE_ISSUE_JOB;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ProjectLlm;
-use ou_workers::catalog::{
-    DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
-};
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
@@ -86,7 +84,9 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 Ok(match evaluation {
                     None => done(
                         0,
-                        format!("Issue {issue_id}: OneUptime AI is off, or the issue is no longer open"),
+                        format!(
+                            "Issue {issue_id}: OneUptime AI is off, or the issue is no longer open"
+                        ),
                     ),
                     Some(evaluation) => {
                         let what: Vec<String> = evaluation

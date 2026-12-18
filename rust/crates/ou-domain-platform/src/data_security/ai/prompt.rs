@@ -195,7 +195,9 @@ mod tests {
         assert!(asked.starts_with("You are OneUptime's data security analyst."));
         assert!(asked.contains("of at most 300 characters, in German."));
         assert!(!asked.contains("This issue is in a service's telemetry."));
-        assert!(asked.ends_with("\"path\": {\"text\": \"...\", \"facts\": [\"A1\", \"D1\", \"O1\"]}, \"draft\": null}"));
+        assert!(asked.ends_with(
+            "\"path\": {\"text\": \"...\", \"facts\": [\"A1\", \"D1\", \"O1\"]}, \"draft\": null}"
+        ));
         assert!(analyst_instructions("secrets-in-telemetry", "xx")
             .contains("This issue is in a service's telemetry."));
         assert_eq!(analysis_language_name("zh-TW"), "Chinese (Traditional)");
@@ -207,7 +209,10 @@ mod tests {
         let answer = read_analysis_answer(
             r#"{"verdict": "Real", "reason": {"text": "It is open.", "facts": ["S2"]}, "risk": null, "draft": null}"#,
         );
-        assert_eq!(answer.as_ref().map(|answer| answer.verdict.as_str()), Some("Real"));
+        assert_eq!(
+            answer.as_ref().map(|answer| answer.verdict.as_str()),
+            Some("Real")
+        );
         assert_eq!(
             answer.map(|answer| answer.lines.keys().copied().collect::<Vec<_>>()),
             Some(vec![Part::Reason])

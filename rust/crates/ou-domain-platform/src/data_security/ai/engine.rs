@@ -461,7 +461,10 @@ async fn record(
         .any(|entry| entry.reason == DecisionReason::Analyzed);
     let mut row: Map<String, Value> = Map::from_iter([
         ("projectId".to_string(), json!(project_id.to_string())),
-        ("dataSecurityIssueId".to_string(), json!(issue.id.to_string())),
+        (
+            "dataSecurityIssueId".to_string(),
+            json!(issue.id.to_string()),
+        ),
         (
             "dataStoreId".to_string(),
             json!(issue.data_store_id.to_string()),
@@ -575,17 +578,31 @@ async fn evaluate(
         _ => None,
     };
     if let Some(skip_reason) = skipped {
-        return record(deps, project_id, &issue, Some(plan), Vec::new(), Some(skip_reason))
-            .await
-            .map(Some);
+        return record(
+            deps,
+            project_id,
+            &issue,
+            Some(plan),
+            Vec::new(),
+            Some(skip_reason),
+        )
+        .await
+        .map(Some);
     }
     if let Some(limit) = daily_limit_reached(pool, project_id, store.id, now)
         .await
         .map_err(failed)?
     {
-        return record(deps, project_id, &issue, Some(plan), Vec::new(), Some(limit))
-            .await
-            .map(Some);
+        return record(
+            deps,
+            project_id,
+            &issue,
+            Some(plan),
+            Vec::new(),
+            Some(limit),
+        )
+        .await
+        .map(Some);
     }
     let mut entries: Vec<DecisionEntry> = Vec::new();
     let analyze_work = plan.work(Work::Analyze).clone();

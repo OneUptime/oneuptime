@@ -12,10 +12,10 @@
 //! on until Data Observability is off too, as the stores it finds are the databases and buckets
 //! Data Observability suggests and watches.
 
+use super::ai::owner_notice::{self, NoticeOutcome};
 use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
-use super::ai::owner_notice::{self, NoticeOutcome};
 use super::jobs::{
     queue_discovery, queue_evaluation, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
     GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB,
@@ -222,9 +222,10 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     .await
                     .map_err(|error| failed(error.to_string()))?;
                 Ok(match outcome {
-                    NoticeOutcome::Sent { emailed } => {
-                        done(emailed, format!("Emailed {emailed} owners of store {store}"))
-                    }
+                    NoticeOutcome::Sent { emailed } => done(
+                        emailed,
+                        format!("Emailed {emailed} owners of store {store}"),
+                    ),
                     NoticeOutcome::Waiting => done(
                         0,
                         format!("The owners' email of store {store} waits for OneUptime AI's work"),

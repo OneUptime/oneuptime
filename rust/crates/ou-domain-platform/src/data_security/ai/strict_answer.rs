@@ -263,12 +263,11 @@ fn read_shape(shape: &Shape, value: Option<&Value>) -> Option<Option<Value>> {
                         }
                         return None;
                     }
-                    Some(found) => match read_shape(field, Some(found))? {
-                        Some(value) => {
+                    Some(found) => {
+                        if let Some(value) = read_shape(field, Some(found))? {
                             read.insert((*name).to_string(), value);
                         }
-                        None => {}
-                    },
+                    }
                 }
             }
             Some(Some(Value::Object(read)))
@@ -287,7 +286,9 @@ pub fn answer_json_text(content: &str) -> Option<&str> {
     let rest = text.strip_prefix("```")?;
     let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphabetic());
     let rest = rest.trim_start_matches([' ', '\t']);
-    let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n'))?;
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))?;
     // `/\r?\n?```$/`
     let inside = rest.strip_suffix("```")?;
     let inside = inside
