@@ -50,6 +50,7 @@ pub mod health_actions;
 pub mod health_catalogue;
 pub mod health_findings;
 pub mod health_history;
+pub mod host_checks;
 pub mod ingress_certificates;
 pub mod instance_changes;
 pub mod instance_health_log;

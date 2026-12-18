@@ -139,22 +139,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking whether the people on your on-call policies can be paged is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
-        answer: "Checking whether this server can send email is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
         answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
         routes: &[
             "GET /api/setup-health",
@@ -305,6 +289,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-trusted-proxies/automatic",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/telemetry-ai/fix",
+        ],
+        issue: 15135,
     },
     NotPortedRoute {
         answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
