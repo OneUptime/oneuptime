@@ -7620,5 +7620,10 @@
   "Grace period ended": "انتهت فترة السماح",
   "Partly sent": "أُرسل جزئيًا",
   "No recipients": "لا مستلمين",
-  "People": "الأشخاص"
+  "People": "الأشخاص",
+  "Blocked Email Domains": "نطاقات البريد الإلكتروني المحظورة",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "لا يمكن لأحد التسجيل بعنوان بريد إلكتروني في هذه النطاقات أو نطاقاتها الفرعية. لا يزال بإمكان الحسابات الموجودة تسجيل الدخول.",
+  "Edit Blocked Domains": "تعديل النطاقات المحظورة",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "نطاق واحد في كل سطر، مثل example.com. يسري أي تغيير على التسجيل التالي.",
+  "No domains are blocked.": "لا توجد نطاقات محظورة."
 }
