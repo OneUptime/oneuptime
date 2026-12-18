@@ -101,9 +101,8 @@ async fn rule_state(
     rule_table: &str,
     id: &str,
 ) -> Result<(bool, Value), Box<dyn std::error::Error>> {
-    let sql = format!(
-        "SELECT \"isEnabled\", \"emptiedLimits\" FROM \"{rule_table}\" WHERE _id = $1"
-    );
+    let sql =
+        format!("SELECT \"isEnabled\", \"emptiedLimits\" FROM \"{rule_table}\" WHERE _id = $1");
     let (enabled, note): (bool, Option<Value>) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(Uuid::parse_str(id)?)
         .fetch_one(pool)
@@ -125,9 +124,8 @@ fn service(pool: &PgPool, audit: &Arc<RecordingAuditEmitter>) -> PgService {
 #[test]
 fn every_list_a_rule_can_be_limited_to_has_its_join_table() -> TestResult {
     // Node's RULE_CRITERIA_FIELDS_BY_MODEL, as the TypeScript has it.
-    let fixture: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
-        "fixtures/rule_criteria_fields_by_model.json"
-    ))?;
+    let fixture: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("fixtures/rule_criteria_fields_by_model.json"))?;
     let lists = rule_limit_lists();
     let mut found = 0;
     for (rule_table, fields) in &fixture {
@@ -149,17 +147,26 @@ fn every_list_a_rule_can_be_limited_to_has_its_join_table() -> TestResult {
     }
     // The AI rule's scope lists, where an empty list lets it use everything.
     for list in ["runbooks", "codeRepositories", "externalMcpServers"] {
-        assert!(lists.iter().any(|found| found.rule_table == "AutoRemediationRule"
-            && found.list == list
-            && found.kind == RuleLimitListKind::Scope));
+        assert!(lists
+            .iter()
+            .any(|found| found.rule_table == "AutoRemediationRule"
+                && found.list == list
+                && found.kind == RuleLimitListKind::Scope));
     }
     assert_eq!(lists.len(), found + 3);
-    // Each is a join table of the rule and the record, with both columns.
+    // Each is a join table of the rule and the record, with both columns, in the schema the
+    // database is made with.
+    let schema = include_str!("../baseline/schema.sql");
     for list in lists {
-        let join = table(list.join_table)?;
+        let start = format!("CREATE TABLE public.\"{}\" (", list.join_table);
+        let join = schema
+            .split(start.as_str())
+            .nth(1)
+            .and_then(|rest| rest.split(");").next())
+            .ok_or_else(|| format!("no join table {}", list.join_table))?;
         for column in [&list.rule_column, &list.record_column] {
             assert!(
-                join.columns().iter().any(|found| found.name == column.as_str()),
+                join.contains(&format!("\"{column}\" uuid NOT NULL")),
                 "{}.{column}",
                 list.join_table
             );
@@ -245,10 +252,15 @@ async fn the_last_label_a_rule_was_limited_to_switches_it_off_when_it_is_deleted
         return Err(format!("switching on was not refused: {refused:?}").into());
     };
     assert!(
-        words.contains("because every record it was limited to in Incident Labels was deleted: Blue."),
+        words.contains(
+            "because every record it was limited to in Incident Labels was deleted: Blue."
+        ),
         "{words}"
     );
-    assert!(words.contains("send incidentLabels with the update"), "{words}");
+    assert!(
+        words.contains("send incidentLabels with the update"),
+        "{words}"
+    );
     assert!(!rule_state(&pool, "IncidentOnCallRule", ONLY_BLUE).await?.0);
 
     // Switched on with what its list holds now, it is on, and its note goes.

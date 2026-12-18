@@ -67,19 +67,94 @@ pub struct RuleLimitList {
 /// The lists among each rule kind's match fields (Node's `RULE_CRITERIA_FIELDS_BY_MODEL`, the
 /// fields of it that are lists of records with a join table).
 const MATCH_LISTS: &[(&str, &[&str])] = &[
-    ("AIPostmortemRule", &["monitors", "incidentSeverities", "labels", "monitorLabels"]),
-    ("AlertEpisodeLabelRule", &["alertSeverities", "episodeLabels"]),
-    ("AlertEpisodeOnCallRule", &["alertSeverities", "episodeLabels"]),
-    ("AlertEpisodeOwnerRule", &["alertSeverities", "episodeLabels"]),
-    ("AlertEpisodePrivacyRule", &["alertSeverities", "episodeLabels"]),
-    ("AlertGroupingRule", &["monitors", "alertSeverities", "alertLabels", "monitorLabels"]),
-    ("AlertIncidentRule", &["monitors", "alertSeverities", "alertLabels", "monitorLabels"]),
-    ("AlertLabelRule", &["monitors", "alertSeverities", "alertLabels", "monitorLabels"]),
-    ("AlertOnCallRule", &["monitors", "alertSeverities", "alertLabels", "monitorLabels"]),
-    ("AlertOwnerRule", &["monitors", "alertSeverities", "alertLabels", "monitorLabels"]),
-    ("AlertPrivacyRule", &["monitors", "alertSeverities", "alertLabels", "monitorLabels"]),
+    (
+        "AIPostmortemRule",
+        &["monitors", "incidentSeverities", "labels", "monitorLabels"],
+    ),
+    (
+        "AlertEpisodeLabelRule",
+        &["alertSeverities", "episodeLabels"],
+    ),
+    (
+        "AlertEpisodeOnCallRule",
+        &["alertSeverities", "episodeLabels"],
+    ),
+    (
+        "AlertEpisodeOwnerRule",
+        &["alertSeverities", "episodeLabels"],
+    ),
+    (
+        "AlertEpisodePrivacyRule",
+        &["alertSeverities", "episodeLabels"],
+    ),
+    (
+        "AlertGroupingRule",
+        &[
+            "monitors",
+            "alertSeverities",
+            "alertLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "AlertIncidentRule",
+        &[
+            "monitors",
+            "alertSeverities",
+            "alertLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "AlertLabelRule",
+        &[
+            "monitors",
+            "alertSeverities",
+            "alertLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "AlertOnCallRule",
+        &[
+            "monitors",
+            "alertSeverities",
+            "alertLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "AlertOwnerRule",
+        &[
+            "monitors",
+            "alertSeverities",
+            "alertLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "AlertPrivacyRule",
+        &[
+            "monitors",
+            "alertSeverities",
+            "alertLabels",
+            "monitorLabels",
+        ],
+    ),
     ("AlertReminderRule", &["alertSeverities", "labels"]),
-    ("AutoRemediationRule", &["monitors", "incidentSeverities", "alertSeverities", "labels", "monitorLabels", "services", "serviceLabels", "dataStoreLabels"]),
+    (
+        "AutoRemediationRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "alertSeverities",
+            "labels",
+            "monitorLabels",
+            "services",
+            "serviceLabels",
+            "dataStoreLabels",
+        ],
+    ),
     ("CephClusterLabelRule", &["cephClusterLabels"]),
     ("CephClusterOwnerRule", &["cephClusterLabels"]),
     ("CloudResourceLabelRule", &["matchLabels"]),
@@ -98,17 +173,77 @@ const MATCH_LISTS: &[(&str, &[&str])] = &[
     ("DockerSwarmClusterOwnerRule", &["dockerSwarmClusterLabels"]),
     ("HostLabelRule", &["hostLabels"]),
     ("HostOwnerRule", &["hostLabels"]),
-    ("IncidentEpisodeLabelRule", &["incidentSeverities", "episodeLabels"]),
-    ("IncidentEpisodeOnCallRule", &["incidentSeverities", "episodeLabels"]),
-    ("IncidentEpisodeOwnerRule", &["incidentSeverities", "episodeLabels"]),
-    ("IncidentEpisodePrivacyRule", &["incidentSeverities", "episodeLabels"]),
-    ("IncidentGroupingRule", &["monitors", "incidentSeverities", "incidentLabels", "monitorLabels"]),
-    ("IncidentLabelRule", &["monitors", "incidentSeverities", "incidentLabels", "monitorLabels"]),
-    ("IncidentOnCallRule", &["monitors", "incidentSeverities", "incidentLabels", "monitorLabels"]),
-    ("IncidentOwnerRule", &["monitors", "incidentSeverities", "incidentLabels", "monitorLabels"]),
-    ("IncidentPrivacyRule", &["monitors", "incidentSeverities", "incidentLabels", "monitorLabels"]),
+    (
+        "IncidentEpisodeLabelRule",
+        &["incidentSeverities", "episodeLabels"],
+    ),
+    (
+        "IncidentEpisodeOnCallRule",
+        &["incidentSeverities", "episodeLabels"],
+    ),
+    (
+        "IncidentEpisodeOwnerRule",
+        &["incidentSeverities", "episodeLabels"],
+    ),
+    (
+        "IncidentEpisodePrivacyRule",
+        &["incidentSeverities", "episodeLabels"],
+    ),
+    (
+        "IncidentGroupingRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "incidentLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "IncidentLabelRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "incidentLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "IncidentOnCallRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "incidentLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "IncidentOwnerRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "incidentLabels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "IncidentPrivacyRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "incidentLabels",
+            "monitorLabels",
+        ],
+    ),
     ("IncidentReminderRule", &["incidentSeverities", "labels"]),
-    ("IncidentSlaRule", &["monitors", "incidentSeverities", "incidentLabels", "monitorLabels"]),
+    (
+        "IncidentSlaRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "incidentLabels",
+            "monitorLabels",
+        ],
+    ),
     ("IncomingCallPolicyLabelRule", &["incomingCallPolicyLabels"]),
     ("IncomingCallPolicyOwnerRule", &["incomingCallPolicyLabels"]),
     ("IoTFleetLabelRule", &["iotFleetLabels"]),
@@ -124,8 +259,14 @@ const MATCH_LISTS: &[(&str, &[&str])] = &[
     ("NetworkDeviceOwnerRule", &["networkDeviceLabels"]),
     ("OnCallDutyPolicyLabelRule", &["onCallDutyPolicyLabels"]),
     ("OnCallDutyPolicyOwnerRule", &["onCallDutyPolicyLabels"]),
-    ("OnCallDutyPolicyScheduleLabelRule", &["onCallDutyPolicyScheduleLabels"]),
-    ("OnCallDutyPolicyScheduleOwnerRule", &["onCallDutyPolicyScheduleLabels"]),
+    (
+        "OnCallDutyPolicyScheduleLabelRule",
+        &["onCallDutyPolicyScheduleLabels"],
+    ),
+    (
+        "OnCallDutyPolicyScheduleOwnerRule",
+        &["onCallDutyPolicyScheduleLabels"],
+    ),
     ("OpenStackCloudLabelRule", &["openStackCloudLabels"]),
     ("OpenStackCloudOwnerRule", &["openStackCloudLabels"]),
     ("PodmanHostLabelRule", &["podmanHostLabels"]),
@@ -136,16 +277,37 @@ const MATCH_LISTS: &[(&str, &[&str])] = &[
     ("RumApplicationOwnerRule", &["matchLabels"]),
     ("RunbookLabelRule", &["runbookLabels"]),
     ("RunbookOwnerRule", &["runbookLabels"]),
-    ("RunbookRule", &["monitors", "incidentSeverities", "alertSeverities", "labels", "monitorLabels"]),
-    ("ScheduledMaintenanceLabelRule", &["monitors", "scheduledMaintenanceLabels", "monitorLabels"]),
-    ("ScheduledMaintenanceOwnerRule", &["monitors", "scheduledMaintenanceLabels", "monitorLabels"]),
+    (
+        "RunbookRule",
+        &[
+            "monitors",
+            "incidentSeverities",
+            "alertSeverities",
+            "labels",
+            "monitorLabels",
+        ],
+    ),
+    (
+        "ScheduledMaintenanceLabelRule",
+        &["monitors", "scheduledMaintenanceLabels", "monitorLabels"],
+    ),
+    (
+        "ScheduledMaintenanceOwnerRule",
+        &["monitors", "scheduledMaintenanceLabels", "monitorLabels"],
+    ),
     ("ScheduledMaintenanceReminderRule", &["labels"]),
     ("ServerlessFunctionLabelRule", &["matchLabels"]),
     ("ServerlessFunctionOwnerRule", &["matchLabels"]),
     ("ServiceLabelRule", &["serviceLabels"]),
-    ("ServiceLevelObjectiveLabelRule", &["serviceLevelObjectiveLabels"]),
+    (
+        "ServiceLevelObjectiveLabelRule",
+        &["serviceLevelObjectiveLabels"],
+    ),
     ("ServiceLevelObjectiveMonitorRule", &["monitorLabels"]),
-    ("ServiceLevelObjectiveOwnerRule", &["serviceLevelObjectiveLabels"]),
+    (
+        "ServiceLevelObjectiveOwnerRule",
+        &["serviceLevelObjectiveLabels"],
+    ),
     ("ServiceOwnerRule", &["serviceLabels"]),
     ("StatusPageLabelRule", &["statusPageLabels"]),
     ("StatusPageMonitorGroupRule", &["monitorGroupLabels"]),
@@ -191,11 +353,7 @@ static LISTS: LazyLock<Vec<RuleLimitList>> = LazyLock::new(|| {
 
 /// The list `list` of the rule kind `rule_table`, when it is a list of records with a join
 /// table (`getRuleLimitList`).
-fn rule_limit_list(
-    rule_table: &str,
-    list: &str,
-    kind: RuleLimitListKind,
-) -> Option<RuleLimitList> {
+fn rule_limit_list(rule_table: &str, list: &str, kind: RuleLimitListKind) -> Option<RuleLimitList> {
     let table = find_table(rule_table)?;
     let relation = find_relation(table, list)?;
     if relation.relation_type != "many-to-many" {
@@ -279,14 +437,20 @@ impl RuleEmptiedLimit {
     /// One entry as written (`isRuleEmptiedLimit`), or `None`.
     fn from_json(value: &Value) -> Option<Self> {
         let entry = value.as_object()?;
-        let list = entry.get("list")?.as_str().filter(|list| !list.is_empty())?;
+        let list = entry
+            .get("list")?
+            .as_str()
+            .filter(|list| !list.is_empty())?;
         let names = entry
             .get("names")?
             .as_array()?
             .iter()
             .map(|name| name.as_str().map(str::to_string))
             .collect::<Option<Vec<_>>>()?;
-        let count = entry.get("count")?.as_f64().filter(|count| count.is_finite())?;
+        let count = entry
+            .get("count")?
+            .as_f64()
+            .filter(|count| count.is_finite())?;
         Some(Self {
             list: list.to_string(),
             names,
@@ -302,7 +466,12 @@ impl RuleEmptiedLimit {
 pub fn read_rule_emptied_limits(value: &Value) -> Vec<RuleEmptiedLimit> {
     value
         .as_array()
-        .map(|entries| entries.iter().filter_map(RuleEmptiedLimit::from_json).collect())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(RuleEmptiedLimit::from_json)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -393,7 +562,11 @@ pub fn describe_rule_emptied_limit_names(limit: &RuleEmptiedLimit) -> String {
         [] => format!(
             "{} {}",
             limit.count,
-            if limit.count == 1 { "record" } else { "records" }
+            if limit.count == 1 {
+                "record"
+            } else {
+                "records"
+            }
         ),
         _ if more > 0 => format!("{} and {more} more", names.join(", ")),
         [only] => (*only).to_string(),
@@ -503,7 +676,11 @@ pub async fn before_delete(
     let lists = lists_holding(record_table);
     let record_ids: Vec<Uuid> = {
         let mut seen = HashSet::new();
-        record_ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+        record_ids
+            .iter()
+            .copied()
+            .filter(|id| seen.insert(*id))
+            .collect()
     };
     if lists.is_empty() || record_ids.is_empty() {
         return Ok(None);
@@ -532,7 +709,8 @@ pub async fn before_delete(
     let mut to_note: Vec<RuleToNote> = Vec::new();
     for candidate in &of.candidates {
         let rule_ids: Vec<Uuid> = candidate.record_ids_by_rule.keys().copied().collect();
-        let emptied = read_rules_left_empty(pool, candidate.list, &of.record_ids, &rule_ids).await?;
+        let emptied =
+            read_rules_left_empty(pool, candidate.list, &of.record_ids, &rule_ids).await?;
         for state in emptied {
             let entry = entry_for(&of, candidate, &state);
             add_entry(&mut to_note, candidate.list.rule_table, state, entry);
@@ -699,7 +877,9 @@ pub async fn refuse_switch_on_while_emptied(
         .fetch_all(pool)
         .await
         .map_err(database_error)?;
-    let writes_criteria = written.get("criteria").is_some_and(|value| !value.is_null());
+    let writes_criteria = written
+        .get("criteria")
+        .is_some_and(|value| !value.is_null());
     for row in rows {
         let rule_id: Uuid = row.try_get("_id").map_err(database_error)?;
         let note: Option<Value> = row.try_get("emptiedLimits").map_err(database_error)?;
@@ -844,7 +1024,8 @@ async fn read_names(
     record_table: &str,
     record_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, String>, DbError> {
-    let has_name = find_table(record_table).is_some_and(|table| find_column(table, "name").is_some());
+    let has_name =
+        find_table(record_table).is_some_and(|table| find_column(table, "name").is_some());
     if !has_name {
         return Ok(HashMap::new());
     }
@@ -908,7 +1089,8 @@ async fn write_notes(
         let mut state = rule.state.clone();
         for _attempt in 0..3 {
             let written = add_rule_emptied_limits(&state.emptied_limits, &rule.entries);
-            let written_json = Value::Array(written.iter().map(RuleEmptiedLimit::to_json).collect());
+            let written_json =
+                Value::Array(written.iter().map(RuleEmptiedLimit::to_json).collect());
             let before = (!state.emptied_limits.is_null()).then(|| state.emptied_limits.clone());
             let sql = format!(
                 r#"UPDATE {} SET "isEnabled" = false, "emptiedLimits" = $2::jsonb,
