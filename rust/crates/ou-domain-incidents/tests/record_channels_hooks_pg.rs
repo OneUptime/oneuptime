@@ -1382,7 +1382,7 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
         "{created_entry}"
     );
     let (labels, owners) = ruled(&world.pool, "Monitor", &monitor).await?;
-    assert_eq!(labels, [label.clone()]);
+    assert_eq!(labels, std::slice::from_ref(&label));
     assert!(
         owners.iter().any(|(owner, _)| *owner == rules.owner),
         "{owners:?}"
