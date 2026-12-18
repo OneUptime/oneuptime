@@ -1,0 +1,24 @@
+[package]
+name = "ou-command-redaction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Pure text transforms: no I/O, no server crates. What a command OneUptime AI
+# ran on a Kubernetes cluster or an infrastructure resource printed, with the
+# credentials in it masked, as Node's output redactors masked them
+# (packages/Common/Utils/AiRemediation: KubectlOutputRedactor and
+# Resource/ResourceOutputRedactor, Resource/DatabaseQueryRedactor). The agents
+# (`oneuptime-agent`, built for Linux, macOS and Windows) redact with it before
+# output leaves the host, and the server before it stores an AI job's result.
+[lints]
+workspace = true
+
+[dependencies]
+fancy-regex.workspace = true
+ou-resource-policy.workspace = true
+
+[dev-dependencies]
+# The fixtures the TypeScript redactors wrote (Scripts/RustCodegen/GenerateOutputRedactionFixtures.js).
+serde.workspace = true
+serde_json.workspace = true
