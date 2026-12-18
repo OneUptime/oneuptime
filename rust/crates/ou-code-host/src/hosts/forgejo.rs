@@ -727,7 +727,7 @@ pub fn summarize_statuses(statuses: &[Value]) -> CodeHostCiSummary {
 }
 
 /// A pull request as the API answers it, or `None` for one that is not (`readPullRequest`).
-fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+pub(crate) fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
     let pull_request = raw.as_object()?;
     let number = positive_integer(pull_request.get("number"))?;
     let part = |key: &str| pull_request.get(key).and_then(Value::as_object);
@@ -743,6 +743,12 @@ fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
     let title = read_string(pull_request.get("title"));
     let head_ref_name = read_string(head.and_then(|head| head.get("ref")));
     let is_merged = is_true("merged");
+    // `Math.max(0, Number(value) || 0)`.
+    let count = |key: &str| {
+        super::types::js_number(pull_request.get(key))
+            .filter(|count| *count > 0.0)
+            .map_or(0, |count| count.floor() as u64)
+    };
     Some(CodeHostPullRequestDetails {
         number,
         is_open: read_string(pull_request.get("state")) == "open" && !is_merged,
@@ -759,6 +765,12 @@ fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
             || !is_branch_head(&head_ref_name),
         head_ref_name,
         base_ref_name: read_string(base.and_then(|base| base.get("ref"))),
+        changed_files_count: count("changed_files"),
+        changed_line_count: count("additions") + count("deletions"),
+        updated_at: read_string(pull_request.get("updated_at")),
+        labels: Vec::new(),
+        body: None,
+        diff_refs: None,
     })
 }
 
