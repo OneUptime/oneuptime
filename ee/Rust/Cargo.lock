@@ -2139,6 +2139,7 @@ dependencies = [
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
