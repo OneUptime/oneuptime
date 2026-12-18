@@ -54,6 +54,7 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
+use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
@@ -1433,6 +1434,9 @@ pub struct AppDatabase {
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     relays: HookRelays,
+    /// The key a playbook step's approval buttons are signed under, once the installation's token
+    /// signing key is loaded.
+    approval_signing_key: ApprovalSigningKey,
     trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
@@ -1606,11 +1610,13 @@ impl AppDatabase {
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
         let public_base_url = format!("{http_protocol}://{host}");
+        let approval_signing_key = ApprovalSigningKey::default();
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
             public_base_url,
-        );
+        )
+        .with_approval_signing_key(approval_signing_key.clone());
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
         Ok(Self {
             config,
@@ -1623,6 +1629,7 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             relays,
+            approval_signing_key,
             trial_gate,
         })
     }
@@ -1717,6 +1724,12 @@ impl AppDatabase {
     /// undelivered to the model hooks, which ask it as a page's notification fails.
     pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
         self.relays.undelivered_levels.fill(levels);
+    }
+
+    /// Signs a playbook step's approval buttons, in the messages the workspace engine posts, under
+    /// the installation's token signing key (`TokenSigningKey.get`), now that it is loaded.
+    pub fn set_approval_signing_key(&self, token_signing_key: &str) {
+        self.approval_signing_key.set(token_signing_key);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

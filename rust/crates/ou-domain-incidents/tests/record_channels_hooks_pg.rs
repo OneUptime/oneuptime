@@ -19,8 +19,11 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::SqlxPgExecutor;
-use ou_db_pg::{CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
+use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::state::NotificationDispatcher;
+use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -472,6 +475,81 @@ impl World {
         Ok(())
     }
 
+    /// A page of `user` for `incident` as the escalation engine writes it before it sends it:
+    /// the run, its line, and the person's page, scheduled; the run pages observers when
+    /// `observers`. The run's id.
+    async fn page(&self, incident: &str, user: Uuid, observers: bool) -> TestResult<Uuid> {
+        let (run, line, page, project) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), self.project);
+        self.execute(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId",
+                   "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType",
+                   "isObserverPage")
+               VALUES ('{run}', 1, '{project}', '{incident}', 'Executing', 'Started',
+                       'Incident Created', {observers})"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "version", "projectId",
+                   "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status",
+                   "statusMessage", "alertSentToUserId")
+               VALUES ('{line}', 1, '{project}', '{run}', 'Incident Created', 'Executing',
+                       'Sending notification to user.', '{user}')"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "userId",
+                   "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId",
+                   "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
+                   "userNotificationEventType")
+               VALUES ('{page}', 1, '{project}', '{user}', '{incident}', '{run}', '{line}',
+                       'Scheduled', 'Scheduled', 'Incident Created')"#
+        ))
+        .await?;
+        Ok(run)
+    }
+
+    /// Sends the page of `user` the run `run` wrote, as the escalation engine sends it, through
+    /// the server's dispatcher, which tells the workspaces through the relay as the app wires it.
+    async fn send_page(&self, run: Uuid, user: Uuid) {
+        let dispatcher = LiveNotificationDispatcher::new(
+            self.pool.clone(),
+            None,
+            Arc::new(InMemoryTwilioAccounts::new()),
+            "record-channels-secret",
+            None,
+        )
+        .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
+        // Whether the person was reached by email or text is not what this is about: they have
+        // no way to be reached here.
+        let _ = dispatcher
+            .dispatch_page_outcome(
+                &self.project.to_string(),
+                &run.to_string(),
+                &user.to_string(),
+                "Checkout down",
+            )
+            .await;
+    }
+
+    /// What a record's feed says of the events of `event_type`, with each entry's colour, oldest
+    /// first: `feed` its table, `column` the record's column there.
+    async fn entries(
+        &self,
+        (feed, column, type_column): (&str, &str, &str),
+        record: &str,
+        event_type: &str,
+    ) -> TestResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{feed}"
+               WHERE "{column}" = $1::uuid AND "{type_column}" = $2 ORDER BY "createdAt", "_id""#
+        )))
+        .bind(record)
+        .bind(event_type)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The bodies sent to a path that contains `path`, in order.
     fn sent(&self, path: &str) -> Vec<Value> {
         self.workspaces
@@ -855,6 +933,346 @@ async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
                 && said.contains("added to episode")
                 && said.contains("Checkout down again")
         }),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+/// Who was invited, in the Slack invitations `invites`.
+fn invited(invites: &[Value]) -> Vec<String> {
+    invites
+        .iter()
+        .filter_map(|invite| invite["users"].as_str())
+        .flat_map(|users| users.split(','))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The person a page reaches joins the channel of the incident it pages for whose rule adds
+/// on-call responders, as soon as they are paged (Node's
+/// `runWorkspaceRulesForOnCallNotification`); somebody a run pages as an observer is kept
+/// informed and not pulled in, and a rule that adds no on-call responders adds nobody paged.
+#[tokio::test]
+async fn the_person_a_page_reaches_joins_the_incidents_channel() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "shouldAutomaticallyInviteOnCallUsersToNewChannel": true,
+            }),
+        )
+        .await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    assert_eq!(world.sent("conversations.create").len(), 1);
+    assert_eq!(
+        invited(&world.sent("conversations.invite")),
+        Vec::<String>::new()
+    );
+
+    // Bob is paged as an observer, then Ada as a responder: Ada joins the channel, Bob does not.
+    let observing = world.page(&incident, bob, true).await?;
+    world.send_page(observing, bob).await;
+    let responding = world.page(&incident, ada, false).await?;
+    world.send_page(responding, ada).await;
+    let invites = world.sent_soon("conversations.invite", 1).await;
+    assert_eq!(invited(&invites), ["U_ADA"], "{invites:?}");
+    assert!(
+        invites.iter().all(|invite| invite["channel"] == "C1"),
+        "{invites:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(invited(&world.sent("conversations.invite")), ["U_ADA"]);
+    Ok(())
+}
+
+/// A rule that opens a channel and adds no on-call responders adds nobody a page reaches.
+#[tokio::test]
+async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    assert_eq!(world.sent("conversations.create").len(), 1);
+
+    let run = world.page(&incident, ada, false).await?;
+    world.send_page(run, ada).await;
+    // What a page posts in the channel, if anything, has gone out by now.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        invited(&world.sent("conversations.invite")),
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+const INCIDENT_FEED: (&str, &str, &str) = ("IncidentFeed", "incidentId", "incidentFeedEventType");
+const ALERT_FEED: (&str, &str, &str) = ("AlertFeed", "alertId", "alertFeedEventType");
+
+/// An alert linked to an incident, then unlinked, is told in Node's words on both records'
+/// feeds (`IncidentAlertService.createLinkFeedItems`), and in the incident's channel by the person
+/// who linked it.
+#[tokio::test]
+async fn an_alert_linked_to_an_incident_is_told_on_both_feeds_and_in_the_incidents_channel(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let alert = world
+        .create(
+            "Alert",
+            json!({ "projectId": world.project, "title": "Disk full", "alertSeverityId": alert_severity }),
+            json!({}),
+        )
+        .await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    let posted = world.sent_soon("chat.postMessage", 1).await.len();
+
+    // Ada links the alert to the incident.
+    let link = world
+        .create(
+            "IncidentAlert",
+            json!({ "projectId": world.project, "incidentId": incident, "alertId": alert, "createdByUserId": ada }),
+            json!({}),
+        )
+        .await?;
+    let project = world.project;
+    let alert_page = format!("https://ou.test/dashboard/{project}/alerts/{alert}");
+    let incident_page = format!("https://ou.test/dashboard/{project}/incidents/{incident}");
+    let linked = world
+        .entries(INCIDENT_FEED, &incident, "AlertLinked")
+        .await?;
+    assert_eq!(linked.len(), 1, "{linked:?}");
+    let (said, color) = &linked[0];
+    assert!(said.starts_with("🔗 Linked **[Alert #1]("), "{said}");
+    assert!(said.contains(&format!("]({alert_page})**")), "{said}");
+    assert!(said.contains(")** to **[Incident #1]("), "{said}");
+    assert!(said.ends_with(")**: Disk full"), "{said}");
+    assert_eq!(color, "#ffbf53");
+    let on_alert = world
+        .entries(ALERT_FEED, &alert, "LinkedToIncident")
+        .await?;
+    assert_eq!(on_alert.len(), 1, "{on_alert:?}");
+    assert!(
+        on_alert[0].0.starts_with("🔗 Linked to **[Incident #1]("),
+        "{on_alert:?}"
+    );
+    assert!(
+        on_alert[0].0.contains(&format!("]({incident_page})**")),
+        "{on_alert:?}"
+    );
+    assert!(
+        on_alert[0].0.ends_with(")**: Checkout down"),
+        "{on_alert:?}"
+    );
+    // In the incident's channel, by Ada.
+    let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+    let told = posts[posted..]
+        .iter()
+        .map(words)
+        .find(|said| said.contains("Alert #1"))
+        .ok_or("the link is not told in the channel")?;
+    // "Ada linked …": the post opens with who made the change.
+    assert!(told.contains("ada") && told.contains("linked"), "{told}");
+
+    // Unlinked.
+    let link_table = find_table("IncidentAlert").ok_or("IncidentAlert")?;
+    world
+        .service
+        .delete_by(
+            link_table,
+            DeleteBy::new(
+                json!({ "_id": link })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let unlinked = world
+        .entries(INCIDENT_FEED, &incident, "AlertUnlinked")
+        .await?;
+    assert_eq!(unlinked.len(), 1, "{unlinked:?}");
+    assert!(
+        unlinked[0].0.starts_with("Unlinked **[Alert #1]("),
+        "{unlinked:?}"
+    );
+    assert!(
+        unlinked[0].0.contains(")** from **[Incident #1]("),
+        "{unlinked:?}"
+    );
+    assert_eq!(unlinked[0].1, "#6b7280");
+    let off_alert = world
+        .entries(ALERT_FEED, &alert, "UnlinkedFromIncident")
+        .await?;
+    assert_eq!(off_alert.len(), 1, "{off_alert:?}");
+    assert!(
+        off_alert[0].0.starts_with("Unlinked from **[Incident #1]("),
+        "{off_alert:?}"
+    );
+    let posts = world.sent_soon("chat.postMessage", posted + 2).await;
+    assert!(
+        posts[posted..]
+            .iter()
+            .map(words)
+            .any(|said| said.to_lowercase().contains("unlinked")),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+/// An incident declared from alerts tells of them once, in one entry that is the first line of
+/// its feed (`createDeclaredFromAlertsFeedItem`), naming a private alert without its title; the
+/// links themselves write no entry of their own on it, and each alert's feed says which incident
+/// it was linked to.
+#[tokio::test]
+async fn an_incident_declared_from_alerts_tells_of_them_once() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let mut alerts = Vec::new();
+    for (title, is_private) in [("Disk full", false), ("Payroll export failed", true)] {
+        alerts.push(
+            world
+                .create(
+                    "Alert",
+                    json!({ "projectId": world.project, "title": title, "isPrivate": is_private, "alertSeverityId": alert_severity }),
+                    json!({}),
+                )
+                .await?,
+        );
+    }
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({ "alertIdsToLink": alerts }),
+        )
+        .await?;
+
+    let declared = world
+        .entries(INCIDENT_FEED, &incident, "AlertLinked")
+        .await?;
+    assert_eq!(declared.len(), 1, "{declared:?}");
+    let (said, color) = &declared[0];
+    assert!(
+        said.starts_with("🔗 Declared from 2 alerts:\n\n- **[Alert #1]("),
+        "{said}"
+    );
+    assert!(said.contains(")**: Disk full\n- **[Alert #2]("), "{said}");
+    assert!(said.ends_with(")** (private alert)"), "{said}");
+    assert!(!said.contains("Payroll"), "{said}");
+    assert_eq!(color, "#ffbf53");
+    // The first line of its feed.
+    let first: String = sqlx::query_scalar(
+        r#"SELECT "incidentFeedEventType" FROM "IncidentFeed" WHERE "incidentId" = $1::uuid
+           ORDER BY "postedAt", "createdAt" LIMIT 1"#,
+    )
+    .bind(&incident)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(first, "AlertLinked");
+    for alert in &alerts {
+        let on_alert = world.entries(ALERT_FEED, alert, "LinkedToIncident").await?;
+        assert_eq!(on_alert.len(), 1, "{on_alert:?}");
+        assert!(
+            on_alert[0].0.ends_with(")**: Checkout down"),
+            "{on_alert:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A new on-call policy opens the channel its rule asks for and posts its "On-Call Policy
+/// Created" message there, after its feed says so in Node's words
+/// (`OnCallDutyPolicyService.onCreateSuccess`, `createChannelsAndInviteUsersToChannels`).
+#[tokio::test]
+async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary", "description": "Pages the payments team" }),
+            json!({}),
+        )
+        .await?;
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+           WHERE "onCallDutyPolicyId" = $1::uuid
+             AND "onCallDutyPolicyFeedEventType" = 'OnCallDutyPolicyCreated'"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("#### 📞 On-Call Policy Created:\n\n**Payments primary**:"),
+        "{said:?}"
+    );
+    assert!(said[0].contains("Pages the payments team"), "{said:?}");
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before the channel"
+    );
+
+    world.run_follow_up(&policy).await?;
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    let posts = world.sent_soon("chat.postMessage", 1).await;
+    assert!(
+        posts.iter().map(words).any(
+            |said| said.contains("On-Call Policy Created") && said.contains("Payments primary")
+        ),
         "{posts:?}"
     );
     Ok(())

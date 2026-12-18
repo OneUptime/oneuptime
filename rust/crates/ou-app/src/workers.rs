@@ -707,7 +707,15 @@ fn executor_deps_watching(
         composition.datastores.postgres.clone(),
     )))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
-    .with_trial_gate(composition.database.trial_gate());
+    .with_trial_gate(composition.database.trial_gate())
+    // What a cloud connection's read reads of its cloud's metrics goes through the process's
+    // own ingest where it runs Telemetry (#14927).
+    .with_telemetry_importer(Arc::new(
+        crate::telemetry_import::ServerTelemetryImporter::new(
+            composition.otlp_service(),
+            crate::probes::ClickHouseInserts::new(composition.datastores.clickhouse.clone()),
+        ),
+    ));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
