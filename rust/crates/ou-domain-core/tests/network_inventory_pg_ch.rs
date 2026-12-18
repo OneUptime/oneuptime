@@ -167,6 +167,8 @@ async fn build_live_app(
                 UserPermission::allow("ReadNetworkDeviceDiscoveryScan"),
                 UserPermission::allow("ReadNetworkEndpoint"),
                 UserPermission::allow("ReadHost"),
+                // A host's cloud machine is read as its reader, as Node's `vmOfHost` reads it.
+                UserPermission::allow("ReadCloudResource"),
             ],
         ),
     ] {
@@ -1681,5 +1683,124 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         "disabling monitor must auto-resolve its open auto-resolvable alert"
     );
 
+    Ok(())
+}
+
+/// The add-devices route asks as Node's does: a probe the project may not use and a connection
+/// of another project are refused, the ask is recorded on the connection, queued, with its
+/// job, and another ask while it is under way is refused.
+#[tokio::test]
+async fn adding_a_connections_devices_records_the_ask_and_queues_its_job_pg() -> TestResult {
+    let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let (project_id, owner_id, viewer_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    insert_project_and_users(&pool, project_id, owner_id, viewer_id).await?;
+    let other_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Elsewhere', $2, 1)"#,
+    )
+    .bind(other_project)
+    .bind(format!("elsewhere-{other_project}"))
+    .execute(&pool)
+    .await?;
+    let connection = |project: Uuid| {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "NetworkControllerConnection" ("projectId", "name", "provider", "config",
+                 "secrets", "isEnabled", "version")
+               VALUES ($1, 'Meraki', 'meraki', '{"region":"global","organizationId":"549236"}'::jsonb,
+                 '{"apiKey":"0123456789abcdef0123456789abcdef01234567"}', true, 1)
+               RETURNING "_id""#,
+        )
+        .bind(project)
+    };
+    let ours = connection(project_id).fetch_one(&pool).await?;
+    let theirs = connection(other_project).fetch_one(&pool).await?;
+    let their_probe: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe" ("version", "projectId", "key", "name", "slug", "probeVersion", "isGlobalProbe")
+           VALUES (1, $1, 'key-' || gen_random_uuid(), 'Their probe', 'probe-' || gen_random_uuid(), '1.0.0', false)
+           RETURNING "_id""#,
+    )
+    .bind(other_project)
+    .fetch_one(&pool)
+    .await?;
+    let (app, owner_jwt, _) =
+        build_live_app(pool.clone(), None, project_id, owner_id, viewer_id).await?;
+    let add =
+        |connection: Uuid| format!("/api/network-controller-connection/{connection}/add-devices");
+
+    let (status, refused) = send_json(
+        &app,
+        Method::POST,
+        &add(ours),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["switch"], "probeId": their_probe.to_string() })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["message"], "Pick a probe of this project, or none.");
+    let (status, refused) = send_json(
+        &app,
+        Method::POST,
+        &add(theirs),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["switch"] })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "You are not authorized to access this project's data."
+    );
+
+    let (status, asked) = send_json(
+        &app,
+        Method::POST,
+        &add(ours),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["camera", "switch"], "groupBySite": false })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let state = &asked["lastDeviceAdd"];
+    assert_eq!(state["status"], "queued");
+    assert_eq!(
+        state["request"],
+        json!({ "productTypes": ["switch", "camera"], "groupBySite": false })
+    );
+    assert_eq!(state["requestedByUserId"], owner_id.to_string());
+    let stored: Value = sqlx::query_scalar(
+        r#"SELECT "lastDeviceAdd" FROM "NetworkControllerConnection" WHERE "_id" = $1"#,
+    )
+    .bind(ours)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(&stored, state);
+    let jobs: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "payload"->>'jobName' FROM "ou_jobs" WHERE "payload"->'data'->>'connectionId' = $1"#,
+    )
+    .bind(ours.to_string())
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(jobs, vec!["NetworkControllerConnection:AddDevices"]);
+
+    let (status, refused) = send_json(
+        &app,
+        Method::POST,
+        &add(ours),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["switch"] })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "Devices are being added from this connection already. Wait for them to be added, then add more."
+    );
     Ok(())
 }

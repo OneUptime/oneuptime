@@ -29,6 +29,7 @@ pub mod monitor_status_hooks;
 pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_alert_policy_engine;
+pub mod network_controller_device_add;
 pub mod network_inventory;
 pub mod network_parity;
 pub mod network_rule_matching;

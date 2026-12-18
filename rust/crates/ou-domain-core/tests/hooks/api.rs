@@ -10,11 +10,14 @@ use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
     HEADER_PROJECT_ID,
 };
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    HookRegistryError, PgHookRegistry, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, HookRegistryError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
+use ou_domain_core::infra_hooks::register_infra_hooks;
 use ou_testkit::TestPgDatabase;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -35,7 +38,87 @@ pub struct Api {
     _db: TestPgDatabase,
 }
 
+/// What the server tells probes of the work waiting for them, in a cache of the test's own.
+pub struct ProbeHints(Arc<LocalCacheBackend>);
+
+impl ProbeHints {
+    /// Whether `probe` was told that `feature` has work for it since it was last asked; asking
+    /// forgets what it was told.
+    pub async fn told(&self, probe: Uuid, feature: &str) -> Res<bool> {
+        let key = format!("probe-pending-work:{probe}");
+        let raw = self.0.get(&key).await?.unwrap_or_default();
+        self.0.delete(&key).await?;
+        let hint: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        Ok(hint["flags"][feature] == Value::Bool(true))
+    }
+}
+
 impl Api {
+    /// The API with the infrastructure tables' hooks, and what they tell probes.
+    pub async fn start_infra() -> Res<Option<(Self, ProbeHints)>> {
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let hooks_cache: Arc<dyn CacheBackend> = cache.clone();
+        let api =
+            Self::start(move |registry| register_infra_hooks(registry, Some(hooks_cache))).await?;
+        Ok(api.map(|api| (api, ProbeHints(cache))))
+    }
+
+    /// A probe of the project's own.
+    pub async fn own_probe(&self) -> Res<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "key", "name", "slug", "probeVersion", "projectId", "isGlobalProbe", "version")
+               VALUES ($1, $2, 'Probe', $3, '1.0.0', $4, false, 1)"#,
+        )
+        .bind(id)
+        .bind(format!("key-{id}"))
+        .bind(format!("probe-{id}"))
+        .bind(self.project)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// What the server keeps of a record, read as OneUptime reads it: every column, its secrets
+    /// decrypted.
+    pub async fn saved(&self, table: &str, id: &str) -> Res<Value> {
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let descriptor = find_table(table).ok_or("no such table")?;
+        let row = service
+            .find_one_by_id(
+                descriptor,
+                Uuid::parse_str(id)?,
+                None,
+                &InteractionProps::root(),
+            )
+            .await?
+            .ok_or_else(|| format!("no {table} {id} is saved"))?;
+        Ok(Value::Object(row))
+    }
+
+    /// Each create is refused, in these words.
+    pub async fn refuses_creates(&self, path: &str, cases: &[(Value, &str)]) -> Res<()> {
+        for (data, message) in cases {
+            let (status, body) = self.create(path, data.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{data}: {body}");
+            assert_eq!(message_of(&body), *message, "{data}");
+        }
+        Ok(())
+    }
+
+    /// Each update of the record is refused, in these words.
+    pub async fn refuses_updates(&self, path: &str, id: &str, cases: &[(Value, &str)]) -> Res<()> {
+        for (data, message) in cases {
+            let (status, body) = self.update(path, id, data.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{data}: {body}");
+            assert_eq!(message_of(&body), *message, "{data}");
+        }
+        Ok(())
+    }
+
     /// The API with the hooks of every crate's base classes (`ou_model_hooks`) and `register`'s,
     /// or `None` when no PostgreSQL is configured for tests.
     pub async fn start(
@@ -206,6 +289,12 @@ impl Api {
         self.ask(Method::DELETE, &format!("/api/{path}/{id}"), None)
             .await
     }
+}
+
+/// The answer of a write that succeeded.
+pub fn ok((status, body): (StatusCode, Value)) -> Value {
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
 }
 
 /// A created record's id, from the create's answer.

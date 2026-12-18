@@ -476,6 +476,27 @@ pub enum WorkspaceMessageBlocks {
     /// The record's created card - what it is, its state, its actions - as each record's
     /// `*WorkspaceMessages.get*CreateMessageBlocks` draws it.
     CreatedCard,
+    /// A row of buttons under the message (`WorkspacePayloadButtons`), each drawn in the
+    /// workspaces it names.
+    Buttons(Vec<WorkspaceButton>),
+}
+
+/// A button under a message (`WorkspaceMessagePayloadButton`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceButton {
+    /// What it says.
+    pub title: String,
+    /// The page it opens. A button with none is answered by OneUptime when it is pressed.
+    pub url: Option<String>,
+    /// What a press asks of OneUptime (`actionId`).
+    pub action_id: String,
+    /// What the press is about: a record's id (`value`).
+    pub value: String,
+    /// Whether it is drawn as the message's main action.
+    pub is_primary: bool,
+    /// The workspaces it is drawn in: those that answer its press, or every one that draws
+    /// buttons for a button that opens a page.
+    pub workspaces: Vec<WorkspaceType>,
 }
 
 /// Someone a message mentions on purpose, as one workspace writes them
