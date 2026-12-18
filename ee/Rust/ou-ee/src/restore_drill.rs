@@ -19,6 +19,7 @@
 //! restore when none was tried.
 
 use crate::backup_destination::{BackupDestination, BackupManifest, ManifestClickhouse};
+use crate::backup_engine::said;
 use crate::backup_postgres::suffixed_database_name;
 use crate::backup_recorder::{
     iso, RunIdentity, RunRecorder, RunStop, StepKey, StepProgress, DRILL_STEPS,
@@ -434,10 +435,7 @@ impl BackupRunner<'_> {
     async fn clean_up_drill(&self, state: &mut DrillState) -> Result<Vec<String>, String> {
         let mut dropped = Vec::new();
         if let Some(database) = state.postgres_database.clone() {
-            self.postgres
-                .drop(&database)
-                .await
-                .map_err(|err| err.to_string())?;
+            self.postgres.drop(&database).await.map_err(said)?;
             state.postgres_database = None;
             dropped.push(database);
         }

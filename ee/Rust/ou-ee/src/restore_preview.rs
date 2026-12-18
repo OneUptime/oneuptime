@@ -13,6 +13,7 @@
 //! API and the run's error.
 
 use crate::backup_destination::{BackupDestination, BackupManifest, ManifestPostgres};
+use crate::backup_engine::said;
 use crate::backup_postgres::PostgresServerInfo;
 use crate::backup_runner::{sentence, BackupRunner};
 use crate::postgres_tools::{find_postgres_tool_sets, pick_postgres_tool_set};
@@ -322,7 +323,6 @@ impl BackupRunner<'_> {
         postgres: &ManifestPostgres,
         preview: &mut RestorePreview,
     ) -> Result<(), String> {
-        let said = |err: sqlx::Error| err.to_string();
         let info = self.postgres.server_info().await.map_err(said)?;
         let contents = self
             .postgres

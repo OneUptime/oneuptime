@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use serde_json::{Map, Value};
+use std::fmt;
 use uuid::Uuid;
 
 /// Node `BACKUP_MANIFEST_SCHEMA_VERSION`.
@@ -33,6 +34,11 @@ pub(crate) fn cfg_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a 
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+/// An error's words, as they are: what `.map_err(said)` keeps of it.
+pub(crate) fn said(err: impl fmt::Display) -> String {
+    err.to_string()
 }
 
 /// Normalizes a backup destination folder prefix (defaults to `oneuptime/backups/`).

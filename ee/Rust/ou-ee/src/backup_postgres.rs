@@ -10,6 +10,7 @@
 //! the restore runs, and reconnects to the restored data right after the switch. The user
 //! needs CREATEDB (OneUptime's bundled PostgreSQL connects as a superuser, which has it).
 
+use crate::backup_engine::said;
 use crate::postgres_tools::get_postgres_major;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgConnectOptions;
@@ -86,6 +87,8 @@ fn quote_identifier(name: &str) -> String {
 pub struct PostgresDatabases {
     options: Arc<PgConnectOptions>,
     live: String,
+    /// The databases the switch and the new databases are made from: the first that opens.
+    maintenance: [&'static str; 2],
 }
 
 impl PostgresDatabases {
@@ -93,7 +96,18 @@ impl PostgresDatabases {
     pub fn of(pool: &PgPool) -> Self {
         let options = pool.connect_options();
         let live = options.get_database().unwrap_or("postgres").to_string();
-        Self { options, live }
+        Self {
+            options,
+            live,
+            maintenance: MAINTENANCE_DATABASES,
+        }
+    }
+
+    /// The same, making databases from `maintenance`: the first of them that opens (tests).
+    #[must_use]
+    pub fn with_maintenance_databases(mut self, maintenance: [&'static str; 2]) -> Self {
+        self.maintenance = maintenance;
+        self
     }
 
     /// The live database's name.
@@ -108,9 +122,9 @@ impl PostgresDatabases {
     /// The maintenance database: neither the live database nor a restored one, which may have
     /// no connection of ours while they are switched.
     async fn maintenance(&self) -> Result<PgConnection, sqlx::Error> {
-        match self.connect(MAINTENANCE_DATABASES[0]).await {
+        match self.connect(self.maintenance[0]).await {
             Err(err) if err.to_string().contains("does not exist") => {
-                self.connect(MAINTENANCE_DATABASES[1]).await
+                self.connect(self.maintenance[1]).await
             }
             other => other,
         }
@@ -219,7 +233,7 @@ impl PostgresDatabases {
     /// anything fails half way, the live database gets its name back and takes connections
     /// again.
     pub async fn switch_over(&self, restored: &str, set_aside: &str) -> Result<(), String> {
-        let mut connection = self.maintenance().await.map_err(|err| err.to_string())?;
+        let mut connection = self.maintenance().await.map_err(said)?;
         let mut is_live_renamed = false;
         let switched = self
             .switch_with(&mut connection, restored, set_aside, &mut is_live_renamed)
@@ -245,23 +259,20 @@ impl PostgresDatabases {
         set_aside: &str,
         is_live_renamed: &mut bool,
     ) -> Result<(), String> {
-        let said = |err: sqlx::Error| err.to_string();
         allow_connections(connection, &self.live, false)
             .await
             .map_err(said)?;
         let deadline = tokio::time::Instant::now() + SWITCH_CONNECTIONS_WAIT;
-        while end_connections(connection, &[&self.live, restored])
+        let databases = [self.live.as_str(), restored];
+        while count_connections(connection, &databases)
             .await
             .map_err(said)?
             > 0
         {
-            if tokio::time::Instant::now() > deadline {
-                return Err(format!(
-                    "Connections to {} did not close within {} seconds",
-                    self.live,
-                    SWITCH_CONNECTIONS_WAIT.as_secs()
-                ));
-            }
+            still_waiting(&self.live, deadline)?;
+            end_connections(connection, &databases)
+                .await
+                .map_err(said)?;
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         rename(connection, &self.live, set_aside)
@@ -277,6 +288,18 @@ impl PostgresDatabases {
     }
 }
 
+/// `Ok` while the switch may still wait for the connections to `live` to close; past
+/// `deadline`, why it waits no longer.
+fn still_waiting(live: &str, deadline: tokio::time::Instant) -> Result<(), String> {
+    if tokio::time::Instant::now() <= deadline {
+        return Ok(());
+    }
+    Err(format!(
+        "Connections to {live} did not close within {} seconds",
+        SWITCH_CONNECTIONS_WAIT.as_secs()
+    ))
+}
+
 async fn has_table(connection: &mut PgConnection, table: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
         .bind(table)
@@ -284,19 +307,28 @@ async fn has_table(connection: &mut PgConnection, table: &str) -> Result<bool, s
         .await
 }
 
-/// Ends the connections to `databases` that are not this one, and says how many are left.
+/// Ends the connections to `databases` that are not this one.
 async fn end_connections(
     connection: &mut PgConnection,
     databases: &[&str],
-) -> Result<i64, sqlx::Error> {
+) -> Result<(), sqlx::Error> {
     let names: Vec<String> = databases.iter().map(ToString::to_string).collect();
     sqlx::query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
          WHERE datname = ANY($1) AND pid <> pg_backend_pid()",
     )
     .bind(&names)
-    .execute(&mut *connection)
-    .await?;
+    .execute(connection)
+    .await
+    .map(|_| ())
+}
+
+/// How many connections to `databases` there are, besides this one.
+async fn count_connections(
+    connection: &mut PgConnection,
+    databases: &[&str],
+) -> Result<i64, sqlx::Error> {
+    let names: Vec<String> = databases.iter().map(ToString::to_string).collect();
     sqlx::query_scalar(
         "SELECT count(*) FROM pg_stat_activity
          WHERE datname = ANY($1) AND pid <> pg_backend_pid()",
@@ -329,4 +361,21 @@ async fn rename(connection: &mut PgConnection, from: &str, to: &str) -> Result<(
     .execute(connection)
     .await
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_switch_waits_for_the_connections_until_its_deadline() {
+        let later = tokio::time::Instant::now() + Duration::from_secs(60);
+        assert_eq!(still_waiting("oneuptimedb", later), Ok(()));
+        let passed = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(
+            still_waiting("oneuptimedb", passed),
+            Err("Connections to oneuptimedb did not close within 15 seconds".to_string())
+        );
+    }
 }

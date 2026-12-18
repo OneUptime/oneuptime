@@ -19,7 +19,7 @@
 use crate::audit_export::merge_secret_overrides;
 use crate::backup_catalog::sync_catalog;
 use crate::backup_destination::BackupDestination;
-use crate::backup_engine::BACKUP_LICENSE_REQUIRED_MESSAGE;
+use crate::backup_engine::{said, BACKUP_LICENSE_REQUIRED_MESSAGE};
 use crate::backup_postgres::PostgresServerInfo;
 use crate::backup_recorder::{iso, RunStop, RESTORE_STEPS_PAST_THE_LIVE_DATA};
 use crate::backup_runner::{fields, sentence, BackupRunner};
@@ -152,16 +152,7 @@ async fn overview(State(state): Api, Extension(caller): Extension<Caller>) -> An
             overview["destinationError"] = json!(sentence(err));
         }
     }
-    overview["postgres"] = match runner.postgres.server_info().await {
-        Ok(info) => json!({
-            "version": info.version,
-            "sizeInBytes": info.size_in_bytes,
-            "database": info.database,
-            "canRestore": info.is_superuser || info.can_create_databases,
-            "user": info.user,
-        }),
-        Err(err) => json!({ "error": sentence(err) }),
-    };
+    overview["postgres"] = postgres_overview(runner.postgres.server_info().await);
     let clickhouse = async {
         Ok::<Value, String>(json!({
             "version": runner.clickhouse.server_version().await?,
@@ -173,6 +164,21 @@ async fn overview(State(state): Api, Extension(caller): Extension<Caller>) -> An
         .await
         .unwrap_or_else(|err| json!({ "error": sentence(err) }));
     Ok(Json(overview))
+}
+
+/// What the overview says of PostgreSQL: the server, and whether a restore can make its database
+/// there; or why it could not be read.
+fn postgres_overview(info: Result<PostgresServerInfo, sqlx::Error>) -> Value {
+    match info {
+        Ok(info) => json!({
+            "version": info.version,
+            "sizeInBytes": info.size_in_bytes,
+            "database": info.database,
+            "canRestore": info.is_superuser || info.can_create_databases,
+            "user": info.user,
+        }),
+        Err(err) => json!({ "error": sentence(err) }),
+    }
 }
 
 async fn run_now(State(state): Api, Extension(caller): Extension<Caller>) -> Answer {
@@ -602,10 +608,7 @@ async fn test_storage(
 }
 
 async fn test_postgres(runner: &BackupRunner<'_>) -> Result<String, String> {
-    let tools = runner
-        .postgres_tools(0)
-        .await
-        .map_err(|stop| stop.to_string())?;
+    let tools = runner.postgres_tools(0).await.map_err(said)?;
     let info = tools.info;
     Ok(format!(
         "pg_dump {} is ready for PostgreSQL {}.{}",
@@ -636,7 +639,7 @@ async fn test_clickhouse(
     runner.clickhouse.start_backup(&engine, &id, true).await?;
     tokio::time::timeout(CLICKHOUSE_TEST_TIMEOUT, runner.clickhouse.wait(&id).done())
         .await
-        .unwrap_or_else(|_| Err("Stopped while ClickHouse was still working".to_string()))?;
+        .unwrap_or(Err("Stopped while ClickHouse was still working".to_string()))?;
     Ok(format!(
         "ClickHouse wrote a test backup (its tables' definitions, no data) to {}, then it was removed.",
         destination.storage.display_location(&key)
@@ -665,5 +668,28 @@ mod tests {
         );
         info.is_superuser = true;
         assert_eq!(restore_note(&info), "");
+    }
+
+    #[test]
+    fn the_overview_says_what_postgresql_is_or_why_it_could_not_be_read() {
+        let info = PostgresServerInfo {
+            major: 18,
+            version: "18.1".to_string(),
+            database: "oneuptimedb".to_string(),
+            size_in_bytes: 4096,
+            user: "oneuptime".to_string(),
+            is_superuser: false,
+            can_create_databases: true,
+            encoding: "UTF8".to_string(),
+        };
+        assert_eq!(
+            postgres_overview(Ok(info)),
+            json!({ "version": "18.1", "sizeInBytes": 4096, "database": "oneuptimedb",
+                    "canRestore": true, "user": "oneuptime" })
+        );
+        assert_eq!(
+            postgres_overview(Err(sqlx::Error::PoolTimedOut)),
+            json!({ "error": "pool timed out while waiting for an open connection." })
+        );
     }
 }

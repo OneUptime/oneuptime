@@ -10,7 +10,7 @@
 //! Run after every restore, and from Find backups.
 
 use crate::backup_destination::{BackupDestination, BackupManifest};
-use crate::backup_engine::{is_backup_name, BACKUP_MANIFEST_FILE_NAME};
+use crate::backup_engine::{is_backup_name, said, BACKUP_MANIFEST_FILE_NAME};
 use serde::Serialize;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -60,7 +60,6 @@ pub async fn sync_catalog(
     pool: &PgPool,
     destination: &BackupDestination,
 ) -> Result<CatalogSync, String> {
-    let said = |err: sqlx::Error| err.to_string();
     let folder = destination.storage.folder_prefix().to_string();
     let names: BTreeSet<String> = destination
         .storage

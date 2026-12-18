@@ -2,10 +2,10 @@
 //! this server, which of them fit a PostgreSQL server, how they connect to it, and running them.
 //! The Enterprise image carries the tools of each PostgreSQL major it may meet.
 
+use crate::backup_engine::said;
 use ou_config::{EnvSource, PostgresSettings};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::time::timeout;
 
 /// The setting naming a folder of PostgreSQL client tools, before the image's own.
 pub const BACKUP_POSTGRES_BIN_DIR_ENV: &str = "BACKUP_POSTGRES_BIN_DIR";
@@ -31,10 +32,6 @@ const DUMP_WITHOUT_DATA_OF: [&str; 3] = [
     "--exclude-table-data=public.ou_job_dead_letters",
     "--exclude-table-data=public.ou_cron_leases",
 ];
-
-fn said(err: impl fmt::Display) -> String {
-    err.to_string()
-}
 
 /// `pg_dump` and `pg_restore` of one version (`PostgresToolSet`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,10 +99,7 @@ fn tool_command(binary: &Path) -> Command {
 
 async fn version_of(binary: &Path) -> Option<(u32, String)> {
     let asked = tool_command(binary).arg("--version").output();
-    let answer = tokio::time::timeout(VERSION_TIMEOUT, asked)
-        .await
-        .ok()?
-        .ok()?;
+    let answer = timeout(VERSION_TIMEOUT, asked).await.ok()?.ok()?;
     parse_postgres_tool_version(&String::from_utf8_lossy(&answer.stdout))
 }
 

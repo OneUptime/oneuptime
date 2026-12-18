@@ -15,6 +15,7 @@ use backups::{add_master_admin, add_project, Installation, Run, TestResult, TELE
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
 use object_storage::Refusal;
+use ou_ee::governance::BrandingSettings;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -212,7 +213,9 @@ async fn a_backup_that_fails_leaves_nothing_and_the_master_admins_hear_of_it_twi
     assert!(acme.storage.keys().is_empty());
 
     let told = acme.mailbox.take();
-    let to: Vec<&str> = told.iter().map(|sent| sent.to.as_str()).collect();
+    // Each master admin once, in whatever order the emails went out.
+    let mut to: Vec<&str> = told.iter().map(|sent| sent.to.as_str()).collect();
+    to.sort_unstable();
     assert_eq!(to, vec!["admin@acme.test", "second@acme.test"]);
     let email = &told[0];
     assert_eq!(email.template, "BackupFailed.hbs");
@@ -262,6 +265,37 @@ async fn a_backup_that_fails_leaves_nothing_and_the_master_admins_hear_of_it_twi
         .fail("SELECT version()", 1, "Code: 516. Authentication failed");
     acme.back_up(true).await?;
     assert_eq!(acme.mailbox.take().len(), 2);
+
+    // A white-labelled installation is named as it names itself, and the master admins are
+    // told even when the note that they were cannot be written.
+    acme.store
+        .save_branding(&BrandingSettings {
+            product_name: Some(" Acme Status ".to_string()),
+            ..BrandingSettings::default()
+        })
+        .await?;
+    sqlx::query(r#"UPDATE "BackupSetting" SET "lastFailureNotifiedAt" = NULL"#)
+        .execute(&pool)
+        .await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_the_note() RETURNS trigger LANGUAGE plpgsql
+               AS $$ BEGIN RAISE EXCEPTION 'the note is refused'; END $$;
+           CREATE TRIGGER refuse_the_note BEFORE UPDATE ON "BackupSetting" FOR EACH ROW
+               WHEN (NEW."lastFailureNotifiedAt" IS DISTINCT FROM OLD."lastFailureNotifiedAt")
+               EXECUTE FUNCTION refuse_the_note();"#,
+    )
+    .execute(&pool)
+    .await?;
+    acme.clickhouse
+        .fail("SELECT version()", 1, "Code: 516. Authentication failed");
+    assert_eq!(acme.back_up(true).await?.status, "failed");
+    let told = acme.mailbox.take();
+    assert_eq!(told.len(), 2);
+    assert_eq!(
+        told[0].subject,
+        "A backup of your Acme Status instance failed"
+    );
+    assert_eq!(acme.setting("lastFailureNotifiedAt").await?, Value::Null);
     Ok(())
 }
 
@@ -631,5 +665,46 @@ async fn a_backup_clickhouse_forgets_or_cannot_say_how_it_goes_fails_with_why() 
         "{unasked:?}"
     );
     assert!(acme.storage.keys().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_backup_whose_row_cannot_be_written_for_a_moment_goes_on_and_writes_it_next() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    // The run's first write of its steps is refused, once.
+    sqlx::raw_sql(
+        r#"CREATE SEQUENCE refused_writes;
+           CREATE FUNCTION refuse_once() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               IF nextval('refused_writes') = 1 THEN
+                   RAISE EXCEPTION 'the row is busy';
+               END IF;
+               RETURN NEW;
+           END $$;
+           CREATE TRIGGER refuse_once BEFORE UPDATE ON "BackupRun" FOR EACH ROW
+               WHEN (NEW.steps IS DISTINCT FROM OLD.steps) EXECUTE FUNCTION refuse_once();"#,
+    )
+    .execute(&pool)
+    .await?;
+    let run = acme.back_up(false).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    assert_eq!(
+        run.steps(),
+        [
+            all("succeeded", &["check-destination", "back-up-postgres"]),
+            all("skipped", &["back-up-clickhouse"]),
+            all("succeeded", &["verify-backup", "delete-old-backups"]),
+        ]
+        .concat()
+    );
+    let writes: i64 = sqlx::query_scalar("SELECT last_value FROM refused_writes")
+        .fetch_one(&pool)
+        .await?;
+    assert!(writes > 1, "{writes}");
     Ok(())
 }

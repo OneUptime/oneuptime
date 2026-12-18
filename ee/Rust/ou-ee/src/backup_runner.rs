@@ -20,7 +20,7 @@ use crate::backup_destination::{
     BackupDestination, BackupManifest, ManifestClickhouse, ManifestPostgres,
 };
 use crate::backup_engine::{
-    format_backup_name, BACKUP_CLICKHOUSE_FOLDER_NAME, BACKUP_MANIFEST_SCHEMA_VERSION,
+    format_backup_name, said, BACKUP_CLICKHOUSE_FOLDER_NAME, BACKUP_MANIFEST_SCHEMA_VERSION,
     BACKUP_POSTGRES_FILE_NAME, BACKUP_POSTGRES_FORMAT,
 };
 use crate::backup_postgres::{PostgresContents, PostgresDatabases, PostgresServerInfo};
@@ -439,7 +439,7 @@ impl<'a> BackupRunner<'a> {
             clickhouse,
         };
         // Last: a backup without its manifest is not one a restore lists.
-        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|err| err.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(said)?;
         destination
             .storage
             .put_bytes(&destination.manifest_key(name), bytes, "application/json")
@@ -623,7 +623,6 @@ impl<'a> BackupRunner<'a> {
         destination: &BackupDestination,
         just_finished: Uuid,
     ) -> Result<String, String> {
-        let said = |err: sqlx::Error| err.to_string();
         let days = self
             .store
             .backup_settings()
@@ -808,6 +807,17 @@ mod tests {
             "{:?}",
             refused.err()
         );
+        // Where there is room, the folder is made, and goes with the run.
+        let room = tempfile::TempDir::new()?;
+        let folder = room
+            .path()
+            .join(format!("oneuptime-backup-stage-{}", Uuid::nil()));
+        let made = StagingDir::new_in(room.path(), Uuid::nil()).await;
+        let dump = made.as_ref().map(StagingDir::dump).ok();
+        assert_eq!(dump, Some(folder.join("postgres.dump")));
+        assert!(folder.is_dir());
+        drop(made);
+        assert!(!folder.exists());
 
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().port(1));

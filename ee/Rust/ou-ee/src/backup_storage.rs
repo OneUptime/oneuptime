@@ -21,7 +21,7 @@ use crate::audit_export::{
     S3SigningKey,
 };
 use crate::backup_engine::{
-    cfg_str, clickhouse_string, normalize_backup_folder, GOOGLE_CLOUD_STORAGE_S3_ENDPOINT,
+    cfg_str, clickhouse_string, normalize_backup_folder, said, GOOGLE_CLOUD_STORAGE_S3_ENDPOINT,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -516,7 +516,7 @@ fn headers_of<'a>(
     headers
         .into_iter()
         .map(|(name, value)| {
-            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| err.to_string())?;
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(said)?;
             let value = HeaderValue::from_str(value).map_err(|_| {
                 format!("A credential or a name in {name} holds a character no request can.")
             })?;
@@ -740,8 +740,7 @@ impl BackupStorage {
             other => return Err(format!("Backups cannot go to the destination {other}.")),
         };
         Ok(Self {
-            http: GuardedClient::new(policy, proxies, IDLE_TIMEOUT)
-                .map_err(|err| err.to_string())?,
+            http: GuardedClient::new(policy, proxies, IDLE_TIMEOUT).map_err(said)?,
             service,
             folder: normalize_backup_folder(cfg_str(config, "folder")),
             retry_pace: Duration::from_secs(1),
@@ -871,11 +870,16 @@ impl BackupStorage {
         }
     }
 
+    /// Sends a request about a file that is there, or must be (not [`Ask::or_missing`]): its
+    /// answer. A missing one is a failure `send` already said.
+    async fn send_present(&self, ask: Ask<'_>) -> Result<Response, String> {
+        let nothing = format!("The storage answered nothing to {}.", ask.operation);
+        self.send(ask).await?.ok_or(nothing)
+    }
+
     /// A request whose answer is text.
     async fn ask_text(&self, ask: Ask<'_>) -> Result<String, String> {
-        let Some(mut response) = self.send(ask).await? else {
-            return Ok(String::new());
-        };
+        let mut response = self.send_present(ask).await?;
         let body = read_up_to(&mut response, MAX_TEXT_BYTES)
             .await
             .map_err(|_| self.cut_off())?;
@@ -1070,11 +1074,10 @@ impl BackupStorage {
         let said = |err: std::io::Error| format!("{}: {err}", path.display());
         let mut file = tokio::fs::File::create(path).await.map_err(said)?;
         let mut written = 0;
-        if let Some(mut response) = self.send(ask).await? {
-            while let Some(chunk) = response.chunk().await.map_err(|_| self.cut_off())? {
-                file.write_all(&chunk).await.map_err(said)?;
-                written += chunk.len() as u64;
-            }
+        let mut response = self.send_present(ask).await?;
+        while let Some(chunk) = response.chunk().await.map_err(|_| self.cut_off())? {
+            file.write_all(&chunk).await.map_err(said)?;
+            written += chunk.len() as u64;
         }
         file.flush().await.map_err(said)?;
         Ok(written)
@@ -1417,20 +1420,33 @@ mod tests {
     }
 
     #[test]
-    fn amazon_s3_signs_the_encryption_it_is_asked_for() -> TestResult {
-        let storage = storage_of(
-            "s3",
-            json!({ "bucket": "b", "region": "eu-west-1", "accessKeyId": "AK" }),
-            json!({ "secretAccessKey": "the-secret-key" }),
+    fn an_s3_compatible_storage_given_a_region_signs_for_it() -> TestResult {
+        let s3 = S3::from_config(
+            "s3-compatible",
+            &map(
+                json!({ "endpoint": "https://minio.acme.test", "bucket": "b",
+                         "region": "eu-central-1", "accessKeyId": "AK" }),
+            ),
+            &map(json!({ "secretAccessKey": "the-secret-key" })),
         )?;
-        let Service::S3(s3) = &storage.service else {
-            return Err("an S3 storage".into());
-        };
+        assert_eq!(s3.region, "eu-central-1");
+        Ok(())
+    }
+
+    #[test]
+    fn amazon_s3_signs_the_encryption_it_is_asked_for() -> TestResult {
+        let s3 = S3::from_config(
+            "s3",
+            &map(json!({ "bucket": "b", "region": "eu-west-1", "accessKeyId": "AK" })),
+            &map(json!({ "secretAccessKey": "the-secret-key" })),
+        )?;
+        let title = s3.title();
         let mut ask = Ask::new(Method::POST, Some("f/a b.dump"), "start the upload")
             .query("uploads", "")
             .query("a", "1/2");
         ask.headers.extend(s3.encryption());
-        let signed = storage.service.sign(&ask)?;
+        let service = Service::S3(s3);
+        let signed = service.sign(&ask)?;
         assert_eq!(
             signed.url.as_str(),
             "https://b.s3.eu-west-1.amazonaws.com/f/a%20b.dump?a=1%2F2&uploads="
@@ -1441,8 +1457,8 @@ mod tests {
         ));
         assert_eq!(signed.headers["x-amz-server-side-encryption"], "AES256");
         // The bucket itself, for a listing.
-        assert_eq!(storage.service.path_of(None), "/");
-        assert_eq!(s3.title(), "Amazon S3");
+        assert_eq!(service.path_of(None), "/");
+        assert_eq!(title, "Amazon S3");
         Ok(())
     }
 
@@ -1707,25 +1723,27 @@ mod tests {
         Ok(())
     }
 
-    /// A server that promises more than it sends, then hangs up.
-    async fn cut_off_server() -> std::io::Result<String> {
+    /// A server that promises more than it sends, then hangs up: to each of `requests`.
+    async fn cut_off_server(requests: usize) -> std::io::Result<String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept().await?;
                 let mut request = [0u8; 4096];
                 let _ = stream.read(&mut request).await;
                 let _ = stream
                     .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nhalf")
                     .await;
             }
+            Ok::<(), std::io::Error>(())
         });
         Ok(endpoint)
     }
 
     #[tokio::test]
     async fn a_storage_that_cannot_be_reached_or_stops_is_named() -> TestResult {
-        let cut_off = s3_at(&cut_off_server().await?)?;
+        let cut_off = s3_at(&cut_off_server(3).await?)?;
         let stopped = "Could not reach The S3-compatible storage: the storage stopped sending in the middle of an answer. Check the endpoint.";
         let dir = tempfile::TempDir::new()?;
         let file = dir.path().join("back");

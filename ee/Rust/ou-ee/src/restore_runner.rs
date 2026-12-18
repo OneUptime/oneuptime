@@ -22,6 +22,7 @@ use crate::backup_destination::{
     describe_destination, destination_fingerprint, BackupDestination, BackupManifest,
     CREDENTIAL_CONFIG_KEYS,
 };
+use crate::backup_engine::said;
 use crate::backup_postgres::suffixed_database_name;
 use crate::backup_recorder::{
     RunIdentity, RunRecorder, RunStop, StepKey, StepProgress, RESTORE_STEPS,
@@ -128,13 +129,13 @@ pub async fn clear_cached_permissions(
             })
             .try_collect()
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         cached.extend(found.into_iter().flatten());
     }
     let mut cleared = 0;
     for keys in cached.chunks(500) {
         let unlinked = client.unlink::<u64, _>(keys.to_vec()).await;
-        cleared += unlinked.map_err(|err| err.to_string())?;
+        cleared += unlinked.map_err(said)?;
     }
     Ok(format!(
         "Cleared {cleared} cached permission{}.",
@@ -473,10 +474,9 @@ impl BackupRunner<'_> {
         database: &str,
     ) -> Result<(), RunStop> {
         let step = StepKey::RestorePostgres;
-        let postgres = manifest
-            .postgres
-            .as_ref()
-            .ok_or_else(|| RunStop::Failed("This backup holds no PostgreSQL.".to_string()))?;
+        let postgres = manifest.postgres.as_ref().ok_or(RunStop::Failed(
+            "This backup holds no PostgreSQL.".to_string(),
+        ))?;
         let tools = self
             .postgres_tools(major_of(&postgres.tool_version))
             .await?;
@@ -533,10 +533,9 @@ impl BackupRunner<'_> {
         name: &str,
     ) -> Result<((), Option<String>), RunStop> {
         let step = StepKey::RestoreClickhouse;
-        let clickhouse = manifest
-            .clickhouse
-            .as_ref()
-            .ok_or_else(|| RunStop::Failed("This backup holds no ClickHouse.".to_string()))?;
+        let clickhouse = manifest.clickhouse.as_ref().ok_or(RunStop::Failed(
+            "This backup holds no ClickHouse.".to_string(),
+        ))?;
         let live = self.clickhouse.database().to_string();
         let set_aside = format!("{live}_before_restore_{}", restore.short);
         let check = format!("{live}_restore_check_{}", restore.short);
@@ -655,16 +654,15 @@ impl BackupRunner<'_> {
     async fn migrate_postgres(&self) -> Result<Vec<String>, String> {
         let pool = self.store.pool();
         let applied = ou_db_pg::run_release_migrations(pool).await;
-        let applied = applied.map_err(|err| err.to_string())?;
+        let applied = applied.map_err(said)?;
         let queue = PgJobQueue::new(pool.clone()).ensure_schema().await;
-        queue.map(|()| applied).map_err(|err| err.to_string())
+        queue.map(|()| applied).map_err(said)
     }
 
     /// Brings the telemetry database's tables and views up to this release: those a restored
     /// backup left out, or is too old to have.
     async fn reconcile_clickhouse(&self) -> Result<(), String> {
         let clickhouse = DatastoreConfig::from_env(self.env).clickhouse;
-        let said = |err: ou_db_ch::ClickHouseError| err.to_string();
         let target =
             ClusterTarget::new(&clickhouse.database, &clickhouse.cluster, None).map_err(said)?;
         apply_clickhouse_baseline(
@@ -724,10 +722,7 @@ impl BackupRunner<'_> {
             state.clickhouse_restored = false;
         }
         if let Some(database) = state.postgres_restore_database.clone() {
-            self.postgres
-                .drop(&database)
-                .await
-                .map_err(|err| err.to_string())?;
+            self.postgres.drop(&database).await.map_err(said)?;
             state.postgres_restore_database = None;
         }
         Ok(done)
@@ -861,7 +856,6 @@ impl BackupRunner<'_> {
         own: Option<SettingRow>,
         read_from: &BackupDestination,
     ) -> Result<String, String> {
-        let said = |err: sqlx::Error| err.to_string();
         let own =
             own.ok_or("this installation's backup settings were gone before the switch-over")?;
         let restored = self.read_backup_setting().await.map_err(said)?;
@@ -920,7 +914,7 @@ impl BackupRunner<'_> {
         let values = fields(json!({ "config": config, "secrets": secrets }));
         self.write_backup_setting(Some(restored), values)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         Ok(format!("Kept the backup settings restored with the backup, with this installation's credentials, which just read the backup: it was made at this installation's destination, {location}."))
     }
 

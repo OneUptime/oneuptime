@@ -14,6 +14,7 @@ mod postgres_tools;
 use backups::{add_master_admin, add_project, projects, Installation, Run, TestResult, TELEMETRY};
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
+use ou_ee::backup_postgres::suffixed_database_name;
 use ou_ee::restore_drill::{compare_restored_counts, describe_size, DrillState};
 use postgres_tools::database_of;
 use serde_json::{json, Value};
@@ -235,8 +236,38 @@ async fn a_drill_with_nothing_to_try_says_it_could_not_run() -> TestResult {
     assert!(run
         .runner_state
         .is_some_and(|state| state["couldNotRun"] == json!(true)));
-    // No scratch database to restore into says nothing of the backup either.
+    // No scratch database to restore into says nothing of the backup either: PostgreSQL cannot
+    // make one where a template database has its name, which nothing drops.
     acme.back_up(true).await?;
+    let id = acme.queue("drill", true, None, None).await?;
+    let scratch = suffixed_database_name(
+        &database_of(&pool),
+        &format!("_drill_{}", &id.simple().to_string()[..8]),
+    );
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE DATABASE \"{scratch}\" WITH IS_TEMPLATE = true"
+    )))
+    .execute(&pool)
+    .await?;
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert!(
+        run.error().starts_with(&format!(
+            "PostgreSQL did not make the scratch database {scratch} to restore into: "
+        )) && run
+            .error()
+            .contains(". The user OneUptime connects as needs CREATEDB. Dropping its scratch databases failed too ("),
+        "{}",
+        run.error()
+    );
+    assert!(run
+        .runner_state
+        .is_some_and(|state| state["couldNotRun"] == json!(true)));
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER DATABASE \"{scratch}\" WITH IS_TEMPLATE = false; DROP DATABASE \"{scratch}\""
+    )))
+    .execute(&pool)
+    .await?;
     acme.clickhouse
         .fail("DROP DATABASE", 2, "Code: 497. Not enough privileges");
     let held = full_backup(&acme, &pool).await?;

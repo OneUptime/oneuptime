@@ -226,6 +226,13 @@ async fn a_destination_is_tested_before_it_is_saved() -> TestResult {
         )
         .await?;
     assert_eq!(tested["checks"].as_array().map(Vec::len), Some(2));
+    let tested = page
+        .post(
+            "test",
+            json!({ "settingId": id, "destinationType": "s3-compatible", "includesClickhouse": false }),
+        )
+        .await?;
+    assert_eq!(tested["isSuccessful"], json!(true), "{tested}");
     // Another storage's form has none of this one's credentials.
     let refused = page
         .refused(
@@ -498,6 +505,20 @@ async fn a_restore_is_previewed_confirmed_and_queued() -> TestResult {
         page.refused("restore", restore(json!({}))).await?,
         "A backup or a restore is already queued or running. Wait for it to finish."
     );
+
+    // The backup as it was made here: nothing to acknowledge.
+    sqlx::query(r#"DELETE FROM "BackupRun" WHERE _id = $1"#)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    acme.storage
+        .write(&key("manifest.json"), manifest.to_string());
+    let queued = page.post("restore", restore(json!({}))).await?;
+    let id = Uuid::parse_str(queued["backupRunId"].as_str().unwrap_or_default())?;
+    assert_eq!(
+        acme.run(id).await?.runner_state,
+        Some(json!({ "takeBackupFirst": true }))
+    );
     Ok(())
 }
 
@@ -602,6 +623,55 @@ async fn a_run_is_cancelled_until_it_replaces_the_live_data() -> TestResult {
         page.refused("cancel", cancel(Uuid::new_v4())).await?,
         "That backup no longer exists."
     );
+
+    // A worker starts it while the cancel is on its way: it is asked to stop instead.
+    let starting = acme.queue_backup(false).await?;
+    let mut worker = pool.begin().await?;
+    sqlx::query(r#"SELECT 1 FROM "BackupRun" WHERE _id = $1 FOR UPDATE"#)
+        .bind(starting)
+        .execute(&mut *worker)
+        .await?;
+    let watcher = pool.clone();
+    let start = async move {
+        let mut is_waiting = false;
+        for _ in 0..500 {
+            is_waiting = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                WHERE wait_event_type = 'Lock' AND query LIKE $1)",
+            )
+            .bind("%SET status = 'cancelled'%")
+            .fetch_one(&watcher)
+            .await?;
+            if is_waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        sqlx::query(r#"UPDATE "BackupRun" SET status = 'running' WHERE _id = $1"#)
+            .bind(starting)
+            .execute(&mut *worker)
+            .await?;
+        worker.commit().await?;
+        Ok::<bool, sqlx::Error>(is_waiting)
+    };
+    let (answer, waited) = tokio::join!(page.post("cancel", cancel(starting)), start);
+    assert!(waited?, "the cancel waited for the worker");
+    assert_eq!(
+        answer?,
+        json!({ "isCancelled": false, "isCancelRequested": true })
+    );
+    let run = acme.run(starting).await?;
+    assert_eq!(run.status, "running");
+    let requested: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "cancelRequestedAt" FROM "BackupRun" WHERE _id = $1"#)
+            .bind(starting)
+            .fetch_one(&pool)
+            .await?;
+    assert!(requested.is_some());
+    sqlx::query(r#"DELETE FROM "BackupRun" WHERE _id = $1"#)
+        .bind(starting)
+        .execute(&pool)
+        .await?;
 
     let restore = acme.queue("restore", true, None, None).await?;
     let set = |steps: Value| {
@@ -727,11 +797,21 @@ async fn the_backups_at_the_destination_are_found_again() -> TestResult {
         json!({ "found": count, "added": added, "updated": updated, "removed": removed,
                 "unreadable": [] })
     };
-    // Another installation finds what is there: a new server after an incident.
+    // Another installation finds what is there: a new server after an incident. A backup a
+    // newer release made names a trigger this one does not know: it was found there.
+    let newer = format!(
+        "oneuptime/{}/manifest.json",
+        second.name.clone().unwrap_or_default()
+    );
+    let mut manifest: Value =
+        serde_json::from_slice(&acme.storage.read(&newer).ok_or("a manifest")?)?;
+    manifest["trigger"] = json!("before-migration");
+    acme.storage.write(&newer, serde_json::to_vec(&manifest)?);
     sqlx::query(r#"DELETE FROM "BackupRun""#)
         .execute(&pool)
         .await?;
     assert_eq!(page.post("find", json!({})).await?, found(2, 0, 0, 2));
+    assert_eq!(acme.run(second.id).await?.trigger, "found-at-destination");
     let again = acme.run(first.id).await?;
     assert_eq!(again.status, "succeeded");
     assert_eq!(again.name, first.name);
@@ -768,5 +848,12 @@ async fn the_backups_at_the_destination_are_found_again() -> TestResult {
         .refused("find", json!({}))
         .await?
         .contains("did not let this key list the backups"));
+    sqlx::query(r#"UPDATE "BackupSetting" SET config = '{}'"#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        page.refused("find", json!({})).await?,
+        "The backup destination needs its bucket."
+    );
     Ok(())
 }

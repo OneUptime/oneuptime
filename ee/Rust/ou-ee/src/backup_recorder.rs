@@ -493,7 +493,13 @@ mod tests {
             .acquire_timeout(Duration::from_millis(200))
             .connect_lazy_with(options);
         let recorder = RunRecorder::new(pool, identity, &BACKUP_STEPS[..1]);
-        // A step this run does not have changes nothing; neither write reaches the row.
+        // A step this run has, and one it does not, which changes nothing; no write reaches the
+        // row.
+        let halfway = StepProgress {
+            done_bytes: Some(1),
+            ..StepProgress::default()
+        };
+        recorder.progress(StepKey::CheckDestination, halfway).await;
         recorder
             .progress(StepKey::VerifyBackup, StepProgress::default())
             .await;

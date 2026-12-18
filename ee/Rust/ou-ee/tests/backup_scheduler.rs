@@ -119,6 +119,9 @@ async fn a_due_scheduled_backup_goes_on_after_the_tick_that_started_it() -> Test
     let idle = acme.tick().await?;
     assert_eq!(idle.records_processed, 0, "{}", idle.summary);
     assert_eq!(acme.runs().await?.len(), 1);
+    // Nothing runs in this worker: there is nothing to wait for.
+    assert_eq!(acme.scheduler.current_run_id(), None);
+    acme.scheduler.wait_for_current_run().await;
     Ok(())
 }
 

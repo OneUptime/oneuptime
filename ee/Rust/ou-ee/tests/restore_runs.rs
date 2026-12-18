@@ -15,12 +15,13 @@ mod object_storage;
 mod postgres_tools;
 
 use backups::{
-    add_master_admin, add_project, destination_at, projects, Fallible, Installation, TestResult,
-    TELEMETRY,
+    add_master_admin, add_project, destination_at, projects, Fallible, Installation, Run,
+    TestResult, TELEMETRY,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
 use fred::interfaces::KeysInterface;
+use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
 use ou_ee::restore_runner::{clear_cached_permissions, RestoreState};
 use postgres_tools::database_of;
 use serde_json::{json, Value};
@@ -42,11 +43,13 @@ async fn databases_beside(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
     .await
 }
 
-/// What another database holds once nothing is connected to it: the data of a backup.
+/// What another database holds once nothing is connected to it: the data of a backup, and what
+/// `then` makes there.
 async fn data_of_a_backup(
     pool: PgPool,
     projects: &[&str],
     setting: Option<Value>,
+    then: &str,
 ) -> Fallible<String> {
     for project in projects {
         add_project(&pool, project).await?;
@@ -66,6 +69,9 @@ async fn data_of_a_backup(
     sqlx::query("DROP TABLE IF EXISTS ou_jobs")
         .execute(&pool)
         .await?;
+    if !then.is_empty() {
+        sqlx::raw_sql(AssertSqlSafe(then)).execute(&pool).await?;
+    }
     let name = database_of(&pool);
     pool.close().await;
     Ok(name)
@@ -87,7 +93,7 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     assert_eq!(backup.status, "succeeded", "{backup:?}");
     // The backup's data is another installation's, which backs up somewhere else.
     let theirs = json!({ "bucket": "theirs", "endpoint": "https://minio.other.test" });
-    let held = data_of_a_backup(backup_pool, &["Shop", "Blog"], Some(theirs)).await?;
+    let held = data_of_a_backup(backup_pool, &["Shop", "Blog"], Some(theirs), "").await?;
     acme.tools.every_dump_holds(&held);
     // What changed since the backup, which the restore replaces.
     add_project(&pool, "Made after the backup").await?;
@@ -214,7 +220,14 @@ async fn postgresql_alone_is_restored_and_the_data_it_replaced_is_kept_without_a
     let mut then = destination_at(&acme.storage.endpoint);
     then["accessKeyId"] = json!("AKIATHEN");
     then["authentication"] = json!("sas");
-    let held = data_of_a_backup(backup_pool, &["Old shop"], Some(then)).await?;
+    // Made before the last migrations this release has: the restore applies the one it lacks.
+    let held = data_of_a_backup(
+        backup_pool,
+        &["Old shop"],
+        Some(then),
+        "DELETE FROM migrations WHERE name = 'AddPostmortemMentionedByUserIds1809352000000'",
+    )
+    .await?;
     acme.tools.every_dump_holds(&held);
 
     let id = acme
@@ -241,6 +254,11 @@ async fn postgresql_alone_is_restored_and_the_data_it_replaced_is_kept_without_a
     assert_ne!(acme.setting("secrets").await?, json!("theirs"));
     assert!(
         run.says("upgrade-restored-data")
+            .starts_with("Applied 1 schema migration to PostgreSQL."),
+        "{run:?}"
+    );
+    assert!(
+        run.says("upgrade-restored-data")
             .contains("Kept the backup settings restored with the backup, with this installation's credentials, which just read the backup"),
         "{run:?}"
     );
@@ -256,6 +274,19 @@ async fn postgresql_alone_is_restored_and_the_data_it_replaced_is_kept_without_a
     let state = run.runner_state.ok_or("a state")?;
     assert_eq!(state["keptDatabases"], json!(kept));
     assert_eq!(state["postgresSwitched"], json!(true));
+    // With a backup taken first, what it replaced goes once that backup is made.
+    let id = acme
+        .queue(
+            "restore",
+            false,
+            Some(backup.id),
+            Some(json!({ "takeBackupFirst": true })),
+        )
+        .await?;
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    assert_eq!(databases_beside(&pool).await?, kept);
     sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{}\"", kept[0])))
         .execute(&pool)
         .await?;
@@ -277,7 +308,8 @@ async fn clickhouse_alone_is_restored_and_postgresql_is_left_as_it_is() -> TestR
         .bind(id)
         .execute(&pool)
         .await?;
-    // ClickHouse works on it for a while.
+    // A worker that boots meanwhile makes the telemetry database again, empty: it goes.
+    acme.clickhouse.make_again_after_rename(TELEMETRY, &[]);
     acme.run_next().await?;
     let run = acme.run(id).await?;
     assert_eq!(run.status, "succeeded", "{run:?}");
@@ -302,6 +334,26 @@ async fn clickhouse_alone_is_restored_and_postgresql_is_left_as_it_is() -> TestR
         .clickhouse
         .tables(&aside)
         .contains_key("LogItemV3ByMinute"));
+    // With a backup taken first, what it replaced goes once that backup is made.
+    let id = acme
+        .queue(
+            "restore",
+            true,
+            Some(backup.id),
+            Some(json!({ "takeBackupFirst": true })),
+        )
+        .await?;
+    sqlx::query(r#"UPDATE "BackupRun" SET "includesPostgres" = false WHERE _id = $1"#)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    assert_eq!(
+        acme.clickhouse.databases(),
+        vec![TELEMETRY.to_string(), aside]
+    );
     Ok(())
 }
 
@@ -380,17 +432,242 @@ async fn a_restore_that_fails_puts_back_what_it_changed() -> TestResult {
         "{}",
         run.error()
     );
+    // ClickHouse will not start reading the backup: what it said, and what to change.
+    acme.clickhouse
+        .fail("RESTORE", 1, "Code: 597. DB::Exception: BACKUP_NOT_FOUND");
+    let run = restore().await?;
+    assert!(
+        run.error()
+            .contains("ClickHouse found no backup at this place in the storage."),
+        "{}",
+        run.error()
+    );
+    // A worker that boots meanwhile makes the telemetry database again, with a table in it.
+    acme.clickhouse
+        .make_again_after_rename(TELEMETRY, &[("LogItemV3", Some(1))]);
+    let run = restore().await?;
+    assert!(
+        run.error().starts_with(
+            "ClickHouse's oneuptime database was created again while the restore ran."
+        ),
+        "{}",
+        run.error()
+    );
 
-    // PostgreSQL cannot be switched: the restored database is not there any more.
-    acme.tools.write(
-        "pg_restore",
-        r#"
-[ "$1" = "--version" ] && echo "pg_restore (PostgreSQL) 18.1" && exit 0
-[ "$1" = "--list" ] && echo "1; 1259 16384 TABLE public Project postgres"
-exit 0
-"#,
-    )?;
+    // What was set aside cannot be put back: the run says so, for whoever checks by hand.
+    acme.clickhouse
+        .script(vec![vec![status("RESTORED", "", 1, 1)]]);
+    acme.clickhouse.script(vec![vec![status(
+        "RESTORE_FAILED",
+        "Code: 2. Broken",
+        0,
+        0,
+    )]]);
+    acme.clickhouse.fail(
+        "RENAME DATABASE `oneuptime_before_restore_",
+        1,
+        "Code: 1. No",
+    );
+    let id = acme.queue("restore", true, Some(backup.id), None).await?;
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "failed");
+    assert!(
+        run.error().contains(" Putting the data back failed too: ")
+            && run.error().ends_with(" Check the databases by hand."),
+        "{}",
+        run.error()
+    );
+    for database in databases_beside(&pool).await? {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP DATABASE \"{database}\" WITH (FORCE)"
+        )))
+        .execute(&pool)
+        .await?;
+    }
     Ok(())
+}
+
+/// Drops the databases a restore kept beside the live one.
+async fn drop_kept(pool: &PgPool) -> TestResult {
+    for database in databases_beside(pool).await? {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP DATABASE \"{database}\" WITH (FORCE)"
+        )))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Restores PostgreSQL from the backup whose data is `held`, nothing backed up first: the run.
+async fn restore_postgres(acme: &Installation, backup: Uuid, held: &str) -> Fallible<Run> {
+    acme.tools.every_dump_holds(held);
+    let id = acme
+        .queue("restore", false, Some(backup), Some(json!({})))
+        .await?;
+    acme.run_next().await?;
+    Ok(acme.run(id).await?)
+}
+
+#[tokio::test]
+async fn a_restore_whose_data_cannot_be_brought_up_to_this_release_turns_off_backups_elsewhere(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_backup_db, backup_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    // Something of the backup's stands where this release's job queue goes; its settings back
+    // up to another installation's destination.
+    let theirs = json!({ "bucket": "theirs", "endpoint": "https://minio.other.test" });
+    let held = data_of_a_backup(
+        backup_pool,
+        &["Old shop"],
+        Some(theirs),
+        "CREATE VIEW ou_jobs AS SELECT 1 AS id",
+    )
+    .await?;
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "failed", "{run:?}");
+    // Switched in: what is live is the backup's data, which never backs up into the other
+    // installation's storage.
+    assert_eq!(projects(&pool).await?, vec!["Old shop"]);
+    assert!(
+        run.error().contains(
+            "Scheduled backups are off: the restored backup settings back up to minio.other.test/theirs/"
+        ),
+        "{}",
+        run.error()
+    );
+    assert_eq!(acme.setting("isEnabled").await?, json!(false));
+    drop_kept(&pool).await
+}
+
+#[tokio::test]
+async fn backup_settings_the_restored_data_has_no_table_for_are_said() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_backup_db, backup_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    let held = data_of_a_backup(
+        backup_pool,
+        &["Old shop"],
+        None,
+        r#"DROP TABLE "BackupSetting""#,
+    )
+    .await?;
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    let said = run.says("upgrade-restored-data");
+    assert!(
+        said.contains("Could not keep this installation's own backup settings: ")
+            && said.contains("The restored backup settings could not be read ("),
+        "{said}"
+    );
+    drop_kept(&pool).await
+}
+
+#[tokio::test]
+async fn restored_backup_settings_that_cannot_be_written_are_said() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_backup_db, backup_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    let theirs = json!({ "bucket": "theirs", "endpoint": "https://minio.other.test" });
+    let held = data_of_a_backup(
+        backup_pool,
+        &["Old shop"],
+        Some(theirs),
+        r#"CREATE FUNCTION refuse_settings() RETURNS trigger LANGUAGE plpgsql
+               AS $$ BEGIN RAISE EXCEPTION 'these settings are read-only'; END $$;
+           CREATE TRIGGER refuse_settings BEFORE INSERT OR UPDATE ON "BackupSetting"
+               FOR EACH ROW EXECUTE FUNCTION refuse_settings();"#,
+    )
+    .await?;
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    let said = run.says("upgrade-restored-data");
+    assert!(
+        said.contains("Could not keep this installation's own backup settings: ")
+            && said.contains("and scheduled backups could not be turned off ("),
+        "{said}"
+    );
+    drop_kept(&pool).await
+}
+
+#[tokio::test]
+async fn settings_changed_while_a_restore_runs_keep_the_backups_own_credentials() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_backup_db, backup_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(true).await?;
+    let backup = acme.back_up(true).await?;
+    // The backup was made here: its settings name this destination.
+    let here = destination_at(&acme.storage.endpoint);
+    let held = data_of_a_backup(backup_pool, &["Old shop"], Some(here.clone()), "").await?;
+    acme.tools.every_dump_holds(&held);
+    // ClickHouse restores for a while; the list of backups cannot be read after.
+    acme.clickhouse
+        .script(vec![vec![status("RESTORED", "", 1, 1)]]);
+    let mut restoring = vec![vec![status("RESTORING", "", 0, 0)]; 25];
+    restoring.push(vec![status("RESTORED", "", 1, 1)]);
+    acme.clickhouse.script(restoring);
+    acme.storage.refuse("GET ?", 1, 403, "AccessDenied");
+    let id = acme
+        .queue("restore", true, Some(backup.id), Some(json!({})))
+        .await?;
+    acme.tick().await?;
+    // A master admin points the backups at another bucket meanwhile.
+    let mut is_restoring = false;
+    for _ in 0..200 {
+        is_restoring = acme
+            .run(id)
+            .await?
+            .steps()
+            .contains(&("restore-clickhouse".to_string(), "running".to_string()));
+        if is_restoring {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(is_restoring, "ClickHouse was restored");
+    let mut elsewhere = here.clone();
+    elsewhere["bucket"] = json!("another-bucket");
+    sqlx::query(r#"UPDATE "BackupSetting" SET config = $1"#)
+        .bind(elsewhere)
+        .execute(&pool)
+        .await?;
+    acme.scheduler.wait_for_current_run().await;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    let said = run.says("upgrade-restored-data");
+    assert!(
+        said.contains("with the credentials it was made with: it was made at this installation's destination, ")
+            && said.contains("which this installation's own settings no longer named at the switch-over.")
+            && said.contains("The list of backups could not be refreshed: "),
+        "{said}"
+    );
+    assert_eq!(acme.setting("config").await?, here);
+    drop_kept(&pool).await
 }
 
 #[tokio::test]
@@ -403,7 +680,7 @@ async fn a_restore_is_refused_for_what_the_preview_found() -> TestResult {
     };
     let acme = Installation::new(&pool).await?;
     acme.set_up_backups(true).await?;
-    let held = data_of_a_backup(backup_pool, &["Old shop"], None).await?;
+    let held = data_of_a_backup(backup_pool, &["Old shop"], None, "").await?;
     acme.tools.every_dump_holds(&held);
     let restore = |of: Option<Uuid>, state: Value| {
         let acme = &acme;
@@ -687,5 +964,74 @@ async fn the_cached_permissions_go_and_everything_else_in_valkey_stays() -> Test
     assert!(clear_cached_permissions(Some(&refusing), &namespace)
         .await
         .is_err());
+    Ok(())
+}
+
+async fn exists(pool: &PgPool, database: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+        .bind(database)
+        .fetch_one(pool)
+        .await
+}
+
+#[tokio::test]
+async fn databases_are_made_from_the_next_maintenance_database_when_the_first_is_not_there(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let databases = PostgresDatabases::of(&pool)
+        .with_maintenance_databases(["oneuptime_no_such_maintenance_database", "postgres"]);
+    let made = suffixed_database_name(databases.live(), "_made");
+    databases.create(&made, "UTF8").await?;
+    assert!(exists(&pool, &made).await?);
+    databases.drop(&made).await?;
+    assert!(!exists(&pool, &made).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_switch_that_fails_half_way_keeps_the_live_database_as_it_was() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    add_project(&pool, "Shop").await?;
+    let databases = PostgresDatabases::of(&pool);
+    let live = databases.live().to_string();
+    let aside = suffixed_database_name(&live, "_aside");
+    let kept = |said: Result<(), String>| {
+        let said = said.err().unwrap_or_default();
+        assert!(
+            said.starts_with("Could not switch to the restored database: ")
+                && said.ends_with(". The current database was kept."),
+            "{said}"
+        );
+    };
+
+    // The restored database is gone once the live one is renamed aside: it gets its name back.
+    kept(
+        databases
+            .switch_over(&suffixed_database_name(&live, "_gone"), &aside)
+            .await,
+    );
+    assert!(!exists(&pool, &aside).await?);
+
+    // Another database has the name the live one would be renamed to: nothing is renamed.
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE \"{aside}\"")))
+        .execute(&pool)
+        .await?;
+    kept(
+        databases
+            .switch_over(&suffixed_database_name(&live, "_restored"), &aside)
+            .await,
+    );
+
+    // The live database takes connections again, under its name, with its data.
+    let database: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(database, live);
+    assert_eq!(projects(&pool).await?, vec!["Shop"]);
+    databases.drop(&aside).await?;
     Ok(())
 }

@@ -30,6 +30,8 @@ struct Held {
     /// The next operation's answers, in place of one that succeeds at once.
     scripted: VecDeque<VecDeque<Vec<Value>>>,
     free_space: Option<u64>,
+    /// The database the next `RENAME` of it leaves behind again, with these tables.
+    made_again: Option<(String, Tables)>,
 }
 
 /// The server. Its clones share its databases.
@@ -117,6 +119,16 @@ impl FakeClickhouse {
     /// the rows `system.backups` has of it, one a replica.
     pub fn script(&self, answers: Vec<Vec<Value>>) {
         self.held.lock().scripted.push_back(answers.into());
+    }
+
+    /// The next `RENAME DATABASE` of `database` finds it made again right after, holding
+    /// `tables`: what a worker that boots while a restore runs does.
+    pub fn make_again_after_rename(&self, database: &str, tables: &[Table<'_>]) {
+        let tables = tables
+            .iter()
+            .map(|(table, rows)| (table.to_string(), *rows))
+            .collect();
+        self.held.lock().made_again = Some((database.to_string(), tables));
     }
 
     /// The free space of its disk; no disk at all for `None`.
@@ -249,6 +261,8 @@ impl Held {
                 if let (Some(from), Some(to)) = (named.first(), named.get(1)) {
                     let tables = self.databases.remove(from).unwrap_or_default();
                     self.databases.insert(to.clone(), tables);
+                    let again = self.made_again.take_if(|made| &made.0 == from);
+                    self.databases.extend(again);
                 }
             }
             "DROP" => {

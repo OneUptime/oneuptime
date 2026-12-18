@@ -2384,6 +2384,22 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Stored secrets that cannot be decrypted are said.
+    let (st_bad, bad_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({ "exportId": exp_bad_sec.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+    assert!(
+        bad_body
+            .to_string()
+            .contains("Failed to decrypt stored secrets"),
+        "{bad_body}"
+    );
     // Project-scoped test pointing at an instance-scoped export -> 422 (3458-3461).
     assert_eq!(
         send(

@@ -352,6 +352,18 @@ mod tests {
             destination_fingerprint("s3-compatible", &odd),
             destination_fingerprint("s3", &odd)
         );
+        let unparsed = config(json!({ "endpoint": "minio 9000", "bucket": "b" }));
+        assert_eq!(
+            destination_fingerprint("s3-compatible", &unparsed),
+            destination_fingerprint(
+                "s3-compatible",
+                &config(json!({ "endpoint": "minio 9000", "bucket": "b", "region": "r" }))
+            )
+        );
+        assert_ne!(
+            destination_fingerprint("s3-compatible", &unparsed),
+            destination_fingerprint("s3-compatible", &odd)
+        );
         assert_eq!(
             describe_destination("s3-compatible", &odd),
             "minio:9000/b/oneuptime/backups/"
