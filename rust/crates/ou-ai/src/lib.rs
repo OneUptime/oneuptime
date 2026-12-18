@@ -86,6 +86,7 @@ pub mod llm_provider_choice;
 pub mod meaning;
 pub mod notifications;
 pub mod pipelines;
+pub mod policy_gateway;
 pub mod postmortem_memory;
 pub mod production_review;
 pub mod project_llm_backend;

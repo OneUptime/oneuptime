@@ -5,8 +5,9 @@
 //! repository, its task number and the evidence it carries - what the Runner that takes it is
 //! told (`/api/ai-agent-data/get-instrumentation-task-details`), and the refusals: a stale click,
 //! an investigation that did not recommend a change, a trace with nothing worth fixing, a second
-//! fix while one is on its way or after one did its work, a pick the person may not use and a
-//! private incident's fix for an older Runner.
+//! fix while one is on its way or after one did its work, a pick the person may not use, a
+//! private incident's fix for an older Runner, and a feature change in a change freeze (the
+//! policy gateway).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -193,7 +194,7 @@ async fn seed(pool: &PgPool) -> TestResult {
            INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
            VALUES ('f1a00000-0000-4000-8000-0000000000d1', 1, '{PROJ}', 'Created', 'created-fix', '#ef4444', 1, true, false);
            INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
-           VALUES ('f1a00000-0000-4000-8000-0000000000d2', 1, '{PROJ}', 'Sev1', 'sev1-fix', '#ef4444', 1);
+           VALUES ('f1a00000-0000-4000-8000-0000000000d2', 1, '{PROJ}', 'Minor', 'minor-fix', '#f59e0b', 2);
            INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
            VALUES ('{INCIDENT}', 1, '{PROJ}', 'Checkout is down', 'checkout-down-fix', 'f1a00000-0000-4000-8000-0000000000d1', 'f1a00000-0000-4000-8000-0000000000d2', 7);
            INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{INCIDENT}', '{MONITOR}');
@@ -1018,5 +1019,102 @@ async fn a_services_logging_is_improved_once_in_the_repository_named_like_it() -
         body["message"],
         json!("taskType must be ImproveLogging or ImproveTracing.")
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_freeze_holds_a_performance_fix_and_not_an_incidents_fix() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    // The project's maintenance event in progress.
+    let (ongoing, completed) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, name, order, is_ongoing, is_resolved) in [
+        (ongoing, "Ongoing", 2_i16, true, false),
+        (completed, "Completed", 4, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isOngoingState", "isResolvedState")
+               VALUES ($1, 1, $2::uuid, $3, $4, '#3b82f6', $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(PROJ)
+        .bind(name)
+        .bind(format!("{}-freeze", name.to_lowercase()))
+        .bind(order)
+        .bind(is_ongoing)
+        .bind(is_resolved)
+        .execute(&h.pool)
+        .await?;
+    }
+    let event = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+           VALUES ($1, 1, $2::uuid, 'Database upgrade', 'database-upgrade-freeze', $3, now() - interval '1 hour', now() + interval '1 hour')"#,
+    )
+    .bind(event)
+    .bind(PROJ)
+    .bind(ongoing)
+    .execute(&h.pool)
+    .await?;
+    let frozen = "Action blocked by active change-freeze window \"Database upgrade\".";
+
+    // A performance fix is a feature change: the page says what holds it, and a click is
+    // refused in the same words (Node's NotAuthorizedException, 422), queuing nothing.
+    let offered = h.trace_suggestion(SLOW_TRACE).await?;
+    assert_eq!(offered["offer"], json!("SetUp"), "{offered}");
+    assert_eq!(
+        offered["blocker"],
+        json!({ "type": "NoPermission", "message": frozen, "repositoryId": REPO_CHECKOUT })
+    );
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["message"], json!(frozen));
+    // So is improving a service's logging.
+    let (status, body) = h
+        .post(
+            "/api/ai-investigation/create-telemetry-improvement-task",
+            &h.owner,
+            json!({ "telemetryServiceId": SERVICE, "taskType": "ImproveLogging" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["message"], json!(frozen));
+    let queued: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1::uuid AND "runType" = 'CodeFix'"#,
+    )
+    .bind(PROJ)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(queued, 0);
+
+    // The incident's fix restores reliability: offered and queued in the freeze.
+    assert_eq!(h.suggestion(&h.owner).await?["offer"], json!("Act"));
+    let (status, body) = h.open_fix(&h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Completed, the event freezes nothing - but an open critical incident does.
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance" SET "currentScheduledMaintenanceStateId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(event)
+    .bind(completed)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "IncidentSeverity" SET "order" = 1 WHERE "_id" = 'f1a00000-0000-4000-8000-0000000000d2'::uuid"#)
+        .execute(&h.pool)
+        .await?;
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["message"],
+        json!("Action blocked during active critical incident freeze (Checkout is down).")
+    );
+    sqlx::query(r#"UPDATE "IncidentSeverity" SET "order" = 2 WHERE "_id" = 'f1a00000-0000-4000-8000-0000000000d2'::uuid"#)
+        .execute(&h.pool)
+        .await?;
+    assert_eq!(h.trace_suggestion(SLOW_TRACE).await?["offer"], json!("Act"));
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
