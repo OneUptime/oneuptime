@@ -1853,9 +1853,21 @@ mod tests {
         // Cut to one fewer than the most, its trailing space dropped, and an ellipsis.
         let cut = redact_text(Some("abcd efghij"), Some(6));
         assert_eq!((cut.text.as_str(), cut.is_cut), ("abcd\u{2026}", true));
-        let secret = redact_text(Some("Authorization: Bearer abcdefghijklmnop0123"), None);
-        assert_eq!(secret.text, "Authorization: Bearer [redacted-token]");
-        assert_eq!(secret.count, 1);
+        // A secret is taken out as `ToolResultSerializer` takes it out, and counted.
+        let raw = "Authorization: Bearer abcdefghijklmnop0123";
+        let expected =
+            ToolResultSerializer::redact_and_omit_embedded_data(raw, RedactionOptions::default());
+        let secret = redact_text(Some(raw), None);
+        assert!(
+            !secret.text.contains("abcdefghijklmnop0123"),
+            "{}",
+            secret.text
+        );
+        assert_eq!(
+            (secret.text.as_str(), secret.count),
+            (expected.text.as_str(), expected.redaction_count)
+        );
+        assert!(secret.count >= 1);
     }
 
     #[test]

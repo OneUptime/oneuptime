@@ -919,6 +919,20 @@ async fn insight(
     Ok(id)
 }
 
+/// Makes `USER`, project A's member who signs in, a person OneUptime knows: what an AI run they
+/// asked for, or an incident they are named on, names.
+async fn member(pool: &PgPool) -> TestResult {
+    insert_row(
+        pool,
+        "User",
+        json!({
+            "_id": USER, "version": 1, "email": "member@alpha.test", "name": "Member",
+            "slug": "member",
+        }),
+    )
+    .await
+}
+
 /// Makes an AI run of project A of `run_type`, asked for by `user` or by no one: its ID.
 async fn ai_run(
     pool: &PgPool,
@@ -982,6 +996,7 @@ async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     seed(&pool).await?;
+    member(&pool).await?;
     // OneUptime's own investigation, which the project reads, and a person's chat, which only
     // that person reads.
     let investigation = ai_run(&pool, "Investigation", None).await?;
@@ -1275,6 +1290,7 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     seed(&pool).await?;
+    member(&pool).await?;
     let state = list_row(&pool, "IncidentState", "Identified", "isCreatedState").await?;
     let severity = list_row(&pool, "IncidentSeverity", "Critical", "").await?;
     let alert_state = list_row(&pool, "AlertState", "Created", "isCreatedState").await?;
@@ -1380,12 +1396,20 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
     assert_eq!(fixed["incidentId"], Value::Null);
     assert_eq!(fixed["ruleName"], json!("Disk fills"));
     assert_eq!(fixed["runbookName"], Value::Null);
-    // Its rationale with the token taken out, and its plan as JSON.
-    assert_eq!(
-        fixed["rationaleMarkdown"],
-        json!("Clear old logs. Authorization: Bearer [redacted-token]")
+    // Its rationale with the token taken out as `ToolResultSerializer` takes it out, counted,
+    // and its plan as JSON.
+    let rationale = "Clear old logs. Authorization: Bearer abcdefghijklmnop0123";
+    let redacted = ou_ai::ToolResultSerializer::redact_and_omit_embedded_data(
+        rationale,
+        ou_ai::RedactionOptions::default(),
     );
-    assert_eq!(listed["redactionCount"], json!(1));
+    assert!(!redacted.text.contains("abcdefghijklmnop0123"));
+    assert_eq!(fixed["rationaleMarkdown"], json!(redacted.text));
+    assert_eq!(listed["redactionCount"], json!(redacted.redaction_count));
+    assert!(
+        !listed.to_string().contains("abcdefghijklmnop0123"),
+        "{listed}"
+    );
     assert_eq!(
         fixed["commandPlan"],
         json!({ "steps": [{ "command": "rm -rf /var/log/old" }] })

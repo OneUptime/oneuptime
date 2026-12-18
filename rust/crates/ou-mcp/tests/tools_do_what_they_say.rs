@@ -1028,7 +1028,12 @@ fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_to
             .iter()
             .any(|t| t.name == "list_ai_insights")
     };
-    for toolset in ["closed-loop", "ai", "sre", "telemetry", "all"] {
+    // `ai` names `closed-loop` where a request names its toolsets.
+    assert_eq!(
+        ou_mcp::catalog::normalize_toolset_name("ai"),
+        Some("closed-loop")
+    );
+    for toolset in ["closed-loop", "sre", "telemetry", "all"] {
         assert!(listed(Some(&[toolset]), read_only), "{toolset}");
     }
     assert!(!listed(None, WritePolicy::default()));
@@ -1066,7 +1071,7 @@ fn list_auto_remediation_suggestions_is_offered_read_only_in_nodes_toolsets() ->
             .iter()
             .any(|t| t.name == "list_auto_remediation_suggestions")
     };
-    for toolset in ["closed-loop", "ai", "sre", "incidents", "alerts", "all"] {
+    for toolset in ["closed-loop", "sre", "incidents", "alerts", "all"] {
         assert!(listed(Some(&[toolset]), read_only), "{toolset}");
     }
     assert!(!listed(None, WritePolicy::default()));
