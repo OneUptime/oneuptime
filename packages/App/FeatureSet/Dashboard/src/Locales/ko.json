@@ -70256,7 +70256,6 @@
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다. 이 서버는 아직 어떤 AI 도구도 읽지 않습니다.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "지금은 이 서버가 새로 생기거나 늘어나는 예외와 오류 로그 급증만 찾으며, 속도 저하, 회귀, 드리프트 등 다른 문제는 아직 찾지 않습니다.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "이 서버는 아직 로그에서 반복되는 오류, 로그에 남지 않는 실패, 노이즈가 많은 줄을 찾지 않습니다.",
-  "This server does not look for exceptions with no stack trace yet.": "이 서버는 아직 스택 추적이 없는 예외를 찾지 않습니다.",
   "This server does not look for metrics to improve or missing metrics yet.": "이 서버는 아직 개선할 메트릭과 누락된 메트릭을 찾지 않습니다.",
   "This server does not look through profiles for slow code yet.": "이 서버는 아직 프로파일에서 느린 코드를 찾지 않습니다.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "이 서버는 아직 트레이스에서 느리거나 실패하는 작업과 부족한 트레이싱을 찾지 않습니다.",

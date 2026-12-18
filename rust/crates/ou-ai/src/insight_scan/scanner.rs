@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
 use super::{DetectorContext, InsightCandidate, InsightDetector};
 use crate::insight_triage::start_waiting_triages;
@@ -49,7 +50,7 @@ pub struct ScannedProject {
     pub enable_profile_insights: bool,
     /// The Traces lane's insights.
     pub enable_trace_insights: bool,
-    /// The Exceptions lane's insights: new and rising exceptions.
+    /// The Exceptions lane's insights: new and rising exceptions, and missing stack traces.
     pub enable_exception_insights: bool,
     /// The Logs lane's insights.
     pub enable_log_insights: bool,
@@ -70,17 +71,22 @@ impl ScannedProject {
     }
 
     /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on, and the Exceptions lane's -
-    /// the same two - while that is on. No other lane's detectors run on this server.
+    /// `getDetectorsForProject`): AI Insights' while it is on, then the Exceptions lane's
+    /// while that is on - AI Insights' own two, and the services whose exceptions carry no
+    /// stack trace. No other lane's detectors run on this server.
     pub fn detectors(&self) -> Vec<Box<dyn InsightDetector>> {
         let mut detectors: Vec<Box<dyn InsightDetector>> = Vec::new();
         if self.enable_ai_insights {
             detectors.push(Box::new(NewExceptionDetector));
             detectors.push(Box::new(ExceptionSpikeDetector));
             detectors.push(Box::new(ErrorLogSpikeDetector));
-        } else if self.enable_exception_insights {
-            detectors.push(Box::new(NewExceptionDetector));
-            detectors.push(Box::new(ExceptionSpikeDetector));
+        }
+        if self.enable_exception_insights {
+            if !self.enable_ai_insights {
+                detectors.push(Box::new(NewExceptionDetector));
+                detectors.push(Box::new(ExceptionSpikeDetector));
+            }
+            detectors.push(Box::new(ExceptionMissingStackTraceDetector));
         }
         detectors
     }
@@ -476,11 +482,20 @@ mod tests {
         assert!(kinds(&project(false, false, true)).is_empty());
         assert_eq!(
             kinds(&project(false, true, false)),
-            ["NewException", "ExceptionSpike"]
+            [
+                "NewException",
+                "ExceptionSpike",
+                "ExceptionMissingStackTrace"
+            ]
         );
         assert_eq!(
             kinds(&project(true, true, false)),
-            ["NewException", "ExceptionSpike", "ErrorLogSpike"]
+            [
+                "NewException",
+                "ExceptionSpike",
+                "ErrorLogSpike",
+                "ExceptionMissingStackTrace"
+            ]
         );
         assert_eq!(
             kinds(&project(true, false, false)),
