@@ -29,5 +29,6 @@ pub mod owners;
 pub mod paging;
 pub mod people;
 pub mod plans;
+pub mod reader;
 pub mod record_rules;
 pub mod resolve;
