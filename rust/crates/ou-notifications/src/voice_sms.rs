@@ -3190,6 +3190,8 @@ pub struct AlternativeTelephonyDispatcher {
     /// When a request to Twilio is sent again.
     pub twilio_retry: TwilioRetryPolicy,
     ssrf_policy: SsrfPolicy,
+    /// What the SMPP sessions it binds do with the delivery receipts their SMSCs send.
+    smpp_receipts: Option<Arc<dyn crate::smpp_session::SmppReceipts>>,
 }
 
 impl Default for AlternativeTelephonyDispatcher {
@@ -3206,7 +3208,19 @@ impl AlternativeTelephonyDispatcher {
             gateway_retry_delays: CALL_AND_SMS_GATEWAY_RETRY_DELAYS,
             twilio_retry: TwilioRetryPolicy::default(),
             ssrf_policy: SsrfPolicy::default(),
+            smpp_receipts: None,
         }
+    }
+
+    /// Hands the delivery receipts an SMSC sends on an SMPP session this
+    /// dispatcher binds to `receipts`, which move each message's SMS log.
+    #[must_use]
+    pub fn with_smpp_receipts(
+        mut self,
+        receipts: Arc<dyn crate::smpp_session::SmppReceipts>,
+    ) -> Self {
+        self.smpp_receipts = Some(receipts);
+        self
     }
 
     /// Overrides the SSRF policy applied to telephony provider `base_url`s.
@@ -3217,13 +3231,28 @@ impl AlternativeTelephonyDispatcher {
     }
 
     /// Dispatches an SMS (`is_call == false`) or voice call (`is_call == true`)
-    /// through the configured alternative telephony provider.
+    /// through the configured alternative telephony provider, on the server's own
+    /// account.
     pub async fn dispatch(
         &self,
         cfg: &AlternativeProviderConfig,
         to: &str,
         message: &str,
         is_call: bool,
+    ) -> Result<ProviderDispatchResult, TelephonyError> {
+        self.dispatch_on(cfg, to, message, is_call, false).await
+    }
+
+    /// [`Self::dispatch`], on a project's own account when `on_project_account`:
+    /// what a provider reports later - an SMPP session's delivery receipts - is
+    /// counted on that account (`providerConfig`).
+    pub async fn dispatch_on(
+        &self,
+        cfg: &AlternativeProviderConfig,
+        to: &str,
+        message: &str,
+        is_call: bool,
+        on_project_account: bool,
     ) -> Result<ProviderDispatchResult, TelephonyError> {
         let fitted = if is_call {
             fit_gateway_message(message)
@@ -3276,6 +3305,12 @@ impl AlternativeTelephonyDispatcher {
                         dest_addr: to.to_owned(),
                         message: fitted,
                         timeout: Duration::from_secs(20),
+                    },
+                    self.smpp_receipts.clone(),
+                    if on_project_account {
+                        ou_delivery_ledger::DeliveryConfig::Project
+                    } else {
+                        ou_delivery_ledger::DeliveryConfig::Server
                     },
                 )
                 .await?;

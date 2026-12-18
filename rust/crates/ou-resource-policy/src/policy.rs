@@ -26,6 +26,7 @@ use crate::types::{
     AiResourceType, ResourceCommandTier, RESOURCE_AI_ALLOW_WRITES_ENV,
     RESOURCE_AI_WRITE_TARGETS_ENV,
 };
+use crate::xcp_ng::XCP_NG_COMMAND_POLICY;
 use std::collections::BTreeSet;
 
 /// How many entries a resource's command allowlist holds at most.
@@ -104,9 +105,8 @@ pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn Resourc
         AiResourceType::AwsAccount => Some(&AWS_CLOUD_COMMAND_POLICY),
         AiResourceType::AzureSubscription => Some(&AZURE_CLOUD_COMMAND_POLICY),
         AiResourceType::GoogleCloudProject => Some(&GCP_CLOUD_COMMAND_POLICY),
-        AiResourceType::DatabaseServer
-        | AiResourceType::OpenStackCloud
-        | AiResourceType::XcpNgPool => None,
+        AiResourceType::XcpNgPool => Some(&XCP_NG_COMMAND_POLICY),
+        AiResourceType::DatabaseServer | AiResourceType::OpenStackCloud => None,
     }
 }
 
