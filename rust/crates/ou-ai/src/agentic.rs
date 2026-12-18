@@ -1401,6 +1401,58 @@ pub trait CancellationProbe: Send + Sync + std::fmt::Debug {
     async fn is_cancelled(&self) -> Result<bool, String>;
 }
 
+/// What becomes of one call of a step's action - a tool that changes the project - before it
+/// runs (Node's `ChatAgentRunner` mutation gate).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionVerdict {
+    /// It runs now.
+    Run,
+    /// It is not run: the model is told `text` in its place. `counted` says whether it counts
+    /// against the run's tool calls (a refusal does, a read-only conversation's does not).
+    Refused {
+        /// What the model is told instead of a result.
+        text: String,
+        /// Whether it counts as a tool call.
+        counted: bool,
+    },
+    /// It waits for a person's approval: the step pauses once the round's other calls ran.
+    Pause,
+}
+
+/// Decides each call of a step's actions (Node's `ChatAgentRunner`: the permission mode, the
+/// action's prepare and its checks before a card is shown).
+#[async_trait]
+pub trait ActionGate: Send + Sync + std::fmt::Debug {
+    /// Whether `name` is an action, which this gate decides.
+    fn is_action(&self, name: &str) -> bool;
+    /// What becomes of `call`; `round` holds every call the model asked for in the same answer,
+    /// in its order (one plan). The gate may write the arguments the call runs with into it.
+    async fn gate(&self, call: &mut LLMToolCall, round: &[LLMToolCall]) -> ActionVerdict;
+}
+
+/// What a step had counted when it paused for a person's approval (Node's `pausedState`
+/// counts): a resumed step goes on from them, its time limit started again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResumedUsage {
+    /// Model calls made.
+    pub llm_call_count: u64,
+    /// Tool calls counted.
+    pub tool_call_count: u64,
+    /// Tokens counted, as OneUptime counts them.
+    pub token_count: u64,
+}
+
+/// A step that paused for a person's approval: the conversation as it stands and the calls
+/// that wait, with the arguments each runs with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PausedStep {
+    /// The conversation so far, up to the answer that asked for the calls, with the results of
+    /// the calls of that answer that ran or were refused.
+    pub messages: Vec<LLMMessage>,
+    /// The calls that wait, in the order the model asked for them.
+    pub pending_calls: Vec<LLMToolCall>,
+}
+
 /// In-memory observability tool executor for deterministic unit and integration tests. It
 /// answers every tool with "0 rows, ok", so it exists in test builds only (`testkit`): a server
 /// built with it would tell OneUptime AI that a service on fire has no errors (#14408).
@@ -1607,6 +1659,13 @@ pub struct AgenticStepRunRequest {
     pub redact_output_secrets: bool,
     /// What the step is called in an unknown tool's refusal (default "step").
     pub step_kind_label: Option<String>,
+    /// The step's actions - tools that change the project - offered beside the toolbox, each
+    /// call decided by `action_gate`; offered only with a gate.
+    pub action_tools: Vec<LLMToolDefinition>,
+    /// Decides each call of the step's actions, and may pause the step for an approval.
+    pub action_gate: Option<Arc<dyn ActionGate>>,
+    /// What the step had counted before it paused for an approval, when it resumes.
+    pub resumed_usage: Option<ResumedUsage>,
 }
 
 impl AgenticStepRunRequest {
@@ -1649,6 +1708,9 @@ impl AgenticStepRunRequest {
             redact_tool_outputs: true,
             redact_output_secrets: true,
             step_kind_label: None,
+            action_tools: Vec::new(),
+            action_gate: None,
+            resumed_usage: None,
         }
     }
 }
@@ -1692,6 +1754,10 @@ pub struct AgenticStepRunResult {
     pub tool_executions: Vec<AgenticStepToolExecutionSummary>,
     /// Total secret/PII redactions performed.
     pub redaction_count: usize,
+    /// Set when the step paused for a person's approval of the actions it proposed, instead
+    /// of answering (`action_gate`): where it stands, to resume it from.
+    #[serde(skip)]
+    pub paused: Option<PausedStep>,
 }
 
 /// The tools a step offers: the toolbox's, then the external ones.
@@ -1811,6 +1877,25 @@ fn cap_tool_result_text(text: String) -> String {
     format!(
         "{}\n... [truncated]",
         String::from_utf16_lossy(&units[..MAX_TOOL_RESULT_CHARS])
+    )
+}
+
+/// What the model is shown of a toolbox tool's outcome, as a step's loop shows it: a result
+/// redacted, capped and framed as data; a failure's words redacted and capped. For a call run
+/// outside the loop - an action a person approved, run as the paused step resumes.
+pub(crate) fn toolbox_result_for_model(outcome: ToolExecutionOutcome) -> String {
+    if !outcome.success {
+        let redacted =
+            ToolResultSerializer::redact_and_omit_embedded_data(&outcome.text, CREDENTIALS_ONLY);
+        return cap_tool_result_text(redacted.text);
+    }
+    let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
+        &outcome.text,
+        RedactionOptions::default(),
+    );
+    frame_untrusted_tool_result(
+        "observability_tool_result",
+        &cap_tool_result_text(redacted.text),
     )
 }
 
@@ -1991,6 +2076,15 @@ impl AgenticStepRunner {
         } else {
             Vec::new()
         };
+        // The step's actions, only with a gate that decides each call of them.
+        let mut toolbox = toolbox;
+        if request.action_gate.is_some() {
+            for action in &request.action_tools {
+                if !toolbox.iter().any(|tool| tool.name == action.name) {
+                    toolbox.push(action.clone());
+                }
+            }
+        }
 
         let mut extras: Vec<ExternalReadOnlyMcpTool> = Vec::new();
         for extra in &request.extra_tools {
@@ -2064,12 +2158,23 @@ impl AgenticStepRunner {
             }
             _ => request,
         };
+        // A step resumed after an approval goes on from what it had counted; its time limit
+        // starts again (Node's `executeResume`).
+        let tally = match request.resumed_usage {
+            Some(resumed) => RunTally {
+                llm_call_count: resumed.llm_call_count,
+                tool_call_count: resumed.tool_call_count,
+                counted_tokens: resumed.token_count,
+                ..RunTally::default()
+            },
+            None => RunTally::default(),
+        };
         let step = StepRun {
             runner: self,
             request,
             schema,
             messages,
-            tally: RunTally::default(),
+            tally,
             started_at_ms: now_ms(),
         };
         if single_turn {
@@ -2091,6 +2196,20 @@ struct StepRun<'a> {
 }
 
 impl StepRun<'_> {
+    /// Writes the arguments `call` runs with onto the answer at `answer_at` that asked for it,
+    /// as Node's prepare writes them onto the call the answer holds: what is resumed, and what
+    /// the model reads back, is what runs.
+    fn write_call_arguments(&mut self, answer_at: usize, call: &LLMToolCall) {
+        let asked = self
+            .messages
+            .get_mut(answer_at)
+            .and_then(|answer| answer.tool_calls.as_mut())
+            .and_then(|calls| calls.iter_mut().find(|asked| asked.id == call.id));
+        if let Some(asked) = asked {
+            asked.arguments = call.arguments.clone();
+        }
+    }
+
     /// Node's `checkCancelled`.
     async fn is_cancelled(&self) -> bool {
         match &self.request.is_cancelled {
@@ -2267,12 +2386,15 @@ impl StepRun<'_> {
 
             if !must_answer && !calls.is_empty() && response.stop_reason != Some(StopReason::Length)
             {
+                let answer_at = self.messages.len();
                 self.messages.push(LLMMessage::assistant(
                     response.content.clone(),
                     Some(calls.clone()),
                 ));
                 let mut round: Vec<AgentLoopToolCall> = Vec::with_capacity(calls.len());
-                for call in &calls {
+                // The actions of this answer that wait for a person's approval.
+                let mut pending: Vec<LLMToolCall> = Vec::new();
+                for asked in &calls {
                     if self.is_cancelled().await {
                         return Ok(self.cancelled());
                     }
@@ -2282,11 +2404,36 @@ impl StepRun<'_> {
                         limits.tool_call_refusal(self.tally.tool_call_count, started, now_ms())
                     {
                         self.messages.push(LLMMessage::tool(
-                            call.id.clone(),
+                            asked.id.clone(),
                             limits.skipped_tool_call_text(refusal),
                         ));
                         continue;
                     }
+                    let mut gated = asked.clone();
+                    if let Some(gate) = request
+                        .action_gate
+                        .as_ref()
+                        .filter(|gate| gate.is_action(&asked.name))
+                    {
+                        let verdict = gate.gate(&mut gated, &calls).await;
+                        // The answer that asked for it holds the arguments it runs with.
+                        self.write_call_arguments(answer_at, &gated);
+                        match verdict {
+                            ActionVerdict::Run => {}
+                            ActionVerdict::Refused { text, counted } => {
+                                if counted {
+                                    self.tally.tool_call_count += 1;
+                                }
+                                self.messages.push(LLMMessage::tool(gated.id.clone(), text));
+                                continue;
+                            }
+                            ActionVerdict::Pause => {
+                                pending.push(gated);
+                                continue;
+                            }
+                        }
+                    }
+                    let call = &gated;
                     self.tally.tool_call_count += 1;
                     let Some(answered) = self.dispatch(call, tools, run_deadline).await else {
                         return Ok(self.cancelled());
@@ -2313,6 +2460,18 @@ impl StepRun<'_> {
                             limits.wrap_up_instruction(AIRunStopReason::Loop),
                         ));
                     }
+                }
+                // Actions wait for a person: the step pauses here, to resume once they decided
+                // (Node's `pauseForApproval`).
+                if !pending.is_empty() {
+                    let paused = PausedStep {
+                        messages: std::mem::take(&mut self.messages),
+                        pending_calls: pending,
+                    };
+                    return Ok(self.tally.finish(AgenticStepRunResult {
+                        paused: Some(paused),
+                        ..AgenticStepRunResult::default()
+                    }));
                 }
                 continue;
             }

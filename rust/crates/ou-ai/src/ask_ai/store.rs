@@ -665,6 +665,70 @@ impl AskAiStore {
         Ok(done.rows_affected())
     }
 
+    /// Pauses a run being answered until a person decides the actions it proposed
+    /// (`pauseForApproval`): where it stands, kept as `pausedState`, and what it has done. How
+    /// many runs it paused: none once another path finished it.
+    pub async fn pause_run(
+        &self,
+        run_id: Uuid,
+        paused_state: Value,
+        counts: RunCounts,
+    ) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "status" = 'WaitingForApproval', "pausedState" = $2,
+                   "lastHeartbeatAt" = now(), "llmCallCount" = $3, "toolCallCount" = $4,
+                   "totalTokens" = $5, "totalCostInUSDCents" = $6, {}
+               WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(paused_state)
+            .bind(as_int(counts.llm_call_count))
+            .bind(as_int(counts.tool_call_count))
+            .bind(as_int(counts.total_tokens))
+            .bind(i32::try_from(counts.total_cost_in_usd_cents).unwrap_or(i32::MAX))
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(done.rows_affected())
+    }
+
+    /// A run's status and the state it paused with, as OneUptime reads it.
+    pub async fn paused_run(&self, run_id: Uuid) -> Result<Option<(String, Option<Value>)>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "status", "pausedState" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(row.map(|row| {
+            (
+                row.try_get("status").unwrap_or_default(),
+                row.try_get::<Option<Value>, _>("pausedState").ok().flatten(),
+            )
+        }))
+    }
+
+    /// Takes a paused run to resume it (`executeResume`): back to being answered, its paused
+    /// state cleared - only while it still waits, so two decisions made at once never both run
+    /// its actions. How many runs it took.
+    pub async fn claim_paused_run(&self, run_id: Uuid) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "status" = 'Running', "pausedState" = NULL,
+                   "lastHeartbeatAt" = now(), {}
+               WHERE "_id" = $1 AND "status" = 'WaitingForApproval' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(done.rows_affected())
+    }
+
     /// Fails a run still in flight; how many runs it failed.
     pub async fn fail_run(&self, run_id: Uuid, error_message: &str) -> Result<u64, DbError> {
         let sql = format!(
@@ -821,32 +885,45 @@ impl AskAiStore {
         Ok(())
     }
 
-    /// Shows the citations of an answer still being written.
-    pub async fn save_progress(&self, id: Uuid, citations: Value) -> Result<(), DbError> {
+    /// Shows the citations and actions of an answer still in flight, and where it stands -
+    /// `InProgress`, or `WaitingForApproval` once actions wait for a person
+    /// (`persistMessageProgress`): only while it is in flight, so an answer another path
+    /// finished (Stop, an error) stays as that path left it.
+    pub async fn save_progress(
+        &self,
+        id: Uuid,
+        citations: Value,
+        tool_actions: Value,
+        status: &str,
+    ) -> Result<(), DbError> {
         let sql = format!(
-            r#"UPDATE "AIConversationMessage" SET "citations" = $2, {}
-               WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
+            r#"UPDATE "AIConversationMessage" SET "citations" = $2, "toolActions" = $3, "status" = $4, {}
+               WHERE "_id" = $1 AND "status" IN ('InProgress', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
             touched()
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .bind(citations)
+            .bind(tool_actions)
+            .bind(status)
             .execute(&self.pool)
             .await
             .map_err(failed("AIConversationMessage"))?;
         Ok(())
     }
 
-    /// Completes an answer still being written.
+    /// Completes an answer still being written, with its citations and the actions it took.
     pub async fn complete_message(
         &self,
         id: Uuid,
         content: &str,
         citations: Value,
+        tool_actions: Value,
     ) -> Result<u64, DbError> {
         let sql = format!(
             r#"UPDATE "AIConversationMessage" SET "contentInMarkdown" = $2, "citations" = $3,
-                   "widgets" = '[]'::jsonb, "toolActions" = '[]'::jsonb, "status" = 'Completed', {}
+                   "widgets" = '[]'::jsonb, "toolActions" = $4, "status" = 'Completed', {}
                WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
             touched()
         );
@@ -854,10 +931,27 @@ impl AskAiStore {
             .bind(id)
             .bind(content)
             .bind(citations)
+            .bind(tool_actions)
             .execute(&self.pool)
             .await
             .map_err(failed("AIConversationMessage"))?;
         Ok(done.rows_affected())
+    }
+
+    /// Moves an answer whose actions a person decided back to being written
+    /// (`executeResume`): only while it still waits.
+    pub async fn resume_message(&self, id: Uuid) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "status" = 'InProgress', {}
+               WHERE "_id" = $1 AND "status" = 'WaitingForApproval' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(())
     }
 
     /// Fails an answer still in flight.

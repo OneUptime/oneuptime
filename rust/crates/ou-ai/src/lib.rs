@@ -102,6 +102,7 @@ pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
+pub mod setup_actions;
 pub mod stack_frame_enricher;
 pub mod store;
 pub mod telemetry;

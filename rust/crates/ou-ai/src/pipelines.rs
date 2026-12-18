@@ -992,6 +992,17 @@ impl AiState {
         self.run_limits.clone()
     }
 
+    /// What Ask AI's actions are made with: the app's service, as the person a turn answers;
+    /// none where the pipelines are not on PostgreSQL, and then no action is offered.
+    pub(crate) fn action_deps(&self) -> Option<crate::ask_ai::turn::ActionDeps> {
+        Some(crate::ask_ai::turn::ActionDeps {
+            service: self.pipeline_store.pg_service()?,
+            pool: self.pipeline_store.pg_pool()?.clone(),
+            billing_enabled: self.is_billing_enabled(),
+            products: self.server_products.clone(),
+        })
+    }
+
     /// Whether the tools read the project's telemetry (ClickHouse).
     pub(crate) fn reads_telemetry(&self) -> bool {
         self.clickhouse_client.is_some()
