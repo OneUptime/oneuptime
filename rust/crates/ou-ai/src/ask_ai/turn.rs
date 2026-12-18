@@ -293,12 +293,20 @@ impl Turn {
     async fn save_progress_as(&self, status: &str) {
         let (citations, tool_actions) = {
             let tally = self.tally.lock();
-            (Value::Array(tally.citations.clone()), tally.tool_actions.to_json())
+            (
+                Value::Array(tally.citations.clone()),
+                tally.tool_actions.to_json(),
+            )
         };
         if let Err(error) = self
             .deps
             .store
-            .save_progress(self.request.assistant_message_id, citations, tool_actions, status)
+            .save_progress(
+                self.request.assistant_message_id,
+                citations,
+                tool_actions,
+                status,
+            )
             .await
         {
             tracing::error!(ai_run_id = %self.request.ai_run_id, "AI chat progress was not saved: {error}");
@@ -655,10 +663,11 @@ impl TurnTools {
                 .clone()
                 .unwrap_or_else(|| outcome.text_for_llm.clone());
             if let Some(id) = &call_id {
-                turn.tally
-                    .lock()
-                    .tool_actions
-                    .set_status(id, ActionStatus::Failed, Some(&error_message));
+                turn.tally.lock().tool_actions.set_status(
+                    id,
+                    ActionStatus::Failed,
+                    Some(&error_message),
+                );
             }
             let mut summary = json!({
                 "durationInMs": duration_in_ms,
@@ -1253,7 +1262,9 @@ impl ActionGate for TurnActionGate {
         // The setup actions of this answer: one plan, whose parts a prepare and a check read.
         let planned: Vec<PlannedCall> = round
             .iter()
-            .filter(|asked| asked.arguments_parse_error.is_none() && setup_action(&asked.name).is_some())
+            .filter(|asked| {
+                asked.arguments_parse_error.is_none() && setup_action(&asked.name).is_some()
+            })
             .map(|asked| PlannedCall {
                 name: asked.name.clone(),
                 arguments: asked.arguments.clone(),
@@ -1278,8 +1289,12 @@ impl ActionGate for TurnActionGate {
                 .error_message
                 .clone()
                 .unwrap_or_else(|| refused.text_for_llm.clone());
-            self.refused(call, &error_message, refused.refusal.map(|refusal| refusal.as_str()))
-                .await;
+            self.refused(
+                call,
+                &error_message,
+                refused.refusal.map(|refusal| refusal.as_str()),
+            )
+            .await;
             return ActionVerdict::Refused {
                 text: refused.text_for_llm,
                 counted: true,
@@ -1428,10 +1443,11 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
                 // Approved, but the conversation no longer offers it (its mode changed to
                 // Read-only, or this server no longer makes it): not made.
                 let text = not_served_told_model(&call.name);
-                turn.tally
-                    .lock()
-                    .tool_actions
-                    .set_status(&call.id, ActionStatus::Failed, Some(&text));
+                turn.tally.lock().tool_actions.set_status(
+                    &call.id,
+                    ActionStatus::Failed,
+                    Some(&text),
+                );
                 text
             }
             None => {
@@ -1461,7 +1477,14 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
     }
     turn.save_progress().await;
     let offered_tools = turn_tool_names(turn, &mcp);
-    run_loop(turn, messages, offered_tools, mcp.toolkit, Some(paused.resumed)).await
+    run_loop(
+        turn,
+        messages,
+        offered_tools,
+        mcp.toolkit,
+        Some(paused.resumed),
+    )
+    .await
 }
 
 /// Fails a turn still in flight (`finalizeWithError`): its answer and run say why, and its

@@ -827,10 +827,9 @@ async fn a_responder_approves_an_action_and_it_runs_as_them() -> TestResult {
         true,
     )
     .await?;
-    for (name, operational, offline, priority) in [
-        ("Operational", true, false, 1),
-        ("Offline", false, true, 2),
-    ] {
+    for (name, operational, offline, priority) in
+        [("Operational", true, false, 1), ("Offline", false, true, 2)]
+    {
         sqlx::query(
             r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", "isOfflineState", priority)
                VALUES (1, $1, $2, $3, '#22c55e', $4, $5, $6)"#,

@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 use super::monitor_records::{
     build_website_monitor, is_monitor_checking_address, monitoring_interval_for_minutes,
-    nearest_interval_minutes, parse_website_address, pick_website_monitor_seeds, RecordWords,
-    MonitorCheckingFacts, SeedSeverity, SeedStatus, WebsiteAddress, WebsiteMonitorSeeds,
-    MONITORS_CHECKING_ADDRESS_READ_LIMIT, WEBSITE_MONITOR_SEEDS_MISSING,
+    nearest_interval_minutes, parse_website_address, pick_website_monitor_seeds,
+    MonitorCheckingFacts, RecordWords, SeedSeverity, SeedStatus, WebsiteAddress,
+    WebsiteMonitorSeeds, MONITORS_CHECKING_ADDRESS_READ_LIMIT, WEBSITE_MONITOR_SEEDS_MISSING,
 };
 use super::words::{text, CardWords, PluralTemplate, Sentence, SentenceValue};
 use super::{
@@ -109,7 +109,10 @@ pub struct MonitorCheckingAddress {
 
 /// What the model is told when a monitor checks the address already
 /// (`MONITOR_CHECKS_ADDRESS_ALREADY`).
-fn monitor_checks_address_already(monitor: &MonitorCheckingAddress, address: &WebsiteAddress) -> String {
+fn monitor_checks_address_already(
+    monitor: &MonitorCheckingAddress,
+    address: &WebsiteAddress,
+) -> String {
     format!(
         "Nothing proposed: {} \"{}\" already checks {}, so no second monitor is made, as the website guided setup makes none. Say so in one sentence, naming it. who_is_told says who it reaches; to show it on a status page, name it in publish_status_page or add_monitors_to_status_page.",
         if monitor.is_own { "the person's own monitor" } else { "the monitor" },
@@ -155,8 +158,8 @@ async fn read_as_person(
     sort: Option<(&str, &str)>,
     limit: u32,
 ) -> Result<Vec<Map<String, Value>>, DbError> {
-    let descriptor =
-        find_table(table).ok_or_else(|| DbError::Database(format!("the table {table} is not known")))?;
+    let descriptor = find_table(table)
+        .ok_or_else(|| DbError::Database(format!("the table {table} is not known")))?;
     let mut query = query;
     query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
     let select: Map<String, Value> = select
@@ -244,7 +247,10 @@ async fn read_website_monitor_seeds(
 
 /// The name of the incident severity a new monitor's criteria open, read as the person
 /// (`readIncidentSeverityName`); `None` when it cannot be read.
-async fn read_incident_severity_name(ctx: &SetupActionContext, severity_id: Uuid) -> Option<String> {
+async fn read_incident_severity_name(
+    ctx: &SetupActionContext,
+    severity_id: Uuid,
+) -> Option<String> {
     let mut query = Map::new();
     query.insert("_id".to_string(), json!(severity_id.to_string()));
     let rows = read_as_person(ctx, "IncidentSeverity", query, &["_id", "name"], None, 1)
@@ -278,13 +284,19 @@ async fn count_new_monitor_locations(ctx: &SetupActionContext) -> Option<i64> {
     .await;
     match counted {
         Ok(row) => {
-            let no_global: bool = row.try_get::<Option<bool>, _>("noGlobal").ok().flatten().unwrap_or(false);
+            let no_global: bool = row
+                .try_get::<Option<bool>, _>("noGlobal")
+                .ok()
+                .flatten()
+                .unwrap_or(false);
             let global: i64 = row.try_get("globalProbes").unwrap_or(0);
             let own: i64 = row.try_get("projectProbes").unwrap_or(0);
             Some(if no_global { own } else { global + own })
         }
         Err(error) => {
-            tracing::debug!("set_up_website_monitoring could not count a new monitor's locations: {error}");
+            tracing::debug!(
+                "set_up_website_monitoring could not count a new monitor's locations: {error}"
+            );
             None
         }
     }
@@ -307,7 +319,9 @@ async fn read_setup_records_language(ctx: &SetupActionContext) -> Option<String>
 }
 
 /// The project's newest Website and API monitors, read as the person (`readWebsiteMonitors`).
-async fn read_website_monitors(ctx: &SetupActionContext) -> Result<Vec<Map<String, Value>>, DbError> {
+async fn read_website_monitors(
+    ctx: &SetupActionContext,
+) -> Result<Vec<Map<String, Value>>, DbError> {
     let mut query = Map::new();
     query.insert(
         "monitorType".to_string(),
@@ -434,7 +448,11 @@ fn describe_website_monitoring(
             MONITOR_NO_LOCATIONS,
             vec![("host", text(&address.host))],
         )),
-        Some(count) => sentences.push(Sentence::counting(CHECKED_FROM_LOCATIONS, count, Vec::new())),
+        Some(count) => sentences.push(Sentence::counting(
+            CHECKED_FROM_LOCATIONS,
+            count,
+            Vec::new(),
+        )),
         None => {}
     }
     sentences.push(match incident_severity_name {
@@ -662,7 +680,8 @@ impl SetupAction for SetUpWebsiteMonitoring {
         let created = create_monitor(ctx, monitor).await?;
         let monitor_id = row_id(&created, "_id")
             .ok_or_else(|| ActionFailure::Failed("the new monitor has no id".to_string()))?;
-        let incident_severity_name = read_incident_severity_name(ctx, seeds.incident_severity_id).await;
+        let incident_severity_name =
+            read_incident_severity_name(ctx, seeds.incident_severity_id).await;
         let location_count = count_monitor_locations(ctx, monitor_id).await;
         let minimum = created.get("minimumProbeAgreement").and_then(Value::as_i64);
         let agreement = location_count
@@ -818,7 +837,10 @@ mod tests {
             row.insert("_id".to_string(), json!(Uuid::from_u128(id).to_string()));
             row.insert("name".to_string(), json!(name));
             row.insert("monitorSteps".to_string(), steps.clone());
-            row.insert("createdByUserId".to_string(), json!(Uuid::from_u128(by).to_string()));
+            row.insert(
+                "createdByUserId".to_string(),
+                json!(Uuid::from_u128(by).to_string()),
+            );
             row
         };
         let monitors = vec![monitor(1, "Teammate's", 8), monitor(2, "Mine", 9)];
@@ -832,7 +854,10 @@ mod tests {
             })
         );
         let found = pick_monitor_checking_address(&monitors, &address, None);
-        assert_eq!(found.map(|found| (found.name, found.is_own)), Some(("Teammate's".to_string(), false)));
+        assert_eq!(
+            found.map(|found| (found.name, found.is_own)),
+            Some(("Teammate's".to_string(), false))
+        );
         Ok(())
     }
 

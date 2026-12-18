@@ -498,7 +498,8 @@ impl Fixture {
                     .bind(run)
                     .fetch_one(&self.pool)
                     .await?;
-            if status == expected || matches!(status.as_str(), "Completed" | "Error" | "Cancelled") {
+            if status == expected || matches!(status.as_str(), "Completed" | "Error" | "Cancelled")
+            {
                 return Ok(status);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -516,8 +517,10 @@ impl Fixture {
         .await?;
         Ok((
             row.try_get("status")?,
-            row.try_get::<Option<Value>, _>("toolActions")?.unwrap_or(Value::Null),
-            row.try_get::<Option<Value>, _>("citations")?.unwrap_or(Value::Null),
+            row.try_get::<Option<Value>, _>("toolActions")?
+                .unwrap_or(Value::Null),
+            row.try_get::<Option<Value>, _>("citations")?
+                .unwrap_or(Value::Null),
         ))
     }
 
@@ -1476,7 +1479,10 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
     let f = fixture_with(
         pool,
         ScriptedProjectLlm::new(vec![
-            Reply::Call("set_up_website_monitoring", r#"{"address":"example.com","monitorId":"smuggled"}"#),
+            Reply::Call(
+                "set_up_website_monitoring",
+                r#"{"address":"example.com","monitorId":"smuggled"}"#,
+            ),
             Reply::Answer("example.com is monitored now [C1]."),
         ]),
         None,
@@ -1487,7 +1493,10 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
     let asked = f.ask(monitor_it("AskForApproval")).await?;
 
     // The turn pauses: its card waits for the person, and nothing is made yet.
-    assert_eq!(f.settled_as(asked.run, "WaitingForApproval").await?, "WaitingForApproval");
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
     assert!(offered_to_model(&f.llm).contains(&"set_up_website_monitoring".to_string()));
     let (status, actions, _) = f.answer_of(asked.assistant_message).await?;
     assert_eq!(status, "WaitingForApproval");
@@ -1497,7 +1506,10 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
     assert_eq!(action["requiresApproval"], true);
     assert_eq!(action["isMutation"], true);
     assert_eq!(action["title"], "Set up monitoring for example.com");
-    assert_eq!(action["words"]["title"]["template"], "Set up monitoring for {{address}}");
+    assert_eq!(
+        action["words"]["title"]["template"],
+        "Set up monitoring for {{address}}"
+    );
     // What runs is what the person approves: the schema's arguments, the interval written out.
     assert_eq!(
         action["arguments"],
@@ -1508,17 +1520,27 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         description.starts_with("A website monitor checks https://example.com every 5 minutes."),
         "{description}"
     );
-    assert!(description.contains("OneUptime opens an incident (Critical)."), "{description}");
-    assert!(description.contains("You own this monitor"), "{description}");
+    assert!(
+        description.contains("OneUptime opens an incident (Critical)."),
+        "{description}"
+    );
+    assert!(
+        description.contains("You own this monitor"),
+        "{description}"
+    );
     let paused: Option<Value> =
         sqlx::query_scalar(r#"SELECT "pausedState" FROM "AIRun" WHERE "_id" = $1"#)
             .bind(asked.run)
             .fetch_one(&f.pool)
             .await?;
-    assert!(paused.is_some_and(|state| state["pendingToolCalls"][0]["name"] == "set_up_website_monitoring"));
+    assert!(paused
+        .is_some_and(|state| state["pendingToolCalls"][0]["name"] == "set_up_website_monitoring"));
     assert!(f.monitors().await?.is_empty());
     let events = f.event_types(asked.run).await?;
-    assert!(events.iter().any(|(_, kind)| kind == "ApprovalRequested"), "{events:?}");
+    assert!(
+        events.iter().any(|(_, kind)| kind == "ApprovalRequested"),
+        "{events:?}"
+    );
     // A second question waits until the person decided.
     let (status, reply) = f
         .post(
@@ -1567,14 +1589,24 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
     let monitor_id: Uuid = monitor.try_get("_id")?;
     assert_eq!(monitor.try_get::<String, _>("name")?, "example.com");
     assert_eq!(monitor.try_get::<String, _>("monitorType")?, "Website");
-    assert_eq!(monitor.try_get::<String, _>("monitoringInterval")?, "*/5 * * * *");
-    assert_eq!(monitor.try_get::<Option<Uuid>, _>("createdByUserId")?, Some(f.asker));
-    assert_eq!(monitor.try_get::<Option<Uuid>, _>("currentMonitorStatusId")?, Some(operational));
+    assert_eq!(
+        monitor.try_get::<String, _>("monitoringInterval")?,
+        "*/5 * * * *"
+    );
+    assert_eq!(
+        monitor.try_get::<Option<Uuid>, _>("createdByUserId")?,
+        Some(f.asker)
+    );
+    assert_eq!(
+        monitor.try_get::<Option<Uuid>, _>("currentMonitorStatusId")?,
+        Some(operational)
+    );
     let steps: Value = monitor.try_get("monitorSteps")?;
     let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
     assert_eq!(step["monitorDestination"]["value"], "https://example.com/");
     assert_eq!(
-        step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"]["incidents"][0]["title"],
+        step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"]["incidents"]
+            [0]["title"],
         "example.com is offline"
     );
     let owners: i64 = sqlx::query_scalar(
@@ -1589,9 +1621,15 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
     let (status, actions, citations) = f.answer_of(asked.assistant_message).await?;
     assert_eq!(status, "Completed");
     assert_eq!(actions[0]["status"], "Executed");
-    assert_eq!(actions[0]["resultSummary"], "Set up monitor \"example.com\"");
+    assert_eq!(
+        actions[0]["resultSummary"],
+        "Set up monitor \"example.com\""
+    );
     assert_eq!(citations[0]["toolName"], "set_up_website_monitoring");
-    assert_eq!(citations[0]["target"]["params"]["monitorId"], json!(monitor_id.to_string()));
+    assert_eq!(
+        citations[0]["target"]["params"]["monitorId"],
+        json!(monitor_id.to_string())
+    );
     assert_eq!(
         f.text(
             r#"SELECT "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
@@ -1615,7 +1653,10 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         .and_then(|call| call.messages.last())
         .map(|message| message.content.clone())
         .unwrap_or_default();
-    assert!(told.contains("Created the Website monitor \"example.com\""), "{told}");
+    assert!(
+        told.contains("Created the Website monitor \"example.com\""),
+        "{told}"
+    );
     Ok(())
 }
 
@@ -1635,7 +1676,10 @@ async fn a_denied_card_makes_nothing_and_the_answer_goes_on() -> TestResult {
     f.seed_monitor_statuses().await?;
     // Auto-run asks too: a setup action waits for the person in every mode.
     let asked = f.ask(monitor_it("AutoRun")).await?;
-    assert_eq!(f.settled_as(asked.run, "WaitingForApproval").await?, "WaitingForApproval");
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
     let (status, reply) = f
         .post(
             "respond-to-approval",
@@ -1653,7 +1697,10 @@ async fn a_denied_card_makes_nothing_and_the_answer_goes_on() -> TestResult {
     assert_eq!(actions[0]["status"], "Denied");
     assert_eq!(actions[0]["resultSummary"], "Denied by the user.");
     let events = f.event_types(asked.run).await?;
-    assert!(events.iter().any(|(_, kind)| kind == "ActionDenied"), "{events:?}");
+    assert!(
+        events.iter().any(|(_, kind)| kind == "ActionDenied"),
+        "{events:?}"
+    );
     let calls = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
     let told = calls
         .last()
@@ -1684,7 +1731,10 @@ async fn a_read_only_conversation_is_offered_no_action_and_makes_none() -> TestR
     assert!(f.monitors().await?.is_empty());
     let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
     assert_eq!(actions[0]["status"], "Denied");
-    assert_eq!(actions[0]["resultSummary"], "This conversation is read-only.");
+    assert_eq!(
+        actions[0]["resultSummary"],
+        "This conversation is read-only."
+    );
     assert_eq!(actions[0]["requiresApproval"], false);
     Ok(())
 }
@@ -1697,7 +1747,10 @@ async fn an_action_that_cannot_be_made_is_never_shown_to_be_approved() -> TestRe
         ScriptedProjectLlm::new(vec![
             Reply::Call("set_up_website_monitoring", r#"{"address":"example.com"}"#),
             Reply::Answer("Your team blocks it."),
-            Reply::Call("set_up_website_monitoring", r#"{"address":"not an address"}"#),
+            Reply::Call(
+                "set_up_website_monitoring",
+                r#"{"address":"not an address"}"#,
+            ),
             Reply::Answer("That is no address."),
         ]),
         None,
@@ -1719,7 +1772,12 @@ async fn an_action_that_cannot_be_made_is_never_shown_to_be_approved() -> TestRe
         Vec::new(),
     );
     let (status, reply) = f
-        .post_as(f.colleague, f.project, "send-message", monitor_it("AskForApproval"))
+        .post_as(
+            f.colleague,
+            f.project,
+            "send-message",
+            monitor_it("AskForApproval"),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let run = Uuid::parse_str(reply["aiRunId"].as_str().unwrap_or_default())?;
@@ -1746,7 +1804,10 @@ async fn an_action_that_cannot_be_made_is_never_shown_to_be_approved() -> TestRe
         .and_then(|call| call.messages.last())
         .map(|message| message.content.clone())
         .unwrap_or_default();
-    assert!(told.contains("That is not a web address a website monitor can check."), "{told}");
+    assert!(
+        told.contains("That is not a web address a website monitor can check."),
+        "{told}"
+    );
     Ok(())
 }
 
@@ -1999,13 +2060,18 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestResult {
-    use ou_ai::unified_approval::{build_unified_approval_router, AskAiApprovals, UnifiedApprovalState};
+    use ou_ai::unified_approval::{
+        build_unified_approval_router, AskAiApprovals, UnifiedApprovalState,
+    };
 
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = fixture_with(
         pool,
         ScriptedProjectLlm::new(vec![
-            Reply::Call("set_up_website_monitoring", r#"{"address":"https://api.example.com/health","isApi":true}"#),
+            Reply::Call(
+                "set_up_website_monitoring",
+                r#"{"address":"https://api.example.com/health","isApi":true}"#,
+            ),
             Reply::Answer("The API is monitored now."),
         ]),
         None,
@@ -2014,7 +2080,10 @@ async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestRes
     .await?;
     f.seed_monitor_statuses().await?;
     let asked = f.ask(monitor_it("AskForApproval")).await?;
-    assert_eq!(f.settled_as(asked.run, "WaitingForApproval").await?, "WaitingForApproval");
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
 
     let inbox = build_unified_approval_router(Arc::new(
         UnifiedApprovalState::new(Arc::clone(&f.state)).with_source(Arc::new(
@@ -2025,10 +2094,15 @@ async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestRes
         Ok(Request::builder()
             .method(method)
             .uri(uri)
-            .header(header::AUTHORIZATION, format!("Bearer {}", f.session(f.asker)?))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", f.session(f.asker)?),
+            )
             .header("tenantid", f.project.to_string())
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_vec(&body.unwrap_or(Value::Null))?))?)
+            .body(Body::from(serde_json::to_vec(
+                &body.unwrap_or(Value::Null),
+            )?))?)
     };
     let read = |response: axum::response::Response| async move {
         let status = response.status();
@@ -2038,7 +2112,11 @@ async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestRes
     let (status, listed) = read(
         inbox
             .clone()
-            .oneshot(call(Method::POST, "/api/unified-approval/list", Some(json!({})))?)
+            .oneshot(call(
+                Method::POST,
+                "/api/unified-approval/list",
+                Some(json!({})),
+            )?)
             .await?,
     )
     .await?;
@@ -2046,7 +2124,11 @@ async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestRes
     let source_record_id = format!("{}:{}", asked.conversation, asked.assistant_message);
     let item = listed["items"]
         .as_array()
-        .and_then(|items| items.iter().find(|item| item["sourceRecordId"] == json!(source_record_id)))
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["sourceRecordId"] == json!(source_record_id))
+        })
         .cloned()
         .ok_or("the answer is listed")?;
     assert_eq!(item["canCurrentUserApprove"], json!(true), "{item}");
@@ -2068,10 +2150,19 @@ async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestRes
     .await?;
     assert_eq!(status, StatusCode::OK, "{decided}");
     assert_eq!(decided["status"], json!("Approved"), "{decided}");
-    assert_eq!(decided["message"], json!("Ask AI actions approved and turn resumed."));
-    assert_eq!(decided["engineResult"]["aiRunId"], json!(asked.run.to_string()));
+    assert_eq!(
+        decided["message"],
+        json!("Ask AI actions approved and turn resumed.")
+    );
+    assert_eq!(
+        decided["engineResult"]["aiRunId"],
+        json!(asked.run.to_string())
+    );
     assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
-    assert_eq!(f.monitors().await?, vec!["api.example.com/health".to_string()]);
+    assert_eq!(
+        f.monitors().await?,
+        vec!["api.example.com/health".to_string()]
+    );
     let kind: Option<String> = sqlx::query_scalar(
         r#"SELECT "monitorType" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )

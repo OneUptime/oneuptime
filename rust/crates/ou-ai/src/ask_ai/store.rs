@@ -695,7 +695,10 @@ impl AskAiStore {
     }
 
     /// A run's status and the state it paused with, as OneUptime reads it.
-    pub async fn paused_run(&self, run_id: Uuid) -> Result<Option<(String, Option<Value>)>, DbError> {
+    pub async fn paused_run(
+        &self,
+        run_id: Uuid,
+    ) -> Result<Option<(String, Option<Value>)>, DbError> {
         let row = sqlx::query(
             r#"SELECT "status", "pausedState" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -706,7 +709,9 @@ impl AskAiStore {
         Ok(row.map(|row| {
             (
                 row.try_get("status").unwrap_or_default(),
-                row.try_get::<Option<Value>, _>("pausedState").ok().flatten(),
+                row.try_get::<Option<Value>, _>("pausedState")
+                    .ok()
+                    .flatten(),
             )
         }))
     }

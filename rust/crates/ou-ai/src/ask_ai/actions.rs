@@ -54,7 +54,10 @@ pub fn offered_actions(mode: PermissionMode) -> Vec<LLMToolDefinition> {
     if mode == PermissionMode::ReadOnly {
         return Vec::new();
     }
-    SETUP_ACTIONS.iter().map(|action| action.definition()).collect()
+    SETUP_ACTIONS
+        .iter()
+        .map(|action| action.definition())
+        .collect()
 }
 
 /// Whether `name` is a tool that changes the project (`AIToolbox.isMutationTool`).
@@ -121,7 +124,13 @@ impl ToolActions {
         Self {
             actions: value
                 .and_then(Value::as_array)
-                .map(|actions| actions.iter().filter_map(Value::as_object).cloned().collect())
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .filter_map(Value::as_object)
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default(),
         }
     }
@@ -171,7 +180,10 @@ impl ToolActions {
         if let Some(words) = card.to_json() {
             action.insert("words".to_string(), words);
         }
-        action.insert("arguments".to_string(), Value::Object(call.arguments.clone()));
+        action.insert(
+            "arguments".to_string(),
+            Value::Object(call.arguments.clone()),
+        );
         action.insert("isMutation".to_string(), json!(true));
         action.insert("requiresApproval".to_string(), json!(requires_approval));
         action.insert("status".to_string(), json!(status.as_str()));
@@ -307,7 +319,10 @@ mod tests {
                 .collect();
             assert!(names.contains(&"set_up_website_monitoring".to_string()));
         }
-        assert_eq!(PermissionMode::parse(Some("nonsense")), PermissionMode::AskForApproval);
+        assert_eq!(
+            PermissionMode::parse(Some("nonsense")),
+            PermissionMode::AskForApproval
+        );
         assert_eq!(PermissionMode::parse(Some("ReadOnly")).as_str(), "ReadOnly");
         assert!(is_action("create_incident"));
         assert!(!is_action("query_incidents"));
@@ -316,7 +331,11 @@ mod tests {
     #[test]
     fn an_action_is_recorded_with_its_card_and_moved_on() {
         let mut actions = ToolActions::default();
-        let asked = call("call-1", "set_up_website_monitoring", json!({ "address": "example.com" }));
+        let asked = call(
+            "call-1",
+            "set_up_website_monitoring",
+            json!({ "address": "example.com" }),
+        );
         let words = CardWords {
             description: vec![Sentence::plain(
                 "You own this monitor, so you are emailed when its status changes.",
@@ -331,15 +350,28 @@ mod tests {
             kept[0]["description"],
             "You own this monitor, so you are emailed when its status changes."
         );
-        assert_eq!(kept[0]["words"]["title"]["template"], "Set up monitoring for {{address}}");
+        assert_eq!(
+            kept[0]["words"]["title"]["template"],
+            "Set up monitoring for {{address}}"
+        );
         assert_eq!(kept[0]["words"]["describedArguments"], json!(["address"]));
         assert_eq!(kept[0]["status"], "Pending");
         assert_eq!(kept[0]["requiresApproval"], true);
-        assert_eq!(pending_action_ids(kept.as_array().map_or(&[][..], Vec::as_slice)), vec!["call-1"]);
+        assert_eq!(
+            pending_action_ids(kept.as_array().map_or(&[][..], Vec::as_slice)),
+            vec!["call-1"]
+        );
 
-        actions.set_status("call-1", ActionStatus::Executed, Some("Set up monitor \"example.com\""));
+        actions.set_status(
+            "call-1",
+            ActionStatus::Executed,
+            Some("Set up monitor \"example.com\""),
+        );
         assert_eq!(actions.status_of("call-1"), Some("Executed"));
-        assert_eq!(actions.to_json()[0]["resultSummary"], "Set up monitor \"example.com\"");
+        assert_eq!(
+            actions.to_json()[0]["resultSummary"],
+            "Set up monitor \"example.com\""
+        );
     }
 
     #[test]
@@ -354,14 +386,21 @@ mod tests {
         assert_eq!(
             decisions_of(&body, &pending),
             Some(vec![
-                ActionDecision { tool_call_id: "a".to_string(), approved: true },
-                ActionDecision { tool_call_id: "b".to_string(), approved: false },
+                ActionDecision {
+                    tool_call_id: "a".to_string(),
+                    approved: true
+                },
+                ActionDecision {
+                    tool_call_id: "b".to_string(),
+                    approved: false
+                },
             ])
         );
         let body = json!({ "approved": false });
         let body = body.as_object().cloned().unwrap_or_default();
         assert_eq!(
-            decisions_of(&body, &pending).map(|decisions| decisions.iter().all(|decision| !decision.approved)),
+            decisions_of(&body, &pending)
+                .map(|decisions| decisions.iter().all(|decision| !decision.approved)),
             Some(true)
         );
         assert_eq!(decisions_of(&Map::new(), &pending), None);

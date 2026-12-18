@@ -31,9 +31,9 @@ pub mod test_page;
 pub mod tools;
 pub mod turn;
 
+pub use actions::PermissionMode;
 pub use routes::{
     MAX_CONCURRENT_RUNS_PER_PROJECT, MAX_CONVERSATION_TITLE_LENGTH, MAX_USER_MESSAGE_LENGTH,
     STOPPED_BY_USER_TEXT,
 };
 pub use turn::{CHAT_TITLE_FEATURE, INVESTIGATION_THREAD_FEATURE, OBSERVABILITY_CHAT_FEATURE};
-pub use actions::PermissionMode;

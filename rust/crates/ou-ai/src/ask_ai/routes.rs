@@ -320,7 +320,9 @@ async fn send(
     }
 
     let conversations = permissions_of("AIConversation")?;
-    let (conversation_id, llm_provider_id, permission_mode) = if is_truthy(body.get("conversationId")) {
+    let (conversation_id, llm_provider_id, permission_mode) = if is_truthy(
+        body.get("conversationId"),
+    ) {
         check_model_permissions(&conversations, props, DatabaseRequestType::Read)?;
         let found = match body_id(body, "conversationId") {
             Some(id) => {
@@ -553,9 +555,8 @@ async fn respond(
             "There are no actions waiting for approval on this message.",
         ));
     }
-    let decisions = decisions_of(body, &pending).ok_or_else(|| {
-        bad("Provide either a `decisions` array or an `approved` boolean.")
-    })?;
+    let decisions = decisions_of(body, &pending)
+        .ok_or_else(|| bad("Provide either a `decisions` array or an `approved` boolean."))?;
     if store.run_status(ai_run_id).await?.as_deref() != Some("WaitingForApproval") {
         return Err(bad("This turn is no longer awaiting approval."));
     }

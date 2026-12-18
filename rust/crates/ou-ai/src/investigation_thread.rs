@@ -32,10 +32,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_rules::{ai_context_rules, RuleEntity};
+use crate::ask_ai::actions::{decisions_of, pending_action_ids, ActionDecision, PermissionMode};
 use crate::ask_ai::history::without_citation_markers;
 use crate::ask_ai::page_context::{utf16_prefix, PageContext, RequestedPageContext};
 use crate::ask_ai::prompt::{requested_reader_language, requested_timezone};
-use crate::ask_ai::actions::{decisions_of, pending_action_ids, ActionDecision, PermissionMode};
 use crate::ask_ai::routes::{cancel_active_run, turn_deps, NEEDS_AI_SERVICE};
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
@@ -307,9 +307,8 @@ pub async fn investigation_conversation_respond_to_approval(
             "There are no actions waiting for approval on this answer.",
         ));
     }
-    let decisions = decisions_of(&body, &pending).ok_or_else(|| {
-        bad_data("Provide either a `decisions` array or an `approved` boolean.")
-    })?;
+    let decisions = decisions_of(&body, &pending)
+        .ok_or_else(|| bad_data("Provide either a `decisions` array or an `approved` boolean."))?;
     if store.run_status(ai_run_id).await?.as_deref() != Some("WaitingForApproval") {
         return Err(bad_data(NO_LONGER_WAITING));
     }

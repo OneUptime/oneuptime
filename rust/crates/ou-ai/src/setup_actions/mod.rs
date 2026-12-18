@@ -303,7 +303,9 @@ pub fn arguments_the_schema_takes(
 /// The permissions any of which lets one create `table` (`getCreatePermissions`).
 pub fn create_permissions(table: &str) -> Vec<&'static str> {
     find_table(table)
-        .map(|descriptor| ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Create))
+        .map(|descriptor| {
+            ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Create)
+        })
         .unwrap_or_default()
 }
 
@@ -316,7 +318,10 @@ fn is_blocked_from_any(held: &HeldPermissions, group: &[&str]) -> bool {
 
 /// Whether one of the group is granted (`isGrantedAny`).
 fn is_granted_any(held: &HeldPermissions, group: &[&str]) -> bool {
-    !group.is_empty() && group.iter().any(|permission| held.allowed.contains(*permission))
+    !group.is_empty()
+        && group
+            .iter()
+            .any(|permission| held.allowed.contains(*permission))
 }
 
 /// Whether the person holds one of the group, and no block on any of it (`holdsAnyOf` with
@@ -495,7 +500,11 @@ pub async fn execute(
         action.execute(args, ctx),
     )
     .await
-    .unwrap_or_else(|_| Err(ActionFailure::Failed("Tool execution timed out.".to_string())));
+    .unwrap_or_else(|_| {
+        Err(ActionFailure::Failed(
+            "Tool execution timed out.".to_string(),
+        ))
+    });
     match ran {
         Ok(result) => ActionOutcome {
             text_for_llm: result.text_for_llm.clone(),
@@ -555,9 +564,11 @@ pub(crate) fn arg_number(
 ) -> i64 {
     let parsed = match args.get(key) {
         Some(Value::Number(number)) => number.as_f64().filter(|value| value.is_finite()),
-        Some(Value::String(text)) if !text.trim().is_empty() => {
-            text.trim().parse::<f64>().ok().filter(|value| value.is_finite())
-        }
+        Some(Value::String(text)) if !text.trim().is_empty() => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite()),
         _ => None,
     };
     // A cast from a float saturates at i64's ends.
@@ -576,17 +587,26 @@ mod tests {
 
     #[test]
     fn a_plan_runs_who_is_paged_then_what_is_checked_then_where_it_is_shown() {
-        let calls = vec!["create_incident", "set_up_website_monitoring", "query_monitors"];
+        let calls = vec![
+            "create_incident",
+            "set_up_website_monitoring",
+            "query_monitors",
+        ];
         let ordered = order_for_run(calls, |name| name);
         assert_eq!(
             ordered,
-            vec!["set_up_website_monitoring", "create_incident", "query_monitors"]
+            vec![
+                "set_up_website_monitoring",
+                "create_incident",
+                "query_monitors"
+            ]
         );
     }
 
     #[test]
     fn an_action_takes_only_what_its_schema_takes() {
-        let args = object(json!({ "address": "example.com", "monitorId": "smuggled", "isApi": true }));
+        let args =
+            object(json!({ "address": "example.com", "monitorId": "smuggled", "isApi": true }));
         let taken = arguments_the_schema_takes(&website::SetUpWebsiteMonitoring, &args);
         assert_eq!(
             Value::Object(taken),
@@ -610,7 +630,10 @@ mod tests {
         let groups = vec![vec!["ProjectOwner", "CreateProjectMonitor"]];
         let (text, refusal) = permission_refusal("set_up_website_monitoring", &held, &groups);
         assert_eq!(refusal, ToolRefusal::Permission);
-        assert!(text.contains("It needs one of these permissions:"), "{text}");
+        assert!(
+            text.contains("It needs one of these permissions:"),
+            "{text}"
+        );
         held.allowed.insert("CreateProjectMonitor".to_string());
         held.blocked_for_some_labels
             .insert("CreateProjectMonitor".to_string());

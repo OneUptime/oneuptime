@@ -130,11 +130,11 @@ pub fn parse_website_address(input: &str) -> Option<WebsiteAddress> {
     // OneUptime's own URL reads it too (`URL.fromString`): an authority it can name.
     destination_of(&with_scheme)?;
     let path = without_trailing_slashes(parsed.path());
-    let port = parsed.port().map(|port| format!(":{port}")).unwrap_or_default();
-    let name = format!(
-        "{}{port}{path}",
-        host.strip_prefix("www.").unwrap_or(&host)
-    );
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let name = format!("{}{port}{path}", host.strip_prefix("www.").unwrap_or(&host));
     Some(WebsiteAddress {
         url: with_scheme,
         host,
@@ -193,7 +193,10 @@ pub fn website_address_identity(text: &str) -> Option<String> {
         return None;
     }
     let host = parsed.host_str().unwrap_or_default().to_lowercase();
-    let port = parsed.port().map(|port| format!(":{port}")).unwrap_or_default();
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
     let search = parsed
         .query()
         .filter(|query| !query.is_empty())
@@ -247,11 +250,17 @@ pub struct MonitorCheckingFacts {
 
 /// Whether a monitor checks `address` now (`isMonitorCheckingAddress`): its first step asks for
 /// the same address, and it is neither archived nor turned off.
-pub fn is_monitor_checking_address(monitor: &MonitorCheckingFacts, address: &WebsiteAddress) -> bool {
+pub fn is_monitor_checking_address(
+    monitor: &MonitorCheckingFacts,
+    address: &WebsiteAddress,
+) -> bool {
     if monitor.is_archived || monitor.disable_active_monitoring {
         return false;
     }
-    is_same_website_address(&monitor_address(monitor.monitor_steps.as_ref()), &address.url)
+    is_same_website_address(
+        &monitor_address(monitor.monitor_steps.as_ref()),
+        &address.url,
+    )
 }
 
 /// What a new monitor's default criteria are made with: the project's own statuses and
@@ -297,8 +306,12 @@ pub fn pick_website_monitor_seeds(
 ) -> Option<WebsiteMonitorSeeds> {
     let operational = statuses.iter().find(|status| status.is_operational_state)?;
     let offline = statuses.iter().find(|status| status.is_offline_state)?;
-    let incident = incident_severities.iter().find(|severity| !severity.is_archived)?;
-    let alert = alert_severities.iter().find(|severity| !severity.is_archived)?;
+    let incident = incident_severities
+        .iter()
+        .find(|severity| !severity.is_archived)?;
+    let alert = alert_severities
+        .iter()
+        .find(|severity| !severity.is_archived)?;
     Some(WebsiteMonitorSeeds {
         operational_status_id: operational.id,
         offline_status_id: offline.id,
@@ -496,7 +509,10 @@ mod tests {
     fn a_website_and_an_api_monitor_are_the_records_node_made() -> TestResult {
         let expected: Value = serde_json::from_str(NODE_WEBSITE_MONITORS)?;
         let mut made = Vec::new();
-        for (typed, is_api) in [("example.com", false), ("https://api.example.com/health/", true)] {
+        for (typed, is_api) in [
+            ("example.com", false),
+            ("https://api.example.com/health/", true),
+        ] {
             let address = parse_website_address(typed).ok_or("an address")?;
             made.push(Value::Object(build_website_monitor(
                 &address,
@@ -521,7 +537,8 @@ mod tests {
             &RecordWords::for_language(Some("de")),
         );
         let incident = &monitor["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"]
-            ["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"]["incidents"][0];
+            ["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"]["incidents"]
+            [0];
         assert_eq!(
             incident["description"],
             "example.com antwortet nicht oder mit einem Fehlerstatuscode."
@@ -531,7 +548,10 @@ mod tests {
 
     #[test]
     fn an_address_is_read_as_the_guided_setup_reads_it() {
-        let read = |typed: &str| parse_website_address(typed).map(|address| (address.url, address.host, address.monitor_name));
+        let read = |typed: &str| {
+            parse_website_address(typed)
+                .map(|address| (address.url, address.host, address.monitor_name))
+        };
         assert_eq!(
             read("example.com"),
             Some((
@@ -567,12 +587,18 @@ mod tests {
 
     #[test]
     fn one_address_however_it_was_typed() {
-        assert!(is_same_website_address("Example.com", "https://example.com/"));
+        assert!(is_same_website_address(
+            "Example.com",
+            "https://example.com/"
+        ));
         assert!(is_same_website_address(
             "https://example.com/health/",
             "example.com/health"
         ));
-        assert!(!is_same_website_address("http://example.com", "https://example.com"));
+        assert!(!is_same_website_address(
+            "http://example.com",
+            "https://example.com"
+        ));
         assert!(!is_same_website_address("example.com/a", "example.com/b"));
         assert!(!is_same_website_address("example.com?x=1", "example.com"));
         assert!(!is_same_website_address("not an address", "not an address"));
@@ -610,20 +636,41 @@ mod tests {
         assert_eq!(nearest_interval_minutes(45), 30);
         assert_eq!(nearest_interval_minutes(1440), 60);
         assert_eq!(monitoring_interval_for_minutes(60), "0 * * * *");
-        assert_eq!(monitoring_interval_for_minutes(7), GUIDED_SETUP_MONITORING_INTERVAL);
+        assert_eq!(
+            monitoring_interval_for_minutes(7),
+            GUIDED_SETUP_MONITORING_INTERVAL
+        );
     }
 
     #[test]
     fn seeds_are_the_operational_and_offline_statuses_and_the_first_live_severities() {
         let id = |n: u128| Uuid::from_u128(n);
         let statuses = [
-            SeedStatus { id: id(1), is_operational_state: true, is_offline_state: false },
-            SeedStatus { id: id(2), is_operational_state: false, is_offline_state: false },
-            SeedStatus { id: id(3), is_operational_state: false, is_offline_state: true },
+            SeedStatus {
+                id: id(1),
+                is_operational_state: true,
+                is_offline_state: false,
+            },
+            SeedStatus {
+                id: id(2),
+                is_operational_state: false,
+                is_offline_state: false,
+            },
+            SeedStatus {
+                id: id(3),
+                is_operational_state: false,
+                is_offline_state: true,
+            },
         ];
         let severities = [
-            SeedSeverity { id: id(10), is_archived: true },
-            SeedSeverity { id: id(11), is_archived: false },
+            SeedSeverity {
+                id: id(10),
+                is_archived: true,
+            },
+            SeedSeverity {
+                id: id(11),
+                is_archived: false,
+            },
         ];
         assert_eq!(
             pick_website_monitor_seeds(&statuses, &severities, &severities),
@@ -634,6 +681,9 @@ mod tests {
                 alert_severity_id: id(11),
             })
         );
-        assert_eq!(pick_website_monitor_seeds(&statuses[..2], &severities, &severities), None);
+        assert_eq!(
+            pick_website_monitor_seeds(&statuses[..2], &severities, &severities),
+            None
+        );
     }
 }

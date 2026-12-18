@@ -195,7 +195,10 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
         "- Propose every part of one request in the same answer, so the person approves the plan once, on one card where each part can be skipped. Do not describe the plan and wait to be told to go on: the card is that question, and it already says what each part creates.".to_string(),
     ];
     if has("query_monitors") {
-        lines.push("- Read first what decides the plan: query_monitors finds monitors by name.".to_string());
+        lines.push(
+            "- Read first what decides the plan: query_monitors finds monitors by name."
+                .to_string(),
+        );
     }
     lines.extend([
         "- Ask only for what you cannot work out, once: the address when none was given.".to_string(),
@@ -638,7 +641,8 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
             " Their time zone is {zone}: tool results give times in UTC, so say which time zone a time you give is in."
         ));
     }
-    let acts = inputs.permission_mode != PermissionMode::ReadOnly && !inputs.offered_actions.is_empty();
+    let acts =
+        inputs.permission_mode != PermissionMode::ReadOnly && !inputs.offered_actions.is_empty();
     let capability = if acts {
         "On this OneUptime server, Ask AI reads, and can set up only what the actions offered here make."
     } else {
@@ -728,8 +732,14 @@ mod tests {
         assert!(!text.contains("This conversation is READ-ONLY"));
         assert!(!text.contains("create_incident"));
 
-        let auto = prompt_in(&[], None, PermissionMode::AutoRun, &["set_up_website_monitoring"]);
-        assert!(auto.contains("run IMMEDIATELY without a separate confirmation, except the setup actions"));
+        let auto = prompt_in(
+            &[],
+            None,
+            PermissionMode::AutoRun,
+            &["set_up_website_monitoring"],
+        );
+        assert!(auto
+            .contains("run IMMEDIATELY without a separate confirmation, except the setup actions"));
         assert!(!auto.contains("query_monitors finds monitors by name"));
 
         let read_only = prompt_in(&[], None, PermissionMode::ReadOnly, &[]);
