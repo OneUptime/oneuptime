@@ -486,6 +486,85 @@ async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
     Ok(())
 }
 
+/// The reads of the projects' AI connections run in the server's workers with `ou-ai`'s
+/// connectors (#14466 finding 3): the schedule queues a due connection's read, and the read of
+/// a connection whose provider is not ported says nothing was imported, never that it read.
+#[tokio::test]
+async fn the_server_s_workers_read_ai_connections() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let comp = composition(&services, &[]).await?;
+    let pool = comp.datastores.postgres.clone();
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'AI', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("ai-connections-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let connection_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets)
+           VALUES (1, $1, 'Cursor', 'cursor', '{}') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&comp).await?;
+    let run = |job: &'static str, payload: serde_json::Value| {
+        let handler = jobs.runtime.dictionary().get_handler(job);
+        async move {
+            handler
+                .ok_or("the job is registered")?
+                .run(WorkerJobContext::new(
+                    job,
+                    QueueName::Worker,
+                    payload,
+                    JobDeadline::none(),
+                ))
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        }
+    };
+    run("LlmObservability:PullDueConnections", json!({})).await?;
+    let queued: Vec<serde_json::Value> =
+        sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "idempotency_key" = $1"#)
+            .bind(format!("llm-connection-pull-{connection_id}"))
+            .fetch_all(&pool)
+            .await?;
+    // The server's own schedule may have queued it as well; it is the same read either way.
+    let read = json!({
+        "jobName": "LlmObservability:PullConnection",
+        "data": { "connectionId": connection_id.to_string() }
+    });
+    assert!(queued.contains(&read), "{queued:?}");
+    run(
+        "LlmObservability:PullConnection",
+        json!({ "data": { "connectionId": connection_id.to_string() } }),
+    )
+    .await?;
+    let (last_error, last_successful_pull_at): (Option<String>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "lastError", "lastSuccessfulPullAt" FROM "LlmObservabilityConnection"
+                WHERE "_id" = $1"#,
+        )
+        .bind(connection_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        last_error.as_deref(),
+        Some("Reading Cursor connections is not available on this server yet, so nothing was imported.")
+    );
+    assert_eq!(last_successful_pull_at, None);
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_module_that_names_nothing_leaves_oneuptime_s_own_name() -> TestResult {
     let unnamed: Arc<dyn EnterpriseModule> = Arc::new(Branded(None));
