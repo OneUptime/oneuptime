@@ -2135,6 +2135,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

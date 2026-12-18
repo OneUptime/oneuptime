@@ -65,7 +65,7 @@ impl Ingress {
             id: k8s_agent_id,
             project_id,
             cluster_identifier: "eks-prod".to_string(),
-            key: "k8s-agent-key".to_string(),
+            key: ou_runbook::sha256_hex("k8s-agent-key"),
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: None,
             version: None,
@@ -77,7 +77,7 @@ impl Ingress {
             resource_type: "Host".to_string(),
             resource_identifier: "web-01".to_string(),
             resource_name: "web-01".to_string(),
-            key: "resource-agent-key".to_string(),
+            key: ou_runbook::sha256_hex("resource-agent-key"),
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: None,
             version: None,
@@ -282,6 +282,8 @@ async fn an_ai_agent_is_refused_with_401_and_never_locked_out() -> TestResult {
             json!({ "agentId": id, "agentKey": "guess-2" }),
             json!({ "agentId": id, "agentKey": "guess-3" }),
             json!({ "agentId": id, "agentKey": "guess-4" }),
+            // The key's stored hash is no key.
+            json!({ "agentId": id, "agentKey": ou_runbook::sha256_hex(key) }),
         ] {
             let (status, _, answer) = post(app, &uri, &[], body).await?;
             assert_eq!(
