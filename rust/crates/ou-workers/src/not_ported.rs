@@ -481,7 +481,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
         14440,
-        "Builds the service map's edges and finds the database servers services call from their spans; Node also found the message queues services use, with their edges.",
+        "Builds the service map's edges and finds the database servers and message queues services use; Node keyed and described the edges' database and remote service nodes as ServiceDependencyDiscovery does (db.system.name, db.namespace, peer.service), where the edges here key them their own way.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",

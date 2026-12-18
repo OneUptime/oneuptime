@@ -3022,6 +3022,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-message-queues"
+version = "18.8.0"
+
+[[package]]
 name = "ou-model-hooks"
 version = "18.8.0"
 dependencies = [
@@ -3486,6 +3490,7 @@ dependencies = [
  "ou-db-pg",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
  "ou-tz",
@@ -3520,6 +3525,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",
