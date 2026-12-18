@@ -1337,16 +1337,17 @@ fn register_model_hooks_inner(
     ou_workflow::hooks::register_model_hooks(registry, workflow)?;
     // The app's Valkey too, where Node's `GlobalCache` keeps what the other processes read: a
     // blocklist's request for a whole pass, a probe told its Data Security work is due.
-    let mut security_data_deps = ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
-        deps.postgres.clone(),
-        deps.cache
-            .clone()
-            .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
-    )
-    .with_dashboard_url(deps.dashboard_url.clone())
-    // A pull request linked to a security case is read through the reader the server fills
-    // once its database service is built.
-    .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()));
+    let mut security_data_deps =
+        ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
+            deps.postgres.clone(),
+            deps.cache
+                .clone()
+                .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
+        )
+        .with_dashboard_url(deps.dashboard_url.clone())
+        // A pull request linked to a security case is read through the reader the server fills
+        // once its database service is built.
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()));
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
         security_data_deps = security_data_deps.with_protected_addresses(Arc::new(

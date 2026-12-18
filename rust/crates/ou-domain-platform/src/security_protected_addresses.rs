@@ -407,7 +407,9 @@ pub fn read_security_address(value: &str) -> Option<String> {
             address = &address[..colon];
         }
     }
-    let address = address.split_once('%').map_or(address, |(address, _)| address);
+    let address = address
+        .split_once('%')
+        .map_or(address, |(address, _)| address);
     canonical_address(address)
 }
 
@@ -904,14 +906,9 @@ impl ProtectedAddresses {
             is_readable: true,
             protections: listed
                 .into_iter()
-                .chain(
-                    snapshot
-                        .protections
-                        .into_iter()
-                        .filter(|protection| {
-                            protection.source != ProtectedAddressSource::ProtectedEntity
-                        }),
-                )
+                .chain(snapshot.protections.into_iter().filter(|protection| {
+                    protection.source != ProtectedAddressSource::ProtectedEntity
+                }))
                 .collect(),
         }
     }
@@ -970,7 +967,10 @@ impl ProtectedAddresses {
     }
 
     /// The project's Protected Entities list: its address entries (`readProtectedEntities`).
-    async fn read_protected_entities(&self, project_id: Uuid) -> Result<SourceReading, sqlx::Error> {
+    async fn read_protected_entities(
+        &self,
+        project_id: Uuid,
+    ) -> Result<SourceReading, sqlx::Error> {
         let rows = sqlx::query(
             r#"SELECT "_id", "value", "description" FROM "SecurityProtectedEntity"
                WHERE "projectId" = $1 AND "entityType" = 'IP Address' AND "deletedAt" IS NULL
@@ -1112,7 +1112,10 @@ impl ProtectedAddresses {
         let (addresses, addresses_complete) = scan.keep(addresses);
         let ranges_complete = ranges.len() <= LIMIT_PER_PROJECT;
         let mut protections = Vec::new();
-        for row in addresses.iter().chain(ranges.iter().take(LIMIT_PER_PROJECT)) {
+        for row in addresses
+            .iter()
+            .chain(ranges.iter().take(LIMIT_PER_PROJECT))
+        {
             let address = text(row, "address");
             let named = text(row, "name");
             let name = if named.trim().is_empty() {
@@ -1331,10 +1334,9 @@ impl ProtectedAddresses {
             .collect::<Vec<_>>()
             .chunks(DNS_NAMES_RESOLVED_AT_ONCE)
         {
-            let resolved = futures::future::join_all(
-                batch.iter().map(|row| self.resolve_load_balancer(row)),
-            )
-            .await;
+            let resolved =
+                futures::future::join_all(batch.iter().map(|row| self.resolve_load_balancer(row)))
+                    .await;
             for reading in resolved {
                 is_every_name_resolved &= reading.is_complete;
                 protections.extend(reading.protections);
@@ -1676,10 +1678,22 @@ mod tests {
 
     #[test]
     fn an_address_is_read_however_a_record_wrote_it() {
-        assert_eq!(read_security_address("203.0.113.7").as_deref(), Some("203.0.113.7"));
-        assert_eq!(read_security_address(" 203.0.113.7:8443 ").as_deref(), Some("203.0.113.7"));
-        assert_eq!(read_security_address("[2001:db8::1]:443").as_deref(), Some("2001:db8::1"));
-        assert_eq!(read_security_address("fe80::1%eth0").as_deref(), Some("fe80::1"));
+        assert_eq!(
+            read_security_address("203.0.113.7").as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(
+            read_security_address(" 203.0.113.7:8443 ").as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(
+            read_security_address("[2001:db8::1]:443").as_deref(),
+            Some("2001:db8::1")
+        );
+        assert_eq!(
+            read_security_address("fe80::1%eth0").as_deref(),
+            Some("fe80::1")
+        );
         assert_eq!(read_security_address("203.0.113.7:99999"), None);
         assert_eq!(read_security_address("web-3.example.com"), None);
     }
@@ -1737,11 +1751,23 @@ mod tests {
 
     #[test]
     fn the_ranges_not_on_the_internet_and_google_s_front_ends_are_always_protected() {
-        for value in ["10.0.0.1", "192.168.1.0/24", "fd00::5", "127.0.0.1", "0.0.0.0/0"] {
-            assert!(find_local_range_protection(&block(value)).is_some(), "{value}");
+        for value in [
+            "10.0.0.1",
+            "192.168.1.0/24",
+            "fd00::5",
+            "127.0.0.1",
+            "0.0.0.0/0",
+        ] {
+            assert!(
+                find_local_range_protection(&block(value)).is_some(),
+                "{value}"
+            );
         }
         for value in ["203.0.113.7", "8.8.8.8", "2001:db8::1"] {
-            assert!(find_local_range_protection(&block(value)).is_none(), "{value}");
+            assert!(
+                find_local_range_protection(&block(value)).is_none(),
+                "{value}"
+            );
         }
         let google = google_front_end_protections();
         assert!(find_protection_among(&block("35.191.10.4"), &google).is_some());
@@ -1754,11 +1780,23 @@ mod tests {
 
     #[test]
     fn a_block_narrows_each_read_by_the_text_its_addresses_contain() {
-        assert_eq!(protected_address_prefilter(&block("35.205.11.0/24")).as_deref(), Some("35.205.11."));
-        assert_eq!(protected_address_prefilter(&block("35.205.11.131")).as_deref(), Some("35.205.11.131"));
+        assert_eq!(
+            protected_address_prefilter(&block("35.205.11.0/24")).as_deref(),
+            Some("35.205.11.")
+        );
+        assert_eq!(
+            protected_address_prefilter(&block("35.205.11.131")).as_deref(),
+            Some("35.205.11.131")
+        );
         assert_eq!(protected_address_prefilter(&block("35.0.0.0/7")), None);
-        assert_eq!(protected_address_prefilter(&block("2001:db8::/32")).as_deref(), Some("2001:"));
-        assert_eq!(protected_address_prefilter(&block("::1")).as_deref(), Some(":"));
+        assert_eq!(
+            protected_address_prefilter(&block("2001:db8::/32")).as_deref(),
+            Some("2001:")
+        );
+        assert_eq!(
+            protected_address_prefilter(&block("::1")).as_deref(),
+            Some(":")
+        );
     }
 
     #[test]

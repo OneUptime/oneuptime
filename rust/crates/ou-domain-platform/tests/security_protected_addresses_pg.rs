@@ -286,7 +286,11 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
         )
         .bind(Uuid::new_v4())
         .bind(project)
-        .bind(if value.contains('/') { "IpRange" } else { "IpAddress" })
+        .bind(if value.contains('/') {
+            "IpRange"
+        } else {
+            "IpAddress"
+        })
         .bind(value)
         .execute(&pool)
         .await?;
@@ -297,6 +301,7 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
         .get_blocklist_feed(&record.id)
         .await?
         .ok_or("the feed is kept")?;
+    let loaded = store.hold_blocklist_feed_to_protections(loaded).await?;
     assert!(!loaded.protection_check_unavailable);
     let served = render_blocklist_feed_for_family(
         &loaded.entries,
@@ -305,19 +310,46 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
         false,
         None,
     );
-    let mut served: Vec<&str> = served.lines().filter(|line| !line.starts_with('#')).collect();
+    let mut served: Vec<&str> = served
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
     served.sort_unstable();
     assert_eq!(served, ["198.51.100.9", "2001:db8::/32"], "{served:?}");
 
+    // A feed with nothing to serve has nothing to hold back.
+    let mut empty = loaded.clone();
+    empty.entries.clear();
+    let empty = store.hold_blocklist_feed_to_protections(empty).await?;
+    assert!(!empty.protection_check_unavailable);
+
     // What protects an address cannot be read: the feed says so, and the firewall keeps the list
-    // it has.
+    // it has. This server keeps what it read a minute; another one, which has not read the
+    // project yet, cannot tell.
     sqlx::query(r#"ALTER TABLE "NetworkAddressName" RENAME TO "NetworkAddressNameMoved""#)
         .execute(&pool)
         .await?;
-    let unreadable = store
-        .get_blocklist_feed(&record.id)
-        .await?
-        .ok_or("the feed is kept")?;
+    let cached = store
+        .hold_blocklist_feed_to_protections(loaded.clone())
+        .await?;
+    assert!(!cached.protection_check_unavailable);
+    let other_server = PgPlatformStore::new(pool.clone(), &PlatformConfig::default())
+        .with_protected_addresses(Arc::new(ProtectedAddresses::new(
+            pool.clone(),
+            IP_WHITELIST,
+            SsrfPolicy::default(),
+        )));
+    let unreadable = other_server
+        .hold_blocklist_feed_to_protections(loaded.clone())
+        .await?;
     assert!(unreadable.protection_check_unavailable);
+    // It reads again on the next fetch, not a minute later.
+    sqlx::query(r#"ALTER TABLE "NetworkAddressNameMoved" RENAME TO "NetworkAddressName""#)
+        .execute(&pool)
+        .await?;
+    let readable_again = other_server
+        .hold_blocklist_feed_to_protections(loaded)
+        .await?;
+    assert!(!readable_again.protection_check_unavailable);
     Ok(())
 }

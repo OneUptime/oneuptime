@@ -61,7 +61,10 @@ impl SecurityDataHookDeps {
 
     /// The same, reading what a project protects with `protected_addresses`: the server's.
     #[must_use]
-    pub fn with_protected_addresses(mut self, protected_addresses: Arc<ProtectedAddresses>) -> Self {
+    pub fn with_protected_addresses(
+        mut self,
+        protected_addresses: Arc<ProtectedAddresses>,
+    ) -> Self {
         self.protected_addresses = Some(protected_addresses);
         self
     }

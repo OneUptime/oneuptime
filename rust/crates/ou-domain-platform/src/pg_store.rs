@@ -84,7 +84,10 @@ impl PgPlatformStore {
     /// The same, holding feeds to what `protected_addresses` reads: the server's, which knows
     /// OneUptime Cloud's probe addresses and how it may reach an edge's published ranges.
     #[must_use]
-    pub fn with_protected_addresses(mut self, protected_addresses: Arc<ProtectedAddresses>) -> Self {
+    pub fn with_protected_addresses(
+        mut self,
+        protected_addresses: Arc<ProtectedAddresses>,
+    ) -> Self {
         self.protected_addresses = protected_addresses;
         self
     }
@@ -1158,6 +1161,13 @@ impl PlatformStore for PgPlatformStore {
         feed_id: &str,
     ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
         self.pg_get_blocklist_feed(feed_id).await
+    }
+
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        self.pg_hold_blocklist_feed_to_protections(feed).await
     }
 
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {

@@ -208,9 +208,9 @@ fn entry_is_protected(entry: &BlocklistFeedEntry, protected: &[NetworkAddressBlo
     let Some(entry_block) = parse_address_block(&entry.address) else {
         return false;
     };
-    protected.iter().any(|block| {
-        contains_block(block, &entry_block) || contains_block(&entry_block, block)
-    })
+    protected
+        .iter()
+        .any(|block| contains_block(block, &entry_block) || contains_block(&entry_block, block))
 }
 
 fn entry_matches_family(entry: &BlocklistFeedEntry, family: Option<&str>) -> bool {
@@ -3281,15 +3281,6 @@ async fn handle_blocklist_feed_fetch(
         .into_response();
     }
 
-    // Protected address availability check -> 503 + Retry-After: 60
-    if feed.protection_check_unavailable {
-        return PlatformError::ServiceUnavailable {
-            message: "OneUptime could not check the blocklist against your protected addresses, so it served nothing new. Your firewall keeps the list it has; it is tried again in a minute.".to_string(),
-            retry_after_secs: Some(BLOCKLIST_FEED_RETRY_AFTER_SECS),
-        }
-        .into_response();
-    }
-
     // Read feed family from PostgreSQL (or ?family= query override), honoring CheckPoint -> IPv4.
     let feed_family: Option<String> =
         if let Some(q_fam) = query.get("family").filter(|s| !s.trim().is_empty()) {
@@ -3318,6 +3309,24 @@ async fn handle_blocklist_feed_fetch(
         } else {
             None
         };
+
+    // What the project blocks now, of the family the feed serves, held to everything the project
+    // protects as it is served - read only now that the fetch is let in. When what would protect
+    // an entry cannot be read: 503 with Retry-After, and the firewall keeps the list it has.
+    let mut feed = feed;
+    feed.entries
+        .retain(|entry| entry_matches_family(entry, feed_family.as_deref()));
+    let feed = match state.store.hold_blocklist_feed_to_protections(feed).await {
+        Ok(feed) => feed,
+        Err(err) => return err.into_response(),
+    };
+    if feed.protection_check_unavailable {
+        return PlatformError::ServiceUnavailable {
+            message: "OneUptime could not check the blocklist against your protected addresses, so it served nothing new. Your firewall keeps the list it has; it is tried again in a minute.".to_string(),
+            retry_after_secs: Some(BLOCKLIST_FEED_RETRY_AFTER_SECS),
+        }
+        .into_response();
+    }
 
     let with_comments = query
         .get("comments")

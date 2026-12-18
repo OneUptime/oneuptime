@@ -12,10 +12,10 @@
 //! (`SecurityProtectedIndicators`) is not read here yet, as the hooks register says.
 
 use super::common::{object, select, text_of, SecurityDataHookDeps};
-use crate::security_protected_addresses::describe_protection;
 use super::network_address_block::{self, contains_block, parse as parse_address_block};
 use super::security_block::{BlockDestination, BlockTargets, DestinationsFound, ProtectionCheck};
 use super::security_block_rules::{Action, IndicatorType, IndicatorValue};
+use crate::security_protected_addresses::describe_protection;
 use async_trait::async_trait;
 use ou_db_pg::{HookContext, InteractionProps};
 use serde_json::json;

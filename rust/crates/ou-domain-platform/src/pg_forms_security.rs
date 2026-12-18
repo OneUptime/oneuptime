@@ -2034,19 +2034,6 @@ impl PgPlatformStore {
             });
         }
 
-        // Every entry is held to everything the project protects as it is served
-        // (`SecurityBlocklistFeedProtection`): an address can become a protected one after it was
-        // blocked. When what would protect an entry cannot be read, nothing new is served.
-        let protection = self
-            .protected_addresses()
-            .feed_protection(project_uuid)
-            .await;
-        let protected_addresses: HashSet<String> = protection
-            .protections
-            .iter()
-            .map(|protection| protection.protected_value.clone())
-            .collect();
-
         let fetch_count_i64: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "SecurityBlocklistFeedFetch"
                WHERE "securityBlocklistFeedId" = $1 AND "deletedAt" IS NULL"#,
@@ -2065,11 +2052,39 @@ impl PgPlatformStore {
             previous_secret_expires_at,
             source_ip_allowlist,
             entries,
-            protected_addresses,
-            protection_check_unavailable: !protection.is_readable,
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
             fetch_count: u64::try_from(fetch_count_i64).unwrap_or(0),
             last_fetched_at: row.try_get("lastFetchedAt").map_err(failed)?,
         }))
+    }
+
+    /// Holds every entry of `feed` to everything its project protects as it is served
+    /// (`SecurityBlocklistFeedProtection.check`): an address can become a protected one after it
+    /// was blocked. When what would protect an entry cannot be read, nothing new is served; a
+    /// feed with nothing to serve has nothing to hold back.
+    pub(crate) async fn pg_hold_blocklist_feed_to_protections(
+        &self,
+        mut feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        if !feed.entries.iter().any(|entry| entry.active) {
+            return Ok(feed);
+        }
+        let Some(project_uuid) = id_of(&feed.project_id) else {
+            feed.protection_check_unavailable = true;
+            return Ok(feed);
+        };
+        let protection = self
+            .protected_addresses()
+            .feed_protection(project_uuid)
+            .await;
+        feed.protected_addresses = protection
+            .protections
+            .iter()
+            .map(|protection| protection.protected_value.clone())
+            .collect();
+        feed.protection_check_unavailable = !protection.is_readable;
+        Ok(feed)
     }
 
     pub(crate) async fn pg_upsert_blocklist_feed(
