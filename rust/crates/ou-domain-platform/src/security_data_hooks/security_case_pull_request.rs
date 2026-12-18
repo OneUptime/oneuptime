@@ -52,9 +52,10 @@ pub const TOO_MANY: &str =
 /// `PULL_REQUEST_LINK_CASE_NOT_FOUND`.
 pub const CASE_NOT_FOUND: &str = "This security case does not exist, or you cannot read it.";
 
-/// `PULL_REQUEST_LINK_NOT_CONNECTED`, of `repository` (`owner/name`).
+/// `PULL_REQUEST_LINK_NOT_CONNECTED`, of `repository` (`owner/name`). Node's went on to say
+/// OneUptime follows the pull requests "to their deploy", which this server does not do yet.
 pub fn not_connected(repository: &str) -> String {
-    format!("{repository} is not connected to this project. Connect it under Code, so OneUptime can follow its pull requests to their deploy.")
+    format!("{repository} is not connected to this project. Connect it under Code, so OneUptime can follow its pull requests.")
 }
 
 /// `PULL_REQUEST_LINK_REPOSITORY_NOT_READABLE`, of `repository`.
@@ -504,7 +505,7 @@ mod tests {
     fn refusals_name_the_repository_or_the_pull_request() {
         assert_eq!(
             not_connected("acme/search"),
-            "acme/search is not connected to this project. Connect it under Code, so OneUptime can follow its pull requests to their deploy."
+            "acme/search is not connected to this project. Connect it under Code, so OneUptime can follow its pull requests."
         );
         assert_eq!(
             closed("acme/search#4"),

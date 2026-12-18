@@ -443,7 +443,7 @@ async fn a_link_is_refused_saying_why_and_what_to_do() -> TestResult {
         ("not a link", links::NOT_AN_ADDRESS.to_string()),
         (
             "https://github.com/acme/other/pull/1",
-            "acme/other is not connected to this project. Connect it under Code, so OneUptime can follow its pull requests to their deploy.".to_string(),
+            "acme/other is not connected to this project. Connect it under Code, so OneUptime can follow its pull requests.".to_string(),
         ),
         (
             "https://github.com/acme/search/pull/2",
