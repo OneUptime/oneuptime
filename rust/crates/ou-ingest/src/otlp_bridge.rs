@@ -23,10 +23,12 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::IngestBuffer;
 use ou_telemetry::auth::{
     AuthorizedIngest, BatchCount, BudgetRefusal, BudgetRefusalKind, BudgetSignal,
-    IngestionBudgetGate, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    IngestionBudgetGate, TelemetryIngestSurface, TelemetryIngestionKeyPolicy,
+    TelemetryIngestionKeyType,
 };
 use ou_telemetry::correlation::extract_resource_entity_keys;
 use ou_telemetry::exception::extract_exceptions_from_span;
+use ou_telemetry::ingest_refusals::count_budget_refusal;
 use ou_telemetry::otlp_codec::{
     log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, AnyValue, KeyValue,
     OtlpLogsRequest, OtlpMetricsRequest, OtlpProfilesRequest, OtlpResource, OtlpTracesRequest,
@@ -167,8 +169,9 @@ pub fn synthetic_project_authorized(
 pub enum OverBudget {
     /// Its surface carries the one signal, so the sender is told: `403` for a
     /// daily budget that is used up, which no retry can meet, and `429` with
-    /// a `Retry-After` for a per-second rate.
-    Refused,
+    /// a `Retry-After` for a per-second rate. The refusal is counted under the
+    /// surface the batch came by.
+    Refused(TelemetryIngestSurface),
     /// Its surface may carry several signals (Splunk HEC, Datadog, Sentry),
     /// or nobody can be told (MQTT, a cloud's stream): the signal's part is
     /// dropped, and counted as dropped, and the rest is taken. No per-second
@@ -232,7 +235,7 @@ pub async fn count_batch(
         }));
     };
     let decided = match over_budget {
-        OverBudget::Refused => {
+        OverBudget::Refused(_) => {
             gate.admit(project_id, ingestion_key_id, signal, bytes)
                 .await
         }
@@ -243,7 +246,10 @@ pub async fn count_batch(
     };
     match (decided, over_budget) {
         (Ok(charge), _) => Ok(Some(BatchCount { bytes, charge })),
-        (Err(refusal), OverBudget::Refused) => Err(budget_refusal_response(&refusal)),
+        (Err(refusal), OverBudget::Refused(surface)) => {
+            count_budget_refusal(surface, signal, &refusal);
+            Err(budget_refusal_response(&refusal))
+        }
         (Err(_), OverBudget::Dropped) => {
             tracing::debug!(
                 project_id,

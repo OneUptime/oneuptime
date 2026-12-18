@@ -337,10 +337,10 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | How long a schema migration that ran out of DATABASE_MIGRATION_LOCK_TIMEOUT_MS keeps being tried again before the migrations fail; 0 never tries again. | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `900000` |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_HOST` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_PORT` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_HOST` | A read replica of DATABASE_HOST the API reads from: counts, and the pages and records of timelines, feeds and logs, while the replica is at most a second behind and no write of the last 5 seconds could be missed. Writes, and every other read, go to DATABASE_HOST. Unset, everything goes to DATABASE_HOST. With CloudNativePG running more than one instance, the chart sets it. | text |  | `externalPostgres.readReplica.host` | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_PASSWORD` | The password of the user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_PASSWORD. | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_PORT` | The port of DATABASE_READ_REPLICA_HOST; unset, DATABASE_PORT. | a whole number |  | `externalPostgres.readReplica.port` | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_USERNAME` | The user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_USERNAME. | a secret |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | The databases telemetry and container discovery may add to a project on their own; databases added by hand and archived ones do not count. 0 adds none. | a whole number, 0 or more | `500` |  | npm start / helm upgrade |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
@@ -525,6 +525,8 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `600` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `1800` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | The invitations to private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now. | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | The invitations to its private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
@@ -1140,8 +1142,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689). |  | 18.7.0 |
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |

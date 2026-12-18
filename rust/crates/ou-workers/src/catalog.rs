@@ -545,8 +545,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
 /// to and closes a closed case's alerts in them, follows the pull requests linked to security
-/// cases on their code hosts, and, for Data Security, finds each project's data stores,
-/// evaluates them, samples their content, groups their issues and tells their owners
+/// cases on their code hosts, runs scheduled hunts as the people who set them, and, for Data
+/// Security, finds each project's data stores, evaluates them, samples their content, groups
+/// their issues and tells their owners
 /// (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
@@ -630,6 +631,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "SecurityCases:FollowLinkedPullRequests",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
+    "SecurityHunts:RunScheduledHunts",
+    "SecurityHunts:SendNotification",
     "SecurityPlaybooks:RecoverRuns",
     "SecurityPlaybooks:RunPlaybook",
     "ServerMonitor:CheckOnlineStatus",

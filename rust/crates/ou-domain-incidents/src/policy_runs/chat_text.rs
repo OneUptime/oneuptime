@@ -435,10 +435,60 @@ pub fn override_removed(policy: &MarkdownText, person: &MarkdownText) -> Markdow
     )
 }
 
+/// Somebody, a team or a schedule added to a policy's escalation rules, or taken out of them, as
+/// its channels hear it: who or what, and the policy - not the rule or its order, which the
+/// policy's feed keeps - and `then` after it. Written to follow the name of whoever made the
+/// change: "📅 @valeria added schedule **Primary** to on-call policy [Payments](…)."
+/// (`policyChange`).
+pub fn policy_change(
+    emoji: &str,
+    is_added: bool,
+    what: &MarkdownText,
+    policy: &MarkdownText,
+    then: Option<&MarkdownText>,
+) -> MarkdownText {
+    let opening = format!("{emoji} {} ", if is_added { "Added" } else { "Removed" });
+    let between = if is_added {
+        " to on-call policy "
+    } else {
+        " from on-call policy "
+    };
+    match then.filter(|then| !then.is_empty()) {
+        Some(then) => md(
+            &[opening.as_str(), between, ". ", ""],
+            &[m(what), m(policy), m(then)],
+        ),
+        None => md(&[opening.as_str(), between, "."], &[m(what), m(policy)]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_change_to_a_policy_s_rules_names_what_and_the_policy() {
+        let bob = md(&["**", "**"], &[MarkdownArg::Text("@bob")]);
+        assert_eq!(
+            policy_change("👨🏻‍💻", true, &bob, &payments(), None).as_str(),
+            "👨🏻‍💻 Added **@bob** to on-call policy [Payments](https://x/p)."
+        );
+        let primary = md(
+            &["schedule **", "** (next in rotation)"],
+            &[MarkdownArg::Text("Primary")],
+        );
+        let nobody = words("⚠️ Nobody is on call in it right now.");
+        assert_eq!(
+            policy_change("📅", true, &primary, &payments(), Some(&nobody)).as_str(),
+            "📅 Added schedule **Primary** (next in rotation) to on-call policy [Payments](https://x/p). ⚠️ Nobody is on call in it right now."
+        );
+        let team = md(&["team **", "**"], &[MarkdownArg::Text("SRE")]);
+        assert_eq!(
+            policy_change("👨🏻‍👩🏻‍👦🏻", false, &team, &payments(), Some(&words(""))).as_str(),
+            "👨🏻‍👩🏻‍👦🏻 Removed team **SRE** from on-call policy [Payments](https://x/p)."
+        );
+    }
 
     fn at(hour: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 18, hour, 0, 0)

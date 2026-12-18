@@ -546,7 +546,7 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
     let shed = shedder
         .check_shed(&project_a, BudgetSignal::Logs)
         .ok_or("expected project A logs to shed")?;
-    assert_eq!(shed.scope, BudgetScope::QueueShedding);
+    assert_eq!(shed.scope, BudgetScope::QueueBacklogged);
     assert_eq!(shed.retry_after_seconds, Some(30));
     assert!(shedder
         .check_shed(&project_a, BudgetSignal::Traces)
