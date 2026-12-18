@@ -309,11 +309,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
     partial(
-        "Llm:EvaluateLlmCostBudgets",
-        14466,
-        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated yet.",
-    ),
-    partial(
         "LlmObservability:PullConnection",
         14466,
         "Reads OpenAI and Anthropic accounts' usage and cost into telemetry; an Azure OpenAI and Microsoft Foundry, Amazon Bedrock, Google Vertex AI, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
