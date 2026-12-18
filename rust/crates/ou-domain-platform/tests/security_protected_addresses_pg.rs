@@ -32,7 +32,7 @@ const IP_WHITELIST: &str = "198.51.100.250, 198.51.100.240/29";
 
 /// A project whose host web-3 holds 203.0.113.7, whose probe checks from 198.51.100.77, which
 /// named 192.0.2.0/25 "Office" and trusts 198.51.100.200 as its proxy, and which listed
-/// 203.0.113.64/26 as protected.
+/// 198.51.100.128/26 as protected.
 async fn project(pool: &PgPool) -> TestResult {
     let project = Uuid::parse_str(PROJECT)?;
     sqlx::query(
@@ -75,7 +75,7 @@ async fn project(pool: &PgPool) -> TestResult {
     sqlx::query(
         r#"INSERT INTO "SecurityProtectedEntity" ("_id", "version", "projectId", "entityType",
                "value", "description")
-           VALUES ($1, 1, $2, 'IP Address', '203.0.113.64/26', 'Payment partners')"#,
+           VALUES ($1, 1, $2, 'IP Address', '198.51.100.128/26', 'Payment partners')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project)
@@ -171,9 +171,9 @@ async fn a_block_of_an_address_the_project_holds_is_refused_saying_what_holds_it
             "198.51.100.77 is one of your project's own addresses.",
         ),
         (
-            "203.0.113.70",
-            "203.0.113.70 is inside 203.0.113.64/26. 203.0.113.64/26 is on your Protected Entities list.",
-            "203.0.113.70 is inside 203.0.113.64/26. 203.0.113.64/26 is on your Protected Entities list.",
+            "198.51.100.130",
+            "198.51.100.130 is inside 198.51.100.128/26. 198.51.100.128/26 is on your Protected Entities list.",
+            "198.51.100.130 is inside 198.51.100.128/26. 198.51.100.128/26 is on your Protected Entities list.",
         ),
         (
             "192.0.2.10",
@@ -305,7 +305,8 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
         false,
         None,
     );
-    let served: Vec<&str> = served.lines().filter(|line| !line.starts_with('#')).collect();
+    let mut served: Vec<&str> = served.lines().filter(|line| !line.starts_with('#')).collect();
+    served.sort_unstable();
     assert_eq!(served, ["198.51.100.9", "2001:db8::/32"], "{served:?}");
 
     // What protects an address cannot be read: the feed says so, and the firewall keeps the list
