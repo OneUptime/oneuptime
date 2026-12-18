@@ -12,6 +12,7 @@ use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
 use crate::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
@@ -20,6 +21,7 @@ use crate::governance::{
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::insight_triage::{insight_summary, keep_triage};
+use crate::investigation_card::SubjectKind;
 use crate::investigation_engine::{
     has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
     EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
@@ -40,6 +42,7 @@ use crate::toolbox::{ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCaller
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::PgService;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -260,6 +263,10 @@ pub struct InvestigationServices {
     pub run_limits: Arc<dyn AiRunLimitsSource>,
     /// What the project's own MCP servers are reached with; without it the run uses none.
     pub external_mcp: Option<ExternalMcpAccess>,
+    /// The model service OneUptime AI's own writes go through, hooks and all: the fix pull
+    /// request an investigation that blames the code queues on its own. Without it none is
+    /// queued, and a person opens it from the card.
+    pub model_service: Option<Arc<PgService>>,
 }
 
 /// A claimed run, and what it investigates.
@@ -693,11 +700,25 @@ pub async fn run_agentic_investigation(
     let (report, impact) = take_impact_numbers(result.content.trim());
     let report = strip_fabricated_citation_markers(&report, &minted);
 
-    // Only the attempt that still holds the run completes it, and only that one posts.
+    // Only the attempt that still holds the run completes it, and only that one posts. An
+    // incident's or alert's run decides whether a change in the code is recommended once its
+    // report is posted: pending until then.
     let completed_at = Utc::now();
+    let fix_subject = match subject_kind {
+        "incident" => Some(FixSubject {
+            kind: SubjectKind::Incident,
+            id: subject_id,
+        }),
+        "alert" => Some(FixSubject {
+            kind: SubjectKind::Alert,
+            id: subject_id,
+        }),
+        _ => None,
+    };
     let completed = sqlx::query(
         r#"UPDATE "AIRun"
            SET "status" = 'Completed',
+               "codeFixRecommendation" = CASE WHEN $8 THEN 'Pending' ELSE "codeFixRecommendation" END,
                "llmCallCount" = $2,
                "toolCallCount" = $3,
                "totalTokens" = $4,
@@ -723,6 +744,7 @@ pub async fn run_agentic_investigation(
     )
     .bind(completed_at)
     .bind(attempt.number)
+    .bind(fix_subject.is_some())
     .execute(pool)
     .await
     .map_err(|error| format!("could not complete the run: {error}"))?;
@@ -807,6 +829,34 @@ pub async fn run_agentic_investigation(
     if let Some(subject) = subject {
         post_root_cause_feed(pool, project_id, subject, run_id, &posted, completed_at).await;
         post_internal_note(pool, project_id, subject, &posted).await;
+    }
+    // Only once the report is posted is its fix pull request offered: when the classification
+    // positively says a change in the code addresses the cause, with the posted report kept as
+    // the analysis the fix is made from - and queued on its own where the project lets it.
+    if let Some(fix_subject) = fix_subject {
+        let analysis = posted.trim();
+        if confidence == Some(Confidence::Cause { code_fix: true }) {
+            if finalize_code_fix_recommendation(pool, run_id, Some(analysis)).await {
+                match &services.model_service {
+                    Some(model_service) => {
+                        auto_enqueue_from_recommended_investigation(
+                            model_service,
+                            pool,
+                            project_id,
+                            run_id,
+                            analysis,
+                            fix_subject,
+                        )
+                        .await;
+                    }
+                    None => {
+                        tracing::debug!(%run_id, "AI: no model service to queue an investigation's fix pull request on its own with; a person opens it from the card.")
+                    }
+                }
+            }
+        } else {
+            finalize_code_fix_recommendation(pool, run_id, None).await;
+        }
     }
     let ruled_out_causes = extract_ruled_out_causes(&report, 5);
     activity
@@ -896,6 +946,9 @@ pub struct QueuedRunServices {
     pub run_limits: Arc<dyn AiRunLimitsSource>,
     /// What the projects' own MCP servers are reached with.
     pub external_mcp: Option<ExternalMcpAccess>,
+    /// The model service OneUptime AI's own writes go through: the fix pull request an
+    /// investigation queues on its own.
+    pub model_service: Option<Arc<PgService>>,
 }
 
 /// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
@@ -1005,6 +1058,7 @@ pub async fn execute_queued_ai_run(
             project_llm: Some(Arc::clone(&services.project_llm)),
             run_limits: Arc::clone(&services.run_limits),
             external_mcp: services.external_mcp.clone(),
+            model_service: services.model_service.clone(),
         },
         InvestigationToRun {
             run_id: resolved_run_id,
@@ -1099,6 +1153,62 @@ enum InvestigationSubject {
 
 /// Posts a run's report to its incident's or alert's feed as the root cause analysis
 /// (`createIncidentFeedItem` / `createAlertFeedItem` with `RootCause`, Blue500 and the run).
+/// How many times a run's recommendation is written before it is left as it is
+/// (`CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS`).
+const CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS: u32 = 3;
+
+/// Settles the pending recommendation of a completed run once (`finalizeCodeFixRecommendation`):
+/// `Recommended`, with the posted report as the analysis a fix of it is made from, when
+/// `analysis` is given, else `NotRecommended`. Never one another actor already settled; never
+/// failing the run. Whether this call settled it.
+async fn finalize_code_fix_recommendation(
+    pool: &PgPool,
+    run_id: Uuid,
+    analysis: Option<&str>,
+) -> bool {
+    let task_context = analysis.map(|analysis| {
+        json!({
+            "sourceInvestigationRunId": run_id.to_string(),
+            "sourceInvestigationAnalysisMarkdown": analysis,
+        })
+    });
+    let recommendation = if task_context.is_some() {
+        "Recommended"
+    } else {
+        "NotRecommended"
+    };
+    for attempt in 1..=CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS {
+        let settled = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "codeFixRecommendation" = $2,
+                   "taskContext" = COALESCE($3::jsonb, "taskContext"),
+                   "updatedAt" = now(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = 'Completed'
+                 AND "codeFixRecommendation" = 'Pending' AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .bind(recommendation)
+        .bind(task_context.as_ref())
+        .execute(pool)
+        .await;
+        match settled {
+            Ok(done) if done.rows_affected() == 0 => {
+                tracing::warn!(%run_id, "AI: the code-fix recommendation of the run was no longer pending; leaving the existing decision unchanged.");
+                return false;
+            }
+            Ok(_) => return true,
+            Err(error) if attempt == CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS => {
+                tracing::error!(%run_id, "AI: failed to persist the code-fix recommendation after {attempt} attempts: {error}");
+            }
+            Err(error) => {
+                tracing::warn!(%run_id, "AI: failed to persist the code-fix recommendation (attempt {attempt}/{CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS}); retrying: {error}");
+            }
+        }
+    }
+    false
+}
+
 async fn post_root_cause_feed(
     pool: &PgPool,
     project_id: Uuid,
