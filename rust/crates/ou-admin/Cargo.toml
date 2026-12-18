@@ -25,6 +25,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
 # The certificate people get at HOST, read with Node's words for a refusal.
 ou-http-kit.workspace = true
 ou-jobs.workspace = true

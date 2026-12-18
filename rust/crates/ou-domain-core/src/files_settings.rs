@@ -49,6 +49,9 @@ use ou_notifications::voice_sms::{
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
 use ou_notifications::webhook_address::mask_webhook_address;
+use ou_notifications::workspace_app_health::{
+    summarize, workspace_app_statuses, WorkspaceAppState, WorkspaceAppStatus,
+};
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use ou_workers::executors::server_alert_card::{
     destination_from_input, destination_problem, destination_server_problem, destination_to_stored,
@@ -1416,6 +1419,29 @@ fn sms_and_calls_check(
     )
 }
 
+/// The Slack and Microsoft Teams check (`evaluateWorkspaceApps`): not set
+/// up while neither app is; failing while either is refused, or set up in
+/// part, since the first failure began; done once each that is set up has
+/// worked with the settings it runs with, and not checked yet until then.
+/// Optional: it never brings the Dashboard's card back.
+fn workspace_apps_check(apps: &[WorkspaceAppStatus]) -> (&'static str, ChannelCheck) {
+    let summary = summarize(apps);
+    let status = match summary.state {
+        WorkspaceAppState::NotSetUp => "not-set-up",
+        WorkspaceAppState::Untested => "untested",
+        WorkspaceAppState::Failing => "failing",
+        WorkspaceAppState::Working => "done",
+    };
+    (
+        status,
+        ChannelCheck {
+            time: summary.time.map_or(Value::Null, Value::String),
+            is_choice_applicable: true,
+            ..ChannelCheck::default()
+        },
+    )
+}
+
 /// Builds Node's `ServerSetupChecklistAnswer` (`{ checks, openRequired, isHiddenForReader }`)
 /// from the current `GlobalConfigState`, `CoreDomainConfig`, and reader user ID.
 async fn build_setup_checklist_answer(
@@ -1506,9 +1532,19 @@ async fn build_setup_checklist_answer(
         ),
         is_sms_skipped,
     );
+    // The Slack and Microsoft Teams apps the server runs with, each where it
+    // stands (`evaluateWorkspaceApps`, #12944).
+    let workspace_apps = workspace_app_statuses(
+        &state.config.slack_app,
+        &state.config.microsoft_teams_app,
+        cfg.slack_app_health.as_ref(),
+        cfg.microsoft_teams_app_health.as_ref(),
+    );
+    let (apps_status, apps_row) = workspace_apps_check(&workspace_apps);
     let mut channel_checks = HashMap::from([
         ("email", (email_status, email_row)),
         ("sms-and-calls", (sms_status, sms_row)),
+        ("slack-and-microsoft-teams", (apps_status, apps_row)),
     ]);
     // A channel check as Node's `ServerSetupChecklistUtil.result` makes one: a
     // choice is shown only while the check stands on it, and offered while the
@@ -1599,10 +1635,25 @@ async fn build_setup_checklist_answer(
             vec![],
         ),
     ] {
-        let (row, is_finished) = match channel_checks.remove(id) {
+        let (mut row, is_finished) = match channel_checks.remove(id) {
             Some((status, check)) => channel_row(id, tier, status, check),
             None => make_check(id, tier, done, status_ov, reason, tests),
         };
+        // Each app, where it stands and why it fails: what the row says under
+        // it, and OneUptime Health's findings.
+        if id == "slack-and-microsoft-teams" {
+            if let Some(row) = row.as_object_mut() {
+                row.insert(
+                    "workspaceApps".to_string(),
+                    Value::Array(
+                        workspace_apps
+                            .iter()
+                            .map(WorkspaceAppStatus::to_json)
+                            .collect(),
+                    ),
+                );
+            }
+        }
         if tier == "required" && !is_finished {
             open_required.push(id.to_string());
         }

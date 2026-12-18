@@ -17,7 +17,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use bytes::Bytes;
 use flate2::write::GzDecoder;
-use http_body_util::BodyExt as _;
+use http_body_util::{BodyExt as _, Limited};
 use ou_config::EnvSource;
 use ou_http_kit::trusting_process_roots;
 use serde::Deserialize;
@@ -1015,6 +1015,11 @@ impl GzipRequestBody {
     /// `Content-Encoding` Node's HTTP parser hands over, every value joined with
     /// `", "`, *includes* `gzip`, case and all. So `x-gzip` and `gzip, br` are
     /// inflated, and `GZIP` is not.
+    ///
+    /// Any other body is held to the limit as it is read, as Node's body parsers held every
+    /// body before routing (`RequestBodyParser`), whether it says its length or not: whatever
+    /// reads it after this - an extractor, a webhook's signature check over its bytes - stops at
+    /// the chunk that passes the limit, with the rest unread.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         let is_gzip = req
             .headers()
@@ -1023,7 +1028,9 @@ impl GzipRequestBody {
             .any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"));
 
         if !is_gzip {
-            return next.run(req).await;
+            let limit = self.limit.bytes;
+            let held = req.map(|body| Body::new(Limited::new(body, limit)));
+            return next.run(held).await;
         }
 
         let (mut parts, body) = req.into_parts();

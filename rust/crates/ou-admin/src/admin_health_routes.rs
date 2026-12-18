@@ -52,7 +52,7 @@ use uuid::Uuid;
 
 use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
-use crate::health_history::iso;
+use crate::delivery_ledger;
 use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
@@ -1171,32 +1171,14 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
 // 11. Delivery (`GET /api/admin/health/delivery`) & Receiving (`GET /api/admin/health/receiving`)
 // ---------------------------------------------------------------------------
 
-/// How the notifications of the last day went (`NotificationDeliveryAnswer`):
-/// not checked. Node kept each message's outcome in Valkey by the hour, which
-/// this release's senders do not write yet (#14868), so nothing is said of
-/// delivery, as Node said nothing without those counts.
+/// How every project's notifications went (`NotificationDeliveryAnswer`): not checked
+/// yet. Every sender counts what it sends again (`ou_delivery_ledger`), but not yet what
+/// the providers say later - an SMS not delivered, a call not answered, a push that never
+/// arrived - and a success rate without those would say more got through than did. So
+/// nothing is said of delivery until they are counted too (#14868), as Node said nothing
+/// without its counts.
 fn unchecked_delivery() -> Value {
-    let none = json!({
-        "counts": {
-            "sent": 0,
-            "failed": 0,
-            "notSent": 0,
-            "delivered": 0,
-            "undelivered": 0,
-            "answered": 0,
-            "notAnswered": 0,
-        },
-        "successPercent": Value::Null,
-    });
-    json!({
-        "isChecked": false,
-        "checkedAt": iso(Utc::now()),
-        "channels": [],
-        "reasons": [],
-        "onCallPages": { "lastHour": none.clone(), "lastDay": none },
-        "policyRunsNotStarted": { "lastHour": 0, "lastDay": 0 },
-        "emailReputation": { "sent": 0, "bounced": 0, "complained": 0 },
-    })
+    serde_json::to_value(delivery_ledger::unchecked_answer(Utc::now())).unwrap_or(Value::Null)
 }
 
 pub(crate) async fn handle_get_delivery() -> Response {

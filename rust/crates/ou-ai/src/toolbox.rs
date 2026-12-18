@@ -12,7 +12,6 @@ use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy};
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -1569,6 +1568,31 @@ pub struct ToolCallerContext {
     pub shared_report_of: Option<Uuid>,
 }
 
+/// What the tools that set things up create records with (Node's toolbox created them through
+/// each model's service): the app's own service, so every hook of a create runs, as `props` -
+/// the person the tool acts for, or the AI run.
+#[derive(Clone)]
+pub struct ToolRecordWriter {
+    /// The app's service, its create hooks registered.
+    pub service: Arc<ou_db_pg::PgService>,
+    /// Who creates: the person, or the run pinned to the project.
+    pub props: ou_db_pg::InteractionProps,
+}
+
+/// The service is the app's and the props a person's: only who creates is printed.
+impl std::fmt::Debug for ToolRecordWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRecordWriter")
+            .field("user_id", &self.props.user_id)
+            .field("tenant_id", &self.props.tenant_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a tool that sets something up answers on a server that gave it nothing to create with.
+pub const TOOL_CREATES_NOT_WIRED_MESSAGE: &str =
+    "OneUptime AI cannot create records here: this tool was given no service to create them through.";
+
 /// Real production [`ObservabilityToolExecutor`] executing all 113 OneUptime AI tools
 /// against PostgreSQL, ClickHouse, and AI agent `RunnerJob` queues with a 45-second
 /// per-tool timeout (`#14463` Finding 4).
@@ -1578,6 +1602,8 @@ pub struct PgClickHouseToolExecutor {
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     caller: ToolCallerContext,
     timeout: Duration,
+    /// What the tools that set things up create records with.
+    writer: Option<ToolRecordWriter>,
 }
 
 impl PgClickHouseToolExecutor {
@@ -1592,7 +1618,20 @@ impl PgClickHouseToolExecutor {
             clickhouse,
             caller,
             timeout: TOOL_EXECUTION_TIMEOUT,
+            writer: None,
         }
+    }
+
+    /// Creates the records the setup tools make through the app's `service`, as `props`, so
+    /// every hook of a create runs (Node created them through each model's service).
+    #[must_use]
+    pub fn with_record_writer(
+        mut self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+    ) -> Self {
+        self.writer = Some(ToolRecordWriter { service, props });
+        self
     }
 
     /// Overrides the per-tool execution timeout (default 45 seconds).
@@ -3761,40 +3800,50 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "noteId": note_id.to_string() }), 1))
     }
 
-    /// Applies its project's label and owner rules to the `table` row `id` a tool has just
-    /// created with its own SQL, as the service Node's tool created it through did
-    /// (`applyRulesTo<Resource>` in its `onCreateSuccess`).
-    async fn apply_resource_rules(&self, table: &str, id: Uuid) {
-        apply_rules_to_discovered_resource(
-            &self.pool,
-            table,
-            &self.caller.project_id.to_string(),
-            &id.to_string(),
-        )
-        .await;
+    /// Creates a `table` record through the app's service, as the writer's props, pinned to the
+    /// caller's project: its create hooks run - a monitor's first status and probes, the
+    /// creator as owner, the project's label and owner rules, the feed and the audit entries.
+    async fn create_record(
+        &self,
+        table_name: &str,
+        mut record: Map<String, Value>,
+        tool: &str,
+    ) -> Result<Map<String, Value>, String> {
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
+        let table = ou_db_pg::metadata::find_table(table_name)
+            .ok_or_else(|| format!("{tool} failed: no table is named {table_name}."))?;
+        let project_id = self.caller.project_id.to_string();
+        record.insert("projectId".to_string(), json!(project_id));
+        let mut props = writer.props.clone();
+        props.tenant_id = Some(project_id);
+        let created = writer
+            .service
+            .create(table, record, &props, Vec::new())
+            .await
+            .map_err(|error| format!("{tool} failed: {error}"))?;
+        Ok(created.record)
     }
 
     async fn tool_create_workflow(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
         let desc = arg_str(args, "description").unwrap_or("");
-        let wf_id = Uuid::new_v4();
-        let slug = format!("ai-wf-{}", wf_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "Workflow" ("_id", version, "projectId", name, slug, description, "isEnabled", "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5, FALSE, $6)"#,
-        )
-        .bind(wf_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(desc)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("create_workflow failed: {e}"))?;
-        self.apply_resource_rules("Workflow", wf_id).await;
+        // Made off: a workflow runs only once a person has looked at it and turned it on.
+        let created = self
+            .create_record(
+                "Workflow",
+                Map::from_iter([
+                    ("name".to_string(), json!(name)),
+                    ("description".to_string(), json!(desc)),
+                    ("isEnabled".to_string(), json!(false)),
+                ]),
+                "create_workflow",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "workflowId": wf_id.to_string(), "isEnabled": false }),
+            json!({ "workflowId": record_id(&created), "isEnabled": false }),
             1,
         ))
     }
@@ -3805,47 +3854,33 @@ impl PgClickHouseToolExecutor {
             .or_else(|| arg_str(args, "service"))
             .ok_or_else(|| "name or address is required.".to_string())?;
         let monitor_type = arg_str(args, "kind").unwrap_or("Website");
-        let mon_id = Uuid::new_v4();
-        let slug = format!("ai-mon-{}", mon_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
-        )
-        .bind(mon_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(monitor_type)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("create_monitor failed: {e}"))?;
-        self.apply_resource_rules("Monitor", mon_id).await;
+        let created = self
+            .create_record(
+                "Monitor",
+                Map::from_iter([
+                    ("name".to_string(), json!(name)),
+                    ("monitorType".to_string(), json!(monitor_type)),
+                ]),
+                "create_monitor",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "monitorId": mon_id.to_string(), "name": name }),
+            json!({ "monitorId": record_id(&created), "name": name }),
             1,
         ))
     }
 
     async fn tool_publish_status_page(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let sp_id = Uuid::new_v4();
-        let slug = format!("ai-sp-{}", sp_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "StatusPage" ("_id", version, "projectId", name, slug, "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5)"#,
-        )
-        .bind(sp_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("publish_status_page failed: {e}"))?;
-        self.apply_resource_rules("StatusPage", sp_id).await;
+        let created = self
+            .create_record(
+                "StatusPage",
+                Map::from_iter([("name".to_string(), json!(name))]),
+                "publish_status_page",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "statusPageId": sp_id.to_string(), "name": name }),
+            json!({ "statusPageId": record_id(&created), "name": name }),
             1,
         ))
     }
@@ -3856,28 +3891,29 @@ impl PgClickHouseToolExecutor {
             .get("targetPercentage")
             .and_then(Value::as_f64)
             .unwrap_or(99.9);
-        let slo_id = Uuid::new_v4();
-        let slug = format!("ai-slo-{}", slo_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "ServiceLevelObjective" ("_id", version, "projectId", name, slug, "targetPercentage", "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
-        )
-        .bind(slo_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(target)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("set_up_slo failed: {e}"))?;
-        self.apply_resource_rules("ServiceLevelObjective", slo_id)
-            .await;
+        let created = self
+            .create_record(
+                "ServiceLevelObjective",
+                Map::from_iter([
+                    ("name".to_string(), json!(name)),
+                    ("targetPercentage".to_string(), json!(target)),
+                ]),
+                "set_up_slo",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "sloId": slo_id.to_string(), "name": name, "targetPercentage": target }),
+            json!({ "sloId": record_id(&created), "name": name, "targetPercentage": target }),
             1,
         ))
     }
+}
+
+/// The id of a record the service created.
+fn record_id(record: &Map<String, Value>) -> String {
+    record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .unwrap_or_default()
 }
 
 /// The production [`ObservabilityToolExecutor`] of `AiState`, shared by every project: each call

@@ -81,6 +81,7 @@ pub mod twilio_callbacks;
 pub mod update_available;
 pub mod valkey_health;
 pub mod version_util;
+pub mod workspace_apps;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -142,6 +143,9 @@ pub struct AdminState {
     monitored_queues: Vec<String>,
     self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
+    /// What the Delivery page's counts are kept under in Valkey: "" for the
+    /// Node release's keys, a test's own prefix otherwise.
+    delivery_ledger_prefix: Arc<str>,
     clock: Clock,
     started_at: Instant,
     telemetry_env_endpoint_set: bool,
@@ -166,6 +170,7 @@ pub struct AdminState {
     updates: Option<Arc<dyn update_available::UpdateSource>>,
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
+    workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
@@ -447,6 +452,7 @@ impl AdminState {
             monitored_queues: Vec::new(),
             self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
+            delivery_ledger_prefix: Arc::from(""),
             clock,
             started_at: Instant::now(),
             telemetry_env_endpoint_set: false,
@@ -467,6 +473,7 @@ impl AdminState {
             updates: None,
             license: None,
             extended_channels: None,
+            workspace_apps: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
@@ -577,6 +584,16 @@ impl AdminState {
         channels: Arc<dyn extended_channels::ExtendedChannelSource>,
     ) -> Self {
         self.extended_channels = Some(channels);
+        self
+    }
+
+    /// Where the server's Slack and Microsoft Teams apps stand: OneUptime
+    /// Health says each problem of either. Without one, the check is not made.
+    pub fn with_workspace_app_source(
+        mut self,
+        apps: Arc<dyn workspace_apps::WorkspaceAppSource>,
+    ) -> Self {
+        self.workspace_apps = Some(apps);
         self
     }
 
@@ -724,6 +741,22 @@ impl AdminState {
         self
     }
 
+    /// Reads the Delivery page's counts under keys that start with `prefix`
+    /// (for isolated tests).
+    pub fn with_delivery_ledger_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.delivery_ledger_prefix = Arc::from(prefix.into());
+        self
+    }
+
+    /// The Delivery page's counts in the attached Valkey, if any.
+    pub fn delivery_ledger(&self) -> Option<delivery_ledger::DeliveryLedger> {
+        let valkey = self.cache.as_ref()?.as_valkey()?;
+        Some(
+            delivery_ledger::DeliveryLedger::new(Arc::new(valkey.clone()))
+                .with_prefix(&self.delivery_ledger_prefix),
+        )
+    }
+
     /// Returns the attached PostgreSQL pool, if any.
     pub fn postgres_pool(&self) -> Option<&PgPool> {
         self.postgres.as_ref()
@@ -853,6 +886,7 @@ impl AdminState {
             .with_license_source(self.license.clone())
             .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
+            .with_workspace_app_source(self.workspace_apps.clone())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
