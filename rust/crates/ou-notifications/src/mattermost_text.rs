@@ -18,6 +18,12 @@ pub fn message_text(markdown: &str, mentions: &[WorkspaceMention]) -> String {
     fit(&break_mentions(&cut, mentions))
 }
 
+/// `text` with every mention in it broken (`neutralizeMentions` with nobody to mention): what a
+/// person typed into a record - a channel's topic, say - notifies nobody.
+pub(crate) fn neutralize_mentions(text: &str) -> String {
+    break_mentions(text, &[])
+}
+
 /// A character a web address cannot run past: white space, or what opens a link.
 fn ends_word(byte: u8) -> bool {
     matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | b'(' | b'<' | b'[')

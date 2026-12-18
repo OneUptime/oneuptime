@@ -165,6 +165,10 @@ pub struct NotificationRouterState {
     /// Pluggable Postgres / in-memory store for telephony logs, project configs, users,
     /// phone numbers, and subscriber previews (`#13923`, `#13924`).
     pub data_store: Option<Arc<dyn stores::NotificationDataStore>>,
+    /// What answers a key pressed on another provider's call as a key pressed on Twilio's is
+    /// answered, once the server fills it ([`with_pg_stores`](Self::with_pg_stores) hands it to
+    /// the store).
+    pub keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay,
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
@@ -296,6 +300,7 @@ impl Default for NotificationRouterState {
             keypad_replay_guard: Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
             incoming_call_store: None,
             data_store: None,
+            keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
@@ -409,7 +414,8 @@ impl NotificationRouterState {
         keypad_replay_cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
-            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service)),
+            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
@@ -419,7 +425,8 @@ impl NotificationRouterState {
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
-            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard),
+            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));

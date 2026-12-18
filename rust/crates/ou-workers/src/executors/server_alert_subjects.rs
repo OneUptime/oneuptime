@@ -22,6 +22,9 @@
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//! - `globalRunners`: a global Runner that heartbeated once is marked
+//!   offline by `Runner:UpdateLiveStatus` (`GlobalRunnerHeartbeats.getOutage`,
+//!   `read_global_runners`);
 //! - `backgroundWork`: no server takes jobs from paging's, notifications' or
 //!   the scheduled jobs' queue, or their scheduled jobs are late
 //!   (`QueueLiveness`, read from `ou_jobs`);
@@ -31,8 +34,8 @@
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack and Microsoft Teams apps, the global probes behind or stopped,
-//! the global Runners, the App replicas refusing probe work, Valkey under
+//! kept as it was: the Slack and Microsoft Teams apps, the global probes
+//! behind or stopped, the App replicas refusing probe work, Valkey under
 //! pressure, ClickHouse's insert backpressure, and backups (see
 //! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
 
@@ -56,6 +59,7 @@ use crate::executors::server_sending_states::{
     ServerExtendedChannelState, ServerSendingState, ServerSendingStates,
 };
 use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
+use ou_admin::own_work::{read_global_runners, GlobalRunner};
 
 /// At most one message about a subject an hour (`SERVER_ALERT_MIN_INTERVAL_MS`).
 pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
@@ -65,7 +69,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 11] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 12] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -74,6 +78,7 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 11] = [
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
     ServerAlertSubject::GlobalProbes,
+    ServerAlertSubject::GlobalRunners,
     ServerAlertSubject::BackgroundWork,
     ServerAlertSubject::PostgresConnections,
     ServerAlertSubject::ClickhouseDisk,
@@ -262,6 +267,48 @@ pub struct ClickhouseDiskSignal {
     pub critical_percent: f64,
 }
 
+/// What the Outage Notifications say of the global Runners, from the marks
+/// `Runner:UpdateLiveStatus` keeps (`GlobalRunnersOutage`): failing while
+/// one is marked offline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalRunnersOutage {
+    /// The global Runners marked offline, the one silent longest first.
+    pub offline: Vec<GlobalRunner>,
+    /// The global Runners that have ever heartbeated, marked or not.
+    pub total: usize,
+}
+
+impl GlobalRunnersOutage {
+    /// A global Runner is marked offline.
+    pub fn is_failing(&self) -> bool {
+        !self.offline.is_empty()
+    }
+}
+
+/// `GlobalRunnerHeartbeatsUtil.getOutage`: of the global Runners that have
+/// ever heartbeated, those marked offline, the one silent longest first.
+/// None - nothing to say - when none has ever heartbeated: nobody started
+/// one yet, which the server setup checklist says.
+pub fn global_runners_outage(runners: &[GlobalRunner]) -> Option<GlobalRunnersOutage> {
+    let ran: Vec<&GlobalRunner> = runners
+        .iter()
+        .filter(|runner| runner.last_alive.is_some())
+        .collect();
+    if ran.is_empty() {
+        return None;
+    }
+    let mut offline: Vec<GlobalRunner> = ran
+        .iter()
+        .filter(|runner| runner.marked_offline_at.is_some())
+        .map(|runner| (*runner).clone())
+        .collect();
+    offline.sort_by_key(|runner| runner.last_alive);
+    Some(GlobalRunnersOutage {
+        offline,
+        total: ran.len(),
+    })
+}
+
 /// Where the subjects told here stand; one not read says nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubjectSignals {
@@ -280,6 +327,9 @@ pub struct SubjectSignals {
     /// The custom notification channels that are on; none when they were not
     /// read (`ServerAlertCustomChannelsSignal`).
     pub custom_channels: Option<Vec<CustomChannelFact>>,
+    /// The global Runners marked offline; none when they were not read, no
+    /// global Runner ever heartbeated, or no Runner work runs on the server.
+    pub global_runners: Option<GlobalRunnersOutage>,
 }
 
 impl SubjectSignals {
@@ -293,6 +343,7 @@ impl SubjectSignals {
             clickhouse_disk: None,
             extended_channels: None,
             custom_channels: None,
+            global_runners: None,
         }
     }
 }
@@ -569,10 +620,12 @@ async fn read_clickhouse_disk(
 }
 
 /// Where the subjects told here stand now; a reader that fails says
-/// nothing of its subject this time, and changes nothing.
+/// nothing of its subject this time, and changes nothing. `server_products`
+/// is `SERVER_PRODUCTS`, as the server was started with it.
 pub async fn read_subject_signals(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    server_products: &str,
     sending: ServerSendingStates,
     now: DateTime<Utc>,
 ) -> SubjectSignals {
@@ -597,9 +650,19 @@ pub async fn read_subject_signals(
             None
         }
     };
+    // Marked by `Runner:UpdateLiveStatus` (`readGlobalRunnersOutage`); none
+    // while the products whose work they run are switched off.
+    let global_runners = match read_global_runners(pool, server_products).await {
+        Ok(runners) => global_runners_outage(&runners),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the global Runners; master admins are told nothing of them this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
+        global_runners,
         background_work: read_background_work(pool, now).await,
         postgres_connections: read_postgres_connections(pool).await,
         clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
@@ -713,6 +776,10 @@ pub fn condition(
             }
             Some(condition_of(probes.reporting <= 0))
         }
+        ServerAlertSubject::GlobalRunners => signals
+            .global_runners
+            .as_ref()
+            .map(|outage| condition_of(outage.is_failing())),
         ServerAlertSubject::BackgroundWork => signals
             .background_work
             .as_ref()
@@ -961,6 +1028,9 @@ pub fn text(
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
         ),
+        ServerAlertSubject::GlobalRunners => {
+            global_runners_text(is_failing, server, signals.global_runners.as_ref())
+        }
         ServerAlertSubject::BackgroundWork => {
             background_work_text(is_failing, server, signals.background_work.as_ref())
         }
@@ -1146,6 +1216,53 @@ fn custom_channels_text(
 
 /// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
 const CUSTOM_CHANNELS_NAMED: usize = 2;
+
+/// How a message names a global Runner (`GlobalRunnerHeartbeatsUtil.getLabel`):
+/// "Global Runner eu-west", or its name alone when that already says Runner;
+/// its id when it has no name.
+fn global_runner_label(runner: &GlobalRunner) -> String {
+    let name = runner
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| runner.id.to_string(), str::to_string);
+    if name.to_lowercase().contains("runner") {
+        name
+    } else {
+        format!("Global Runner {name}")
+    }
+}
+
+/// The global Runners (`GlobalRunnerHeartbeatsUtil.getOutageText`): one by
+/// name, several counted - OneUptime Health lists each - and what happens to
+/// the runbook steps meanwhile.
+fn global_runners_text(
+    is_failing: bool,
+    server: &str,
+    outage: Option<&GlobalRunnersOutage>,
+) -> (String, String) {
+    let offline = outage.map_or(&[][..], |outage| outage.offline.as_slice());
+    let Some(first) = offline.first().filter(|_| is_failing) else {
+        return (
+            format!("Global Runners of {server} heartbeat again"),
+            format!("Global Runners of {server} heartbeat again: none is offline."),
+        );
+    };
+    let total = outage.map_or(0, |outage| outage.total).max(offline.len());
+    let what_happens = if total > offline.len() {
+        "runbook steps run on the other global Runners."
+    } else {
+        "runbook steps that use global Runners wait and then fail."
+    };
+    let which = if offline.len() == 1 {
+        format!("{} of {server} is offline", global_runner_label(first))
+    } else {
+        format!("{} global Runners of {server} are offline", offline.len())
+    };
+    let body = format!("{which}: {what_happens} {SERVER_ALERT_SEE_WHY}");
+    (which, body)
+}
 
 /// Twilio's error code in a failure, with what it means
 /// (`ServerChannelAlerts.getTwilioCodeWords`): `Twilio error (\d{4,6})\b`,
@@ -1786,6 +1903,107 @@ mod tests {
             .told,
             ServerAlertCondition::Working
         );
+    }
+
+    fn global_runner(
+        id: u128,
+        name: Option<&str>,
+        silent_minutes: Option<i64>,
+        is_marked: bool,
+    ) -> Result<GlobalRunner, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalRunner {
+            id: Uuid::from_u128(id),
+            name: name.map(str::to_string),
+            last_alive: silent_minutes.map(|minutes| now - Duration::minutes(minutes)),
+            marked_offline_at: is_marked.then_some(now),
+        })
+    }
+
+    #[test]
+    fn global_runners_are_told_from_their_offline_marks() -> TestResult {
+        // None ever heartbeated: nothing to say, as nobody started one yet.
+        assert_eq!(
+            global_runners_outage(&[global_runner(1, Some("eu-west"), None, false)?]),
+            None
+        );
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::GlobalRunners, &signals), None);
+
+        // One heartbeats, one never did: working.
+        signals.global_runners = global_runners_outage(&[
+            global_runner(1, Some("eu-west"), Some(1), false)?,
+            global_runner(2, Some("new"), None, true)?,
+        ]);
+        assert_eq!(
+            signals.global_runners.as_ref().map(|outage| outage.total),
+            Some(1)
+        );
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalRunners, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        // One marked offline while another heartbeats: told by name.
+        let one = global_runners_outage(&[
+            global_runner(1, Some("eu-west"), Some(30), true)?,
+            global_runner(2, Some("us-east"), Some(1), false)?,
+        ]);
+        signals.global_runners = one.clone();
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalRunners, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            global_runners_text(true, "s", one.as_ref()),
+            (
+                "Global Runner eu-west of s is offline".to_string(),
+                "Global Runner eu-west of s is offline: runbook steps run on the other global Runners. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+
+        // Every one offline: counted, the one silent longest first; a name
+        // that says Runner is said alone, and one with no name by its id.
+        let all = global_runners_outage(&[
+            global_runner(1, Some("Global Runner"), Some(10), true)?,
+            global_runner(2, Some(" "), Some(60), true)?,
+        ])
+        .ok_or("outage")?;
+        assert_eq!(all.offline[0].id, Uuid::from_u128(2));
+        assert_eq!(global_runner_label(&all.offline[1]), "Global Runner");
+        assert_eq!(
+            global_runner_label(&all.offline[0]),
+            format!("Global Runner {}", Uuid::from_u128(2))
+        );
+        assert_eq!(
+            global_runners_text(true, "s", Some(&all)).1,
+            "2 global Runners of s are offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard."
+        );
+        let alone = GlobalRunnersOutage {
+            offline: all.offline[1..].to_vec(),
+            total: 1,
+        };
+        assert_eq!(
+            global_runners_text(true, "s", Some(&alone)).1,
+            "Global Runner of s is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            global_runners_text(false, "s", Some(&all)),
+            (
+                "Global Runners of s heartbeat again".to_string(),
+                "Global Runners of s heartbeat again: none is offline.".to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::GlobalRunners,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+        Ok(())
     }
 
     #[test]
