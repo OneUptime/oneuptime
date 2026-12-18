@@ -7620,5 +7620,10 @@
   "Grace period ended": "Льготный период закончился",
   "Partly sent": "Отправлено частично",
   "No recipients": "Нет получателей",
-  "People": "Люди"
+  "People": "Люди",
+  "Blocked Email Domains": "Заблокированные почтовые домены",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Никто не сможет зарегистрироваться с адресом электронной почты на этих доменах или их поддоменах. Уже существующие учётные записи по-прежнему могут входить.",
+  "Edit Blocked Domains": "Изменить заблокированные домены",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "Один домен в строке, например example.com. Изменение действует со следующей регистрации.",
+  "No domains are blocked.": "Заблокированных доменов нет."
 }

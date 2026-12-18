@@ -343,7 +343,8 @@ impl QueueName {
             },
             Self::SessionReplay => QueuePolicy {
                 queue: self,
-                concurrency_env: Some("SESSION_REPLAY_CONCURRENCY"),
+                // It only drains what a Node.js release left queued: nothing to size.
+                concurrency_env: None,
                 default_concurrency: 100,
                 lock_duration: Duration::from_secs(60),
                 drain_delay_secs: None,

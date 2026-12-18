@@ -88,6 +88,24 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public disableSignup?: boolean = undefined;
 
+  /*
+   * Email domains a master admin keeps from signing up (Settings >
+   * Authentication), as the admin typed them: one a line, or separated by
+   * commas. ou_security::email_domain_blocklist reads it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "Blocked Email Domains",
+    description:
+      "Email domains that cannot sign up to this server, one per line. A subdomain of a listed domain is blocked too.",
+  })
+  public blockedEmailDomains?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
