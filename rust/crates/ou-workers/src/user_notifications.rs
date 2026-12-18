@@ -1081,6 +1081,7 @@ impl ChannelDispatcher {
         let teams_cloud =
             MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let smpp_receipts = smpp_receipts_of(&pool);
         Self {
             pool,
             mail_service,
@@ -1093,7 +1094,7 @@ impl ChannelDispatcher {
             global_twilio,
             alternative_dispatcher: AlternativeTelephonyDispatcher::new()
                 .with_ssrf_policy(webhook_ssrf_policy.clone())
-                .with_smpp_receipts(smpp_receipts_of(&pool)),
+                .with_smpp_receipts(smpp_receipts),
             expo_push_client,
             push_via_relay,
             push_relay_url,
