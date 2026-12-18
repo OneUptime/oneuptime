@@ -203,6 +203,8 @@ async fn the_first_step_of_a_password_sign_in_asks_for_the_captcha() -> TestResu
 async fn asking_for_a_sign_in_link_asks_for_the_captcha() -> TestResult {
     let hcaptcha = FakeHCaptcha::start().await?;
     let app = cloud(&hcaptcha)?;
+    // A server that can send email: one that cannot refuses the link whatever the captcha.
+    sends_email(&app);
     app.store
         .upsert_user(user("ada@example.com", &password())?)
         .await?;
@@ -230,14 +232,7 @@ async fn asking_for_sso_sign_in_links_asks_for_the_captcha() -> TestResult {
     let hcaptcha = FakeHCaptcha::start().await?;
     let app = cloud(&hcaptcha)?;
     // A server that can send email: one that cannot refuses the links whatever the captcha.
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
+    sends_email(&app);
     let uri = "/api/identity/send-sso-sign-in-links";
     let ask =
         |misc: Value| json!({ "data": { "email": "ada@example.com" }, "miscDataProps": misc });
@@ -268,6 +263,7 @@ async fn a_sign_in_link_asks_for_no_captcha() -> TestResult {
 /// A server that leaves captcha off asks for none, as before.
 async fn with_captcha_off_no_route_asks_for_one() -> TestResult {
     let app = App::cloud()?;
+    sends_email(&app);
     let (status, body) = answer(
         &app,
         "/api/identity/signup",
@@ -279,6 +275,18 @@ async fn with_captcha_off_no_route_asks_for_one() -> TestResult {
     let (status, body) = answer(&app, "/api/identity/send-magic-link", ask).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
+}
+
+/// A server whose email is set up, so the links it is asked for go out.
+fn sends_email(app: &App) {
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
 }
 
 ou_auth::twin_tests!(

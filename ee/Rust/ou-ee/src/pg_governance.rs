@@ -10,12 +10,11 @@
 use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
     build_session_audit_changes, build_test_export_record, decrypt_json_secrets,
-    deliver_audit_export_batch, deliver_audit_export_batch_with_retries,
-    describe_session_timeout_reason, export_backoff_minutes, format_export_record,
-    infer_root_resource_column, is_audit_reported_column, is_audit_secret_column,
-    is_audit_table_exempt, is_operation_excluded_from_audit, limit_audit_value,
-    looks_like_secret_name, merge_secret_overrides, resource_name_columns_for_table,
-    SessionAuditDetails, AUDIT_NAME_LIKE_COLUMNS,
+    deliver_audit_export_batch, deliver_audit_export_batch_with_retries, export_backoff_minutes,
+    format_export_record, infer_root_resource_column, is_audit_reported_column,
+    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
+    limit_audit_value, looks_like_secret_name, merge_secret_overrides,
+    resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
@@ -45,11 +44,13 @@ use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::StreamExt;
+use ou_auth::session_audit::{session_events, SessionKind};
 use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLengths};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner};
 use ou_db_pg::{
     find_table, project_people, AuditEmitter, AuditEvent, DbError, HookContext, HookRegistryError,
     ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
@@ -888,6 +889,16 @@ impl PgAuditLogRecorder {
         .fetch_all(&self.pool)
         .await
         .map_err(gov_err_str)?;
+        self.recording_among(project_ids, now).await
+    }
+
+    /// Of `project_ids`, the ones that record audit logs, each with the days it keeps an entry,
+    /// whether or not it stores system events.
+    async fn recording_among(
+        &self,
+        project_ids: Vec<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(Uuid, i64)>, String> {
         let mut recording = Vec::new();
         for project_id in project_ids {
             let settings = self
@@ -957,54 +968,82 @@ impl PgAuditLogRecorder {
         Ok(count)
     }
 
-    /// Records a non-model session/authentication audit log entry (`SignIn`, `SignInFailed`,
-    /// `SignOut`, `SessionRevoked`, `SessionTimeout`) across every eligible project the user
-    /// belongs to (`#14481` Findings 4 & 6).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn record_user_session_event(
+    /// Records an event of a session (Node's `AuditLogRecorder.recordSessionEvents` and
+    /// `recordStatusPageSessionEvents`): a person's in every project they are a member of that
+    /// records audit logs, a status page reader's in the status page's project alone - whether or
+    /// not the project stores system events, as a session is its person's, whoever ended it.
+    /// Returns how many entries were written.
+    pub async fn record_session_event(
         &self,
-        user_id: Uuid,
-        session_id: Option<Uuid>,
-        action: &str,
-        device_name: Option<&str>,
-        details: &SessionAuditDetails,
+        event: &SessionAuditEvent,
         now: DateTime<Utc>,
     ) -> Result<u64, String> {
-        let projects = self.recording_projects_of(user_id, now).await?;
-        if projects.is_empty() {
+        let recording = match &event.owner {
+            SessionOwner::User { user_id } => self.recording_projects_of(*user_id, now).await?,
+            SessionOwner::StatusPageReader { project_id, .. } => {
+                self.recording_among(vec![*project_id], now).await?
+            }
+        };
+        // Read only once one of their projects records it.
+        if recording.is_empty() {
             return Ok(0);
         }
-        let (user_name, user_email) = self.lookup_user(user_id).await;
-        let changes_json = Value::Array(build_session_audit_changes(details)).to_string();
-        let resource_id = session_id.unwrap_or(user_id).to_string();
-        let resource_name = device_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Unknown device");
-        let mut rows = Vec::new();
-        for (pid, retention_days) in projects {
-            let retention = now + ChronoDuration::days(retention_days);
-            rows.push(serde_json::json!({
-                "_id": Uuid::now_v7().to_string(),
-                "projectId": pid.to_string(),
-                "resourceType": "User Session",
-                "resourceId": resource_id,
-                "resourceName": resource_name,
-                "rootResourceType": "User",
-                "rootResourceId": user_id.to_string(),
-                "action": action,
-                "userId": user_id.to_string(),
-                "userName": user_name,
-                "userEmail": user_email,
-                "userType": "User",
-                "changes": changes_json,
-                "createdAt": format_ch_datetime(now),
-                "retentionDate": format_ch_datetime(retention),
-            }));
-        }
-        let count = rows.len() as u64;
+        // What the entry is about, what it rolls up to, and who it is said of: a reader is no
+        // OneUptime user, so theirs names no user, and its actor is their address.
+        let (resource_type, root_type, root_id, user_id, name, email, user_type) =
+            match &event.owner {
+                SessionOwner::User { user_id } => {
+                    let (name, email) = self.lookup_user(*user_id).await;
+                    let id = user_id.to_string();
+                    (
+                        "User Session",
+                        "User",
+                        id.clone(),
+                        Some(id),
+                        name,
+                        email,
+                        "User",
+                    )
+                }
+                SessionOwner::StatusPageReader {
+                    status_page_id,
+                    email,
+                    ..
+                } => (
+                    "Status Page Private User Session",
+                    "Status Page",
+                    status_page_id.to_string(),
+                    None,
+                    None,
+                    email.clone(),
+                    "StatusPagePrivateUser",
+                ),
+            };
+        let rows: Vec<Value> = recording
+            .into_iter()
+            .map(|(project_id, retention_days)| {
+                let changes = Value::Array(build_session_audit_changes(event, project_id));
+                serde_json::json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "projectId": project_id.to_string(),
+                    "resourceType": resource_type,
+                    "resourceId": event.session_id.to_string(),
+                    "resourceName": event.device.as_deref().unwrap_or("Unknown device"),
+                    "rootResourceType": root_type,
+                    "rootResourceId": root_id,
+                    "action": event.action.as_str(),
+                    "userId": user_id,
+                    "userName": name,
+                    "userEmail": email,
+                    "userType": user_type,
+                    "changes": changes.to_string(),
+                    "createdAt": format_ch_datetime(now),
+                    "retentionDate": format_ch_datetime(now + ChronoDuration::days(retention_days)),
+                })
+            })
+            .collect();
         self.write_audit_rows(&rows).await?;
-        Ok(count)
+        Ok(rows.len() as u64)
     }
 
     /// Executes `AuditLog:EndSessionsThatRanOut`: revokes expired / over-length / idle
@@ -1028,17 +1067,13 @@ impl PgAuditLogRecorder {
 
         type ActiveSessionRow = (
             Uuid,
-            Uuid,
             DateTime<Utc>,
             DateTime<Utc>,
             Option<DateTime<Utc>>,
-            Option<String>,
-            Option<String>,
             Option<Value>,
         );
         let rows: Vec<ActiveSessionRow> = sqlx::query_as(
-            r#"SELECT _id, "userId", "createdAt", "refreshTokenExpiresAt",
-                          "lastActiveAt", "deviceName", "ipAddress", "additionalInfo"
+            r#"SELECT _id, "createdAt", "refreshTokenExpiresAt", "lastActiveAt", "additionalInfo"
                    FROM "UserSession"
                    WHERE "deletedAt" IS NULL AND "isRevoked" = false"#,
         )
@@ -1047,17 +1082,7 @@ impl PgAuditLogRecorder {
         .map_err(gov_err_str)?;
 
         let mut ended_sessions = Vec::new();
-        for (
-            sid,
-            uid,
-            created_at,
-            refresh_exp,
-            last_active,
-            device_name,
-            ip_address,
-            additional_info,
-        ) in rows
-        {
+        for (session_id, created_at, refresh_exp, last_active, additional_info) in rows {
             if let Some((revoked_reason, idle_cutoff)) = evaluate_session_timeout_outcome(
                 created_at,
                 refresh_exp,
@@ -1066,15 +1091,15 @@ impl PgAuditLogRecorder {
                 lengths,
                 now,
             ) {
-                ended_sessions.push((
-                    sid,
-                    uid,
-                    created_at,
-                    device_name,
-                    ip_address,
+                let ran_out_at = session_ran_out_at(
                     revoked_reason,
-                    idle_cutoff,
-                ));
+                    created_at,
+                    last_active,
+                    additional_info.as_ref(),
+                    lengths,
+                    now,
+                );
+                ended_sessions.push((session_id, revoked_reason, idle_cutoff, ran_out_at));
             }
         }
         if ended_sessions.is_empty() {
@@ -1082,16 +1107,7 @@ impl PgAuditLogRecorder {
         }
 
         let mut ended_count = 0u64;
-        for (
-            session_id,
-            user_id,
-            created_at,
-            device_name,
-            ip_address,
-            revoked_reason,
-            idle_cutoff,
-        ) in ended_sessions
-        {
+        for (session_id, revoked_reason, idle_cutoff, ran_out_at) in ended_sessions {
             let res = sqlx::query(
                 r#"UPDATE "UserSession"
                    SET "isRevoked" = true,
@@ -1111,23 +1127,14 @@ impl PgAuditLogRecorder {
             .map_err(gov_err_str)?;
             if res.rows_affected() > 0 {
                 ended_count += res.rows_affected();
-                let details = SessionAuditDetails {
-                    reason: Some(describe_session_timeout_reason(revoked_reason)),
-                    device: device_name.clone(),
-                    ip_address,
-                    signed_in_at: Some(created_at),
-                    ..SessionAuditDetails::default()
-                };
-                let _ = self
-                    .record_user_session_event(
-                        user_id,
-                        Some(session_id),
-                        "SessionTimeout",
-                        device_name.as_deref(),
-                        &details,
-                        now,
-                    )
-                    .await?;
+                let ended =
+                    session_events(&self.pool, SessionKind::User, &[session_id], None, true)
+                        .await
+                        .map_err(gov_err_str)?;
+                for mut event in ended {
+                    event.ended_at = event.ended_at.or(ran_out_at);
+                    self.record_session_event(&event, now).await?;
+                }
             }
         }
         Ok(ended_count)
@@ -1139,6 +1146,14 @@ impl AuditEmitter for PgAuditLogRecorder {
     async fn emit_audit(&self, event: AuditEvent) {
         if let Err(err) = self.record_event(&event, Utc::now()).await {
             tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record audit event");
+        }
+    }
+
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        for event in events {
+            if let Err(err) = self.record_session_event(&event, Utc::now()).await {
+                tracing::warn!(%err, "AuditLog: failed to record a session event");
+            }
         }
     }
 
@@ -1185,6 +1200,29 @@ fn is_disabling_project_audit_logs(
     table_name == PROJECT_TABLE
         && before.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(true))
         && after.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(false))
+}
+
+/// When a session the server's lengths ended ran out (`UserSessionService.getRanOutAt`): its
+/// sign-in plus its session length, or its last activity plus its idle timeout, never later than
+/// `now`. `None` for one whose refresh token ran out, which its row says itself.
+fn session_ran_out_at(
+    revoked_reason: &str,
+    created_at: DateTime<Utc>,
+    last_active: Option<DateTime<Utc>>,
+    additional_info: Option<&Value>,
+    lengths: Option<SessionLengths>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let is_sso = additional_info.and_then(|v| v.get("isGlobalLogin")) == Some(&Value::Bool(false));
+    let rule = lengths.map(|l| if is_sso { l.sso } else { l.standard })?;
+    let (from, minutes) = if revoked_reason == SessionEndReason::LengthReached.revoked_reason() {
+        (created_at, rule.length_in_minutes?)
+    } else if revoked_reason == SessionEndReason::Inactive.revoked_reason() {
+        (last_active?, rule.idle_timeout_in_minutes?)
+    } else {
+        return None;
+    };
+    Some((from + ChronoDuration::minutes(minutes)).min(now))
 }
 
 /// Evaluates whether a live `UserSession` ran out within the 24-hour lookback window,
