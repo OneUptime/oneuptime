@@ -73,6 +73,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &AccessChangeRelay::new(),
     )?;
+    ou_auth::session_audit::register_session_audit_hooks(&mut each_crates)?;
     register_telemetry_validation_hooks(&mut each_crates, None)?;
     ou_ingest::host_collector::register_model_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
