@@ -28,9 +28,7 @@ use super::present::{
 use super::reads::{
     ListScope, PullRequest, RepositoryStats, Turn, LIST_FILTERS, MAX_STEPS_PER_TURN,
 };
-use super::source_links::{
-    match_frames, normalize_path, read_commit_sha, read_repository, Frame, MAX_REPOSITORIES_PROBED,
-};
+use super::source_links::{match_frames, normalize_path, read_commit_sha, Frame};
 use super::{
     answer, assert_authenticated_project_member, body_of, caller, is_uuid, next_err, read_id,
     read_number, read_optional_id, CodeTaskApiState,
@@ -1052,31 +1050,10 @@ pub(crate) async fn source_links(
             .get("commitSha")
             .and_then(Value::as_str)
             .is_some_and(|sha| !sha.trim().is_empty() && utf16_len(sha.trim()) <= 64);
-        let repositories = state
-            .access(&props, project_id)
-            .list_readable_repositories()
-            .await?;
-        let ids: Vec<Uuid> = repositories
-            .iter()
-            .map(|repository| repository.id)
-            .collect();
-        let summaries = connection_summaries(&state.db, project_id, &ids).await?;
-        let mut read = Vec::new();
-        for repository in repositories
-            .into_iter()
-            .filter(|repository| is_code_readable(repository, summaries.get(&repository.id)))
-            .take(MAX_REPOSITORIES_PROBED)
-        {
-            // One whose files cannot be read is passed over: the rest still count.
-            match state.readers.reader(project_id, &repository).await {
-                Ok(mut reader) => {
-                    read.extend(
-                        read_repository(repository, &mut reader, commit_sha.as_deref()).await,
-                    );
-                }
-                Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
-            }
-        }
+        let repositories = state.locatable_repositories(&props, project_id).await?;
+        let read = state
+            .read_trees(project_id, repositories, commit_sha.as_deref())
+            .await;
         Ok(json!({ "links": match_frames(&frames, &read, says_ref) }))
     }
     .await;

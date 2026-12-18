@@ -410,8 +410,8 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert!(!state.subject_lock.try_acquire("incident", "inc-busy"));
     state.subject_lock.release("incident", "inc-busy");
 
-    // The fixes of an investigation, a trace and a service are read and queued for a signed-in
-    // person only, and ask no model.
+    // The fixes of an investigation, a trace, a service and a profile's function are read and
+    // queued for a signed-in person only, and ask no model.
     let asked_before = model.asked();
     for path in [
         "/ai-investigation/code-fix-suggestion",
@@ -420,6 +420,8 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         "/ai-investigation/create-performance-fix-task",
         "/ai-investigation/telemetry-improvement-suggestion",
         "/ai-investigation/create-telemetry-improvement-task",
+        "/ai-investigation/profile-fix-suggestion",
+        "/ai-investigation/create-profile-fix-task",
     ] {
         let (status, answer) = send_json(
             &app,
@@ -429,42 +431,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
-    }
-    // The fix OneUptime AI offers beside a profile's function is not ported (#14464): its routes
-    // say so, ask no model - the page asks each time it shows one - and leave no task queued
-    // with no repository.
-    for path in ["/ai-investigation/profile-fix-suggestion"] {
-        let (status, answer) = send_json(
-            &app,
-            Method::POST,
-            path,
-            Some(json!({"projectId": "proj-1", "subjectType": "incident", "subjectId": "inc-1", "incidentId": "inc-1", "context": "hello"})),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
-        assert_eq!(
-            answer["message"],
-            json!(pipelines::SUGGESTED_FIXES_NOT_SERVED_MESSAGE),
-            "{path}"
-        );
-    }
-    for path in ["/ai-investigation/create-profile-fix-task"] {
-        let (status, answer) = send_json(
-            &app,
-            Method::POST,
-            path,
-            Some(json!({"projectId": "proj-1", "investigationId": "inv-1", "incidentId": "inc-1"})),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
-        assert_eq!(
-            answer["message"],
-            json!(format!(
-                "{} No task was created.",
-                pipelines::SUGGESTED_FIXES_NOT_SERVED_MESSAGE
-            )),
-            "{path}"
-        );
     }
     assert_eq!(model.asked(), asked_before, "no model was asked");
     for source in ["inv-1", "inc-1"] {
