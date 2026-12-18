@@ -16,6 +16,7 @@ members = [
     "crates/ou-billing",
     "crates/ou-blob",
     "crates/ou-cache",
+    "crates/ou-delivery-ledger",
     "crates/ou-db-pg",
     "crates/ou-db-ch",
     "crates/ou-analytics-api",
@@ -41,6 +42,7 @@ members = [
     "crates/ou-sandbox",
     "crates/ou-workflow",
     "crates/ou-kubectl-policy",
+    "crates/ou-resource-policy",
     "crates/ou-database-agent",
     "crates/ou-runbook",
     "crates/ou-ai",
@@ -189,6 +191,7 @@ ou-config = { version = "18.8.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
 ou-data-classifier = { version = "18.8.0", path = "crates/ou-data-classifier" }
 ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
+ou-delivery-ledger = { version = "18.8.0", path = "crates/ou-delivery-ledger" }
 ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
 ou-databases = { version = "18.8.0", path = "crates/ou-databases" }
 ou-message-queues = { version = "18.8.0", path = "crates/ou-message-queues" }
@@ -200,6 +203,7 @@ ou-ical = { version = "18.8.0", path = "crates/ou-ical" }
 ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
+ou-resource-policy = { version = "18.8.0", path = "crates/ou-resource-policy" }
 ou-kubernetes = { version = "18.8.0", path = "crates/ou-kubernetes" }
 ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
 ou-monitor-text = { version = "18.8.0", path = "crates/ou-monitor-text" }

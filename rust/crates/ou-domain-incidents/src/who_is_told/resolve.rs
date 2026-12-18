@@ -3,10 +3,10 @@
 //! each incident and alert into the policies it pages and whom they reach - with the breaks
 //! worked out by the same rules as a monitor's card (`getWhoIsToldBreaks`).
 //!
-//! Nothing reads it yet: what owner and label rules inherit from resources other than the
-//! monitor is still to be worked out (#14672), and the chains say when a rule asks it
-//! ([`ProjectChains::leaves_out_resources`]). Until Setup Health reads them, it refuses an
-//! answer a chain would change.
+//! What owner and label rules inherit from resources other than the monitor is still to be
+//! worked out (#14672): the chains say when a rule asks it
+//! ([`ProjectChains::leaves_out_resources`]), and Setup Health refuses the answers they would
+//! change.
 
 use super::context::{read_project_context, ProjectContext, ServerSettings};
 use super::criteria::{

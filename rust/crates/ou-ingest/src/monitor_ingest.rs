@@ -36,6 +36,8 @@ use ou_monitor::ingest_jobs::{ingest_job, jobs};
 use ou_monitor::json::canonical_id;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::server_process_watch::WatchedProcesses;
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::{
     get_ipv6_network_rate_limit, seconds_until_window_end, window_index_for, CacheRateLimitStore,
     ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, RateLimitClient, RateLimitStore,
@@ -686,7 +688,35 @@ pub fn router(state: MonitorIngestState) -> Router {
         .nest("/incoming-request-ingest", incoming_req.clone())
         .merge(incoming_req)
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            monitor_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// What the monitor ingest routes' requests are counted under in the telemetry ingestion
+/// metrics, as Node counted them: an incoming request's heartbeat (sent with `GET` or `POST`)
+/// and a server monitor's report.
+fn monitor_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    let route = route_ending(
+        path,
+        &[
+            (
+                "/incoming-request/{secretkey}",
+                IngestRoute::new("incoming-request", "incoming-request"),
+            ),
+            (
+                "/server-monitor/response/ingest/{secretkey}",
+                IngestRoute::new("server-monitor", "server-monitor"),
+            ),
+        ],
+    )?;
+    let counted = match route.signal {
+        "incoming-request" => method == Method::GET || method == Method::POST,
+        _ => method == Method::POST,
+    };
+    counted.then_some(route)
 }
 
 // ============================================================================

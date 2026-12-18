@@ -39,6 +39,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
   INSTALLATION_HEALTH_WORDS,
+  INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON,
   InstallationHealthCheck,
   InstallationHealthFindingId,
   InstallationHealthUncheckedReason,
@@ -56,6 +57,13 @@ import DatastoreErrorsUtil, {
   InstallationHealthPingedDatastore,
 } from "../../../Types/InstallationHealth/DatastoreErrors";
 import { InstallKindWords } from "../../../Types/InstallationHealth/InstallKindWords";
+import {
+  WORKSPACE_APP_GUIDES,
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_TITLES,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import {
   INSTALLATION_HEALTH_BREAKING_CHANGES,
   INSTALLATION_HEALTH_UPDATE_WORDS,
@@ -424,7 +432,15 @@ const catalogue: () => Record<string, unknown> = (): Record<
     checkAdminPaths: sortedObject(
       Object.entries(INSTALLATION_HEALTH_CHECK_ADMIN_PATHS),
     ),
-    guides: sortedObject(Object.entries(INSTALLATION_HEALTH_GUIDES)),
+    guides: sortedObject([
+      ...Object.entries(INSTALLATION_HEALTH_GUIDES),
+      // Each Slack and Microsoft Teams app's guide to what to do when it does not work (workspace_apps.rs).
+      ...Object.values(WorkspaceApp).map(
+        (app: WorkspaceApp): [string, string] => {
+          return [`workspaceApp.${app}`, WORKSPACE_APP_GUIDES[app].fix];
+        },
+      ),
+    ]),
     // The words a finding chooses between, by "<group>.<case>".
     words: sortedObject(
       Object.entries({
@@ -525,6 +541,21 @@ const catalogue: () => Record<string, unknown> = (): Record<
           calls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls,
           both: TWILIO_CALLBACKS_NOT_REACHING_WORDS.both,
         },
+        // The Slack and Microsoft Teams apps (workspace_apps.rs): each problem's words, and each app's title.
+        workspaceApp: Object.fromEntries(
+          Object.values(WorkspaceAppProblem).map(
+            (problem: WorkspaceAppProblem): [string, string] => {
+              return [problem, WORKSPACE_APP_PROBLEM_WORDS[problem].words];
+            },
+          ),
+        ),
+        workspaceAppTitle: Object.fromEntries(
+          Object.values(WorkspaceApp).map(
+            (app: WorkspaceApp): [string, string] => {
+              return [app, WORKSPACE_APP_TITLES[app]];
+            },
+          ),
+        ),
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -637,6 +668,19 @@ const catalogue: () => Record<string, unknown> = (): Record<
           return [
             `telemetryLost.${reason}`,
             installWords({ both: said.fix, byInstallKind: said.fixOn || {} }),
+          ];
+        },
+      ),
+      // Each Slack and Microsoft Teams problem's fix, and the quickstart's own (workspace_apps.rs).
+      ...Object.values(WorkspaceAppProblem).map(
+        (problem: WorkspaceAppProblem): [string, Record<string, string>] => {
+          return [
+            `workspaceAppFix.${problem}`,
+            installWords({
+              both: WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+              byInstallKind:
+                INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem] || {},
+            }),
           ];
         },
       ),
