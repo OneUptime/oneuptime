@@ -27,6 +27,8 @@
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
 //!   over them, and the AI models' hooks.
+//! - `command_switches`: whether a cluster's or a resource's own AI settings let OneUptime AI
+//!   run a command there, asked each time one is queued for its agent.
 //! - `import_query`: one query of an imported dashboard or alert rule converted to PromQL by
 //!   OneUptime AI, its answer checked and sent back once (Node's `ImportQueryConversion`).
 //! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
@@ -46,6 +48,7 @@ pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
 pub mod code_webhooks;
+mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
 pub mod external_mcp;
@@ -60,6 +63,7 @@ pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
 pub(crate) mod investigation_engine;
+pub mod investigation_fix;
 pub mod investigation_impact;
 pub mod investigation_references;
 pub mod investigation_report;
