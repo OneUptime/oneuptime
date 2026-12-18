@@ -377,7 +377,13 @@ async fn the_weekly_restore_drill_follows_the_backups_and_restores_the_newest() 
         .execute(&pool)
         .await?;
 
-    // A backup is made; the drill due then restores it.
+    // A backup is made; the drill due then restores it, and finds what it counted.
+    let Some((_held_db, held_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let held = postgres_tools::database_of(&held_pool);
+    held_pool.close().await;
+    acme.tools.every_dump_holds(&held);
     assert_eq!(acme.back_up(false).await?.status, "succeeded");
     due().await?;
     let drilled = acme.run_next().await?.summary;
