@@ -181,15 +181,26 @@ struct Run<'a> {
 /// migration advisory lock. Append new migrations here in ascending
 /// millisecond-timestamp order; see `Docs/migrations/README.md`.
 pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    vec![SqlMigration {
-        timestamp: 1_809_354_000_000,
-        name: "AddGlobalConfigBlockedEmailDomains".to_string(),
-        sql: include_str!(
-            "../../../crates/ou-db-pg/migrations/1809354000000-AddGlobalConfigBlockedEmailDomains.sql"
-        )
-        .to_string(),
-        non_transactional: false,
-    }]
+    vec![
+        SqlMigration {
+            timestamp: 1_809_354_000_000,
+            name: "AddGlobalConfigBlockedEmailDomains".to_string(),
+            sql: include_str!(
+                "../../../crates/ou-db-pg/migrations/1809354000000-AddGlobalConfigBlockedEmailDomains.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_354_500_000,
+            name: "DatabaseServerDiscoverySourceAsNode".to_string(),
+            sql: include_str!(
+                "../../../crates/ou-db-pg/migrations/1809354500000-DatabaseServerDiscoverySourceAsNode.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+    ]
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.

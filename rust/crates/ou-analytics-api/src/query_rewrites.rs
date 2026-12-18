@@ -11,6 +11,7 @@
 use crate::audit_log_access::interaction_props_for_caller;
 use crate::scope::CallerContext;
 use crate::AnalyticsApiError;
+use ou_databases::endpoint::parse_endpoint as parse_database_endpoint;
 use ou_db_ch::{
     compute_entity_key, key_for_host, key_for_k8s_cluster, ParamOptions, Statement,
     BOUND_WATCHLIST_OP_TYPE,
@@ -114,13 +115,30 @@ fn key_for_database_server_row(project_id: &str, row_id: &str) -> String {
     )
 }
 
-fn key_for_database_endpoint(project_id: &str, endpoint: &str, db_system: Option<&str>) -> String {
+/// `keyForDatabaseEndpoint` of a stored endpoint (`host:port@cluster`), read with its row's
+/// engine as Node read it (`parseDatabaseEndpointString`): the key ingest stamps on each
+/// call a service makes to that database. None for a value that is no endpoint.
+fn key_for_database_endpoint(
+    project_id: &str,
+    endpoint: &str,
+    db_system: Option<&str>,
+) -> Option<String> {
+    let endpoint = parse_database_endpoint(endpoint, db_system.unwrap_or(""), None, None)?;
+    let port = endpoint.port.map(|port| port.to_string());
     let mut attrs = BTreeMap::new();
-    attrs.insert("server.address", endpoint);
-    if let Some(sys) = db_system.map(str::trim).filter(|s| !s.is_empty()) {
-        attrs.insert("db.system.name", sys);
+    attrs.insert("server.address", endpoint.host.as_str());
+    if let Some(port) = port.as_deref() {
+        attrs.insert("server.port", port);
     }
-    compute_entity_key(project_id, "database.server", &attrs)
+    if let Some(cluster) = endpoint
+        .kubernetes_cluster_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|cluster| !cluster.is_empty())
+    {
+        attrs.insert("k8s.cluster.name", cluster);
+    }
+    Some(compute_entity_key(project_id, "database.server", &attrs))
 }
 
 struct SimpleFacetSpec {
@@ -403,13 +421,11 @@ async fn resolve_database_server_keys(
         let db_system: Option<String> = row.try_get("dbSystem").ok().flatten();
         keys.insert(key_for_database_server_row(project_id, &rid_str));
         if let Some(eps) = endpoints_by_row.get(&rid) {
-            for ep in eps {
-                keys.insert(key_for_database_endpoint(
-                    project_id,
-                    ep,
-                    db_system.as_deref(),
-                ));
-            }
+            keys.extend(
+                eps.iter().filter_map(|ep| {
+                    key_for_database_endpoint(project_id, ep, db_system.as_deref())
+                }),
+            );
         }
         if let Ok(Some(member_json)) = row.try_get::<Option<Value>, _>("memberEntityKeys") {
             for mk in extract_member_entity_keys(&member_json) {

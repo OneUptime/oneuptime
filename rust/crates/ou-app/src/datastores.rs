@@ -20,8 +20,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheError, CacheMode, DistributedLock, LocalCacheBackend,
-    LockLease, PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
+    AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
+    LocalCacheBackend, LockLease, PacedAttempt, PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts,
+    ValkeyTls,
 };
 use ou_config::{
     ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
@@ -132,6 +133,18 @@ impl AtomicCacheBackend for AppCache {
         match self {
             Self::Valkey(v) => v.increment_by_with_expiry(key, delta, ttl).await,
             Self::Local(l) => l.increment_by_with_expiry(key, delta, ttl).await,
+        }
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        match self {
+            Self::Valkey(v) => v.start_paced_attempt(key, now_ms, pace).await,
+            Self::Local(l) => l.start_paced_attempt(key, now_ms, pace).await,
         }
     }
 }
