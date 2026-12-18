@@ -1527,3 +1527,98 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
 
     Ok(())
 }
+
+/// A runbook deleted in the Dashboard is started by nothing any more, also by a server that read
+/// it before and kept it: its webhook answers as one that never was, as Node's read of the row
+/// did (`RunbookWebhookAPI`).
+#[tokio::test]
+async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> TestResult {
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(_err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Deleted runbooks', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("deleted-runbooks-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    // A started run is queued, as the server queues it.
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone())
+            .with_encryption_secrets("deleted-runbooks-encryption-secret", None),
+    );
+    let (runbook_id, webhook_secret) = (Uuid::new_v4(), generate_webhook_secret_key());
+    store
+        .upsert_runbook(&Runbook {
+            id: runbook_id,
+            project_id,
+            name: "Restart API".to_string(),
+            is_enabled: true,
+            is_webhook_enabled: true,
+            webhook_secret_key: Some(webhook_secret.clone()),
+            steps: vec![RunbookStep {
+                id: "look".to_string(),
+                name: "Look at it".to_string(),
+                step_type: RunbookStepType::Manual,
+                script: String::new(),
+                payload: json!({}),
+                runner_id: None,
+                resource_ai_agent_id: None,
+                cluster_identifier: None,
+                resource_identifier: None,
+                external_mcp_server_id: None,
+                secret_variable_names: Vec::new(),
+                claim_timeout_ms: None,
+                timeout_in_ms: 30_000,
+                continue_on_error: false,
+                order: None,
+                require_approval_before_running: false,
+                require_approval: false,
+            }],
+            next_scheduled_run_at: None,
+            schedule_interval_secs: None,
+        })
+        .await?;
+    let state = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = state.router();
+    let webhook = format!("/runbook/webhook/{runbook_id}/{webhook_secret}");
+
+    // This server reads the runbook, and keeps it, as its webhook starts it.
+    let (status, body) = send_json(&router, Method::POST, &webhook, &[], json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Deleted in the Dashboard: the row is gone.
+    sqlx::query(r#"DELETE FROM "Runbook" WHERE "_id" = $1"#)
+        .bind(runbook_id)
+        .execute(&pool)
+        .await?;
+    let (status, body) = send_json(&router, Method::POST, &webhook, &[], json!({})).await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::NOT_FOUND,
+            json!({ "message": "No runbook webhook answers at this URL." })
+        )
+    );
+    Ok(())
+}

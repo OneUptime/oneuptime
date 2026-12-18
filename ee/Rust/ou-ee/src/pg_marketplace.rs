@@ -5,30 +5,28 @@
 use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
 use crate::marketplace::{
     claim_key, constant_time_secret_eq, is_azure_webhook_call, is_foreign_page_request,
-    posted_token, redirect_with_claim_cookie, refused_arrival, vercel_error,
-    verify_vercel_webhook_signature, CloudMarketplaceKind, MarketplacePurchaseResolver,
-    MarketplaceTokenRefusal, PendingMarketplaceClaim, ResolvedMarketplacePurchase,
-    SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling, VercelInstallationRecord,
-    VercelResourceRecord, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
+    posted_token, redirect_with_claim_cookie, refused_arrival, CloudMarketplaceKind,
+    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PendingMarketplaceClaim,
+    ResolvedMarketplacePurchase, SelfHostedUsageState, SelfHostedUsageStore,
+    StoredSelfHostedBilling, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
     MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
     PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS, VERCEL_SIGN_IN_EXPIRED,
     VERCEL_SIGN_IN_UNCHECKED,
 };
 use crate::marketplace_clients::{
     confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
-    parse_vercel_webhook_event, vercel_event_installation_id, HttpMarketplacePurchaseResolver,
-    OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID, AZURE_SAAS_API_BASE_URL,
-    GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL, VERCEL_MARKETPLACE_ISSUER,
-    VERCEL_MARKETPLACE_JWKS_URL,
+    HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,
+    AZURE_SAAS_API_BASE_URL, GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL,
 };
 use crate::server::is_billing_enabled;
+use crate::vercel_marketplace_provider::VercelClient;
 use async_trait::async_trait;
 use aws_lc_rs::digest;
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
@@ -38,7 +36,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -343,27 +341,13 @@ impl PgMarketplaceStore {
                     )));
                 }
                 let new_pid = Uuid::new_v4();
-                let slug = format!("mp-{}", new_pid.simple());
-                sqlx::query(
-                    r#"INSERT INTO "Project" (
-                           "_id", "version", "name", "slug", "createdByUserId",
-                           "billingMarketplace", "paymentProviderPlanId",
-                           "paymentProviderSubscriptionStatus",
-                           "paymentProviderMeteredSubscriptionStatus",
-                           "welcomeChecklistState"
-                       )
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, 'active', 'active', '{"startedWithOutcomes": true}'::jsonb)"#,
-                )
-                .bind(new_pid)
-                .bind(trimmed)
-                .bind(&slug)
-                .bind(user_id)
-                .bind(mp)
-                .bind(plan_id.as_deref())
-                .execute(&mut *tx)
-                .await?;
-
-                seed_marketplace_project_defaults(&mut tx, new_pid, Some(user_id)).await?;
+                let project = MarketplaceProject {
+                    name: trimmed,
+                    marketplace: mp,
+                    plan_id: plan_id.as_deref(),
+                    ..MarketplaceProject::default()
+                };
+                insert_marketplace_project(&mut tx, new_pid, user_id, project).await?;
 
                 Some(new_pid)
             }
@@ -528,107 +512,6 @@ impl PgMarketplaceStore {
         .await
     }
 
-    /// Transitions Vercel `MarketplaceSubscription` rows belonging to `installation_id`
-    /// from `from_status` to `to_status` (e.g. `invoice.overdue` / `invoice.paid`) and syncs
-    /// linked `"Project"` subscription status.
-    pub async fn transition_vercel_installation_subscriptions(
-        &self,
-        installation_id: &str,
-        from_status: Option<&str>,
-        to_status: &str,
-        external_state: &str,
-    ) -> Result<u64, String> {
-        let to_norm = normalize_marketplace_status(to_status);
-        let from_norm = from_status.map(normalize_marketplace_status);
-        let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            r#"UPDATE "MarketplaceSubscription"
-               SET "marketplace" = 'Vercel',
-                   "status" = $3,
-                   "externalState" = $4,
-                   "lastSyncedAt" = NOW(),
-                   "updatedAt" = NOW()
-               WHERE "marketplace" IN ('Vercel', 'vercel')
-                 AND "deletedAt" IS NULL
-                 AND ($2::text IS NULL OR LOWER("status") = LOWER($2))
-                 AND (
-                     "externalCustomerId" = $1
-                     OR "externalSubscriptionId" = $1
-                     OR "externalSubscriptionId" LIKE ($1 || ':%')
-                     OR "details" ->> 'installationId' = $1
-                 )
-               RETURNING "_id", "projectId""#,
-        )
-        .bind(installation_id)
-        .bind(from_norm)
-        .bind(to_norm)
-        .bind(external_state)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-
-        let proj_status = project_subscription_status_for_marketplace(to_norm);
-        for (_, project_id) in &rows {
-            if let Some(pid) = project_id {
-                sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "paymentProviderSubscriptionStatus" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(proj_status)
-                .execute(&self.pool)
-                .await
-                .map_err(mp_err_str)?;
-            }
-        }
-        Ok(rows.len() as u64)
-    }
-
-    /// Removes a user (by email) from all OneUptime projects linked to a Vercel installation
-    /// when `marketplace.member.changed` reports `role == "NONE"`.
-    pub async fn remove_vercel_installation_member(
-        &self,
-        installation_id: &str,
-        email: &str,
-    ) -> Result<u64, String> {
-        let user_id: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "User"
-               WHERE lower(email) = lower($1) AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(email.trim())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        let Some(uid) = user_id else {
-            return Ok(0);
-        };
-        let res = sqlx::query(
-            r#"UPDATE "TeamMember"
-               SET "deletedAt" = NOW(), "updatedAt" = NOW()
-               WHERE "userId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "projectId" IN (
-                     SELECT "projectId" FROM "MarketplaceSubscription"
-                     WHERE "marketplace" IN ('Vercel', 'vercel')
-                       AND "deletedAt" IS NULL
-                       AND "projectId" IS NOT NULL
-                       AND (
-                           "externalCustomerId" = $2
-                           OR "externalSubscriptionId" = $2
-                           OR "externalSubscriptionId" LIKE ($2 || ':%')
-                           OR "details" ->> 'installationId' = $2
-                       )
-                 )"#,
-        )
-        .bind(uid)
-        .bind(installation_id)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(res.rows_affected())
-    }
-
     /// Lists filed marketplace usage reports for `project_id`.
     pub async fn list_project_usage(&self, project_id: Uuid) -> Result<serde_json::Value, String> {
         let rows = sqlx::query(
@@ -706,26 +589,6 @@ impl PgMarketplaceStore {
         Ok(row.get("_id"))
     }
 
-    /// Worker job: `Marketplace:VercelBilling` — never marks installations billed/invoiced
-    /// without actually sending billing data to Vercel. Returns `Ok(0)` when no active
-    /// installations exist, or `Err` when active installations exist without a configured
-    /// Vercel billing transport so periods remain billable.
-    pub async fn bill_vercel_installations(&self) -> Result<u64, String> {
-        let active_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "VercelMarketplaceInstallation"
-               WHERE "deletedAt" IS NULL AND LOWER("status") = 'active'"#,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        if active_count == 0 {
-            return Ok(0);
-        }
-        Err(format!(
-            "Vercel marketplace billing transport is not configured for {active_count} active installation(s); billingDataSentAt and invoicedUntil left unchanged."
-        ))
-    }
-
     /// Unlinks a deleted project's marketplace subscription so the purchase is closed/unlinked
     /// cleanly (`#14480` Finding 5, Node `EnterpriseServerModule.afterProjectsDelete`).
     pub async fn unlink_project_subscription(&self, project_id: Uuid) -> Result<u64, String> {
@@ -762,403 +625,6 @@ impl PgMarketplaceStore {
         .await
         .map_err(mp_err_str)?;
         Ok(res.rows_affected())
-    }
-
-    // ------------------------------------------------------------------------
-    // Vercel Provider API v1 persistence over `VercelMarketplaceInstallation`
-    // + `MarketplaceSubscription` (NEVER clobbering `acceptedPolicies`)
-    // ------------------------------------------------------------------------
-
-    async fn find_vercel_installation_row(
-        &self,
-        installation_id: &str,
-    ) -> Result<Option<(Uuid, Option<String>)>, String> {
-        let row = sqlx::query(
-            r#"SELECT "_id", "tokenType"
-               FROM "VercelMarketplaceInstallation"
-               WHERE "installationId" = $1 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(installation_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(row.map(|r| (r.get("_id"), r.get("tokenType"))))
-    }
-
-    async fn list_vercel_resources(
-        &self,
-        installation_id: &str,
-    ) -> Result<BTreeMap<String, VercelResourceRecord>, String> {
-        let rows = sqlx::query(
-            r#"SELECT "details", "externalPlanId"
-               FROM "MarketplaceSubscription"
-               WHERE "marketplace" IN ('Vercel', 'vercel')
-                 AND "externalCustomerId" = $1
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(installation_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-
-        let mut resources = BTreeMap::new();
-        for row in rows {
-            let details: Option<Value> = row.get("details");
-            if let Some(res) = details
-                .and_then(|v| v.get("resource").cloned())
-                .and_then(|v| serde_json::from_value::<VercelResourceRecord>(v).ok())
-            {
-                resources.insert(res.id.clone(), res);
-            }
-        }
-        Ok(resources)
-    }
-
-    /// Upserts a Vercel installation record without clobbering `"acceptedPolicies"`.
-    pub async fn upsert_vercel_installation(
-        &self,
-        installation_id: &str,
-        billing_plan_id: Option<&str>,
-    ) -> Result<(), String> {
-        if let Some((row_id, _)) = self.find_vercel_installation_row(installation_id).await? {
-            if let Some(plan) = billing_plan_id {
-                sqlx::query(
-                    r#"UPDATE "VercelMarketplaceInstallation"
-                       SET "tokenType" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(row_id)
-                .bind(plan)
-                .execute(&self.pool)
-                .await
-                .map_err(mp_err_str)?;
-            }
-            return Ok(());
-        }
-        let plan = billing_plan_id.unwrap_or("free");
-        sqlx::query(
-            r#"INSERT INTO "VercelMarketplaceInstallation" (
-                   "version", "installationId", "tokenType", "status"
-               )
-               VALUES (1, $1, $2, 'Active')"#,
-        )
-        .bind(installation_id)
-        .bind(plan)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(())
-    }
-
-    /// Fetches a Vercel installation record and its resources from `MarketplaceSubscription`.
-    pub async fn get_vercel_installation(
-        &self,
-        installation_id: &str,
-    ) -> Result<Option<VercelInstallationRecord>, String> {
-        let Some((_, plan)) = self.find_vercel_installation_row(installation_id).await? else {
-            return Ok(None);
-        };
-        let resources = self.list_vercel_resources(installation_id).await?;
-        Ok(Some(VercelInstallationRecord {
-            installation_id: installation_id.to_string(),
-            billing_plan_id: plan.unwrap_or_else(|| "free".to_string()),
-            resources,
-        }))
-    }
-
-    /// Updates an existing Vercel installation's billing plan.
-    pub async fn patch_vercel_installation(
-        &self,
-        installation_id: &str,
-        billing_plan_id: Option<&str>,
-    ) -> Result<bool, String> {
-        let Some((row_id, _)) = self.find_vercel_installation_row(installation_id).await? else {
-            return Ok(false);
-        };
-        if let Some(plan) = billing_plan_id {
-            sqlx::query(
-                r#"UPDATE "VercelMarketplaceInstallation"
-                   SET "tokenType" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(row_id)
-            .bind(plan)
-            .execute(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-        }
-        Ok(true)
-    }
-
-    /// Soft-deletes a Vercel installation.
-    pub async fn delete_vercel_installation(&self, installation_id: &str) -> Result<(), String> {
-        sqlx::query(
-            r#"UPDATE "VercelMarketplaceInstallation"
-               SET "status" = 'Cancelled',
-                   "deleteRequestedAt" = NOW(),
-                   "deletedAt" = NOW(),
-                   "updatedAt" = NOW()
-               WHERE "installationId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(installation_id)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(())
-    }
-
-    /// Provisions a Vercel resource under `installation_id` (creating a real `Project` and
-    /// `MarketplaceSubscription` row with optional idempotency key; never writes `acceptedPolicies`).
-    pub async fn create_vercel_resource(
-        &self,
-        installation_id: &str,
-        idempotency_key: Option<&str>,
-        product_id: String,
-        name: String,
-        billing_plan_id: String,
-    ) -> Result<Option<VercelResourceRecord>, String> {
-        if self
-            .find_vercel_installation_row(installation_id)
-            .await?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        if let Some(key) = idempotency_key {
-            let existing: Option<Option<Value>> = sqlx::query_scalar(
-                r#"SELECT "details"
-                   FROM "MarketplaceSubscription"
-                   WHERE "marketplace" IN ('Vercel', 'vercel')
-                     AND "externalCustomerId" = $1
-                     AND "details" ->> 'idempotencyKey' = $2
-                     AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(installation_id)
-            .bind(key)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-            if let Some(res) = existing
-                .flatten()
-                .and_then(|v| v.get("resource").cloned())
-                .and_then(|v| serde_json::from_value::<VercelResourceRecord>(v).ok())
-            {
-                return Ok(Some(res));
-            }
-        }
-
-        let resource = VercelResourceRecord {
-            id: format!("res_{}", Uuid::new_v4()),
-            product_id,
-            name: name.clone(),
-            billing_plan_id: billing_plan_id.clone(),
-            secret_version: 1,
-        };
-        let project_id = Uuid::new_v4();
-        let slug = format!("vercel-{}", project_id.simple());
-        let project_name = if name.trim().is_empty() {
-            "Vercel Project"
-        } else {
-            name.trim()
-        };
-        let mut tx = self.pool.begin().await.map_err(mp_err_str)?;
-        sqlx::query(
-            r#"INSERT INTO "Project" (
-                   "_id", "version", "name", "slug",
-                   "billingMarketplace", "paymentProviderPlanId",
-                   "paymentProviderSubscriptionStatus",
-                   "paymentProviderMeteredSubscriptionStatus",
-                   "welcomeChecklistState"
-               )
-               VALUES ($1, 1, $2, $3, 'Vercel', $4, 'active', 'active', '{"startedWithOutcomes": true}'::jsonb)"#,
-        )
-        .bind(project_id)
-        .bind(project_name)
-        .bind(&slug)
-        .bind(&billing_plan_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(mp_err_str)?;
-
-        seed_marketplace_project_defaults(&mut tx, project_id, None)
-            .await
-            .map_err(mp_err_str)?;
-
-        let details = serde_json::json!({
-            "installationId": installation_id,
-            "resourceId": resource.id,
-            "idempotencyKey": idempotency_key,
-            "resource": resource,
-        });
-        let ext_sub_id = format!("{installation_id}:{}", resource.id);
-        sqlx::query(
-            r#"INSERT INTO "MarketplaceSubscription" (
-                   "version", "marketplace", "externalSubscriptionId",
-                   "externalCustomerId", "externalPlanId", "status",
-                   "projectId", "details"
-               )
-               VALUES (1, 'Vercel', $1, $2, $3, 'Active', $4, $5)"#,
-        )
-        .bind(&ext_sub_id)
-        .bind(installation_id)
-        .bind(&billing_plan_id)
-        .bind(project_id)
-        .bind(details)
-        .execute(&mut *tx)
-        .await
-        .map_err(mp_err_str)?;
-
-        tx.commit().await.map_err(mp_err_str)?;
-
-        Ok(Some(resource))
-    }
-
-    /// Fetches one provisioned Vercel resource.
-    pub async fn get_vercel_resource(
-        &self,
-        installation_id: &str,
-        resource_id: &str,
-    ) -> Result<Option<VercelResourceRecord>, String> {
-        let ext_sub_id = format!("{installation_id}:{resource_id}");
-        let details: Option<Option<Value>> = sqlx::query_scalar(
-            r#"SELECT "details"
-               FROM "MarketplaceSubscription"
-               WHERE "marketplace" IN ('Vercel', 'vercel')
-                 AND "externalSubscriptionId" = $1
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(&ext_sub_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(details
-            .flatten()
-            .and_then(|v| v.get("resource").cloned())
-            .and_then(|v| serde_json::from_value::<VercelResourceRecord>(v).ok()))
-    }
-
-    /// Patches one provisioned Vercel resource.
-    pub async fn patch_vercel_resource(
-        &self,
-        installation_id: &str,
-        resource_id: &str,
-        name: Option<String>,
-        billing_plan_id: Option<String>,
-    ) -> Result<Option<VercelResourceRecord>, String> {
-        let ext_sub_id = format!("{installation_id}:{resource_id}");
-        let row = sqlx::query(
-            r#"SELECT "_id", "details"
-               FROM "MarketplaceSubscription"
-               WHERE "marketplace" IN ('Vercel', 'vercel')
-                 AND "externalSubscriptionId" = $1
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(&ext_sub_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let row_id: Uuid = row.get("_id");
-        let mut details: Value = row.get::<Option<Value>, _>("details").unwrap_or_default();
-        let Some(mut res) = details
-            .get("resource")
-            .cloned()
-            .and_then(|v| serde_json::from_value::<VercelResourceRecord>(v).ok())
-        else {
-            return Ok(None);
-        };
-        if let Some(n) = name {
-            res.name = n;
-        }
-        if let Some(p) = billing_plan_id {
-            res.billing_plan_id = p;
-        }
-        details["resource"] = serde_json::to_value(&res).map_err(mp_err_str)?;
-        sqlx::query(
-            r#"UPDATE "MarketplaceSubscription"
-               SET "externalPlanId" = $2, "details" = $3, "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(row_id)
-        .bind(&res.billing_plan_id)
-        .bind(details)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(Some(res))
-    }
-
-    /// Deletes one provisioned Vercel resource.
-    pub async fn delete_vercel_resource(
-        &self,
-        installation_id: &str,
-        resource_id: &str,
-    ) -> Result<(), String> {
-        let ext_sub_id = format!("{installation_id}:{resource_id}");
-        sqlx::query(
-            r#"UPDATE "MarketplaceSubscription"
-               SET "status" = 'Cancelled', "deletedAt" = NOW(), "updatedAt" = NOW()
-               WHERE "marketplace" IN ('Vercel', 'vercel')
-                 AND "externalSubscriptionId" = $1
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(&ext_sub_id)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(())
-    }
-
-    /// Rotates secrets for one provisioned Vercel resource.
-    pub async fn rotate_vercel_resource_secret(
-        &self,
-        installation_id: &str,
-        resource_id: &str,
-    ) -> Result<Option<VercelResourceRecord>, String> {
-        let ext_sub_id = format!("{installation_id}:{resource_id}");
-        let row = sqlx::query(
-            r#"SELECT "_id", "details"
-               FROM "MarketplaceSubscription"
-               WHERE "marketplace" IN ('Vercel', 'vercel')
-                 AND "externalSubscriptionId" = $1
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(&ext_sub_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let row_id: Uuid = row.get("_id");
-        let mut details: Value = row.get::<Option<Value>, _>("details").unwrap_or_default();
-        let Some(mut res) = details
-            .get("resource")
-            .cloned()
-            .and_then(|v| serde_json::from_value::<VercelResourceRecord>(v).ok())
-        else {
-            return Ok(None);
-        };
-        res.secret_version = res.secret_version.saturating_add(1);
-        details["resource"] = serde_json::to_value(&res).map_err(mp_err_str)?;
-        sqlx::query(
-            r#"UPDATE "MarketplaceSubscription"
-               SET "details" = $2, "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(row_id)
-        .bind(details)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(Some(res))
     }
 }
 
@@ -1255,16 +721,8 @@ pub struct PgCloudMarketplaceState {
     pub gcp_oidc_jwks_url: String,
     /// Optional Google Cloud Marketplace provider ID (`GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID`).
     pub gcp_provider_id: Option<String>,
-    /// Whether Vercel integration is configured (`404` when false).
-    pub vercel_configured: bool,
-    /// Vercel Marketplace OIDC client ID (`VERCEL_MARKETPLACE_CLIENT_ID`, JWT `aud`).
-    pub vercel_client_id: Option<String>,
-    /// Vercel Marketplace JWKS URL (`VERCEL_MARKETPLACE_JWKS_URL`).
-    pub vercel_jwks_url: String,
-    /// Optional static Vercel bearer token fallback (tests).
-    pub vercel_oidc_token: String,
-    /// Vercel webhook HMAC secret.
-    pub vercel_webhook_secret: String,
+    /// The Vercel integration's credentials, on a server that sells through Vercel.
+    pub vercel_client: Option<VercelClient>,
     /// Shared RS256 OIDC JWKS verifier.
     pub oidc_verifier: Arc<OidcJwtVerifier>,
     /// Outbound HTTP client for webhook operation confirmations.
@@ -1280,7 +738,6 @@ impl fmt::Debug for PgCloudMarketplaceState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgCloudMarketplaceState")
             .field("is_billing_enabled", &self.is_billing_enabled)
-            .field("vercel_configured", &self.vercel_configured)
             .finish_non_exhaustive()
     }
 }
@@ -1296,18 +753,6 @@ impl PgCloudMarketplaceState {
             .get_non_empty("HTTP_PROTOCOL")
             .unwrap_or_else(|| "https".to_string());
         let public_origin = format!("{}://{}", protocol.trim_end_matches("://"), host);
-        let vercel_oidc_token = env
-            .get_non_empty("VERCEL_MARKETPLACE_OIDC_TOKEN")
-            .unwrap_or_default();
-        let vercel_webhook_secret = env
-            .get_non_empty("VERCEL_MARKETPLACE_WEBHOOK_SECRET")
-            .or_else(|| env.get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET"))
-            .unwrap_or_default();
-        let vercel_client_id = env.get_non_empty("VERCEL_MARKETPLACE_CLIENT_ID");
-        let vercel_jwks_url = VERCEL_MARKETPLACE_JWKS_URL.to_string();
-        let vercel_configured = vercel_client_id.is_some()
-            || !vercel_oidc_token.is_empty()
-            || !vercel_webhook_secret.is_empty();
         // Read under the Node.js server's names too, which installs set
         // (#14400): GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL and
         // GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE.
@@ -1362,11 +807,7 @@ impl PgCloudMarketplaceState {
                 .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_OIDC_JWKS_URL")
                 .unwrap_or_else(|| GOOGLE_OIDC_JWKS_URL.to_string()),
             gcp_provider_id: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID"),
-            vercel_configured,
-            vercel_client_id,
-            vercel_jwks_url,
-            vercel_oidc_token,
-            vercel_webhook_secret,
+            vercel_client: VercelClient::from_env(env),
             oidc_verifier,
             http_client,
             processed_events: RwLock::new(HashSet::new()),
@@ -1440,43 +881,6 @@ pub fn build_pg_cloud_marketplace_api_router(
             post(pg_purchase_dismiss_handler),
         )
         .route("/marketplace/usage", get(pg_project_usage_handler))
-        .route(
-            "/marketplace/vercel/v1/installations/{installation_id}",
-            put(pg_vercel_upsert_installation)
-                .get(pg_vercel_get_installation)
-                .patch(pg_vercel_patch_installation)
-                .delete(pg_vercel_delete_installation),
-        )
-        .route(
-            "/marketplace/vercel/v1/installations/{installation_id}/plans",
-            get(pg_vercel_installation_plans),
-        )
-        .route(
-            "/marketplace/vercel/v1/products/{product_slug}/plans",
-            get(pg_vercel_product_plans),
-        )
-        .route(
-            "/marketplace/vercel/v1/installations/{installation_id}/resources",
-            post(pg_vercel_create_resource),
-        )
-        .route(
-            "/marketplace/vercel/v1/installations/{installation_id}/resources/{resource_id}",
-            get(pg_vercel_get_resource)
-                .patch(pg_vercel_patch_resource)
-                .delete(pg_vercel_delete_resource),
-        )
-        .route(
-            "/marketplace/vercel/v1/installations/{installation_id}/resources/{resource_id}/plans",
-            get(pg_vercel_resource_plans),
-        )
-        .route(
-            "/marketplace/vercel/v1/installations/{installation_id}/resources/{resource_id}/secrets/rotate",
-            post(pg_vercel_rotate_secrets),
-        )
-        .route(
-            "/marketplace/vercel/webhook",
-            post(pg_vercel_webhook_handler),
-        )
         .with_state(state);
     with_callers(router, auth)
 }
@@ -2184,431 +1588,6 @@ async fn pg_project_usage_handler(
     Ok((StatusCode::OK, Json(usage)).into_response())
 }
 
-async fn pg_authorize_vercel(
-    state: &PgCloudMarketplaceState,
-    headers: &HeaderMap,
-) -> Result<(), Response> {
-    if !state.is_billing_enabled || !state.vercel_configured {
-        return Err(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Vercel marketplace integration is not configured",
-        ));
-    }
-    let token = bearer_token(headers);
-    if !token.is_empty() && token.split('.').count() == 3 {
-        if let Some(ref client_id) = state.vercel_client_id {
-            let issuers = vec![VERCEL_MARKETPLACE_ISSUER.to_string()];
-            let audiences = vec![client_id.clone()];
-            if let Ok(claims) = state
-                .oidc_verifier
-                .verify_rs256(
-                    token,
-                    &state.vercel_jwks_url,
-                    &issuers,
-                    &audiences,
-                    Utc::now(),
-                )
-                .await
-            {
-                let token_type = claims.get("type").and_then(Value::as_str);
-                if token_type.is_none() || token_type == Some("access_token") {
-                    return Ok(());
-                }
-            }
-            return Err(vercel_error(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "Invalid Vercel OIDC bearer token",
-            ));
-        }
-    }
-    if !constant_time_secret_eq(token, &state.vercel_oidc_token) {
-        return Err(vercel_error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "Invalid Vercel OIDC bearer token",
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PgVercelInstallationBody {
-    #[serde(default)]
-    billing_plan_id: Option<String>,
-}
-
-async fn pg_vercel_upsert_installation(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(installation_id): AxumPath<String>,
-    headers: HeaderMap,
-    Json(body): Json<PgVercelInstallationBody>,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    state
-        .store
-        .upsert_vercel_installation(&installation_id, body.billing_plan_id.as_deref())
-        .await
-        .map_err(db_error)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn pg_vercel_get_installation(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(installation_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    let Some(rec) = state
-        .store
-        .get_vercel_installation(&installation_id)
-        .await
-        .map_err(db_error)?
-    else {
-        return Ok(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Installation not found",
-        ));
-    };
-    Ok((StatusCode::OK, Json(rec)).into_response())
-}
-
-async fn pg_vercel_patch_installation(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(installation_id): AxumPath<String>,
-    headers: HeaderMap,
-    Json(body): Json<PgVercelInstallationBody>,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    let updated = state
-        .store
-        .patch_vercel_installation(&installation_id, body.billing_plan_id.as_deref())
-        .await
-        .map_err(db_error)?;
-    if updated {
-        Ok(StatusCode::NO_CONTENT.into_response())
-    } else {
-        Ok(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Installation not found",
-        ))
-    }
-}
-
-async fn pg_vercel_delete_installation(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(installation_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    state
-        .store
-        .delete_vercel_installation(&installation_id)
-        .await
-        .map_err(db_error)?;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "finalized": true })),
-    )
-        .into_response())
-}
-
-async fn pg_vercel_installation_plans(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(_installation_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "plans": [
-                { "id": "free", "scope": "installation", "name": "Free" },
-                { "id": "growth", "scope": "installation", "name": "Growth" }
-            ]
-        })),
-    )
-        .into_response())
-}
-
-async fn pg_vercel_product_plans(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(_product_slug): AxumPath<String>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "plans": [
-                { "id": "free", "scope": "resource", "name": "Free" },
-                { "id": "scale", "scope": "resource", "name": "Scale" }
-            ]
-        })),
-    )
-        .into_response())
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PgVercelCreateResourceBody {
-    product_id: String,
-    name: String,
-    billing_plan_id: String,
-}
-
-async fn pg_vercel_create_resource(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath(installation_id): AxumPath<String>,
-    headers: HeaderMap,
-    Json(body): Json<PgVercelCreateResourceBody>,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    let idem_key = headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let Some(res) = state
-        .store
-        .create_vercel_resource(
-            &installation_id,
-            idem_key,
-            body.product_id,
-            body.name,
-            body.billing_plan_id,
-        )
-        .await
-        .map_err(db_error)?
-    else {
-        return Ok(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Installation not found",
-        ));
-    };
-    Ok((StatusCode::OK, Json(res)).into_response())
-}
-
-async fn pg_vercel_get_resource(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath((installation_id, resource_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    let Some(res) = state
-        .store
-        .get_vercel_resource(&installation_id, &resource_id)
-        .await
-        .map_err(db_error)?
-    else {
-        return Ok(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Resource not found",
-        ));
-    };
-    Ok((StatusCode::OK, Json(res)).into_response())
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PgVercelPatchResourceBody {
-    name: Option<String>,
-    billing_plan_id: Option<String>,
-}
-
-async fn pg_vercel_patch_resource(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath((installation_id, resource_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    Json(body): Json<PgVercelPatchResourceBody>,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    let Some(res) = state
-        .store
-        .patch_vercel_resource(
-            &installation_id,
-            &resource_id,
-            body.name,
-            body.billing_plan_id,
-        )
-        .await
-        .map_err(db_error)?
-    else {
-        return Ok(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Resource not found",
-        ));
-    };
-    Ok((StatusCode::OK, Json(res)).into_response())
-}
-
-async fn pg_vercel_delete_resource(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath((installation_id, resource_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    state
-        .store
-        .delete_vercel_resource(&installation_id, &resource_id)
-        .await
-        .map_err(db_error)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn pg_vercel_resource_plans(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath((_installation_id, _resource_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "plans": [
-                { "id": "free", "scope": "resource", "name": "Free" },
-                { "id": "scale", "scope": "resource", "name": "Scale" }
-            ]
-        })),
-    )
-        .into_response())
-}
-
-async fn pg_vercel_rotate_secrets(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    AxumPath((installation_id, resource_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    pg_authorize_vercel(&state, &headers).await?;
-    let Some(res) = state
-        .store
-        .rotate_vercel_resource_secret(&installation_id, &resource_id)
-        .await
-        .map_err(db_error)?
-    else {
-        return Ok(vercel_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Resource not found",
-        ));
-    };
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "resourceId": res.id,
-            "secretVersion": res.secret_version
-        })),
-    )
-        .into_response())
-}
-
-async fn pg_vercel_webhook_handler(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    headers: HeaderMap,
-    raw_body: Bytes,
-) -> Result<Response, Response> {
-    if !state.is_billing_enabled || !state.vercel_configured {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-    let sig = headers
-        .get("x-vercel-signature")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !verify_vercel_webhook_signature(&raw_body, sig, &state.vercel_webhook_secret) {
-        return Ok(vercel_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_signature",
-            "Invalid Vercel webhook signature",
-        ));
-    }
-    let Some(event) = parse_vercel_webhook_event(&raw_body) else {
-        return Ok(vercel_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_payload",
-            "Invalid Vercel webhook payload",
-        ));
-    };
-    if !event.id.is_empty() && state.is_event_processed("vercel", &event.id) {
-        return Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({ "received": true, "replayed": true })),
-        )
-            .into_response());
-    }
-    if let Some(inst_id) = vercel_event_installation_id(&event.payload) {
-        match event.event_type.as_str() {
-            "marketplace.invoice.overdue" => {
-                state
-                    .store
-                    .transition_vercel_installation_subscriptions(
-                        &inst_id,
-                        Some(MP_STATUS_ACTIVE),
-                        MP_STATUS_SUSPENDED,
-                        "invoice-overdue",
-                    )
-                    .await
-                    .map_err(db_error)?;
-            }
-            "marketplace.invoice.paid" => {
-                state
-                    .store
-                    .transition_vercel_installation_subscriptions(
-                        &inst_id,
-                        Some(MP_STATUS_SUSPENDED),
-                        MP_STATUS_ACTIVE,
-                        "invoice-paid",
-                    )
-                    .await
-                    .map_err(db_error)?;
-            }
-            "integration-configuration.removed" => {
-                state
-                    .store
-                    .delete_vercel_installation(&inst_id)
-                    .await
-                    .map_err(db_error)?;
-                state
-                    .store
-                    .transition_vercel_installation_subscriptions(
-                        &inst_id,
-                        None,
-                        MP_STATUS_CANCELLED,
-                        "integration-configuration.removed",
-                    )
-                    .await
-                    .map_err(db_error)?;
-            }
-            "marketplace.member.changed"
-                if event.payload.get("role").and_then(Value::as_str) == Some("NONE") =>
-            {
-                if let Some(email) = event.payload.get("userEmail").and_then(Value::as_str) {
-                    state
-                        .store
-                        .remove_vercel_installation_member(&inst_id, email)
-                        .await
-                        .map_err(db_error)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    if !event.id.is_empty() {
-        state.mark_event_processed("vercel", &event.id);
-    }
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
-    )
-        .into_response())
-}
-
 #[derive(Deserialize)]
 struct PgVercelSsoQuery {
     mode: Option<String>,
@@ -2620,7 +1599,7 @@ async fn pg_vercel_sso_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     Query(q): Query<PgVercelSsoQuery>,
 ) -> Response {
-    if !state.is_billing_enabled || !state.vercel_configured {
+    if state.vercel_client.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
     if q.mode.as_deref() != Some("sso")
@@ -2639,13 +1618,55 @@ async fn pg_vercel_sso_handler(
         .into_response()
 }
 
+/// A project billed through a marketplace, as it is made (`MarketplacePurchaseClaim.createProject`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MarketplaceProject<'a> {
+    pub name: &'a str,
+    pub marketplace: &'a str,
+    pub plan_id: Option<&'a str>,
+    pub plan_name: Option<&'a str>,
+    /// When the trial of its plan ends.
+    pub trial_ends_at: Option<DateTime<Utc>>,
+}
+
+/// Makes `project`, owned by `owner`, with what every new project has.
+pub(crate) async fn insert_marketplace_project(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    owner: Uuid,
+    project: MarketplaceProject<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug", "createdByUserId",
+               "billingMarketplace", "paymentProviderPlanId", "planName", "trialEndsAt",
+               "paymentProviderSubscriptionStatus",
+               "paymentProviderMeteredSubscriptionStatus",
+               "welcomeChecklistState"
+           )
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'active', 'active',
+                   '{"startedWithOutcomes": true}'::jsonb)"#,
+    )
+    .bind(id)
+    .bind(project.name)
+    .bind(format!("mp-{}", id.simple()))
+    .bind(owner)
+    .bind(project.marketplace)
+    .bind(project.plan_id)
+    .bind(project.plan_name)
+    .bind(project.trial_ends_at)
+    .execute(&mut **tx)
+    .await?;
+    seed_marketplace_project_defaults(tx, id, owner).await
+}
+
 /// Seeds all default project teams, permissions, creator membership, monitor/incident/alert/
 /// maintenance/postmortem/security-case states, severities, priorities, and roles inside `tx`
 /// matching Node's `ProjectService.onCreateSuccess` (`#14486` #1).
 async fn seed_marketplace_project_defaults(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
-    owner_user_id: Option<Uuid>,
+    owner_user_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     type DefaultTeamSeed<'a> = (&'a str, &'a str, &'a str, &'a str, bool, bool, bool, bool);
     let default_teams: [DefaultTeamSeed<'_>; 3] = [
@@ -2716,21 +1737,19 @@ async fn seed_marketplace_project_defaults(
         .await?;
 
         if name == "Owners" {
-            if let Some(uid) = owner_user_id {
-                sqlx::query(
-                    r#"INSERT INTO "TeamMember" (
-                           "_id", "version", "teamId", "projectId", "userId",
-                           "hasAcceptedInvitation", "invitationAcceptedAt"
-                       )
-                       VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(team_id)
-                .bind(project_id)
-                .bind(uid)
-                .execute(&mut **tx)
-                .await?;
-            }
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" (
+                       "_id", "version", "teamId", "projectId", "userId",
+                       "hasAcceptedInvitation", "invitationAcceptedAt"
+                   )
+                   VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(team_id)
+            .bind(project_id)
+            .bind(owner_user_id)
+            .execute(&mut **tx)
+            .await?;
         }
     }
 

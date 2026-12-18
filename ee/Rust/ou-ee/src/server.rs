@@ -84,6 +84,7 @@ use crate::pg_scim::{
     PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
+use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
 
@@ -732,10 +733,23 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     );
                     build_pg_billing_router(billing_state, auth.clone())
                 }
-                EnterpriseRouterKind::CloudMarketplaceApi => build_pg_cloud_marketplace_api_router(
-                    Arc::clone(&marketplace_state),
-                    auth.clone(),
-                ),
+                EnterpriseRouterKind::CloudMarketplaceApi => {
+                    let cache = context.datastores.cache.as_ref();
+                    let vercel = VercelProvider::from_env(
+                        context.datastores.postgres.clone(),
+                        context.env,
+                        Arc::new(Semaphore::from_backend(cache.map(Arc::as_ref))),
+                        match cache {
+                            Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
+                            None => Arc::new(LocalCacheBackend::new(64)),
+                        },
+                    );
+                    build_pg_cloud_marketplace_api_router(
+                        Arc::clone(&marketplace_state),
+                        auth.clone(),
+                    )
+                    .merge(build_vercel_marketplace_router(Arc::new(vercel)))
+                }
                 EnterpriseRouterKind::CloudMarketplaceIdentity => {
                     build_pg_cloud_marketplace_identity_router(Arc::clone(&marketplace_state))
                 }

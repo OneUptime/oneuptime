@@ -47,10 +47,11 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
+    ServerProductsSource,
 };
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -498,9 +499,16 @@ async fn harness_reading(
         return Ok(None);
     };
     seed(&pool).await?;
+    // The server's hooks of AIRun, as a fix's run is written through them: its task number,
+    // and one fix of a problem at a time, under the project's fixes' lock.
+    let mut hooks = PgHookRegistry::new();
+    ou_ai::hooks::register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
     let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
     let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
@@ -1422,6 +1430,9 @@ async fn ai_is_put_to_work_on_an_exception_in_its_repository_once() -> TestResul
     ] {
         assert_eq!(row[column], value, "{column}: {row}");
     }
+    // Written through the hooks of AIRun, which number a code task, without waiting on the
+    // lock the exception's own checks hold.
+    assert!(row["taskNumber"].is_number(), "{row}");
     let (status, refusal) = h.post(&task_of(TARGET), regression_test).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
