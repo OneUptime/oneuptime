@@ -610,6 +610,7 @@ mod tests {
                 retain_telemetry_data_for_days: None,
                 telemetry_retention_config: None,
                 infra_ids: std::collections::BTreeMap::new(),
+                database: None,
             })
         };
         assert_eq!(named("OpenTelemetry", Some("checkout")), "checkout");

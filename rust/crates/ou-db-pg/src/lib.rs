@@ -10,6 +10,8 @@ pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod encrypted_json;
+pub mod enterprise_features;
+mod file_references;
 pub mod grant_ceiling;
 pub mod heap_future;
 pub mod hooks;

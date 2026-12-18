@@ -137,8 +137,8 @@ const settingsOf = (lines) => {
  * `values` in a folder holding `present`: the COMPOSE_FILE npm start hands
  * Compose (ComposeFiles.js, as WithConfig.sh), its COMPOSE_PROFILES and
  * separator, whether the scale overlay is among the files, and the tiers
- * the settings hand work to, as the app reads them
- * (CapacityPlanInstall.ts, which ScaleTiers.js reads the same).
+ * the settings hand work to, as the app reads them (ou-admin's
+ * ComposeInstallFacts::from_env, which ScaleTiers.js reads the same).
  */
 const appFactsOf = (values, present) => {
   const files = composeFilesOf(values, (name) => {
@@ -154,6 +154,31 @@ const appFactsOf = (values, present) => {
       return file.trim().split("/").pop() === ScaleTiers.SCALE_OVERLAY;
     }),
     tiersHandedWork: ScaleTiers.tiersHandedWork(values).map((entry) => {
+      return entry.tier.service;
+    }),
+  };
+};
+
+/*
+ * What the app's environment in the project Compose renders tells it, read
+ * as the app reads it (ComposeInstallFacts::from_env, #15298):
+ * docker-compose.base.yml hands it ONEUPTIME_COMPOSE_FILE, _PROFILES and
+ * _PATH_SEPARATOR from how npm start ran Compose, and the scale overlay sets
+ * ONEUPTIME_COMPOSE_SCALE_OVERLAY to true.
+ */
+const toldFactsOf = (environment) => {
+  const textOf = (value) => {
+    return String(value === undefined || value === null ? "" : value).trim();
+  };
+
+  return {
+    composeFile: textOf(environment.ONEUPTIME_COMPOSE_FILE) || null,
+    composeProfiles: textOf(environment.ONEUPTIME_COMPOSE_PROFILES) || null,
+    pathSeparator: textOf(environment.ONEUPTIME_COMPOSE_PATH_SEPARATOR) || null,
+    hasScaleOverlay:
+      textOf(environment.ONEUPTIME_COMPOSE_SCALE_OVERLAY).toLowerCase() ===
+      "true",
+    tiersHandedWork: ScaleTiers.tiersHandedWork(environment).map((entry) => {
       return entry.tier.service;
     }),
   };
@@ -632,6 +657,53 @@ describe("the config.env lines the plan prints", () => {
           message:
             "The worker, critical-worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
         });
+      },
+    );
+
+    // The app of the project Compose renders for config.env's `values`, run as npm start runs it.
+    const appEnvironmentOf = (values) => {
+      const composeFile = composeFilesOf(values, () => {
+        return false;
+      }).composeFile;
+      const files = filesOf(values);
+      // WithConfig.sh exports the COMPOSE_FILE it hands Compose.
+      const project = renderCompose(
+        files.length > 0 ? files : ["docker-compose.yml"],
+        Object.assign({}, values, { COMPOSE_FILE: composeFile || undefined }),
+      );
+
+      return project.services.app.environment;
+    };
+
+    test.each(
+      STATES.filter((state) => {
+        return filesOf(state[1]).every((file) => {
+          return fs.existsSync(path.join(REPO_ROOT, file));
+        });
+      }),
+    )(
+      "%s: the app is told how npm start ran Compose, and once the lines run, the plan finds medium and prints no change",
+      (_name, values) => {
+        const before = toldFactsOf(appEnvironmentOf(values));
+
+        expect(before).toEqual(appFactsOf(values, []));
+
+        const lines = CapacityPlanChange.getComposeLines({
+          compose: before,
+          profile: MEDIUM,
+        });
+        const after = Object.assign({}, values, settingsOf(lines));
+        const told = toldFactsOf(appEnvironmentOf(after));
+
+        expect(told).toEqual(appFactsOf(after, []));
+        expect(told.hasScaleOverlay).toBe(true);
+        expect(told.tiersHandedWork.sort()).toEqual(mediumServices().sort());
+        expect(
+          CapacityPlanChange.getComposeLines({
+            compose: told,
+            profile: MEDIUM,
+          }),
+        ).toEqual([]);
       },
     );
   });

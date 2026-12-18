@@ -16,6 +16,7 @@ pub mod rollup;
 pub mod schema;
 pub mod settings;
 pub mod statement;
+pub mod telemetry_writer;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tls;
@@ -98,6 +99,9 @@ pub use statement::{
     parse_datetime_value, to_array_text, to_hex_pieces_with_limit, to_int32_array_text,
     ChParamType, ParamOptions, QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH,
     MAX_WILDCARD_PATTERNS,
+};
+pub use telemetry_writer::{
+    TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED, TELEMETRY_WRITER_INSERT_ROUTE,
 };
 pub use wal::{
     IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,

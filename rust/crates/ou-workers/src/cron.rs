@@ -967,6 +967,16 @@ pub enum HandlerError {
     /// General job failure.
     #[error("job failed: {0}")]
     Failed(String),
+    /// A one-off job whose turn has not come, as what it must come after is still being
+    /// done: its queue runs it again after `wait`, and the run is not one of its attempts.
+    /// A scheduled job has no turn to wait for: its run fails.
+    #[error("job waits for its turn: {reason}")]
+    NotItsTurn {
+        /// How long until it looks again.
+        wait: Duration,
+        /// What it waits for.
+        reason: String,
+    },
     /// A failure for an error that had causes of its own
     /// ([`HandlerError::caused_by`]): what the failed job keeps in place of
     /// the stack trace Node kept of a JavaScript error.
@@ -1025,9 +1035,12 @@ impl HandlerError {
     /// (Node's `error.message`).
     pub fn message(&self) -> &str {
         match self {
-            Self::Timeout(message) | Self::Failed(message) | Self::Caused { message, .. } => {
-                message
+            Self::Timeout(message)
+            | Self::Failed(message)
+            | Self::NotItsTurn {
+                reason: message, ..
             }
+            | Self::Caused { message, .. } => message,
         }
     }
 
@@ -1035,7 +1048,7 @@ impl HandlerError {
     pub fn causes(&self) -> &[String] {
         match self {
             Self::Caused { causes, .. } => causes,
-            Self::Timeout(_) | Self::Failed(_) => &[],
+            Self::Timeout(_) | Self::Failed(_) | Self::NotItsTurn { .. } => &[],
         }
     }
 }

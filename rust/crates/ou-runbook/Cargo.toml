@@ -50,6 +50,8 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 futures.workspace = true
 ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
