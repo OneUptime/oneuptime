@@ -79,6 +79,16 @@ pub struct PullRequestMerge {
     pub merged_at: Option<DateTime<Utc>>,
 }
 
+/// What GitHub answered for a pull request a person linked (`getPullRequestMerge`): its state
+/// and merge, or that it has none the installation sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedPullRequestMerge {
+    /// Its state, with the commit it merged as and when once merged.
+    Read(PullRequestMerge),
+    /// GitHub has no such pull request, or the installation cannot see it (404).
+    NotFound,
+}
+
 /// The permissions `permissions` names, as GitHub's token request takes them.
 fn permission_map(permissions: &[(&str, &str)]) -> Map<String, Value> {
     permissions
@@ -252,6 +262,52 @@ impl GitHubApp {
             )
             .await?;
         Ok(read_pull_request_merge(&pull_request))
+    }
+
+    /// The pull request `pull_request_number` a person linked, read with a token of its own
+    /// that reads pull requests and metadata and nothing else (`GitHubUtil.getPullRequestMerge`):
+    /// its state, with the commit it merged as and when once merged, or that GitHub has none
+    /// the installation sees.
+    pub async fn linked_pull_request_merge(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+        pull_request_number: i64,
+    ) -> Result<LinkedPullRequestMerge, GitHubAppError> {
+        let request = json!({ "permissions": permission_map(PULL_REQUEST_STATE_PERMISSIONS) });
+        let token = match self.mint(installation_id, &request).await? {
+            Minted::Token(minted) => minted.token,
+            Minted::Unprocessable(description) => {
+                return Err(GitHubAppError::Failed(format!(
+                    "GitHub refused a token for installation {installation_id}. {description}"
+                )))
+            }
+        };
+        let url = format!(
+            "{}/repos/{}/{}/pulls/{pull_request_number}",
+            self.api_base,
+            encode(organization_name),
+            encode(repository_name)
+        );
+        let doing = format!(
+            "OneUptime asked GitHub for pull request #{pull_request_number} of {organization_name}/{repository_name}, and"
+        );
+        let answer = self
+            .send(self.http()?.get(url).bearer_auth(&token), &doing)
+            .await?;
+        if answer.status == 404 {
+            return Ok(LinkedPullRequestMerge::NotFound);
+        }
+        if !answer.is_success() {
+            return Err(GitHubAppError::Failed(format!(
+                "GitHub did not answer pull request #{pull_request_number} of {organization_name}/{repository_name}. {}",
+                answer.describe()
+            )));
+        }
+        Ok(LinkedPullRequestMerge::Read(read_pull_request_merge(
+            &answer.body,
+        )))
     }
 
     /// The check runs on the newest commit of branch `head_ref_name`, every page of them,

@@ -343,10 +343,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
     ),
-    not_run(
+    partial(
         "SecurityCases:FollowLinkedPullRequests",
         14511,
-        "Followed the state of the pull requests linked to a case on the code host; nothing here asks a code host.",
+        "Follows the pull requests linked to a security case to their merge or close, but does not match a merged one to the deploy that shipped it, nor follow a Data Security issue's linked fixes.",
     ),
     partial(
         "SecurityCases:ReviewAiHolds",
