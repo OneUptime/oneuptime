@@ -750,6 +750,58 @@ fn is_loop_tag(after_braces: &str) -> bool {
     })
 }
 
+/// The value references among `text`'s placeholders, as written, in order
+/// (`parseTemplateExpressions`, of kind `Reference`): every placeholder but a
+/// loop's own tags - `{{#each ...}}`, `{{/each}}`, `{{@index}}` and
+/// `{{this}}`, read from what is between the braces, trimmed.
+fn value_references(text: &str) -> Vec<&str> {
+    let mut references = Vec::new();
+    let mut from = 0;
+    while let Some(placeholder) = find_next_placeholder(text, from, false) {
+        let inner = js::js_trim(placeholder.inner);
+        let is_loop_tag =
+            inner.starts_with("#each") || matches!(inner, "/each" | "@index" | "this");
+        if !is_loop_tag {
+            references.push(placeholder.text);
+        }
+        from = placeholder.end;
+    }
+    references
+}
+
+/// A setting's value as text to look for `{{...}}` in (`getTextForReferenceCheck`): text
+/// itself, a list or an object as its JSON, where a `{{...}}` stands as it was written; none
+/// for anything else.
+fn text_for_reference_check(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(_) | Value::Object(_) => Some(js::json_stringify(value)),
+        _ => None,
+    }
+}
+
+/// The `{{...}}` references of a setting that went in and came back out of
+/// the substitution unchanged - `before` as configured, `after` as filled
+/// in - each once, in the order they are written (Node's
+/// `logUnresolvedReferences`). Compared against what went in rather than a
+/// scan of what came out, so a value that resolved to text with braces of its
+/// own is not reported.
+pub fn unresolved_references(before: &Value, after: &Value) -> Vec<String> {
+    let (Some(before), Some(after)) = (
+        text_for_reference_check(before),
+        text_for_reference_check(after),
+    ) else {
+        return Vec::new();
+    };
+    let mut unresolved: Vec<String> = Vec::new();
+    for reference in value_references(&before) {
+        if after.contains(reference) && !unresolved.iter().any(|seen| seen == reference) {
+            unresolved.push(reference.to_string());
+        }
+    }
+    unresolved
+}
+
 fn find_first_placeholder(text: &str) -> Option<PlaceholderSpan<'_>> {
     find_next_placeholder(text, 0, false)
 }
@@ -1535,6 +1587,40 @@ mod tests {
             "prims": ["p", 2, null, true, ""],
         });
         data.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_reference_that_came_out_as_it_went_in_did_not_resolve() {
+        let storage = json!({
+            "local": { "components": { "get": { "returnValues": { "body": "ok {{x}}" } } } }
+        });
+        let storage = storage.as_object().cloned().unwrap_or_default();
+        let configured = json!(
+            "{{local.components.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{#each list}}{{this}}{{@index}}{{/each}}"
+        );
+        let filled = TemplateEngine::replace_value_in_place(&storage, &configured, false, None);
+        // The mistyped one, once; not the loop's tags, nor the braces the value brought.
+        assert_eq!(
+            unresolved_references(&configured, &filled),
+            vec!["{{local.componets.get.returnValues.body}}".to_string()]
+        );
+        // A list or an object is read as its JSON.
+        let headers = json!({ "Authorization": "Bearer {{local.variables.tokn}}" });
+        assert_eq!(
+            unresolved_references(&headers, &headers),
+            vec!["{{local.variables.tokn}}".to_string()]
+        );
+        // Spaces inside the braces are kept as written.
+        assert_eq!(
+            unresolved_references(&json!("{{ local.x }}"), &json!("{{ local.x }}")),
+            vec!["{{ local.x }}".to_string()]
+        );
+        // Resolved, a number or nothing: none.
+        assert!(unresolved_references(&configured, &json!("ok")).is_empty());
+        assert!(unresolved_references(&json!(5), &json!(5)).is_empty());
+        assert!(unresolved_references(&json!("{{a}}"), &json!(null)).is_empty());
+        // A "{{" with no "}}" on its line is no reference.
+        assert!(unresolved_references(&json!("{{a\n}}"), &json!("{{a\n}}")).is_empty());
     }
 
     #[test]

@@ -3473,6 +3473,12 @@ pub(crate) fn build_ai_service_for_composition(
     )
 }
 
+/// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
+/// last pass over an AI job's stored output and error message.
+fn redact_ai_job_text_for_models(text: &str) -> String {
+    ou_ai::ToolResultSerializer::redact(text).text
+}
+
 fn runbook(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Runbook);
     let limits: Arc<dyn RateLimitStore> =
@@ -3508,6 +3514,11 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             limits,
             context.signing_key.active_key(),
         )));
+    // An AI job's stored text also goes through the redaction a model is shown text with, as
+    // Node's RunnerJobService stored it (`ou_runbook::ai_output`).
+    pg_runbook
+        .server_state()
+        .set_ai_job_text_redactor(redact_ai_job_text_for_models);
     // A Database Agent's databases, handed out and their collections recorded (#11148).
     pg_runbook.server_state().set_data_observability(Arc::new(
         crate::data_observability_desk::DataObservabilityDesk::new(
@@ -3525,6 +3536,10 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         (
             "serves_data_observability",
             pg_runbook.server_state().serves_data_observability(),
+        ),
+        (
+            "redacts_ai_job_text_for_models",
+            pg_runbook.server_state().redacts_ai_job_text_for_models(),
         ),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());

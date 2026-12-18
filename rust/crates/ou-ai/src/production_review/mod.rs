@@ -16,6 +16,7 @@
 pub mod ask;
 pub mod diff;
 pub mod findings;
+pub mod host;
 pub mod limits;
 pub mod queue;
 pub mod report;

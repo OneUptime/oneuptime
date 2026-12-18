@@ -113,9 +113,9 @@ pub use types::{
     ExecuteWorkflowRequest, IncidentSeveritySummary, ResumeState, UnhandledStepFailure,
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
     WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTraceEntry,
-    WorkflowVariable, WorkflowVariableType, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
-    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS, MAX_WORKFLOW_CALL_DEPTH,
-    WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowStepTraceWarning, WorkflowVariable, WorkflowVariableType, WorkflowWebhookState,
+    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
+    MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 pub use worker_executor::WorkflowJobExecutor;
 pub use workflow_store::PgWorkflowStore;
