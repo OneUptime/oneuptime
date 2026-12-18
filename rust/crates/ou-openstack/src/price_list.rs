@@ -111,18 +111,99 @@ fn read_price(value: Option<&Value>) -> f64 {
     }
 }
 
-/// `readPrices`: the positive prices of an object, by name.
+/// `readPrices`: the positive prices of an object, by name, in the order it lists them.
 fn read_prices(value: Option<&Value>) -> JsRecord<f64> {
+    let ordered: JsRecord<Value> = value
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    read_ordered_prices(&ordered)
+}
+
+/// `readPrices` of an object read key by key.
+fn read_ordered_prices(object: &JsRecord<Value>) -> JsRecord<f64> {
     let mut prices = JsRecord::new();
-    if let Some(object) = value.and_then(Value::as_object) {
-        for (name, price) in object {
-            let price = read_price(Some(price));
-            if !name.is_empty() && price > 0.0 {
-                crate::capacity::assign(&mut prices, name, price);
-            }
+    for (name, price) in object.entries() {
+        let price = read_price(Some(price));
+        if !name.is_empty() && price > 0.0 {
+            crate::capacity::assign(&mut prices, name, price);
         }
     }
     prices
+}
+
+/// `readOpenStackPriceList` of a cloud's `priceList` as JSON text: its flavor and volume type
+/// prices keep the order the text lists them in, as Node read them (its key, which says whether
+/// a comparison is still of the same prices, is written in that order).
+pub fn read_price_list_text(text: &str) -> Option<PriceList> {
+    struct Prices;
+    impl<'de> serde::de::Visitor<'de> for Prices {
+        type Value = Option<PriceList>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("any JSON value")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut access: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut fields = serde_json::Map::new();
+            let mut flavor_hour = JsRecord::new();
+            let mut volume_type_gb_hour = JsRecord::new();
+            while let Some(key) = access.next_key::<String>()? {
+                match key.as_str() {
+                    "flavorHour" => {
+                        flavor_hour = access.next_value::<crate::usage::LenientRecord>()?.0
+                    }
+                    "volumeTypeGbHour" => {
+                        volume_type_gb_hour = access.next_value::<crate::usage::LenientRecord>()?.0;
+                    }
+                    _ => {
+                        fields.insert(key, access.next_value::<Value>()?);
+                    }
+                }
+            }
+            Ok(price_list_of(
+                &fields,
+                read_ordered_prices(&flavor_hour),
+                read_ordered_prices(&volume_type_gb_hour),
+            ))
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> Result<Self::Value, A::Error> {
+            while access.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    use serde::Deserializer as _;
+    serde_json::Deserializer::from_str(text)
+        .deserialize_any(Prices)
+        .ok()
+        .flatten()
 }
 
 /// `isOpenStackCurrency`: three letters, around any white space.
@@ -133,9 +214,23 @@ pub fn is_currency(value: Option<&Value>) -> bool {
         .is_some_and(|code| code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
 }
 
-/// `readOpenStackPriceList`: a cloud's `priceList`, or `None` when it prices nothing.
+/// `readOpenStackPriceList`: a cloud's `priceList`, or `None` when it prices nothing. Read its
+/// JSON text with [`read_price_list_text`] to keep the order of its price maps.
 pub fn read_price_list(value: Option<&Value>) -> Option<PriceList> {
     let record = value?.as_object()?;
+    price_list_of(
+        record,
+        read_prices(record.get("flavorHour")),
+        read_prices(record.get("volumeTypeGbHour")),
+    )
+}
+
+/// A price list from its fields and its price maps.
+fn price_list_of(
+    record: &serde_json::Map<String, Value>,
+    flavor_hour: JsRecord<f64>,
+    volume_type_gb_hour: JsRecord<f64>,
+) -> Option<PriceList> {
     let field = |name: &str| record.get(name);
     let list = PriceList {
         currency: if is_currency(field("currency")) {
@@ -152,8 +247,8 @@ pub fn read_price_list(value: Option<&Value>) -> Option<PriceList> {
         floating_ip_hour: read_price(field("floatingIpHour")),
         image_gb_hour: read_price(field("imageGbHour")),
         snapshot_gb_hour: read_price(field("snapshotGbHour")),
-        flavor_hour: read_prices(field("flavorHour")),
-        volume_type_gb_hour: read_prices(field("volumeTypeGbHour")),
+        flavor_hour,
+        volume_type_gb_hour,
         leave_out_shut_off: field("leaveOutShutOff") == Some(&Value::Bool(true)),
     };
     let has_any_price = list.vcpu_hour > 0.0
