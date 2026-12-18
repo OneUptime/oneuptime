@@ -1055,7 +1055,8 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         ))
         .await?;
     assert_eq!(ch_syslogs.len(), 1);
-    assert_eq!(ch_syslogs[0]["severityText"], "ERROR");
+    // Stored with the log severity Node gave a syslog error, the word the Logs page filters on.
+    assert_eq!(ch_syslogs[0]["severityText"], "Error");
     assert_eq!(ch_syslogs[0]["devId"], device_id.to_string());
 
     // Network Events' own question finds the Cisco line as the device's interface.down, read by

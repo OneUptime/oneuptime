@@ -20,7 +20,10 @@
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
 use crate::auto_create_budget::AutoCreateBudget;
+use crate::correlation::{entity_key, EntityType};
 use crate::discovery::{self, cloud_platform, Batch, DiscoveredResource, Heartbeat};
+use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+use crate::inventory::openstack::links as openstack_links;
 use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
@@ -100,6 +103,18 @@ pub const SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES: i32 = 4;
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
 const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
+/// `HOST_PROXMOX_LINK_CACHE_NAMESPACE`: a host linked to its Proxmox guest's cluster, or
+/// found linked already, is not looked at again for a day. A miss is not remembered: the
+/// guest inventory may not have been read yet.
+const HOST_PROXMOX_LINK_CACHE_NAMESPACE: &str = "host-proxmox-guest-link";
+/// `HOST_PROXMOX_LINK_CACHE_EXPIRY_SECONDS`.
+const HOST_PROXMOX_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// `HOST_OPENSTACK_LINK_CACHE_NAMESPACE`: a host linked to the OpenStack cloud it is a part
+/// of, or found linked already, is not looked at again for a day. A miss is not remembered:
+/// the cloud's inventory may not have been read yet.
+const HOST_OPENSTACK_LINK_CACHE_NAMESPACE: &str = "host-openstack-link";
+/// `HOST_OPENSTACK_LINK_CACHE_EXPIRY_SECONDS`.
+const HOST_OPENSTACK_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_LABEL_NAME_LENGTH: usize = 100;
 /// How long a resolution is kept, in this process and in the shared cache.
 pub const SERVICE_RESOLUTION_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -630,6 +645,49 @@ pub trait TelemetryServiceStore: Send + Sync {
     ) {
     }
 
+    /// The read and the write of `tryLinkHostToProxmoxGuest`: the host `host_id` is linked
+    /// to the cluster of the project's Proxmox guest called what the host is (`host_name`,
+    /// whatever its case), unless it has a cluster already, which is never changed. Whether
+    /// the host is linked now; a host that is gone, or a name no guest has (yet), is not.
+    async fn link_host_to_proxmox_guest(
+        &self,
+        _project_id: &str,
+        _host_id: &str,
+        _host_name: &str,
+    ) -> Result<bool, ServiceResolutionError> {
+        Ok(false)
+    }
+
+    /// The link of `tryLinkHostToOpenStack`: the host `host_id` is linked to the OpenStack
+    /// cloud it is a part of (`OpenStackAcrossProducts.findCloudOfHost`): the instance its
+    /// `host.id` names (`host_id_attribute`, else the one it said before), or else the
+    /// hypervisor called what it is (`host_name`), never on a guess. A cloud it has already is
+    /// never changed. Whether the host is linked now; a host that is gone, or one no part of a
+    /// cloud is (yet), is not.
+    async fn link_host_to_openstack(
+        &self,
+        _project_id: &str,
+        _host_id: &str,
+        _host_name: &str,
+        _host_id_attribute: Option<&str>,
+    ) -> Result<bool, ServiceResolutionError> {
+        Ok(false)
+    }
+
+    /// The rest of `tryLinkHostToOpenStack`: Topology's Infrastructure view draws each
+    /// service the entity graph says ran on the host `host_id` (called `host_name`) in the
+    /// last day under the instance or hypervisor of its cloud the host is
+    /// (`getPlacementOfHost`, `reconcilePlacementInTopology`). Nothing for a host that is not
+    /// linked to a cloud, or is no part of it found.
+    async fn place_host_in_topology(
+        &self,
+        _project_id: &str,
+        _host_id: &str,
+        _host_name: &str,
+    ) -> Result<(), ServiceResolutionError> {
+        Ok(())
+    }
+
     /// Best-effort: puts labels, by name, on a resource's row.
     async fn attach_resource_labels(
         &self,
@@ -1130,6 +1188,161 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .await;
     }
 
+    async fn link_host_to_proxmox_guest(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+    ) -> Result<bool, ServiceResolutionError> {
+        let linked: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "proxmoxClusterId"::text FROM "Host"
+               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+        )
+        .bind(host_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        let Some(linked) = linked else {
+            return Ok(false);
+        };
+        if linked.is_some() {
+            return Ok(true);
+        }
+        // `ProxmoxResourceService.findGuestClusterIdByName`: `findWithSameText`, the name
+        // trimmed and compared whatever its case, and of two guests so called the newest, as
+        // `findOneBy` reads with no order asked.
+        let name = host_name.trim().to_lowercase();
+        if name.is_empty() {
+            return Ok(false);
+        }
+        let cluster: Option<String> = sqlx::query_scalar(
+            r#"SELECT "proxmoxClusterId"::text FROM "ProxmoxResource"
+               WHERE "projectId" = $1::uuid AND "kind" = 'Guest' AND LOWER("name") = $2
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        let Some(cluster) = cluster else {
+            return Ok(false);
+        };
+        // A link made meanwhile, by a person or another replica, stands.
+        sqlx::query(
+            r#"UPDATE "Host" SET "proxmoxClusterId" = $1::uuid, "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2::uuid AND "proxmoxClusterId" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(&cluster)
+        .bind(host_id)
+        .execute(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(true)
+    }
+
+    async fn link_host_to_openstack(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+        host_id_attribute: Option<&str>,
+    ) -> Result<bool, ServiceResolutionError> {
+        let (Ok(project), Ok(host)) = (
+            uuid::Uuid::parse_str(project_id),
+            uuid::Uuid::parse_str(host_id),
+        ) else {
+            return Ok(false);
+        };
+        let found: Option<(Option<uuid::Uuid>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "openStackCloudId", "hostId" FROM "Host"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(host)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        let Some((linked, said_before)) = found else {
+            return Ok(false);
+        };
+        if linked.is_some() {
+            return Ok(true);
+        }
+        // A batch that does not carry `host.id` still comes from the host that once said it:
+        // without it, a guest called what a hypervisor is called would read as that machine.
+        let host_id_attribute = host_id_attribute
+            .filter(|said| !said.is_empty())
+            .or(said_before.as_deref());
+        let Some(cloud) = openstack_links::find_cloud_of_host(
+            &self.pool,
+            project,
+            host_id_attribute,
+            Some(host_name),
+        )
+        .await
+        .map_err(store_error)?
+        else {
+            return Ok(false);
+        };
+        // A link made meanwhile, by a person or another replica, stands.
+        sqlx::query(
+            r#"UPDATE "Host" SET "openStackCloudId" = $1, "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2 AND "openStackCloudId" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud)
+        .bind(host)
+        .execute(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(true)
+    }
+
+    async fn place_host_in_topology(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+    ) -> Result<(), ServiceResolutionError> {
+        let (Ok(project), Ok(host)) = (
+            uuid::Uuid::parse_str(project_id),
+            uuid::Uuid::parse_str(host_id),
+        ) else {
+            return Ok(());
+        };
+        let Some(placement) = openstack_links::placement_of_host(&self.pool, project, host)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(());
+        };
+        let host_key = entity_key(
+            project_id,
+            EntityType::Host,
+            &BTreeMap::from([("host.name".to_string(), host_name.to_string())]),
+        );
+        let mut services = openstack_links::services_on_host(&self.pool, project, &host_key)
+            .await
+            .map_err(store_error)?;
+        // With no service on it, the cloud's parts are still drawn.
+        if services.is_empty() {
+            services.push((None, None));
+        }
+        for (name, namespace) in &services {
+            let service = name.as_deref().map(|name| (name, namespace.as_deref()));
+            let Some(attributes) = openstack_links::placement_attributes(&placement, service)
+            else {
+                continue;
+            };
+            let entities =
+                extract_registry_entities(project_id, &attributes, &[], "", "", &BTreeMap::new());
+            reconcile_entities_in_pg(&self.pool, project_id, &entities, &[], chrono::Utc::now())
+                .await;
+        }
+        Ok(())
+    }
+
     async fn attach_resource_labels(
         &self,
         project_id: &str,
@@ -1373,6 +1586,26 @@ impl TelemetryServiceResolver {
                         signal,
                     )
                     .await;
+                if resource.kind == NonServiceResourceKind::Host {
+                    self.link_host_to_proxmox_guest(
+                        project_id,
+                        &resolution.service_id,
+                        &resource.identifier,
+                    )
+                    .await;
+                    let host_id_attribute = resource
+                        .facts
+                        .iter()
+                        .find(|(column, _)| *column == "hostId")
+                        .map(|(_, value)| value.as_str());
+                    self.link_host_to_openstack(
+                        project_id,
+                        &resolution.service_id,
+                        &resource.identifier,
+                        host_id_attribute,
+                    )
+                    .await;
+                }
             }
             kept.push((resource, resolution));
         }
@@ -1761,6 +1994,80 @@ impl TelemetryServiceResolver {
                 );
                 None
             }
+        }
+    }
+
+    /// `tryLinkHostToProxmoxGuest`: a host called what a Proxmox guest of its project is
+    /// called is (almost certainly) the agent running inside that guest, so the host is
+    /// linked to the guest's cluster and their pages show each other. On the host's
+    /// maintenance fence, so at most one look a host a window; a link made, or found, is
+    /// remembered for a day, a miss not at all. Best effort: finding a host never waits on
+    /// the Proxmox inventory.
+    async fn link_host_to_proxmox_guest(&self, project_id: &str, host_id: &str, host_name: &str) {
+        let cache_key = format!("{HOST_PROXMOX_LINK_CACHE_NAMESPACE}:{project_id}:{host_id}");
+        if self.shared.get(&cache_key).await.ok().flatten().is_some() {
+            return;
+        }
+        match self
+            .store
+            .link_host_to_proxmox_guest(project_id, host_id, host_name)
+            .await
+        {
+            Ok(true) => {
+                let _ = self
+                    .shared
+                    .set(&cache_key, "1".to_string(), HOST_PROXMOX_LINK_CACHE_TTL)
+                    .await;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!("Host -> Proxmox guest link failed for host {host_id}: {err}");
+            }
+        }
+    }
+
+    /// `tryLinkHostToOpenStack`: a host that is a part of an OpenStack cloud, the instance its
+    /// `host.id` names or a hypervisor its name matches, is linked to that cloud, and its
+    /// services are drawn under that part in Topology. On the host's maintenance fence; a link
+    /// made, or found, is remembered for a day, a miss not at all. Best effort: finding a host
+    /// never waits on the OpenStack inventory.
+    async fn link_host_to_openstack(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+        host_id_attribute: Option<&str>,
+    ) {
+        let cache_key = format!("{HOST_OPENSTACK_LINK_CACHE_NAMESPACE}:{project_id}:{host_id}");
+        let is_linked = self.shared.get(&cache_key).await.ok().flatten().is_some();
+        if !is_linked {
+            match self
+                .store
+                .link_host_to_openstack(project_id, host_id, host_name, host_id_attribute)
+                .await
+            {
+                Ok(true) => {
+                    let _ = self
+                        .shared
+                        .set(&cache_key, "1".to_string(), HOST_OPENSTACK_LINK_CACHE_TTL)
+                        .await;
+                }
+                // Nothing matches, or two parts do: the next window looks again.
+                Ok(false) => return,
+                Err(err) => {
+                    tracing::warn!("Host -> OpenStack link failed for host {host_id}: {err}");
+                    return;
+                }
+            }
+        }
+        // Every window, not once a day: a map leaves out what has not reported inside its
+        // time range, and an instance can move.
+        if let Err(err) = self
+            .store
+            .place_host_in_topology(project_id, host_id, host_name)
+            .await
+        {
+            tracing::warn!("Host -> OpenStack link failed for host {host_id}: {err}");
         }
     }
 

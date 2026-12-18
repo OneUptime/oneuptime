@@ -15,23 +15,26 @@
 //! - `POST /workspace-ask-to-connect/:workspaceType`: asks every member who
 //!   has not connected to connect, by a direct message from the bot;
 //! - `POST /workspace-notification-summary/test/:id` ("Send Test Now"):
-//!   posts a summary in its channels at once ([`SummarySender`]).
+//!   posts a summary in its channels at once ([`SummarySender`]);
+//! - `POST /workspace-notification-rule/test/:id` ("Test Rule"): posts a
+//!   test message where a rule posts, opening its channel first when it
+//!   opens one for each record ([`ou_notifications::test_rule`]).
 //!
 //! The rest of these routes are not served yet. Each refuses first as
 //! Node's route refuses a caller it would not let through, then says it is
-//! not served ([`crate::unserved`]): testing a rule, and who is in a
-//! record's channels and adding people to them.
+//! not served ([`crate::unserved`]): who is in a record's channels and
+//! adding people to them.
 
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, refusing, Check, Envelope, Permissions, Unserved};
+use crate::unserved::{first_refusal, Check, Envelope, Permissions};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, MethodFilter};
+use axum::routing::{get, post};
 use axum::Router;
 use ou_cache::CacheBackend;
 use ou_db_pg::server_products::ProductKey;
@@ -39,6 +42,7 @@ use ou_db_pg::{find_table, PlanType};
 use ou_notifications::teams::MicrosoftTeamsCloud;
 use ou_notifications::workspace_ask_to_connect::{AskError, AskWorkspace, WorkspaceAskToConnect};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::{test_rule, RuleTestError};
 use ou_wire::ExceptionCode;
 use ou_workers::workspace_summary::{SummarySendError, SummarySender};
 use serde::Serialize;
@@ -62,7 +66,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/workspace-notification-rule/test/{workspaceNotifcationRuleId}",
-            refusing(MethodFilter::POST, &RULE_TEST),
+            post(rule_test),
         )
         .route(
             "/workspace-notification-summary/test/{workspaceNotificationSummaryId}",
@@ -1599,24 +1603,62 @@ async fn summary_test(
 }
 
 // ============================================================================
-// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
+// POST /workspace-notification-rule/test/:id
 // ============================================================================
 
 /// `TestSendAccess`'s `TEST_NOTIFICATION_PERMISSION_MESSAGE`.
 const TEST_NOTIFICATION_REFUSED: &str =
     "You do not have permission to send test notifications in this project.";
 
-/// `POST /workspace-notification-rule/test/:id` ("Test Rule"):
-/// `TestSendAccess.assertMaySendTest` of a rule.
-static RULE_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::Member,
-        Check::CanWrite,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
-    ],
-    "Testing a workspace notification rule is not served by this OneUptime server yet.",
-);
+/// `TestSendAccess.assertMaySendTest` of a rule, before the rule is read: a
+/// member, on a credential that may make changes, on the plan rules are sold
+/// on, who could create one - whoever could make OneUptime post into these
+/// channels anyway.
+static RULE_TEST_CHECKS: &[Check] = &[
+    Check::Member,
+    Check::CanWrite,
+    Check::OnPlan(PlanType::Growth),
+    Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
+];
+
+/// "Test Rule" (`testRule`): posts a test message where the rule posts, and
+/// for a rule that opens a channel for each record opens one, invites the
+/// person testing and posts there. Answers nothing more; what the rule, a
+/// connection or a workspace refused is a 400 in Node's words.
+async fn rule_test(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(rule_id): Path<String>,
+) -> Response {
+    let no_params = HashMap::new();
+    if let Some(refused) = first_refusal(
+        RULE_TEST_CHECKS,
+        Envelope::Thrown,
+        &state,
+        &headers,
+        &no_params,
+        &Value::Null,
+    )
+    .await
+    {
+        return refused;
+    }
+    let tested =
+        match read_tested_record(&state, &headers, "WorkspaceNotificationRule", &rule_id).await {
+            Ok(tested) => tested,
+            Err(refused) => return refused,
+        };
+    // A member signed in: an API key reaches no rule test (`Check::Member`).
+    let Some(tester) = tested.user_id else {
+        return thrown(ExceptionCode::NotAuthorizedException, NOT_OF_PROJECT);
+    };
+    let posts = bot_posts(&state, tested.pool);
+    match test_rule(&posts, tested.pool, tested.record_id, tester).await {
+        Ok(()) => no_cache_json(json!({})),
+        Err(RuleTestError::Refused(message)) => thrown(ExceptionCode::BadDataException, message),
+        Err(RuleTestError::Unavailable(reason)) => PlatformError::Internal(reason).into_response(),
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -454,26 +454,6 @@ const SETTINGS = {
     reason:
       "how often npm start has npm run doctor check this server and report to OneUptime Health: on Kubernetes, the chart's doctor CronJob checks the cluster, as doctor.schedule says",
   },
-  APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
-  INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
-  GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
-    path: "probes.one.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  GLOBAL_PROBE_2_NODE_MAX_HEAP_MB: { reason: PROBE_TWO },
-  GLOBAL_RUNNER_NODE_MAX_HEAP_MB: {
-    path: "globalRunner.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  WORKER_NODE_MAX_HEAP_MB: { path: "worker.nodeMaxHeapMb", as: asInteger },
-  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
-    path: "criticalWorker.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
-    path: "telemetryWriter.nodeMaxHeapMb",
-    as: asInteger,
-  },
   GLOBAL_PROBE_1_MEMORY_LIMIT: {
     reason:
       "Docker's memory limit for probe-1: on Kubernetes, give the probe its memory in probes.one.resources",

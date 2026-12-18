@@ -11,42 +11,38 @@ const { writeFileAtomically } = require("./WriteConfig");
  * WHY
  *
  * Docker Compose gives none of OneUptime's containers a memory limit, so
- * each service took the most its own default allowed: every Node.js
- * service's image let V8 grow its heap to 8096 MB (the start script's rule,
- * Tests/Ops/NodeImageHeapLimit.test.js), ClickHouse took up to 80% of the
- * server's memory and Valkey 2 GB. On an 8 GB server those ceilings add up
- * to several times its memory. A busy moment in one service then ran the
- * whole server out of memory, and the kernel killed the process it chose -
- * ClickHouse or PostgreSQL as often as the one that grew - where a limit of
- * the service's own would have had V8 collect harder, ClickHouse refuse one
- * query, or Valkey refuse one write (#12131).
+ * each datastore took the most its own default allowed: ClickHouse up to 80%
+ * of the server's memory, and Valkey 2 GB. On an 8 GB server that leaves
+ * OneUptime's own services too little. A busy moment then ran the whole
+ * server out of memory, and the kernel killed the process it chose, where a
+ * limit of the datastore's own would have had ClickHouse refuse one query, or
+ * Valkey refuse one write (#12131).
  *
  * So on a server where Docker has less than 16 GB, `npm start` gives each of
  * them a limit, a share of Docker's memory, and writes it into config.env,
- * where the compose files read it (docker-compose.base.yml). With
- * PostgreSQL's shared buffers they come to about four fifths of the memory:
- * the rest is for the server itself, nginx, PostgreSQL's connections and
- * what each Node.js process holds beside its heap. The shares follow what
- * the services were measured to use (Scripts/Perf/README.md: the app's live
- * heap held at 400-433 MB under steady load, the ingress sidecar's was
- * 150 MB, the probe's 91 MB, the Runner's 64 MB, and ClickHouse used
- * 1.3-1.6 GB), with room for a busy moment above that. The app's, the
- * ingress sidecar's and the Runner's heaps are never below what the Helm
- * chart's small profile gives them; the probe's checks run their browsers
- * outside its heap, which takes less than the chart's on a small server.
+ * where the compose files read it (docker-compose.base.yml). It keeps a share
+ * for each of OneUptime's own services beside them. With PostgreSQL's shared
+ * buffers, the limits and those shares come to about four fifths of the
+ * memory: the rest is for the server itself and PostgreSQL's connections.
+ *
+ * OneUptime's services run no Node.js any more, so nothing sets a ceiling of
+ * theirs: they hold what their work needs. The share each is kept is the heap
+ * its Node.js release had, by what that was measured to use with room for a
+ * busy moment (Scripts/Perf/README.md). It is more than they need, so the
+ * datastores got no bigger as the services got smaller. npm start wrote those
+ * heaps into config.env (APP_NODE_MAX_HEAP_MB and the rest), where nothing
+ * reads them since 18.8.0: it empties the ones it wrote (#14756).
  *
  * Every limit but probe-1's is one a service keeps to by itself, with no
- * container memory limit for the kernel to enforce: V8 collects harder near
- * its heap ceiling (NODE_MAX_HEAP_MB, which the images' start scripts read),
- * ClickHouse refuses a query that would take it past
- * max_server_memory_usage, and Valkey refuses a write past its maxmemory,
- * which the app answers with an error the sender retries.
+ * container memory limit for the kernel to enforce: ClickHouse refuses a
+ * query that would take it past max_server_memory_usage, and Valkey refuses
+ * a write past its maxmemory, which the app answers with an error the sender
+ * retries.
  *
- * probe-1 gets a container memory limit as well, GLOBAL_PROBE_1_MEMORY_LIMIT
- * (#12514). Its synthetic checks run browsers beside its heap, usually 600
- * to 900 MiB each, and with no limit it ran up to 4 at once of up to 1.5 GiB
- * each, beside the limits sized here. Under a limit the probe fits them to
- * it (packages/Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts):
+ * probe-1 gets a container memory limit, GLOBAL_PROBE_1_MEMORY_LIMIT
+ * (#12514). Its synthetic checks run browsers beside it, usually 600 to 900
+ * MiB each, and with no limit it ran up to 4 at once of up to 1.5 GiB each,
+ * beside the limits sized here. Under a limit the probe fits them to it:
  * 2048m holds the probe and one check of up to 1.5 GiB, which it then runs
  * one at a time. That limit is not counted in what the limits come to: a
  * check holds its browser only while it runs, and counted, the 2048m would
@@ -58,9 +54,8 @@ const { writeFileAtomically } = require("./WriteConfig");
  *
  * docker-compose.low-ram.yml gives every container a memory limit of its own
  * and sizes each service inside it, so with that override nothing is sized
- * here. A limit config.env already has is taken by a service under it only
- * where it is the smaller: the start scripts take the smaller heap, and
- * ClickHouse the smaller of max_server_memory_usage and its ratio of the
+ * here. A limit config.env already has is taken by ClickHouse under it only
+ * where it is the smaller: of max_server_memory_usage and its ratio of the
  * container's memory.
  *
  * A limit is written where config.env has none, the setting missing or
@@ -76,20 +71,19 @@ const { writeFileAtomically } = require("./WriteConfig");
  * less from one boot to the next resize nothing, and limits that came to
  * 85% of the memory come to no more than 90% of what is left. Without that
  * record, the limits sized for an 8 GB server stayed on one given 32 GB:
- * the app kept its 1920 MB heap and ClickHouse its 2.5 GiB, and the
- * restarts the memory was added for went on, in silence. A value someone
+ * ClickHouse kept its 2.5 GiB, and the refused queries the memory was added
+ * for went on, in silence. A value someone
  * set is never changed; one below half of what npm start gives the server
  * is said. With no record, as in a config.env from before it, a limit at
  * the value npm start gives the server now is taken as npm start's own.
  *
  * The scale overlay, docker-compose.scale.yml, is for servers of 16 GB and
  * more, where npm start sized nothing, and it starts two workers and two
- * telemetry writers, each with the images' 8096 MB heap, beside the app's,
- * a 4 GB Valkey and 1 GB of PostgreSQL shared buffers: on a 16 GB server
- * the ceilings came to several times its memory, and a telemetry flood
- * ended with the kernel killing ClickHouse or PostgreSQL (#12918). With the
- * overlay, npm start sizes the limits on every server, the tiers' heaps
- * too, each replica counted (SCALE_BUDGETS).
+ * telemetry writers beside the app, a 4 GB Valkey and 1 GB of PostgreSQL
+ * shared buffers: on a 16 GB server a telemetry flood ended with the kernel
+ * killing ClickHouse or PostgreSQL (#12918). With the overlay, npm start
+ * sizes the limits on every server, and keeps a share for each replica of
+ * the tiers (SCALE_BUDGETS).
  *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.
@@ -156,18 +150,13 @@ const TIER_WORDS = {
   "telemetry-writer": "telemetry writers",
 };
 
-// The heap the images give Node.js with no NODE_MAX_HEAP_MB and no container limit.
-const UNSET_HEAP_MB = 8096;
-// The floor they raise a smaller NODE_MAX_HEAP_MB to.
-const SMALLEST_HEAP_MB = 256;
-// A NODE_MAX_HEAP_MB of this many digits or more is no number to them.
-const HEAP_DIGITS_IGNORED = 8;
+// The most memory kept for one of OneUptime's services, in MB.
+const MOST_KEPT_MB = 8096;
 
 const CLICKHOUSE_SETTING = "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE";
 const CLICKHOUSE_RATIO_SETTING = "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO";
 // ClickHouse's share of the memory when CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO is empty.
 const UNSET_CLICKHOUSE_RATIO = 0.8;
-const RUNNER_SETTING = "GLOBAL_RUNNER_NODE_MAX_HEAP_MB";
 const RUNNER_REPLICAS_SETTING = "GLOBAL_RUNNER_REPLICAS";
 const POSTGRES_SHARED_BUFFERS_SETTING = "POSTGRES_SHARED_BUFFERS";
 // PostgreSQL's shared buffers when POSTGRES_SHARED_BUFFERS is empty.
@@ -186,27 +175,27 @@ const PROBE_1_SYNTHETIC_SETTINGS = [
 /*
  * The limits `npm start` sizes: each a share of Docker's memory (one
  * `divisor`th of it), at least `minimumMb`, written as the service reads it
- * (`unit`): a heap in MB, ClickHouse's in bytes, Valkey's as "<n>mb", a
- * container's as Compose's "<n>m". `unsetMb` is what the service takes with
- * the setting empty. One with no `divisor` is `minimumMb` on every server;
- * one not `counted` is left out of what the limits come to; and one is not
- * sized while config.env sets any of its `heldBy`.
+ * (`unit`): ClickHouse's in bytes, Valkey's as "<n>mb", a container's as
+ * Compose's "<n>m". `unsetMb` is what the service takes with the setting
+ * empty. One with no `divisor` is `minimumMb` on every server; one not
+ * `counted` is left out of what the limits come to; and one is not sized
+ * while config.env sets any of its `heldBy`.
  *
- * On an 8 GB server (8.1 GB to Docker): the app's heap 1920 MB, ClickHouse
- * 2560 MiB, Valkey 448 MB, the probe's heap 448 MB, the ingress sidecar's
- * and the Runner's 384 MB each - 6.7 GB with PostgreSQL's 256 MB of shared
- * buffers, 83% of the memory. The Helm chart's small profile gives the app
- * a 1536 MB heap, the probe 768 MB, the ingress sidecar and the Runner
- * 384 MB.
+ * One with a `service` in place of a `setting` is the share kept for a
+ * service of OneUptime's, which no setting holds it to. `wroteTo` is where
+ * npm start wrote it as that service's Node.js heap up to 18.7.0 (#14756).
+ *
+ * On an 8 GB server (8.1 GB to Docker): ClickHouse 2560 MiB and Valkey 448
+ * MB, beside 1920 MB for the app, 448 MB for the probe, and 384 MB each for
+ * the ingress and the Runner - 6.7 GB with PostgreSQL's 256 MB of shared
+ * buffers, 83% of the memory.
  */
 const BUDGETS = [
   {
-    setting: "APP_NODE_MAX_HEAP_MB",
+    service: "app",
+    wroteTo: "APP_NODE_MAX_HEAP_MB",
     divisor: 4,
-    // The low-RAM override's app heap, there with telemetry ingestion off.
     minimumMb: 1536,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
   },
   {
     setting: CLICKHOUSE_SETTING,
@@ -224,11 +213,10 @@ const BUDGETS = [
     unsetMb: 2048,
   },
   {
-    setting: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+    service: "probe-1",
+    wroteTo: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
     divisor: 16,
     minimumMb: 384,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
   },
   {
     setting: PROBE_1_LIMIT_SETTING,
@@ -249,59 +237,55 @@ const BUDGETS = [
     heldBy: PROBE_1_SYNTHETIC_SETTINGS,
   },
   {
-    setting: "INGRESS_NODE_MAX_HEAP_MB",
+    service: "ingress",
+    wroteTo: "INGRESS_NODE_MAX_HEAP_MB",
     divisor: 20,
     minimumMb: 384,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
   },
   {
-    setting: RUNNER_SETTING,
+    service: "global-runner",
+    wroteTo: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB",
     divisor: 20,
     minimumMb: 384,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
-    // One heap per replica.
+    // A share per replica.
     replicas: { setting: RUNNER_REPLICAS_SETTING, unset: 1 },
   },
 ];
 
 /*
  * The limits npm start sizes with the scale overlay (#12918), on every
- * server. A heap's `replicas` say how many of it run (`unset` when the
- * setting is empty), its `profile` whether any do; none is sized above the
- * images' own 8096 MB (`maximumMb`). ClickHouse takes what is left of
- * SCALE_SHARE of the memory (`remainder`) once every other limit here, at
- * its default replicas, the overlay's 4 GB Valkey and its 1 GB of shared
- * buffers have theirs: ClickHouse refuses a query past its limit, where a
- * Node.js service out of heap restarts. Valkey reads SCALE_VALKEY_MAX_MEMORY
- * under the overlay, so VALKEY_MAX_MEMORY is not sized. probe-1's container
- * limit grows with the memory, so a bigger server runs more synthetic
- * checks at once: one on a 16 GB server, two on 32 GB, four on 64 GB.
+ * server. A service's `replicas` say how many of it run (`unset` when the
+ * setting is empty), its `profile` whether any do; none is kept more than
+ * 8096 MB (`maximumMb`). ClickHouse takes what is left of SCALE_SHARE of the
+ * memory (`remainder`) once every service here, at its default replicas, the
+ * overlay's 4 GB Valkey and its 1 GB of shared buffers have theirs:
+ * ClickHouse refuses a query past its limit, where a service out of memory
+ * stops. Valkey reads SCALE_VALKEY_MAX_MEMORY under the overlay, so
+ * VALKEY_MAX_MEMORY is not sized. probe-1's container limit grows with the
+ * memory, so a bigger server runs more synthetic checks at once: one on a
+ * 16 GB server, two on 32 GB, four on 64 GB.
  *
- * On a 16 GB server, with the three tiers: the app's heap 1856 MB, each
- * worker's and each critical worker's 512 MB, each telemetry writer's 384
- * MB, the probe's 448 MB, the ingress sidecar's and the Runner's 384 MB
- * each, ClickHouse 1920 MiB - with Valkey's 4 GB and PostgreSQL's 1 GB, 85%
- * of the memory. ClickHouse is given what is left with every tier running,
- * so a tier turned on later takes nothing it needs.
+ * On a 16 GB server, with the three tiers: 1856 MB kept for the app, 512 MB
+ * for each worker and each critical worker, 384 MB for each telemetry
+ * writer, 448 MB for the probe, 384 MB each for the ingress and the Runner,
+ * and ClickHouse 1920 MiB - with Valkey's 4 GB and PostgreSQL's 1 GB, 85% of
+ * the memory. ClickHouse is given what is left with every tier running, so a
+ * tier turned on later takes nothing it needs.
  */
 const SCALE_BUDGETS = [
   {
-    setting: "APP_NODE_MAX_HEAP_MB",
+    service: "app",
+    wroteTo: "APP_NODE_MAX_HEAP_MB",
     divisor: 8,
     minimumMb: 1536,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
   },
   {
-    setting: "WORKER_NODE_MAX_HEAP_MB",
+    service: "worker",
+    wroteTo: "WORKER_NODE_MAX_HEAP_MB",
     divisor: 28,
     minimumMb: 512,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
     replicas: { setting: "WORKER_REPLICAS", unset: 2 },
     profile: "worker",
   },
@@ -310,22 +294,20 @@ const SCALE_BUDGETS = [
    * (#12914), with the worker's share and floor.
    */
   {
-    setting: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+    service: "critical-worker",
+    wroteTo: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
     divisor: 28,
     minimumMb: 512,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
     replicas: { setting: "CRITICAL_WORKER_REPLICAS", unset: 2 },
     profile: "critical-worker",
   },
   {
-    setting: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+    service: "telemetry-writer",
+    wroteTo: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
     divisor: 40,
     minimumMb: 384,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
     replicas: { setting: "TELEMETRY_WRITER_REPLICAS", unset: 2 },
     profile: "telemetry-writer",
   },
@@ -337,12 +319,11 @@ const SCALE_BUDGETS = [
     unsetMb: null,
   },
   {
-    setting: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+    service: "probe-1",
+    wroteTo: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
     divisor: 32,
     minimumMb: 384,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
   },
   {
     setting: PROBE_1_LIMIT_SETTING,
@@ -354,43 +335,23 @@ const SCALE_BUDGETS = [
     heldBy: PROBE_1_SYNTHETIC_SETTINGS,
   },
   {
-    setting: "INGRESS_NODE_MAX_HEAP_MB",
+    service: "ingress",
+    wroteTo: "INGRESS_NODE_MAX_HEAP_MB",
     divisor: 40,
     minimumMb: 384,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
   },
   {
-    setting: RUNNER_SETTING,
+    service: "global-runner",
+    wroteTo: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB",
     divisor: 40,
     minimumMb: 384,
-    maximumMb: UNSET_HEAP_MB,
-    unit: "megabytes",
-    unsetMb: UNSET_HEAP_MB,
+    maximumMb: MOST_KEPT_MB,
     replicas: { setting: RUNNER_REPLICAS_SETTING, unset: 1 },
   },
 ];
 
-/*
- * The setting that holds each Node.js service's heap, by its Compose
- * service, for what the doctor says when one runs out of it. npm start
- * sizes docker-compose.scale.yml's worker, critical-worker and
- * telemetry-writer with that overlay (SCALE_BUDGETS), and probe-2's never:
- * docker-compose.yml does not run it.
- */
-const NODE_HEAP_SETTINGS = {
-  app: "APP_NODE_MAX_HEAP_MB",
-  worker: "WORKER_NODE_MAX_HEAP_MB",
-  "critical-worker": "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
-  "telemetry-writer": "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
-  "probe-1": "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
-  "probe-2": "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",
-  "global-runner": RUNNER_SETTING,
-  ingress: "INGRESS_NODE_MAX_HEAP_MB",
-};
-
-// The limits npm start sizes for a stack (`mode`, STOCK when none is given).
+// The limits npm start sizes for a stack (`mode`, STOCK when none is given), and the shares it keeps.
 const budgetsOf = (mode) => {
   return mode === SCALE ? SCALE_BUDGETS : BUDGETS;
 };
@@ -402,19 +363,30 @@ const budgetOf = (setting, mode) => {
   });
 };
 
-// Every setting npm start sizes for some stack.
-const sizedSettings = () => {
+// Where npm start writes a limit of some stack, or wrote a service's Node.js heap.
+const writtenSettings = () => {
   const settings = [];
 
   for (const mode of MODES) {
     for (const budget of budgetsOf(mode)) {
-      if (settings.indexOf(budget.setting) === -1) {
-        settings.push(budget.setting);
+      const setting = budget.setting || budget.wroteTo;
+
+      if (settings.indexOf(setting) === -1) {
+        settings.push(setting);
       }
     }
   }
 
   return settings;
+};
+
+// Whether npm start wrote a service's Node.js heap to `setting`, which nothing reads now.
+const isHeapSetting = (setting) => {
+  return MODES.some((mode) => {
+    return budgetsOf(mode).some((budget) => {
+      return budget.wroteTo === setting;
+    });
+  });
 };
 
 // Whether npm start sizes the limits of a server with this much memory.
@@ -537,11 +509,12 @@ const writtenValueOf = (budget, megabytes) => {
 
 /*
  * Pure: every limit npm start gives a server with `memoryBytes`, as
- * [{ setting, megabytes, value }], or none for a server of 16 GB or more,
- * or one whose memory Docker did not say. `mode`: the stack, STOCK when
- * none is given.
+ * [{ setting, megabytes, value }], and every share it keeps for a service of
+ * OneUptime's, as [{ service, wroteTo, megabytes }], or none for a server of
+ * 16 GB or more, or one whose memory Docker did not say. `mode`: the stack,
+ * STOCK when none is given.
  */
-const budgetFor = (memoryBytes, mode) => {
+const sharesOf = (memoryBytes, mode) => {
   if (!isSizedIn(memoryBytes, mode)) {
     return [];
   }
@@ -569,6 +542,14 @@ const budgetFor = (memoryBytes, mode) => {
         )
       : sized[index];
 
+    if (budget.service) {
+      return {
+        service: budget.service,
+        wroteTo: budget.wroteTo,
+        megabytes: megabytes,
+      };
+    }
+
     return {
       setting: budget.setting,
       megabytes: megabytes,
@@ -577,27 +558,36 @@ const budgetFor = (memoryBytes, mode) => {
   });
 };
 
+// Pure: the limits of them, which npm start writes into config.env.
+const budgetFor = (memoryBytes, mode) => {
+  return sharesOf(memoryBytes, mode).filter((share) => {
+    return share.setting;
+  });
+};
+
 /*
  * Pure: the values npm start wrote, by setting, that config.env may still
  * hold: what it gives each stack a server with `sizedFor`, the memory it
  * recorded; without a record, what it gives this one now (`memoryBytes`,
- * `mode`), as a config.env from before the record has them.
+ * `mode`), as a config.env from before the record has them. The Node.js
+ * heaps it wrote up to 18.7.0 are among them, in MB.
  */
 const writtenValuesOf = (sizedFor, memoryBytes, mode) => {
   const values = {};
   const add = (limits) => {
     for (const limit of limits) {
-      values[limit.setting] = (values[limit.setting] || []).concat([
-        limit.value,
-      ]);
+      const setting = limit.setting || limit.wroteTo;
+      const value = limit.setting ? limit.value : String(limit.megabytes);
+
+      values[setting] = (values[setting] || []).concat([value]);
     }
   };
 
   if (sizedFor === null) {
-    add(budgetFor(memoryBytes, mode));
+    add(sharesOf(memoryBytes, mode));
   } else {
     for (const each of MODES) {
-      add(budgetFor(sizedFor, each));
+      add(sharesOf(sizedFor, each));
     }
   }
 
@@ -643,12 +633,6 @@ const megabytesOf = (budget, value) => {
     return null;
   }
 
-  if (budget.unit === "megabytes") {
-    return /^\d+$/.test(text) && text.length < HEAP_DIGITS_IGNORED
-      ? Number(text)
-      : null;
-  }
-
   if (budget.unit === "bytes") {
     return /^\d+$/.test(text) ? Number(text) / MEBIBYTE : null;
   }
@@ -673,21 +657,10 @@ const megabytesOf = (budget, value) => {
 /*
  * Pure: the most memory a limit as config.env writes it lets its service
  * take, in MB, or null for no limit or none it would read: ClickHouse,
- * Valkey and Compose read 0 as no limit, and the images raise a smaller
- * heap to 256 MB.
+ * Valkey and Compose read 0 as no limit.
  */
 const holdsMbOf = (budget, value) => {
-  const megabytes = megabytesOf(budget, value);
-
-  if (megabytes === null) {
-    return null;
-  }
-
-  if (budget.unit === "megabytes") {
-    return Math.max(SMALLEST_HEAP_MB, megabytes);
-  }
-
-  return megabytes === 0 ? null : megabytes;
+  return megabytesOf(budget, value) || null;
 };
 
 // PostgreSQL's units for shared_buffers; a bare number is of 8 kB pages.
@@ -717,8 +690,8 @@ const sharedBuffersMbOf = (value, unsetMb) => {
 /*
  * Pure: what the memory limits in config.env's `settings` come to, in MB,
  * for the services a stack (`mode`, STOCK when none is given) runs on a
- * server with `memoryBytes`: each Node.js heap as the images take it, once
- * per replica (the global Runner's, and the scale overlay's tiers' that
+ * server with `memoryBytes`: the share kept for each of OneUptime's own,
+ * once per replica (the global Runner's, and the scale overlay's tiers' that
  * COMPOSE_PROFILES, `profiles`, runs), ClickHouse's limit (the smaller of
  * CLICKHOUSE_MAX_SERVER_MEMORY_USAGE and its ratio of the memory), Valkey's,
  * and PostgreSQL's shared buffers. Not probe-1's container limit, whose
@@ -752,6 +725,11 @@ const limitsTotalMb = (settings, memoryBytes, mode, profiles) => {
       continue;
     }
 
+    if (budget.service) {
+      total += sizedMbOf(budget, memoryBytes) * replicasOf(budget, settings);
+      continue;
+    }
+
     const configured = megabytesOf(budget, settings.get(budget.setting));
 
     if (budget.setting === CLICKHOUSE_SETTING) {
@@ -765,13 +743,7 @@ const limitsTotalMb = (settings, memoryBytes, mode, profiles) => {
       continue;
     }
 
-    let megabytes = configured === null ? budget.unsetMb : configured;
-
-    if (budget.unit === "megabytes") {
-      megabytes = Math.max(SMALLEST_HEAP_MB, megabytes);
-    }
-
-    total += megabytes * replicasOf(budget, settings);
+    total += configured === null ? budget.unsetMb : configured;
   }
 
   return total;
@@ -830,7 +802,8 @@ const withValues = (contents, values) => {
  *   sized     limits config.env had none of, now set: [{ setting, value }]
  *   resized   limits npm start wrote for other memory, sized again:
  *             [{ setting, from, to }]
- *   emptied   limits npm start wrote that this server gets none of:
+ *   emptied   limits npm start wrote that this server gets none of, and
+ *             the Node.js heaps it wrote, which nothing reads now:
  *             [{ setting, value }]
  *   kept      limits set, and kept: [{ setting, value, megabytes,
  *             sizedValue, sizedMegabytes }]
@@ -934,8 +907,8 @@ const sizeMemoryBudget = (contents, memoryBytes, options) => {
     }
   }
 
-  // npm start's own limits this server gets none of.
-  for (const setting of sizedSettings()) {
+  // npm start's own limits this server gets none of, and the Node.js heaps it wrote.
+  for (const setting of writtenSettings()) {
     const value = settings.get(setting);
     const inBudget = budget.some((limit) => {
       return limit.setting === setting;
@@ -992,7 +965,13 @@ const budgetFindings = (options) => {
   const mode = options.mode || STOCK;
   const sized = options.sized || [];
   const resized = options.resized || [];
-  const emptied = options.emptied || [];
+  // The Node.js heaps npm start wrote, said on their own.
+  const heaps = (options.emptied || []).filter((entry) => {
+    return isHeapSetting(entry.setting);
+  });
+  const emptied = (options.emptied || []).filter((entry) => {
+    return !isHeapSetting(entry.setting);
+  });
   const below = options.below || [];
   const kept = options.kept || [];
   const held = options.held || [];
@@ -1004,6 +983,15 @@ const budgetFindings = (options) => {
       }),
     );
   };
+
+  if (heaps.length > 0) {
+    const one = heaps.length === 1;
+
+    findings.push({
+      level: "ok",
+      message: `Emptied ${assignments(heaps)} in config.env, the Node.js ${one ? "heap" : "heaps"} npm start had sized there: OneUptime's services run no Node.js any more, so nothing reads ${one ? "it" : "them"}. Delete ${one ? "the line" : "the lines"} when you like.`,
+    });
+  }
 
   if (!isSizedIn(memoryBytes, mode)) {
     // npm start's own limits gone: sized for a smaller server, or for the scale overlay, now left out.
@@ -1061,11 +1049,11 @@ const budgetFindings = (options) => {
       level: "ok",
       message:
         (sizedBefore
-          ? `Docker has ${memory} now, and had ${gigabytes(sizedBefore)} when npm start sized each service's memory limit, so it sized them again in config.env: `
-          : `Sized each service's memory limit to the ${memory} Docker has, in config.env: `) +
+          ? `Docker has ${memory} now, and had ${gigabytes(sizedBefore)} when npm start sized the memory limits, so it sized them again in config.env: `
+          : `Sized the memory limits to the ${memory} Docker has, in config.env: `) +
         `${listed(changes)}.` +
         (options.reportTotal && !overBudget
-          ? ` With ${mode === SCALE ? "Valkey's memory and " : ""}PostgreSQL's shared buffers, the limits come to ${gigabytes(totalBytes)}, ${share}% of it${uncounted}.`
+          ? ` With ${mode === SCALE ? "Valkey's memory, " : ""}PostgreSQL's shared buffers and what is kept for OneUptime's own services, the limits come to ${gigabytes(totalBytes)}, ${share}% of it${uncounted}.`
           : "") +
         " npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
     });
@@ -1144,13 +1132,13 @@ const budgetFindings = (options) => {
         crowded.map((budget) => {
           return String(budget.replicas.unset);
         }),
-      )}, each with a heap of its own: lower ${few ? "it" : "them"} in config.env, or give Docker more memory.`;
+      )}, each with memory of its own: lower ${few ? "it" : "them"} in config.env, or give Docker more memory.`;
     }
 
     findings.push({
       level: "warn",
       message:
-        `The memory limits in config.env come to ${gigabytes(totalBytes)}, ${share}% of the ${memory} Docker has${uncounted}, ` +
+        `The memory limits in config.env and what is kept for OneUptime's own services come to ${gigabytes(totalBytes)}, ${share}% of the ${memory} Docker has${uncounted}, ` +
         `so a busy moment can still run the server out of memory. ${fix}`,
     });
   }
@@ -1217,7 +1205,7 @@ const applyMemoryBudget = (options) => {
       findings: [
         {
           level: "warn",
-          message: `Could not size each service's memory limit in config.env (${error && error.message ? error.message : error}), so each keeps the limit config.env has for it, or its own default.`,
+          message: `Could not size the memory limits in config.env (${error && error.message ? error.message : error}), so each keeps the limit config.env has for it, or its own default.`,
         },
       ],
     };
@@ -1260,9 +1248,8 @@ module.exports = {
   SCALE_OVERLAY,
   SCALE_SHARE,
   SCALE_BUDGETS,
-  UNSET_HEAP_MB,
+  MOST_KEPT_MB,
   BUDGETS,
-  NODE_HEAP_SETTINGS,
   isSized,
   isSizedIn,
   usesLowRamOverride,
@@ -1270,6 +1257,7 @@ module.exports = {
   runsProfile,
   sizedMbOf,
   budgetOf,
+  sharesOf,
   budgetFor,
   sizedForOf,
   targetOf,
