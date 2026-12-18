@@ -7620,5 +7620,10 @@
   "Grace period ended": "Kulanzfrist beendet",
   "Partly sent": "Teilweise gesendet",
   "No recipients": "Keine Empfänger",
-  "People": "Personen"
+  "People": "Personen",
+  "Blocked Email Domains": "Gesperrte E-Mail-Domains",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Niemand kann sich mit einer E-Mail-Adresse bei diesen Domains oder ihren Subdomains registrieren. Bereits bestehende Konten können sich weiterhin anmelden.",
+  "Edit Blocked Domains": "Gesperrte Domains bearbeiten",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "Eine Domain pro Zeile, zum Beispiel example.com. Eine Änderung gilt ab der nächsten Registrierung.",
+  "No domains are blocked.": "Es sind keine Domains gesperrt."
 }

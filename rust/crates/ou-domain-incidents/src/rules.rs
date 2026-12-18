@@ -1317,6 +1317,275 @@ pub(crate) async fn apply_chosen_label_rules(
 }
 
 // ============================================================================
+// 1b. Privacy Rule Engine
+// ============================================================================
+
+/// Where a record family's privacy rules live (`IncidentPrivacyRule`, `AlertPrivacyRule`,
+/// `IncidentEpisodePrivacyRule`, `AlertEpisodePrivacyRule`) and the record they make private.
+struct PrivacyRuleTableSpec {
+    rule_table: &'static str,
+    rule_fk: &'static str,
+    title_col: &'static str,
+    desc_col: &'static str,
+    severity_join: (&'static str, &'static str),
+    label_filter_join: &'static str,
+    monitor_join: Option<&'static str>,
+    monitor_label_join: Option<&'static str>,
+    record_table: &'static str,
+    rule_kind_words: &'static str,
+    record_words: &'static str,
+}
+
+impl PrivacyRuleTableSpec {
+    const fn for_kind(kind: RuleRecordKind) -> Option<Self> {
+        match kind {
+            RuleRecordKind::Incident => Some(Self {
+                rule_table: "IncidentPrivacyRule",
+                rule_fk: "incidentPrivacyRuleId",
+                title_col: "incidentTitlePattern",
+                desc_col: "incidentDescriptionPattern",
+                severity_join: ("IncidentPrivacyRuleIncidentSeverity", "incidentSeverityId"),
+                label_filter_join: "IncidentPrivacyRuleIncidentLabel",
+                monitor_join: Some("IncidentPrivacyRuleMonitor"),
+                monitor_label_join: Some("IncidentPrivacyRuleMonitorLabel"),
+                record_table: "Incident",
+                rule_kind_words: "Incident Privacy Rule",
+                record_words: "Incident",
+            }),
+            RuleRecordKind::Alert => Some(Self {
+                rule_table: "AlertPrivacyRule",
+                rule_fk: "alertPrivacyRuleId",
+                title_col: "alertTitlePattern",
+                desc_col: "alertDescriptionPattern",
+                severity_join: ("AlertPrivacyRuleAlertSeverity", "alertSeverityId"),
+                label_filter_join: "AlertPrivacyRuleAlertLabel",
+                monitor_join: Some("AlertPrivacyRuleMonitor"),
+                monitor_label_join: Some("AlertPrivacyRuleMonitorLabel"),
+                record_table: "Alert",
+                rule_kind_words: "Alert Privacy Rule",
+                record_words: "Alert",
+            }),
+            RuleRecordKind::IncidentEpisode => Some(Self {
+                rule_table: "IncidentEpisodePrivacyRule",
+                rule_fk: "incidentEpisodePrivacyRuleId",
+                title_col: "episodeTitlePattern",
+                desc_col: "episodeDescriptionPattern",
+                severity_join: (
+                    "IncidentEpisodePrivacyRuleIncidentSeverity",
+                    "incidentSeverityId",
+                ),
+                label_filter_join: "IncidentEpisodePrivacyRuleEpisodeLabel",
+                monitor_join: None,
+                monitor_label_join: None,
+                record_table: "IncidentEpisode",
+                rule_kind_words: "Incident Episode Privacy Rule",
+                record_words: "Episode",
+            }),
+            RuleRecordKind::AlertEpisode => Some(Self {
+                rule_table: "AlertEpisodePrivacyRule",
+                rule_fk: "alertEpisodePrivacyRuleId",
+                title_col: "episodeTitlePattern",
+                desc_col: "episodeDescriptionPattern",
+                severity_join: ("AlertEpisodePrivacyRuleAlertSeverity", "alertSeverityId"),
+                label_filter_join: "AlertEpisodePrivacyRuleEpisodeLabel",
+                monitor_join: None,
+                monitor_label_join: None,
+                record_table: "AlertEpisode",
+                rule_kind_words: "Alert Episode Privacy Rule",
+                record_words: "Episode",
+            }),
+            RuleRecordKind::ScheduledMaintenance => None,
+        }
+    }
+}
+
+/// What a privacy rule run did to a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrivacyRulesApplied {
+    /// The names of the rules that made the record private, in the order they were saved; empty
+    /// when none matched, or the record was private already.
+    pub rule_names: Vec<String>,
+    /// The record's feed line, in Node's words, when a rule made it private.
+    pub feed_markdown: Option<String>,
+}
+
+/// The feed line of a record a privacy rule made private (`RuleFeedMarkdown.executedLine` and the
+/// engines' sentence): `🔒 **Incident Privacy Rule executed:** **Payroll**`, then who may still
+/// see it.
+fn privacy_rule_feed_markdown(spec: &PrivacyRuleTableSpec, rule_names: &[String]) -> String {
+    let plural = if rule_names.len() > 1 { "s" } else { "" };
+    let rules = rule_names
+        .iter()
+        .map(|name| format!("**{}**", ou_markdown::escape::escape_markdown_inline(name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "🔒 **{kind}{plural} executed:** {rules}\n\n{record} has been marked **private** — visible only to its owners, Project Admins, and Project Owners.",
+        kind = spec.rule_kind_words,
+        record = spec.record_words,
+    )
+}
+
+/// Node's `*PrivacyRuleEngineService.applyRulesTo*`, run first when an incident, alert or episode
+/// is created, before anything is posted or sent about it: the project's enabled privacy rules are
+/// matched against the record as label rules are, and when one matches the record is marked
+/// private - read only by its owners, Project Admins and Project Owners. A rule that cannot be
+/// checked in full counts as matching, as Node's do: a record is hidden rather than shown when
+/// its rules cannot be read.
+pub async fn apply_privacy_rules(
+    pool: &PgPool,
+    kind: RuleRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<PrivacyRulesApplied, DomainError> {
+    let Some(spec) = PrivacyRuleTableSpec::for_kind(kind) else {
+        return Ok(PrivacyRulesApplied::default());
+    };
+    let monitor_cols = if spec.monitor_join.is_some() {
+        r#", "monitorNamePattern", "monitorDescriptionPattern""#
+    } else {
+        r#", NULL::text AS "monitorNamePattern", NULL::text AS "monitorDescriptionPattern""#
+    };
+    // Every name here is the schema's own, never the caller's.
+    let sql = format!(
+        r#"SELECT "_id", "name", "criteria",
+                  "{title}" AS "titlePattern",
+                  "{desc}" AS "descPattern"
+                  {monitor_cols}
+           FROM "{table}"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
+        title = spec.title_col,
+        desc = spec.desc_col,
+        table = spec.rule_table,
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed(spec.rule_table, e))?;
+    if rows.is_empty() {
+        return Ok(PrivacyRulesApplied::default());
+    }
+
+    let is_private: Option<Option<bool>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "isPrivate" FROM "{record}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        record = spec.record_table,
+    )))
+    .bind(record_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| pg_failed(spec.record_table, e))?;
+    match is_private {
+        None | Some(Some(true)) => return Ok(PrivacyRulesApplied::default()),
+        Some(_) => {}
+    }
+
+    let Some(subject) = load_rule_subject(pool, kind, project_id, record_id).await? else {
+        return Ok(PrivacyRulesApplied::default());
+    };
+
+    let mut rule_ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        rule_ids.push(
+            row.try_get::<Uuid, _>("_id")
+                .map_err(|e| pg_failed("apply_privacy_rules._id", e))?,
+        );
+    }
+    let (severity_table, severity_col) = spec.severity_join;
+    let sevs_by_rule =
+        load_rule_join_sets(pool, severity_table, spec.rule_fk, severity_col, &rule_ids).await?;
+    let labels_by_rule = load_rule_join_sets(
+        pool,
+        spec.label_filter_join,
+        spec.rule_fk,
+        "labelId",
+        &rule_ids,
+    )
+    .await?;
+    let mons_by_rule = match spec.monitor_join {
+        Some(tbl) => load_rule_join_sets(pool, tbl, spec.rule_fk, "monitorId", &rule_ids).await?,
+        None => HashMap::new(),
+    };
+    let mon_labels_by_rule = match spec.monitor_label_join {
+        Some(tbl) => load_rule_join_sets(pool, tbl, spec.rule_fk, "labelId", &rule_ids).await?,
+        None => HashMap::new(),
+    };
+
+    let text = |row: &sqlx::postgres::PgRow, column: &str| -> Option<String> {
+        row.try_get::<Option<String>, _>(column)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
+    let mut matched: Vec<String> = Vec::new();
+    for row in &rows {
+        let rule_id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| pg_failed("apply_privacy_rules.rule_id", e))?;
+        let filter = LegacyRuleFilter {
+            criteria: row.try_get("criteria").ok().flatten(),
+            severity_ids: sevs_by_rule.get(&rule_id).cloned().unwrap_or_default(),
+            label_ids: labels_by_rule.get(&rule_id).cloned().unwrap_or_default(),
+            monitor_ids: mons_by_rule.get(&rule_id).cloned().unwrap_or_default(),
+            monitor_label_ids: mon_labels_by_rule
+                .get(&rule_id)
+                .cloned()
+                .unwrap_or_default(),
+            title_pattern: text(row, "titlePattern"),
+            description_pattern: text(row, "descPattern"),
+            monitor_name_pattern: text(row, "monitorNamePattern"),
+            monitor_description_pattern: text(row, "monitorDescriptionPattern"),
+            ..LegacyRuleFilter::default()
+        };
+        let matches = match matches_rule(pool, &filter, &subject).await {
+            Ok(matches) => matches,
+            Err(error) => {
+                tracing::warn!(
+                    %project_id,
+                    %record_id,
+                    rule = %rule_id,
+                    error = %error,
+                    "{} could not be checked in full; it counts as matching",
+                    spec.rule_table
+                );
+                true
+            }
+        };
+        if matches {
+            matched.push(text(row, "name").unwrap_or_else(|| "Unnamed Rule".to_string()));
+        }
+    }
+    if matched.is_empty() {
+        return Ok(PrivacyRulesApplied::default());
+    }
+
+    let marked = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{record}"
+           SET "isPrivate" = TRUE, "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "projectId" = $2 AND "isPrivate" IS NOT TRUE"#,
+        record = spec.record_table,
+    )))
+    .bind(record_id)
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .map_err(|e| pg_failed(spec.record_table, e))?;
+    if marked.rows_affected() == 0 {
+        return Ok(PrivacyRulesApplied::default());
+    }
+    let feed_markdown = privacy_rule_feed_markdown(&spec, &matched);
+    Ok(PrivacyRulesApplied {
+        rule_names: matched,
+        feed_markdown: Some(feed_markdown),
+    })
+}
+
+// ============================================================================
 // 2. Owner Rule Engine
 // ============================================================================
 

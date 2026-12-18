@@ -7620,5 +7620,10 @@
   "Grace period ended": "دورهٔ مهلت به پایان رسید",
   "Partly sent": "بخشی فرستاده شد",
   "No recipients": "بدون گیرنده",
-  "People": "افراد"
+  "People": "افراد",
+  "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "هیچ‌کس نمی‌تواند با نشانی ایمیلی در این دامنه‌ها یا زیردامنه‌های آن‌ها ثبت‌نام کند. حساب‌هایی که از قبل وجود دارند همچنان می‌توانند وارد شوند.",
+  "Edit Blocked Domains": "ویرایش دامنه‌های مسدودشده",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "در هر خط یک دامنه، مانند example.com. هر تغییر از ثبت‌نام بعدی اعمال می‌شود.",
+  "No domains are blocked.": "هیچ دامنه‌ای مسدود نشده است."
 }

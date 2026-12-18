@@ -792,7 +792,7 @@ impl PgJobQueue {
 
     /// Opens a PostgreSQL `LISTEN` subscription on `ou_jobs_available`.
     pub async fn listen(&self) -> Result<PgListener, JobError> {
-        let mut listener = PgListener::connect_with(&self.pool).await?;
+        let mut listener = PgListener::connect_with(&listener_pool(&self.pool)).await?;
         listener.listen(JOBS_NOTIFY_CHANNEL).await?;
         Ok(listener)
     }
@@ -957,10 +957,64 @@ impl PgJobQueue {
     }
 }
 
+/// The pool a listener takes its connection from: `pool`, or, where its
+/// connections ask for an `idle_session_timeout` (`DATABASE_IDLE_SESSION_TIMEOUT_MS`),
+/// a pool of one connection of its own that asks for none: a connection
+/// waiting for notifications is idle the whole time, and PostgreSQL would
+/// end it.
+fn listener_pool(pool: &PgPool) -> PgPool {
+    let options = pool.connect_options();
+    let ends_idle_sessions = options
+        .get_options()
+        .is_some_and(|options| options.contains("idle_session_timeout"));
+    if !ends_idle_sessions {
+        return pool.clone();
+    }
+    let options = (*options).clone().options([("idle_session_timeout", "0")]);
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with(options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_listener_is_not_ended_by_the_pools_idle_session_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let options: sqlx::postgres::PgConnectOptions = db.url().parse()?;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.options([("idle_session_timeout", "300")]))
+            .await?;
+        let mut listener = PgJobQueue::new(pool.clone()).listen().await?;
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut listener)
+            .await?;
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        // The same session, idle three times as long as the pool's connections may be.
+        let after: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut listener)
+            .await?;
+        assert_eq!(after, pid);
+        let own: String = sqlx::query_scalar("SHOW idle_session_timeout")
+            .fetch_one(&mut listener)
+            .await?;
+        assert_eq!(own, "0");
+        let pools: String = sqlx::query_scalar("SHOW idle_session_timeout")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(pools, "300ms");
+        // A pool that asks for none hands its own connection to the listener.
+        assert!(listener_pool(&db.connect().await?)
+            .connect_options()
+            .get_options()
+            .is_none());
+        Ok(())
+    }
 
     /// A claim reads its queue's queued jobs from `idx_ou_jobs_ready` in the
     /// order it takes them, and the lease check its queue's running jobs from
