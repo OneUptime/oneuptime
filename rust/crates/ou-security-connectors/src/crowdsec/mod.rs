@@ -17,6 +17,7 @@ use crate::{
 use async_trait::async_trait;
 use certificates::{Certificates, CLIENT_CERTIFICATE, CLIENT_KEY};
 use client::{Lapi, LapiClient};
+use ou_security::log_parsers::js::js_trim;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
@@ -59,6 +60,17 @@ fn lapi_url(pasted: &str) -> Result<String, ConnectorError> {
         .unwrap_or(path)
         .trim_end_matches('/');
     Ok(format!("{}{path}", url.origin().ascii_serialization()))
+}
+
+/// The Local API's address as a bouncer's `api_url`, without its version, from what a person typed
+/// in a form (`normalizeLapiUrl`): a threat intel feed's, which reads the Local API as a bouncer.
+///
+/// # Errors
+///
+/// When it is not an http(s) address without a query, a fragment, a user name or a password, in
+/// the words the form shows.
+pub fn normalize_lapi_url(pasted: &str) -> Result<String, String> {
+    lapi_url(js_trim(pasted)).map_err(|error| error.message().to_owned())
 }
 
 /// The Local API's settings; `None` for a connection that only receives alerts.

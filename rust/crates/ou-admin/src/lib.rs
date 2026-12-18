@@ -79,6 +79,7 @@ pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod stored_answer;
+pub mod telemetry_refusals;
 pub mod text;
 pub mod tls_certificates;
 pub mod twilio_callbacks;

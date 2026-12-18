@@ -461,31 +461,28 @@ async fn security_case_status_and_priority_guards_and_in_use_checks() -> TestRes
     .execute(&pool)
     .await?;
 
-    let st_in_use = service
-        .delete_by(status_tbl, DeleteBy::by_id(triage_st, owner.clone()))
-        .await;
-    assert!(matches!(
-        st_in_use,
-        Err(DbError::BadData(msg)) if msg.contains("currently use it")
-    ));
-
-    let pr_in_use = service
-        .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
-        .await;
-    assert!(matches!(
-        pr_in_use,
-        Err(DbError::BadData(msg)) if msg.contains("currently use it")
-    ));
-
-    // Move case to built-ins, then reference custom_pr from SecurityPlaybook -> still refused!
-    sqlx::query(
-        "UPDATE \"SecurityCase\" SET \"securityCaseStatusId\" = $1, \"securityCasePriorityId\" = $2 WHERE _id = $3",
-    )
-    .bind(new_st)
-    .bind(crit_pr)
-    .bind(case_id)
-    .execute(&pool)
-    .await?;
+    // A status cases are in, or a priority cases are at or playbooks run from, is refused in
+    // Node's words, by its name, and stays.
+    let refused = |result: Result<u64, DbError>| match result {
+        Err(DbError::BadData(message)) => Ok(message),
+        other => Err(format!("{other:?}")),
+    };
+    assert_eq!(
+        refused(
+            service
+                .delete_by(status_tbl, DeleteBy::by_id(triage_st, owner.clone()))
+                .await
+        )?,
+        "\"Triaging\" can't be deleted: 1 case is in it. Move them to another status first, or archive it so nobody picks it again."
+    );
+    assert_eq!(
+        refused(
+            service
+                .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
+                .await
+        )?,
+        "\"Elevated\" can't be deleted: 1 case is at it. Change them to another priority first, or archive it so nobody picks it again."
+    );
 
     let pb_id = Uuid::new_v4();
     sqlx::query(
@@ -497,14 +494,38 @@ async fn security_case_status_and_priority_guards_and_in_use_checks() -> TestRes
     .bind(custom_pr)
     .execute(&pool)
     .await?;
+    assert_eq!(
+        refused(
+            service
+                .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
+                .await
+        )?,
+        "\"Elevated\" can't be deleted: 1 case is at it and 1 playbook runs from it. Change them to another priority first, or archive it so nobody picks it again."
+    );
 
-    let pr_playbook_in_use = service
-        .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
-        .await;
-    assert!(matches!(
-        pr_playbook_in_use,
-        Err(DbError::BadData(msg)) if msg.contains("security playbook")
-    ));
+    // Move the case to built-ins: the playbook alone still holds the priority.
+    sqlx::query(
+        "UPDATE \"SecurityCase\" SET \"securityCaseStatusId\" = $1, \"securityCasePriorityId\" = $2 WHERE _id = $3",
+    )
+    .bind(new_st)
+    .bind(crit_pr)
+    .bind(case_id)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        refused(
+            service
+                .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
+                .await
+        )?,
+        "\"Elevated\" can't be deleted: 1 playbook runs from it. Change them to another priority first, or archive it so nobody picks it again."
+    );
+    let (kept,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM \"SecurityCasePriority\" WHERE _id = $1")
+            .bind(custom_pr)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept, 1);
 
     // Now triage_st is unused and deletes cleanly
     let deleted_st = service
@@ -601,5 +622,100 @@ async fn label_duplicate_name_and_archivable_guard() -> TestResult {
         1
     );
 
+    Ok(())
+}
+
+/// A priority's response targets as Node's `checkResponseTargets` keeps them: a whole number of
+/// minutes from 1 to a year, written as a number or as the text of one and stored as the number,
+/// or empty for no target; anything else refused in its words, with nothing written.
+#[tokio::test]
+async fn a_priority_s_response_targets_are_minutes_from_one_to_a_year_or_none() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = setup_service(&pool).await?;
+    let priorities = table("SecurityCasePriority")?;
+    let owner = owner_props();
+    let targets = |id: Uuid| {
+        sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
+            r#"SELECT "acknowledgeWithinInMinutes", "containWithinInMinutes" FROM "SecurityCasePriority" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+
+    // Text of a number is kept as the number; an empty target is none.
+    let id = create_id(
+        &service,
+        priorities,
+        json!({ "projectId": PROJECT, "name": "Elevated", "color": "#cccccc", "acknowledgeWithinInMinutes": "30", "containWithinInMinutes": "" }),
+        &owner,
+    )
+    .await?;
+    assert_eq!(targets(id).await?, (Some(30), None));
+    service
+        .update_by(
+            priorities,
+            UpdateBy::by_id(
+                id,
+                row(json!({ "acknowledgeWithinInMinutes": "", "containWithinInMinutes": 525_600 })),
+                owner.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(targets(id).await?, (None, Some(525_600)));
+
+    // What is not a target is refused in Node's words, and nothing is written.
+    let words = |name: &str| {
+        format!("{name} must be a whole number of minutes from 1 to 525600 (a year), or empty for no target.")
+    };
+    for (data, refused) in [
+        (
+            json!({ "acknowledgeWithinInMinutes": 0 }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "acknowledgeWithinInMinutes": 2.5 }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "acknowledgeWithinInMinutes": "soon" }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "acknowledgeWithinInMinutes": "  " }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "containWithinInMinutes": 525_601 }),
+            words("Contain Within"),
+        ),
+        (
+            json!({ "containWithinInMinutes": true }),
+            words("Contain Within"),
+        ),
+    ] {
+        let mut create =
+            row(json!({ "projectId": PROJECT, "name": "Refused", "color": "#dddddd" }));
+        create.extend(row(data.clone()));
+        match service.create(priorities, create, &owner, vec![]).await {
+            Err(DbError::BadData(message)) => assert_eq!(message, refused, "{data}"),
+            other => return Err(format!("{data}: {other:?}").into()),
+        }
+        match service
+            .update_by(
+                priorities,
+                UpdateBy::by_id(id, row(data.clone()), owner.clone()),
+            )
+            .await
+        {
+            Err(DbError::BadData(message)) => assert_eq!(message, refused, "{data}"),
+            other => return Err(format!("{data}: {other:?}").into()),
+        }
+    }
+    let (refused_rows,): (i64,) =
+        sqlx::query_as(r#"SELECT COUNT(*) FROM "SecurityCasePriority" WHERE "name" = 'Refused'"#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(refused_rows, 0);
+    assert_eq!(targets(id).await?, (None, Some(525_600)));
     Ok(())
 }
