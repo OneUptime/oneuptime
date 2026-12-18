@@ -20,6 +20,7 @@ use ou_domain_core::{
     GlobalConfigState, InMemoryDomainVerifier, ServerAlertDestination, StoredFileRecord,
     UserRecord, UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
+use ou_notifications::workspace_app_health::{MicrosoftTeamsAppSettings, SlackAppSettings};
 use ou_workers::executors::finding_alerts::ServerAlertChannel;
 use ou_workers::executors::server_alert_card::problems;
 use ou_workers::executors::server_alert_destinations::{
@@ -3891,6 +3892,143 @@ fn setup_check(checklist: &Value, id: &str) -> Result<Value, String> {
         .and_then(|checks| checks.iter().find(|check| check["id"] == id))
         .cloned()
         .ok_or_else(|| format!("no {id} check in {checklist}"))
+}
+
+/// The setup checklist's Slack and Microsoft Teams row, as a master admin reads it.
+async fn apps_row(fx: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(setup_check(&reply.json, "slack-and-microsoft-teams")?)
+}
+
+/// The server setup checklist's Slack and Microsoft Teams row says where
+/// each app the server runs with stands (#14707, Node's
+/// `evaluateWorkspaceApps` over `WorkspaceAppHealthStatus.getStatusesFrom`):
+/// not set up while neither is; not checked yet while one set up has not
+/// worked with its settings; failing since its first failure while one is
+/// refused; done, when one last worked, once each that is set up has. Each
+/// app is said under it, as `WorkspaceAppHealthUtil.parseStatuses` reads it.
+#[tokio::test]
+async fn the_setup_checklist_says_how_the_slack_and_microsoft_teams_apps_fare() -> TestResult {
+    let set = |value: &str| Some(value.to_string());
+    let slack = SlackAppSettings {
+        client_id: set("1234.5678"),
+        client_secret: set("slack-client-secret"),
+        signing_secret: set("slack-signing-secret"),
+        encryption_secret: set("checklist-test-key"),
+    };
+    let teams = MicrosoftTeamsAppSettings {
+        client_id: set("0e5480fd-a9c5-4ad3-9c0b-9f6045318daf"),
+        client_secret: set("teams-client-secret"),
+        tenant_id: set("11111111-2222-3333-4444-555555555555"),
+        cloud: None,
+        encryption_secret: set("checklist-test-key"),
+    };
+    // Neither set up.
+    let none = Fixture::new()?;
+    let row = apps_row(&none).await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["tier"], "optional");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], Value::Null);
+    assert_eq!(row["workspaceApps"][0]["app"], "slack");
+    assert_eq!(row["workspaceApps"][0]["state"], "not-set-up");
+    assert_eq!(row["workspaceApps"][1]["app"], "microsoft-teams");
+    assert_eq!(row["workspaceApps"][1]["state"], "not-set-up");
+
+    // Slack set up in part: failing, naming what is not set.
+    let part = Fixture::build(
+        CoreDomainConfig {
+            slack_app: SlackAppSettings {
+                signing_secret: None,
+                ..slack.clone()
+            },
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = apps_row(&part).await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["time"], Value::Null);
+    let failure = &row["workspaceApps"][0]["failures"][0];
+    assert_eq!(failure["problem"], "setting-missing");
+    assert_eq!(failure["setting"], "SLACK_APP_SIGNING_SECRET");
+
+    // Both set up, nothing learned yet: not checked yet.
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            slack_app: slack.clone(),
+            microsoft_teams_app: teams.clone(),
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "untested", "{row}");
+    assert_eq!(row["workspaceApps"][0]["state"], "untested");
+
+    // Slack's requests accepted; Entra refuses Teams' expired secret: failing
+    // since the refusal, with Entra's code.
+    configure(&fx, |cfg| {
+        cfg.slack_app_health = Some(json!({
+            "signingSecretFingerprint": slack.signing_secret_fingerprint(),
+            "lastAcceptedAt": "2026-12-16T10:00:00.000Z",
+        }));
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": teams.fingerprint(),
+            "lastSignedInAt": "2026-12-14T10:00:00.000Z",
+            "failingSince": "2026-12-16T11:00:00.000Z",
+            "lastFailedAt": "2026-12-16T12:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+        }));
+    })
+    .await?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(row["workspaceApps"][0]["state"], "working");
+    assert_eq!(
+        row["workspaceApps"][0]["lastWorkedAt"],
+        "2026-12-16T10:00:00.000Z"
+    );
+    let teams_row = &row["workspaceApps"][1];
+    assert_eq!(teams_row["state"], "failing");
+    assert_eq!(teams_row["failures"][0]["problem"], "secret-expired");
+    assert_eq!(teams_row["failures"][0]["code"], "AADSTS7000222");
+    assert_eq!(
+        teams_row["failures"][0]["since"],
+        "2026-12-16T11:00:00.000Z"
+    );
+    assert!(!row.to_string().contains("secret\""), "{row}");
+
+    // Signed in again: done, when one last worked.
+    configure(&fx, |cfg| {
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": teams.fingerprint(),
+            "lastSignedInAt": "2026-12-16T13:00:00.000Z",
+        }));
+    })
+    .await?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["time"], "2026-12-16T13:00:00.000Z");
+
+    // Learned with another client secret: not checked yet again.
+    configure(&fx, |cfg| {
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": "learned-with-another-secret",
+            "lastSignedInAt": "2026-12-16T13:00:00.000Z",
+        }));
+    })
+    .await?;
+    assert_eq!(apps_row(&fx).await?["status"], "untested");
+    Ok(())
 }
 
 /// The server setup checklist's email, and SMS and calls, say where those

@@ -16,9 +16,15 @@
  * those a diagnostic setting exports, of a type the read does not split by
  * a dimension, and not split alone.
  *
+ * And what a read of an Azure connection reads of each resource type: its
+ * key metrics - each with the grain the catalog marks it with and the
+ * dimension it alone is split by - the deprecated ones still read, and the
+ * dimension every metric of the type is split by.
+ *
  *   node Scripts/RustCodegen/GenerateCloudReadCatalog.js
  *
- * writes rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json and
+ * writes rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json,
+ * rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.json and
  * rust/crates/ou-domain-core/src/cloud_streams/azure_streamed_metrics.json.
  *
  * Run it after changing the TypeScript catalog.
@@ -49,6 +55,10 @@ Module._extensions[".ts"] = (module, filename) => {
   module._compile(compiled, filename);
 };
 
+const AZURE_CATALOG_OUT = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.json",
+);
 const STREAMED_OUT = path.join(
   REPO_ROOT,
   "rust/crates/ou-domain-core/src/cloud_streams/azure_streamed_metrics.json",
@@ -87,6 +97,36 @@ function writeCatalog() {
   };
 }
 
+function writeAzureCatalog() {
+  return {
+    maxMetricsPerResource: keyMetrics.AZURE_MAX_METRICS_PER_RESOURCE,
+    keyMetricSplitTop: keyMetrics.AZURE_KEY_METRIC_SPLIT_TOP,
+    maxSplitSeriesPerMetric: keyMetrics.AZURE_MAX_SPLIT_SERIES_PER_METRIC,
+    types: keyMetrics.AZURE_KEY_METRICS.map((entry) => {
+      return {
+        type: entry.type,
+        metrics: entry.metrics.map((metric) => {
+          return {
+            name: metric.name,
+            ...(metric.grain ? { grain: metric.grain } : {}),
+            ...(metric.splitBy ? { splitBy: metric.splitBy } : {}),
+          };
+        }),
+        ...(entry.retired && entry.retired.length > 0
+          ? {
+              retired: entry.retired.map((metric) => {
+                return metric.name;
+              }),
+            }
+          : {}),
+        ...(entry.splitByDimension
+          ? { splitByDimension: entry.splitByDimension }
+          : {}),
+      };
+    }),
+  };
+}
+
 function writeStreamedMetrics() {
   return keyMetrics.AZURE_KEY_METRICS.map((entry) => {
     return {
@@ -106,6 +146,10 @@ function writeStreamedMetrics() {
 
 fs.mkdirSync(path.dirname(CATALOG_OUT), { recursive: true });
 fs.writeFileSync(CATALOG_OUT, `${JSON.stringify(writeCatalog(), null, 1)}\n`);
+fs.writeFileSync(
+  AZURE_CATALOG_OUT,
+  `${JSON.stringify(writeAzureCatalog(), null, 1)}\n`,
+);
 fs.mkdirSync(path.dirname(STREAMED_OUT), { recursive: true });
 fs.writeFileSync(
   STREAMED_OUT,
@@ -114,5 +158,5 @@ fs.writeFileSync(
 
 // eslint-disable-next-line no-console
 console.log(
-  `Wrote ${path.relative(REPO_ROOT, CATALOG_OUT)} and ${path.relative(REPO_ROOT, STREAMED_OUT)}`,
+  `Wrote ${path.relative(REPO_ROOT, CATALOG_OUT)}, ${path.relative(REPO_ROOT, AZURE_CATALOG_OUT)} and ${path.relative(REPO_ROOT, STREAMED_OUT)}`,
 );

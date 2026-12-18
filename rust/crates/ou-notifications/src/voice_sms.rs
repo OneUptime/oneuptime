@@ -16,6 +16,7 @@ use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
 use md5::Md5;
+use ou_delivery_ledger::reason::ReasonSource;
 use ou_http_kit::{
     sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
     PinnedDnsResolver, SsrfPolicy,
@@ -104,6 +105,36 @@ pub enum TelephonyError {
     /// Transport / network error.
     #[error("telephony transport error: {0}")]
     Transport(String),
+}
+
+/// Why a call or an SMS failed, as OneUptime Health > Delivery counts it
+/// (`NotificationDeliveryReason.fromError`, Twilio's source): Twilio's error code from its
+/// answer, else the HTTP status the provider answered. `None` when it says neither, as for a
+/// provider that was never reached.
+pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
+    let TelephonyError::Provider {
+        provider,
+        status_code,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    if provider == "Twilio" {
+        let code = serde_json::from_str::<Value>(message)
+            .ok()
+            .and_then(|answer| match answer.get("code")? {
+                Value::Number(code) => code.as_i64().map(|code| code.to_string()),
+                Value::String(code) => Some(code.clone()),
+                _ => None,
+            });
+        if let Some(reason) =
+            code.and_then(|code| ou_delivery_ledger::reason::of(ReasonSource::Twilio, &code))
+        {
+            return Some(reason);
+        }
+    }
+    ou_delivery_ledger::reason::of_http_status(*status_code)
 }
 
 /// A request that could not be built — a URL or header value that cannot be sent —

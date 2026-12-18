@@ -673,7 +673,8 @@ impl GlobalConfigStore for PgCoreStore {
                "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig",
                "serverSendingHealth", "serverSetupChoices",
                "serverAlertDestinations", "serverProducts",
-               "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken"
+               "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken",
+               "slackAppHealth", "microsoftTeamsAppHealth"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
@@ -717,6 +718,8 @@ impl GlobalConfigStore for PgCoreStore {
 
             let health: Option<Value> = row.try_get("serverSendingHealth")?;
             config.server_sending_health = health.clone();
+            config.slack_app_health = row.try_get("slackAppHealth")?;
+            config.microsoft_teams_app_health = row.try_get("microsoftTeamsAppHealth")?;
 
             let email_cfg = ServerEmailConfig {
                 email_server_type: row.try_get("emailServerType")?,

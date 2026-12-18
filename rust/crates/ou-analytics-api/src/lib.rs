@@ -18,6 +18,7 @@ pub mod base_api;
 pub mod caller;
 pub mod change_event_retention;
 pub mod cloud_cost;
+pub mod compatible_query_limit;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
@@ -109,6 +110,9 @@ pub struct AnalyticsApiState {
     source_map_max_bytes: usize,
     /// Who is calling each route.
     callers: Arc<dyn CallerResolver>,
+    /// How many Prometheus- and Loki-compatible queries each project may send a minute
+    /// (`CompatibleQueryRateLimit`); `None` counts nothing.
+    compatible_query_limit: Option<Arc<compatible_query_limit::CompatibleQueryRateLimit>>,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -136,7 +140,24 @@ impl AnalyticsApiState {
             previous_encryption_secret: None,
             source_map_max_bytes,
             callers,
+            compatible_query_limit: None,
         }
+    }
+
+    /// Holds each project's Prometheus- and Loki-compatible queries to `limit`.
+    pub fn with_compatible_query_limit(
+        mut self,
+        limit: Arc<compatible_query_limit::CompatibleQueryRateLimit>,
+    ) -> Self {
+        self.compatible_query_limit = Some(limit);
+        self
+    }
+
+    /// What each project's Prometheus- and Loki-compatible queries are held to, if anything.
+    pub fn compatible_query_limit(
+        &self,
+    ) -> Option<&compatible_query_limit::CompatibleQueryRateLimit> {
+        self.compatible_query_limit.as_deref()
     }
 
     /// Replaces the cache backend (e.g. with a Valkey-backed `SnappedWindowCache`).

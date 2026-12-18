@@ -1,0 +1,538 @@
+//! Live PostgreSQL tests of a cloud connection's read of its Azure subscriptions
+//! (`CloudConnection:Read`, #14927), against a fake Microsoft Entra ID and Resource Manager, as
+//! Node's `AzureCloudConnector.read` and `CloudConnectionPullRunner` read them:
+//! - the read lists the subscriptions the app may read and their resources, and keeps each
+//!   resource of a type OneUptime reads metrics of as a Cloud Resource linked to the connection:
+//!   not a network security group, which the inventory lists alone, nor an alert rule, a type
+//!   the catalog does not know;
+//! - within the hour the next read lists nothing and keeps the resources it holds seen; past it,
+//!   a resource no longer listed in a subscription listed in full is archived;
+//! - the virtual machine's key metrics are read with the metrics its definitions offer, kept in
+//!   the connection's state, and handed to the metrics ingest as the azure_monitor receiver
+//!   writes them; the next read asks from where the last one stopped;
+//! - a refused credential fails the read.
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_testkit::or_skip;
+use ou_workers::{ExecutorDeps, TelemetryImporter};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use uuid::Uuid;
+
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
+type TestResult = Result<(), AnyError>;
+
+const SECRET: &str = "cloud-reads-azure-test-secret";
+const SUBSCRIPTION: &str = "11111111-2222-3333-4444-555555555555";
+const OFF_SUBSCRIPTION: &str = "99999999-2222-3333-4444-555555555555";
+const VM: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01";
+const DATABASE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-01/databases/orders";
+const NSG: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/web-nsg";
+const ALERT: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Insights/metricAlerts/cpu-high";
+
+#[derive(Default)]
+struct FakeAzure {
+    /// The paths asked for.
+    paths: Mutex<Vec<String>>,
+    /// The database is no longer listed.
+    database_gone: Mutex<bool>,
+    /// Every sign-in is refused.
+    refuse: Mutex<bool>,
+    /// The queries of the metric calls.
+    metric_queries: Mutex<Vec<String>>,
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    (status, axum::Json(body)).into_response()
+}
+
+async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> Response {
+    let path = uri.path().to_string();
+    fake.paths.lock().push(path.clone());
+    if path.starts_with("/azure-login/") {
+        if *fake.refuse.lock() {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided." }),
+            );
+        }
+        return json_response(
+            StatusCode::OK,
+            json!({ "access_token": "arm-token", "expires_in": 3600 }),
+        );
+    }
+    if path == "/azure/subscriptions" {
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [
+                { "subscriptionId": SUBSCRIPTION, "displayName": "Production", "state": "Enabled" },
+                { "subscriptionId": OFF_SUBSCRIPTION, "displayName": "Old", "state": "Disabled" }
+            ]}),
+        );
+    }
+    if path == format!("/azure{VM}/providers/Microsoft.Insights/metricDefinitions") {
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [
+                { "name": { "value": "Percentage CPU" }, "unit": "Percent", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }, { "timeGrain": "PT1H" }] },
+                { "name": { "value": "Network In Total" }, "unit": "Bytes", "primaryAggregationType": "Total",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
+            ]}),
+        );
+    }
+    if path == format!("/azure{VM}/providers/Microsoft.Insights/metrics") {
+        let query = uri.query().unwrap_or_default().to_string();
+        fake.metric_queries.lock().push(query.clone());
+        let names = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("metricnames="))
+            .map(|names| {
+                percent_encoding::percent_decode_str(names)
+                    .decode_utf8_lossy()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let value: Vec<Value> = names
+            .split(',')
+            .map(|name| {
+                let field = if name == "Percentage CPU" {
+                    "average"
+                } else {
+                    "total"
+                };
+                let point = |at: &str, value: f64| {
+                    let mut point = serde_json::Map::new();
+                    point.insert("timeStamp".to_string(), Value::from(at));
+                    point.insert(field.to_string(), Value::from(value));
+                    Value::Object(point)
+                };
+                json!({ "name": { "value": name }, "unit": "Percent", "timeseries": [{ "data": [
+                    point("2026-12-18T09:00:00Z", 12.5),
+                    point("2026-12-18T09:01:00Z", 40.0)
+                ]}]})
+            })
+            .collect();
+        return json_response(StatusCode::OK, json!({ "value": value }));
+    }
+    if path == format!("/azure/subscriptions/{SUBSCRIPTION}/resources") {
+        let mut value = vec![
+            json!({ "id": VM, "name": "web-01", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }),
+            json!({ "id": NSG, "name": "web-nsg", "type": "Microsoft.Network/networkSecurityGroups", "location": "westeurope" }),
+            json!({ "id": ALERT, "name": "cpu-high", "type": "Microsoft.Insights/metricAlerts", "location": "global" }),
+        ];
+        if !*fake.database_gone.lock() {
+            value.push(json!({ "id": DATABASE, "name": "sql-01/orders", "type": "Microsoft.Sql/servers/databases", "location": "northeurope" }));
+        }
+        return json_response(StatusCode::OK, json!({ "value": value }));
+    }
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({ "error": { "code": "NotFound", "message": "Not found." } }),
+    )
+}
+
+async fn start_fake_azure() -> Result<(Arc<FakeAzure>, String), AnyError> {
+    let fake = Arc::new(FakeAzure::default());
+    let app = Router::new().fallback(handle).with_state(Arc::clone(&fake));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((fake, format!("http://{address}")))
+}
+
+/// What the read handed the metrics ingest.
+#[derive(Debug, Default)]
+struct RecordingIngest {
+    imported: Mutex<Vec<Value>>,
+}
+
+#[async_trait]
+impl TelemetryImporter for RecordingIngest {
+    async fn import_metrics(&self, _: Uuid, _: &str, payload: &Value) -> Result<usize, String> {
+        self.imported.lock().push(payload.clone());
+        Ok(1)
+    }
+
+    async fn import_logs(&self, _: Uuid, _: &str, _: &Value) -> Result<usize, String> {
+        Ok(0)
+    }
+
+    async fn admit(&self, _: Uuid) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+struct World {
+    pool: PgPool,
+    fake: Arc<FakeAzure>,
+    ingest: Arc<RecordingIngest>,
+    reading: CloudReading,
+    project_id: Uuid,
+    connection_id: Uuid,
+}
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn time(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|at| at.with_timezone(&Utc))
+        .unwrap_or_default()
+}
+
+async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
+    let (fake, base) = start_fake_azure().await?;
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Reads', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("reads-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let ingest = Arc::new(RecordingIngest::default());
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_telemetry_importer(Arc::clone(&ingest) as Arc<dyn TelemetryImporter>);
+    let reading = CloudReading {
+        deps,
+        clouds: Ok(Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "unused".to_string(),
+                secret_access_key: "unused".to_string(),
+                session_token: None,
+            },
+        )?),
+        base_url: "https://oneuptime.example.com".to_string(),
+    };
+    let connection_id = Uuid::new_v4();
+    // Its costs were read an hour ago: this read is about its resources.
+    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
+               "config", "secrets", "isEnabled", "pullState")
+           VALUES ($1, 1, $2, 'Production Azure', 'azure', $3, $4, TRUE, $5)"#,
+    )
+    .bind(connection_id)
+    .bind(project_id)
+    .bind(json!({
+        "tenantId": "contoso.onmicrosoft.com",
+        "clientId": "22222222-3333-4444-5555-666666666666",
+    }))
+    .bind(ou_crypto::encrypt(
+        &json!({ "clientSecret": "reader-secret" }).to_string(),
+        SECRET,
+    ))
+    .bind(state)
+    .execute(&pool)
+    .await?;
+    Ok(World {
+        pool,
+        fake,
+        ingest,
+        reading,
+        project_id,
+        connection_id,
+    })
+}
+
+/// What a read wrote on its connection.
+#[derive(Debug)]
+struct Pulled {
+    last_error: Option<String>,
+    summary: Value,
+    state: Value,
+}
+
+impl World {
+    async fn read(&self, now: DateTime<Utc>) -> Result<Pulled, AnyError> {
+        let ran = read_single_cloud_connection(
+            &self.pool,
+            self.connection_id,
+            SECRET,
+            None,
+            Some(&self.reading),
+            now,
+        )
+        .await?;
+        assert!(ran, "the connection is read");
+        let row = sqlx::query(
+            r#"SELECT "lastError", "lastPullResult", "pullState" FROM "CloudConnection"
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.connection_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Pulled {
+            last_error: row.try_get("lastError")?,
+            summary: row
+                .try_get::<Option<Value>, _>("lastPullResult")?
+                .unwrap_or(Value::Null),
+            state: row
+                .try_get::<Option<Value>, _>("pullState")?
+                .unwrap_or(Value::Null),
+        })
+    }
+
+    /// The connection's resources: provider id, name, type, region, subscription, and whether
+    /// archived.
+    async fn resources(
+        &self,
+    ) -> Result<Vec<(String, String, String, String, String, bool)>, AnyError> {
+        let rows = sqlx::query(
+            r#"SELECT COALESCE("providerResourceId", '') AS "id", "name",
+                      COALESCE("cloudResourceType", '') AS "type",
+                      COALESCE("cloudRegion", '') AS "region",
+                      COALESCE("cloudAccountId", '') AS "account",
+                      COALESCE("isArchived", FALSE) AS "archived"
+               FROM "CloudResource"
+               WHERE "projectId" = $1 AND "cloudResourceKind" = 'resource'
+                 AND "cloudConnectionId" = $2
+               ORDER BY "providerResourceId""#,
+        )
+        .bind(self.project_id)
+        .bind(self.connection_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut resources = Vec::new();
+        for row in rows {
+            resources.push((
+                row.try_get("id")?,
+                row.try_get("name")?,
+                row.try_get("type")?,
+                row.try_get("region")?,
+                row.try_get("account")?,
+                row.try_get("archived")?,
+            ));
+        }
+        Ok(resources)
+    }
+
+    fn listings(&self) -> usize {
+        self.fake
+            .paths
+            .lock()
+            .iter()
+            .filter(|path| path.ends_with("/resources"))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn a_read_keeps_the_subscriptions_resources_of_the_types_it_reads() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert_eq!(pulled.summary["status"], "success", "{}", pulled.summary);
+    assert_eq!(pulled.summary["accounts"], json!([SUBSCRIPTION]));
+    assert_eq!(pulled.summary["resourceCount"], 2, "{}", pulled.summary);
+    assert_eq!(pulled.state["accounts"], json!([SUBSCRIPTION]));
+    assert!(pulled.state["inventoryAt"].is_string(), "{}", pulled.state);
+    let resources = w.resources().await?;
+    assert_eq!(
+        resources,
+        vec![
+            (
+                DATABASE.to_string(),
+                "sql-01/orders".to_string(),
+                "Microsoft.Sql/servers/databases".to_string(),
+                "northeurope".to_string(),
+                SUBSCRIPTION.to_string(),
+                false,
+            ),
+            (
+                VM.to_string(),
+                "web-01".to_string(),
+                "Microsoft.Compute/virtualMachines".to_string(),
+                "westeurope".to_string(),
+                SUBSCRIPTION.to_string(),
+                false,
+            ),
+        ]
+    );
+    // The disabled subscription is not read.
+    assert!(!w
+        .fake
+        .paths
+        .lock()
+        .iter()
+        .any(|path| path.contains(OFF_SUBSCRIPTION)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn resources_are_listed_hourly_and_one_gone_is_archived() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.read(now).await?;
+    assert_eq!(w.listings(), 1);
+
+    // Within the hour: nothing is listed, and what the connection holds stays.
+    *w.fake.database_gone.lock() = true;
+    let pulled = w.read(now + Duration::minutes(15)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert_eq!(w.listings(), 1);
+    assert!(w.resources().await?.iter().all(|resource| !resource.5));
+
+    // Past it, the subscription is listed again in full: the database is gone.
+    let pulled = w.read(now + Duration::minutes(75)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert_eq!(w.listings(), 2);
+    let archived: Vec<(String, bool)> = w
+        .resources()
+        .await?
+        .into_iter()
+        .map(|resource| (resource.0, resource.5))
+        .collect();
+    assert_eq!(
+        archived,
+        vec![(DATABASE.to_string(), true), (VM.to_string(), false)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_credential_fails_the_read() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.refuse.lock() = true;
+    let pulled = w.read(now).await?;
+    assert!(
+        pulled
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("did not sign the app in")),
+        "{:?}",
+        pulled.last_error
+    );
+    assert!(w.resources().await?.is_empty());
+    Ok(())
+}
+
+/// The points of a stored metric in the exports, with the ARM id each is of.
+fn points_of(payloads: &[Value], metric: &str) -> Vec<(String, f64)> {
+    let mut points = Vec::new();
+    for payload in payloads {
+        for resource in payload["resourceMetrics"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            for entry in resource["scopeMetrics"][0]["metrics"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                if entry["name"] != metric {
+                    continue;
+                }
+                for point in entry["gauge"]["dataPoints"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    let arm_id = point["attributes"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|attribute| attribute["key"] == "azuremonitor.resource_id")
+                        .and_then(|attribute| attribute["value"]["stringValue"].as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if let Some(value) = point["asDouble"].as_f64() {
+                        points.push((arm_id, value));
+                    }
+                }
+            }
+        }
+    }
+    points
+}
+
+#[tokio::test]
+async fn the_key_metrics_are_read_as_the_definitions_offer_and_carry_on() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(
+        points_of(&imported, "azure_network_in_total_total"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 4, "{}", pulled.summary);
+    // The selection is kept, as an Azure stream's decoder reads it too.
+    let kept = &pulled.state["azureMetricDefinitions"]["microsoft.compute/virtualmachines"];
+    assert_eq!(kept["metrics"][0]["name"], "Percentage CPU", "{kept}");
+    assert_eq!(kept["metrics"][0]["grain"], "PT1M", "{kept}");
+    // The minute's window moved on to where it read to.
+    assert_eq!(
+        pulled.state["cursors"]["60"], "2026-12-18T10:03:00.000Z",
+        "{}",
+        pulled.state
+    );
+    // Average and Total are not both served by each metric: two calls.
+    let queries = w.fake.metric_queries.lock().clone();
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    assert!(
+        queries.iter().all(|query| query
+            .contains("timespan=2026-12-18T09%3A03%3A00.000Z%2F2026-12-18T10%3A03%3A00.000Z")),
+        "{queries:?}"
+    );
+
+    // The next read asks from where the last one stopped.
+    let pulled = w.read(now + Duration::minutes(15)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let queries = w.fake.metric_queries.lock().clone();
+    assert!(
+        queries[2..].iter().all(|query| query
+            .contains("timespan=2026-12-18T10%3A03%3A00.000Z%2F2026-12-18T10%3A18%3A00.000Z")),
+        "{queries:?}"
+    );
+    Ok(())
+}

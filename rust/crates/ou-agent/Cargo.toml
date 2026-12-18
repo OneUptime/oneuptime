@@ -25,6 +25,9 @@ ou-db-ch.workspace = true
 # The kubectl policy the k8s-ai collector enforces, without the Runner and
 # the server crates it needs: the host agent builds for Windows and macOS too.
 ou-kubectl-policy.workspace = true
+# What OneUptime AI may run on the resource the resource-ai and host-ai collectors serve: Node's
+# resource command policy, pure, so the host agent builds for Windows and macOS too.
+ou-resource-policy.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
@@ -38,6 +41,11 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+# Kills a command's whole process group at its timeout, and reads the agent's own uid to check
+# the private job directories' parent (spawn_sandbox).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 http-body-util.workspace = true

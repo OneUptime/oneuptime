@@ -33,6 +33,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+// What Meta's codes mean: the Delivery page's words too, kept below every sender.
+use ou_delivery_ledger::reason::WHATSAPP_CODE_MEANINGS;
 use reqwest::header::ACCEPT;
 use reqwest::RequestBuilder;
 use serde_json::{Map, Value};
@@ -83,33 +85,6 @@ pub(crate) const NETWORK_CHECK_HINT: &str =
 /// (190, and 102 for an expired session), the account blocked (368) or locked (131031), a
 /// payment problem (131042).
 const WHATSAPP_REFUSAL_CODES: [&str; 5] = ["190", "102", "368", "131031", "131042"];
-
-/// What Meta's codes mean (`WHATSAPP_CODE_MEANINGS`).
-const WHATSAPP_CODE_MEANINGS: [(&str, &str); 8] = [
-    ("190", "Meta did not accept the WhatsApp access token."),
-    (
-        "368",
-        "Meta has blocked the WhatsApp Business account for a while for going against its policies.",
-    ),
-    (
-        "131026",
-        "Meta could not deliver the message to this number, for example because it does not use WhatsApp.",
-    ),
-    ("131031", "Meta has locked the WhatsApp Business account."),
-    (
-        "131042",
-        "Meta refused the message because of a payment problem with the WhatsApp Business account.",
-    ),
-    (
-        "131047",
-        "More than 24 hours have passed since this person last wrote, so only a template message reaches them.",
-    ),
-    ("130429", "Meta asked the account to send fewer messages."),
-    (
-        "131056",
-        "Meta asked the account to send this number fewer messages.",
-    ),
-];
 
 const CHECKED_AT: &str = "credentialsCheckedAt";
 const PROBLEM: &str = "credentialsProblem";
