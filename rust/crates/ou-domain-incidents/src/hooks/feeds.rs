@@ -21,7 +21,7 @@ use super::{
     IncidentsHookDeps,
 };
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
-use crate::monitor_pause::sync_monitors_after_release;
+use crate::monitor_pause::{give_monitors_back, LetGo};
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_runbook_rules, refresh_reminder_schedule,
     ReminderRecordKind, RuleRecordKind,
@@ -1516,11 +1516,10 @@ pub(crate) fn extract_relation_ids(value: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// Releases monitors paused by a deleted (or resolved) `Incident`: delegates to
-/// [`sync_monitors_after_release`] so pause flags, most-severe remaining held status,
-/// operational restoration, and `MonitorStatusTimeline` rows stay consistent.
+/// Gives back the monitors a deleted incident held, or those an update took off it
+/// ([`give_monitors_back`]).
 pub(crate) async fn release_monitors_for_incident(
-    _ctx: HookContext<'_>,
+    ctx: HookContext<'_>,
     pool: Option<&PgPool>,
     project_id: &str,
     monitor_ids: &[String],
@@ -1538,22 +1537,16 @@ pub(crate) async fn release_monitors_for_incident(
     if mon_uuids.is_empty() {
         return Ok(());
     }
-    sync_monitors_after_release(
-        pool,
-        proj_uuid,
-        &mon_uuids,
-        Utc::now(),
-        "Monitor status restored to operational because the incident was deleted.",
-    )
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))
+    let let_go = LetGo::Incident { starts_at: None };
+    give_monitors_back(ctx.service, pool, proj_uuid, &mon_uuids, let_go)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))
 }
 
-/// Releases monitors paused by a deleted `ScheduledMaintenance` event: delegates to
-/// [`sync_monitors_after_release`] so pause flags, remaining held status, operational
-/// restoration, and `MonitorStatusTimeline` rows stay consistent.
+/// Gives back the monitors a deleted maintenance event held, or those an update took off it
+/// ([`give_monitors_back`]).
 pub(crate) async fn release_monitors_for_deleted_maintenance(
-    _ctx: HookContext<'_>,
+    ctx: HookContext<'_>,
     pool: Option<&PgPool>,
     project_id: &str,
     monitor_ids: &[String],
@@ -1571,12 +1564,12 @@ pub(crate) async fn release_monitors_for_deleted_maintenance(
     if mon_uuids.is_empty() {
         return Ok(());
     }
-    sync_monitors_after_release(
+    give_monitors_back(
+        ctx.service,
         pool,
         proj_uuid,
         &mon_uuids,
-        Utc::now(),
-        "Monitor status restored to operational because the scheduled maintenance event was deleted.",
+        LetGo::MaintenanceEvent,
     )
     .await
     .map_err(|e| DbError::Database(e.to_string()))

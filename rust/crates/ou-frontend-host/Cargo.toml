@@ -40,6 +40,7 @@ ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-http-kit.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true
+ou-security.workspace = true
 ou-testkit = { workspace = true, optional = true }
 parking_lot.workspace = true
 percent-encoding.workspace = true

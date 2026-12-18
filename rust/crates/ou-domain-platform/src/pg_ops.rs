@@ -2,7 +2,7 @@
 //! and Short Links.
 
 use crate::live_data_source::decrypt_custom_headers;
-use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
+use crate::pg_store::{failed, id_of, id_text, ip_allowlist_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::public_dashboard::extract_stored_promql_queries;
 use crate::state::{
     CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord,
@@ -122,9 +122,13 @@ impl PgPlatformStore {
             let found = sqlx::query(
                 r#"SELECT "_id", "projectId", "name", "description",
                           "pageTitle", "pageDescription", "theme", "ipWhitelist", "requireSignIn",
+                          "requireSsoForLogin",
                           "dashboardViewConfig", "isPublicDashboard", "isArchived",
                           "enableMasterPassword", "masterPassword", "masterPasswordSalt",
-                          "faviconFileId", "logoFileId", "darkThemeLogoFileId"
+                          "faviconFileId", "logoFileId", "darkThemeLogoFileId",
+                          EXISTS (SELECT 1 FROM "Project" p
+                                  WHERE p."_id" = "Dashboard"."projectId" AND p."isBlocked"
+                          ) AS "isProjectBlocked"
                    FROM "Dashboard"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
@@ -143,10 +147,13 @@ impl PgPlatformStore {
             let found = sqlx::query(
                 r#"SELECT d."_id", d."projectId", d."name", d."description",
                           d."pageTitle", d."pageDescription", d."theme", d."ipWhitelist",
-                          d."requireSignIn",
+                          d."requireSignIn", d."requireSsoForLogin",
                           d."dashboardViewConfig", d."isPublicDashboard", d."isArchived",
                           d."enableMasterPassword", d."masterPassword", d."masterPasswordSalt",
-                          d."faviconFileId", d."logoFileId", d."darkThemeLogoFileId"
+                          d."faviconFileId", d."logoFileId", d."darkThemeLogoFileId",
+                          EXISTS (SELECT 1 FROM "Project" p
+                                  WHERE p."_id" = d."projectId" AND p."isBlocked"
+                          ) AS "isProjectBlocked"
                    FROM "Dashboard" d
                    WHERE d."deletedAt" IS NULL
                      AND d."_id" = (
@@ -238,15 +245,7 @@ impl PgPlatformStore {
                 hash,
                 salt: master_password_salt,
             });
-        let ip_whitelist = row
-            .try_get::<Option<String>, _>("ipWhitelist")
-            .map_err(failed)?
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
+        let ip_whitelist = ip_allowlist_of(row.try_get("ipWhitelist").map_err(failed)?);
 
         let view_config: Value = row.try_get("dashboardViewConfig").map_err(failed)?;
         let stored_promql_queries = extract_stored_promql_queries(&view_config);
@@ -275,6 +274,8 @@ impl PgPlatformStore {
             master_password,
             ip_whitelist,
             require_sign_in: row.try_get("requireSignIn").map_err(failed)?,
+            require_sso_for_login: row.try_get("requireSsoForLogin").map_err(failed)?,
+            is_project_blocked: row.try_get("isProjectBlocked").map_err(failed)?,
             favicon_file_id: owned_ids.remove("favicon"),
             logo_file_id: owned_ids.remove("logo"),
             dark_theme_logo_file_id: owned_ids.remove("dark-theme-logo"),

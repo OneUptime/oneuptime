@@ -33,6 +33,7 @@ use ou_billing::{
     PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
@@ -1308,6 +1309,21 @@ fn register_model_hooks_inner(
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    // A monitor's status, changed under the lock a result's status change takes: the
+    // server's Valkey, or this process's own where none is set.
+    let status_locks = match &deps.cache {
+        Some(cache) => Arc::clone(cache) as Arc<dyn DistributedLock>,
+        None => Arc::new(LocalCacheBackend::new(1_000)) as Arc<dyn DistributedLock>,
+    };
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        registry,
+        status_locks,
+        deps.dashboard_url.clone(),
+    )?;
+    // After the mark that its monitoring was turned off or on: what still pauses it speaks last.
+    if let Some(pool) = &deps.postgres {
+        ou_domain_incidents::hooks::register_monitor_pause_hooks(registry, pool)?;
+    }
     registry.register_additional(
         "Project",
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
@@ -1422,6 +1438,8 @@ pub struct AppDatabase {
     /// signing key is loaded.
     approval_signing_key: ApprovalSigningKey,
     trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Pay-as-you-go billing's admission of a project, where billing is on.
+    payg_admission: Option<Arc<PgBillingProjectAdmission>>,
 }
 
 impl AppDatabase {
@@ -1493,6 +1511,7 @@ impl AppDatabase {
         // What a trial without a card is held back from (`ou_db_pg::trial_features`):
         // nothing on a self-hosted server.
         let mut trial_gate: Arc<dyn TrialFeatureGate> = Arc::new(NothingHeldBack);
+        let mut payg_admission = None;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
                 billing_settings,
@@ -1514,6 +1533,7 @@ impl AppDatabase {
                 "Monitor",
                 Arc::new(MonitorPaygHooks::new(Arc::clone(&admission))),
             )?;
+            payg_admission = Some(Arc::clone(&admission));
             trial_gate = admission as Arc<dyn TrialFeatureGate>;
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
@@ -1615,7 +1635,24 @@ impl AppDatabase {
             relays,
             approval_signing_key,
             trial_gate,
+            payg_admission,
         })
+    }
+
+    /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a
+    /// master admin blocked is refused, then pay-as-you-go billing is asked where billing is on.
+    pub fn project_admission(
+        &self,
+        pool: sqlx::PgPool,
+    ) -> ou_telemetry::ingestion_keys::ProjectAdmission {
+        match &self.payg_admission {
+            Some(admission) => Arc::clone(admission).into_project_admission(),
+            None => ou_telemetry::ingestion_keys::ProjectAdmission::new(
+                pool,
+                Arc::new(ou_telemetry::ingestion_keys::BillingDisabled),
+                Arc::new(SystemClock) as Arc<dyn CacheClock>,
+            ),
+        }
     }
 
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`):

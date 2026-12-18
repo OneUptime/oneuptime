@@ -78,6 +78,7 @@ fn build_spa_host(
         branding: Arc::new(StaticProductBrandingProvider(branding)),
         resolver,
         rss_limiter: Arc::new(EdgeRateLimiter::new(1000.0, 1000.0)),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }
 
@@ -2308,20 +2309,22 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
         &[("authorization", &member_bearer)],
     )
     .await?;
+    // The page is its private users': a OneUptime account is none, a member's of its project
+    // included.
     assert_eq!(member_rss.status(), StatusCode::OK);
-    assert!(body_string(member_rss)
-        .await?
-        .contains("Incident: Edge DNS Slowdown"));
+    assert!(!body_string(member_rss).await?.contains("<item>"));
 
-    let outsider_ev = send_req(
-        &host,
-        Method::GET,
-        "status.acme.test",
-        &format!("/maintenance.ics?event={ev_upcoming}"),
-        &[("authorization", &outsider_bearer)],
-    )
-    .await?;
-    assert_eq!(outsider_ev.status(), StatusCode::UNAUTHORIZED);
+    for bearer in [&member_bearer, &outsider_bearer] {
+        let event = send_req(
+            &host,
+            Method::GET,
+            "status.acme.test",
+            &format!("/maintenance.ics?event={ev_upcoming}"),
+            &[("authorization", bearer)],
+        )
+        .await?;
+        assert_eq!(event.status(), StatusCode::UNAUTHORIZED);
+    }
 
     // 4f. IP allowlist on public status page: allowlisted IP gets items with no-store;
     // non-allowlisted IP is blocked even with a valid project-member Bearer token.

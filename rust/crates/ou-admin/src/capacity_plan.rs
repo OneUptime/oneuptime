@@ -1259,12 +1259,68 @@ pub fn left_to_critical_workers(env: &EnvSource) -> Vec<String> {
         .collect()
 }
 
+/// The scale overlay's tiers this process's settings hand work to
+/// (`readTiersHandedWork`), read as the server reads them: the queue workers
+/// `DISABLE_QUEUE_WORKERS` leaves to the workers, the critical queues
+/// `WORKER_QUEUES` leaves to the critical workers, the telemetry writers
+/// `TELEMETRY_WRITER_URL` names, and PgBouncer as `DATABASE_HOST`.
+pub fn tiers_handed_work(env: &EnvSource) -> Vec<String> {
+    let mut tiers = Vec::new();
+    if env.parse_switch("DISABLE_QUEUE_WORKERS", false, false, &mut Vec::new()) {
+        tiers.push("worker".to_string());
+    }
+    if !left_to_critical_workers(env).is_empty() {
+        tiers.push("critical-worker".to_string());
+    }
+    let writer_host = env
+        .get("TELEMETRY_WRITER_URL")
+        .and_then(|raw| url::Url::parse(ou_config::js::trim(raw)).ok())
+        .and_then(|url| url.host_str().map(str::to_lowercase));
+    if writer_host.as_deref() == Some("telemetry-writer") {
+        tiers.push("telemetry-writer".to_string());
+    }
+    if env
+        .get("DATABASE_HOST")
+        .is_some_and(|host| ou_config::js::trim(host).to_lowercase() == "pgbouncer")
+    {
+        tiers.push("pgbouncer".to_string());
+    }
+    tiers
+}
+
+impl ComposeInstallFacts {
+    /// How `npm start` ran this Docker Compose server
+    /// (`readCapacityPlanComposeInstall`): the `COMPOSE_FILE`,
+    /// `COMPOSE_PROFILES` and `COMPOSE_PATH_SEPARATOR` it ran Compose with,
+    /// which docker-compose.base.yml hands the app as `ONEUPTIME_COMPOSE_FILE`,
+    /// `_PROFILES` and `_PATH_SEPARATOR`; whether the scale overlay runs, which
+    /// sets `ONEUPTIME_COMPOSE_SCALE_OVERLAY`; and the tiers handed their work.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let text = |key: &str| {
+            env.get(key)
+                .map(ou_config::js::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToString::to_string)
+        };
+        Self {
+            compose_file: text("ONEUPTIME_COMPOSE_FILE"),
+            compose_profiles: text("ONEUPTIME_COMPOSE_PROFILES"),
+            path_separator: text("ONEUPTIME_COMPOSE_PATH_SEPARATOR"),
+            has_scale_overlay: env.parse_switch(
+                "ONEUPTIME_COMPOSE_SCALE_OVERLAY",
+                false,
+                false,
+                &mut Vec::new(),
+            ),
+            tiers_handed_work: tiers_handed_work(env),
+        }
+    }
+}
+
 impl PlanInstall {
     /// How the server was installed (`readCapacityPlanInstall`): what the
-    /// Helm chart told the app. How `npm start` ran a Docker Compose server
-    /// is not read: this release's docker-compose.base.yml no longer hands
-    /// the app `ONEUPTIME_COMPOSE_FILE`, `_PROFILES`, `_PATH_SEPARATOR` and
-    /// `_SCALE_OVERLAY` (#15298).
+    /// Helm chart told the app, or how `npm start` ran a Docker Compose
+    /// server (#15298).
     pub fn from_env(env: &EnvSource) -> Self {
         let kind = InstallKind::from_env(env);
         Self {
@@ -1272,7 +1328,8 @@ impl PlanInstall {
             helm: (kind == InstallKind::Kubernetes)
                 .then(|| HelmInstall::from_env(env))
                 .flatten(),
-            compose: None,
+            compose: (kind == InstallKind::DockerCompose)
+                .then(|| ComposeInstallFacts::from_env(env)),
         }
     }
 }
@@ -1718,6 +1775,98 @@ mod tests {
     }
 
     #[test]
+    fn a_docker_compose_server_says_how_npm_start_ran_it_and_its_plan_knows_its_profile(
+    ) -> TestResult {
+        // What docker-compose.base.yml and the scale overlay hand the app, with
+        // config.env's lines for the overlay's tiers (#15298).
+        let medium_env = EnvSource::from_pairs([
+            ("INSTALLED_WITH", "docker-compose"),
+            (
+                "ONEUPTIME_COMPOSE_FILE",
+                " docker-compose.yml:docker-compose.scale.yml ",
+            ),
+            (
+                "ONEUPTIME_COMPOSE_PROFILES",
+                "worker,critical-worker,telemetry-writer,pgbouncer",
+            ),
+            ("ONEUPTIME_COMPOSE_PATH_SEPARATOR", ""),
+            ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
+            ("DISABLE_QUEUE_WORKERS", "TRUE"),
+            ("WORKER_QUEUES", "-critical"),
+            ("TELEMETRY_WRITER_URL", "http://Telemetry-Writer:3002"),
+            ("DATABASE_HOST", " PgBouncer "),
+        ]);
+        let install = PlanInstall::from_env(&medium_env);
+        assert_eq!(install.kind, InstallKind::DockerCompose);
+        assert_eq!(install.helm, None);
+        let facts = install.compose.clone().ok_or("no compose facts")?;
+        assert_eq!(
+            facts,
+            ComposeInstallFacts {
+                compose_file: Some("docker-compose.yml:docker-compose.scale.yml".to_string()),
+                compose_profiles: Some(
+                    "worker,critical-worker,telemetry-writer,pgbouncer".to_string()
+                ),
+                path_separator: None,
+                has_scale_overlay: true,
+                tiers_handed_work: ["worker", "critical-worker", "telemetry-writer", "pgbouncer"]
+                    .iter()
+                    .map(|tier| (*tier).to_string())
+                    .collect(),
+            }
+        );
+        assert_eq!(compose_profile(&facts), ScaleProfileName::Medium);
+        // The telemetry medium holds: medium runs, and nothing is to change.
+        let medium = plan(&facts_of(
+            telemetry_at(20.0, 30, 15.0, None)?,
+            limits(|_| {}),
+            install,
+        )?);
+        assert!(medium.is_current_known);
+        assert_eq!(medium.current, Some(ScaleProfileName::Medium));
+        assert_eq!(medium.recommended, Some(ScaleProfileName::Medium));
+        assert_eq!(medium.changes, Vec::new());
+
+        // The stock install: no overlay, so small, whatever config.env hands work to.
+        let stock = PlanInstall::from_env(&EnvSource::from_pairs([
+            ("INSTALLED_WITH", "docker-compose"),
+            ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "false"),
+            ("DISABLE_QUEUE_WORKERS", "true"),
+        ]));
+        let stock_facts = stock.compose.ok_or("no compose facts")?;
+        assert_eq!(stock_facts.tiers_handed_work, vec!["worker".to_string()]);
+        assert_eq!(compose_profile(&stock_facts), ScaleProfileName::Small);
+        // The overlay with a tier left to the app: small too.
+        let mut partly = facts.clone();
+        partly
+            .tiers_handed_work
+            .retain(|tier| tier != "telemetry-writer");
+        assert_eq!(compose_profile(&partly), ScaleProfileName::Small);
+        // A telemetry writer elsewhere, or a host named otherwise, is no tier of the overlay's.
+        for url in ["http://writers.internal:3002", "telemetry-writer:3002", ""] {
+            let env = EnvSource::from_pairs([("TELEMETRY_WRITER_URL", url)]);
+            assert_eq!(tiers_handed_work(&env), Vec::<String>::new(), "{url}");
+        }
+        // The quickstart, and Kubernetes, say nothing of Compose's files.
+        for kind in [
+            vec![
+                ("INSTALLED_WITH", "docker-compose-quickstart"),
+                ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
+            ],
+            vec![
+                ("KUBERNETES_SERVICE_HOST", "10.0.0.1"),
+                ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
+            ],
+        ] {
+            assert_eq!(
+                PlanInstall::from_env(&EnvSource::from_pairs(kind)).compose,
+                None
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn what_could_not_be_read_is_unknown_and_changes_nothing() -> TestResult {
         let mut facts = facts_of(
             telemetry_at(3.0, 30, 15.0, None)?,
@@ -1892,12 +2041,17 @@ mod tests {
             HelmInstall::from_env(&EnvSource::from_pairs([("KUBERNETES_SERVICE_HOST", "x")])),
             None
         );
-        // How Docker Compose runs is not read: nothing is known of it.
+        // How Docker Compose runs is read (#15298): told nothing, a stock
+        // install, which runs small.
         let compose = PlanInstall::from_env(&EnvSource::from_pairs([(
             "INSTALLED_WITH",
             "docker-compose",
         )]));
         assert_eq!(compose.kind, InstallKind::DockerCompose);
-        assert_eq!(compose.compose, None);
+        assert_eq!(compose.compose, Some(ComposeInstallFacts::default()));
+        assert_eq!(
+            compose.compose.as_ref().map(compose_profile),
+            Some(ScaleProfileName::Small)
+        );
     }
 }

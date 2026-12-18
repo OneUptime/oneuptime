@@ -962,6 +962,11 @@ fn pushed_connection_alerts(context: &Context<'_>) -> Arc<ConnectionPushedAlerts
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(context.env.clone())
     .with_billing_enabled(crate::billing_enabled(context.env))
+    .with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    ))
     .with_trial_gate(context.database.trial_gate());
     if let Some(valkey) = &context.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));

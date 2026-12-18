@@ -34,6 +34,11 @@ pub const CUSTOM_CHANNEL_SIGNATURE_HEADER: &str = "X-OneUptime-Signature";
 /// User-Agent for custom channel deliveries.
 pub const CUSTOM_CHANNEL_USER_AGENT: &str = "OneUptime-CustomChannel/1.0";
 
+/// What an on-call page's notification says of a send to a custom channel while custom
+/// channels are not active (Node's `CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE`): an Enterprise
+/// feature, and this server has no license that includes it.
+pub const CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE: &str = "Not sent: custom channels are a OneUptime Enterprise feature, and this server has no Enterprise license that includes them.";
+
 /// Total text budget across title, message, and description (`16,384` chars).
 pub const MAX_CUSTOM_CHANNEL_TEXT_LENGTH: usize = 16_384;
 
