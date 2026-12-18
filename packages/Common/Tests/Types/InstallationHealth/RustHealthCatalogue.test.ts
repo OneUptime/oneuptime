@@ -54,6 +54,13 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
   INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
   INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON,
+  INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
+  INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX,
+  INSTALLATION_HEALTH_ABOUT_DEVICES,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -628,6 +635,12 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
         },
+        // A global probe behind, once how far is known (global_probes_behind.rs).
+        probeBehindBy: INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
+        // One behind on its network devices that is catching up (global_probes_behind.rs).
+        probeDevicePollFix: {
+          catchingUp: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.catchingUp,
+        },
         // A global probe on another release than the server's, or whose replicas differ, and how to update it (global_probe_release.rs).
         globalProbeRelease: GLOBAL_PROBE_RELEASE_WORDS,
         globalProbeReleaseFix: GLOBAL_PROBE_RELEASE_FIXES,
@@ -715,6 +728,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         clickhouseReadOnlySessionExpired:
           INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
         ownChecksCapacity: INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+        // A behind global probe's fix while App replicas refuse the probes their work (global_probes_behind.rs).
+        probeWorkRefusedFix: INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX,
         globalRunnerSilentWithOthers:
           INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
         telemetryLostQueues: TELEMETRY_LOST_QUEUES_WORDS,
@@ -746,6 +761,44 @@ const catalogue: () => Record<string, unknown> = (): Record<
         installWords({
           both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
           byInstallKind: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+        }),
+      ],
+      // A behind global probe that Docker Compose runs, by its own setting (global_probes_behind.rs).
+      [
+        "composeProbeFix.monitorChecks",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+          byInstallKind: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.monitorChecks,
+        }),
+      ],
+      [
+        "composeProbeFix.devicePolls",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls,
+          byInstallKind: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePolls,
+        }),
+      ],
+      [
+        "composeProbeFix.devicePollsOneCopy",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+          byInstallKind:
+            INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePollsOneCopy,
+        }),
+      ],
+      // What a global probe behind on its network devices needs to keep up, on its one copy or more (global_probes_behind.rs).
+      [
+        "probeDevicePollFix.oneCopy",
+        installWords({
+          both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+          byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.oneCopy,
+        }),
+      ],
+      [
+        "probeDevicePollFix.copies",
+        installWords({
+          both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+          byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.copies,
         }),
       ],
       // A ClickHouse schema sync an error stopped: what runs it again (upgrade_health.rs).
@@ -902,6 +955,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         ),
         // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
         liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+        // How many devices a global probe polls a minute, or needs to (global_probes_behind.rs).
+        aboutDevices: INSTALLATION_HEALTH_ABOUT_DEVICES,
         // The audit log entries ClickHouse did not store, a failed job each at least (health_findings.rs).
         auditLogEntries: INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
         telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,

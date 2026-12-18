@@ -50,6 +50,7 @@ pub mod network_site_rollup;
 pub mod not_served;
 pub mod openstack_notices;
 pub mod pg_store;
+pub mod probe_capacity_health;
 pub mod probe_pending_work;
 pub mod probe_valkey;
 pub mod probe_work_hooks;

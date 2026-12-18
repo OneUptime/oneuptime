@@ -1353,6 +1353,9 @@
     "postgresTableBloat.heldBySessionFix": "Vacuum cannot remove them while {{session}} holds its transaction open. Once it has ended, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
     "postgresTableBloat.heldBySlotFix": "Vacuum cannot remove them while replication slot {{slot}} holds them back. Once its standby or consumer has caught up, or the slot is dropped, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
     "postgresTableBloat.neverVacuumed": "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and PostgreSQL has no record of vacuuming it.",
+    "probeBehindBy.devicePolls": "{{probe}} is behind on its network devices by {{behindBy}}: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.",
+    "probeBehindBy.monitorChecks": "{{probe}} is behind by {{behindBy}}: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.",
+    "probeDevicePollFix.catchingUp": "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.",
     "probeFleet.clockSkewAhead": "Probe {{probe}}'s clock is {{amount}} ahead of OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
     "probeFleet.egressLostNotHolding": "Probe {{probe}} lost its internet access at {{time}} ({{error}}). Its checks of public addresses fail until it is back, and their monitors read as down.",
     "probeReplicaDegradedFix.composeDevicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in config.env, then run npm start.",
@@ -1474,6 +1477,7 @@
     "postgresIdleSlotFix": "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
     "postgresMultixactWraparound": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
     "postgresReadReplicaFallback": "The PostgreSQL read replica fell back to the primary database ({{count}} fallbacks recorded), which increases load on the primary.",
+    "probeWorkRefusedFix": "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
     "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",
     "slowPingFix": "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
@@ -1507,6 +1511,18 @@
     "clickhouseSchemaErrorFix": {
       "both": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: on Kubernetes, run helm upgrade, whose migrate Job syncs the schema; on Docker Compose, restart OneUptime.",
       "docker-compose-quickstart": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: restart OneUptime with docker compose -f compose.quickstart.yml restart app."
+    },
+    "composeProbeFix.devicePolls": {
+      "both": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in config.env.",
+      "docker-compose-quickstart": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "composeProbeFix.devicePollsOneCopy": {
+      "both": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{setting}} in config.env to {{value}}, and give it the CPU to match.",
+      "docker-compose-quickstart": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{setting}} in .env beside compose.quickstart.yml to {{value}}, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match."
+    },
+    "composeProbeFix.monitorChecks": {
+      "both": "Give the probe more CPU and memory, or let it check more monitors at once: raise {{setting}} in config.env.",
+      "docker-compose-quickstart": "Give the probe more CPU and memory, or let it check more monitors at once: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
     },
     "datastoreError.authentication": {
       "both": "Set {{settings}} to the user name and password {{datastore}} holds, and restart OneUptime.",
@@ -1694,6 +1710,14 @@
       "docker-compose-quickstart": "Grow the disk PostgreSQL keeps its data on, then set {{setting}} in .env beside compose.quickstart.yml to its new size, then run docker compose -f compose.quickstart.yml up -d.",
       "kubernetes": "Grow your PostgreSQL's disk where it runs, then set {{setting}} in your Helm values to its new size and run helm upgrade."
     },
+    "probeDevicePollFix.copies": {
+      "both": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.",
+      "docker-compose-quickstart": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d and give it the CPU to match, and run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}."
+    },
+    "probeDevicePollFix.oneCopy": {
+      "both": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's networkDevicePollConcurrency in the Helm values to {{value}}, and give it the CPU to match. On Docker Compose, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
+      "docker-compose-quickstart": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match."
+    },
     "telemetryLost.body-expired": {
       "both": "Give the workers that store telemetry more CPU and memory, or more replicas, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health.",
       "docker-compose-quickstart": "Give the app container, which stores telemetry, more CPU and memory, such as a larger server, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health."
@@ -1830,6 +1854,10 @@
     }
   },
   "plurals": {
+    "aboutDevices": {
+      "one": "about {{count}} device",
+      "other": "about {{count}} devices"
+    },
     "auditLogEntries": {
       "one": "{{count}} audit log entry",
       "other": "{{count}} audit log entries"
