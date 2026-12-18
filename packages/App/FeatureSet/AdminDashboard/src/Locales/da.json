@@ -7620,5 +7620,10 @@
   "Grace period ended": "Henstandsperioden er slut",
   "Partly sent": "Delvist sendt",
   "No recipients": "Ingen modtagere",
-  "People": "Personer"
+  "People": "Personer",
+  "Blocked Email Domains": "Blokerede e-maildomæner",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Ingen kan tilmelde sig med en e-mailadresse på disse domæner eller deres underdomæner. Eksisterende konti kan stadig logge ind.",
+  "Edit Blocked Domains": "Rediger blokerede domæner",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "Ét domæne pr. linje, f.eks. example.com. En ændring gælder fra næste tilmelding.",
+  "No domains are blocked.": "Ingen domæner er blokeret."
 }

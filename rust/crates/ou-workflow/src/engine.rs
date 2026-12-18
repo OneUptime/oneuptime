@@ -39,6 +39,9 @@ use crate::types::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::trial_features::{
+    workflow_component_calls_out, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
+};
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
 use parking_lot::Mutex;
@@ -894,6 +897,10 @@ pub struct WorkflowEngine {
     pub dns_lookup: Arc<dyn DnsLookup>,
     /// JIT OAuth 2.0 token refresher.
     pub oauth_refresher: Arc<dyn OAuth2TokenRefresher>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`): a run of a
+    /// workflow with a step that runs code or calls out. Nothing unless the server sets it
+    /// ([`WorkflowEngine::with_trial_gate`]).
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 /// What a production [`WorkflowEngine`] is built from ([`WorkflowEngine::new`]): every part
@@ -932,7 +939,16 @@ impl WorkflowEngine {
             sandbox_http_bridge: None,
             dns_lookup: default_dns_lookup(),
             oauth_refresher: parts.oauth_refresher,
+            trial_gate: Arc::new(NothingHeldBack),
         }
+    }
+
+    /// The same engine, holding a trial without a card back from running a workflow with a
+    /// step that runs code or calls out, as `gate` says (`ou_db_pg::trial_features`).
+    #[must_use]
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
     }
 
     /// Creates an engine wired with in-memory defaults, for tests: its OAuth 2.0 refresher
@@ -951,6 +967,7 @@ impl WorkflowEngine {
             sandbox_http_bridge: None,
             dns_lookup: default_dns_lookup(),
             oauth_refresher: Arc::new(NoopOAuth2Refresher),
+            trial_gate: Arc::new(NothingHeldBack),
         }
     }
 
@@ -1019,11 +1036,33 @@ impl WorkflowEngine {
             Some(WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE)
         } else {
             None
+        }
+        .map(str::to_string);
+        // A workflow with a step that runs code or calls out is held back from a trial without
+        // a card (`ou_db_pg::trial_features`) - saved before that was asked, or queued before
+        // the card was removed. It does not start, and its log says what would let it.
+        let cancellation = match cancellation {
+            Some(message) => Some(message),
+            None if self.trial_gate.holds_back()
+                && workflow
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| workflow_component_calls_out(&node.component_id)) =>
+            {
+                let may_run = self
+                    .trial_gate
+                    .may_use(&workflow.project_id)
+                    .await
+                    .map_err(|err| WorkflowError::ServiceUnavailable(err.to_string()))?;
+                (!may_run).then(|| TrialHeldBackFeature::Workflows.held_back_message())
+            }
+            None => None,
         };
         if let Some(message) = cancellation {
             // Node skips a scheduled run, which has no log, without writing one.
-            let mut log = existing_log.ok_or(WorkflowError::BadData(message.to_string()))?;
-            log.logs = [log.logs.as_str(), message]
+            let mut log = existing_log.ok_or_else(|| WorkflowError::BadData(message.clone()))?;
+            log.logs = [log.logs.as_str(), message.as_str()]
                 .into_iter()
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()

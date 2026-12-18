@@ -15,6 +15,7 @@ testing = ["dep:ou-testkit", "dep:url"]
 async-trait.workspace = true
 chrono.workspace = true
 hex.workspace = true
+log.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
@@ -34,7 +35,6 @@ url = { workspace = true, optional = true }
 uuid.workspace = true
 
 [dev-dependencies]
-log.workspace = true
 # The integration tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 # To read the Node release's schema the IR is generated from, where a test checks what the
