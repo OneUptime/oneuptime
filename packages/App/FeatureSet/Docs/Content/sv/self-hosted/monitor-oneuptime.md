@@ -252,7 +252,7 @@ Jobbets fel finns i loggarna för den tjänst som kör det.
 
 ### OneUptimeQueueBacklogGrowing
 
-Fler än 1 000 jobb väntar i en kö, och fler än för 30 minuter sedan: arbetarna tar dem långsammare än de kommer in. Larmet utlöses efter 15 minuter. This release does not record `queue.size` yet.
+Fler än 1 000 jobb väntar i en kö, och fler än för 30 minuter sedan: arbetarna tar dem långsammare än de kommer in. Larmet utlöses efter 15 minuter.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Varje begäran som en OneUptime-server besvarar, och varje begäran den gör til
 
 ### Bakgrundsjobb och köer
 
-De jobb som OneUptime köar i Valkey och kör i bakgrunden: intagning av telemetri, aviseringar, jourutlarmningar, monitorernas resultat och resten. `messaging.destination.name` är kön, och `messaging.operation.name` jobbet. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+De jobb som OneUptime köar i PostgreSQL och kör i bakgrunden: intagning av telemetri, aviseringar, jourutlarmningar, monitorernas resultat och resten. `messaging.destination.name` är kön, och `messaging.operation.name` jobbet. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ De jobb som OneUptime köar i Valkey och kör i bakgrunden: intagning av telemet
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hur länge varje jobb väntade i sin kö innan en arbetare startade det |
 | `worker.job.retry.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobb som startades igen efter ett misslyckat försök |
 | `worker.job.stalled.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Jobb vars arbetare slutade förnya deras lås innan de blev klara |
-| `worker.error.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Fel i själva arbetaren för en kö, till exempel en förlorad anslutning till Valkey |
+| `worker.error.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Fel i själva arbetaren för en kö, till exempel en förlorad anslutning till PostgreSQL |
 | `queue.enqueue.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobb som lades till i en kö, efter `outcome`: `enqueued`, `deduplicated`, eller `error` för ett som inte kunde läggas till, till exempel ett som avvisades medan köernas Valkey inte gick att nå |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobb i varje kö just nu, efter `state`: `waiting`, `active`, `delayed`, `failed` och resten |
 

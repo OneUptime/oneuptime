@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-किसी क्यू में 1,000 से ज़्यादा जॉब प्रतीक्षा कर रहे हैं, और 30 मिनट पहले से ज़्यादा: worker उन्हें उतनी तेज़ी से नहीं लेते जितनी तेज़ी से वे आते हैं। यह 15 मिनट बाद सक्रिय होता है। This release does not record `queue.size` yet.
+किसी क्यू में 1,000 से ज़्यादा जॉब प्रतीक्षा कर रहे हैं, और 30 मिनट पहले से ज़्यादा: worker उन्हें उतनी तेज़ी से नहीं लेते जितनी तेज़ी से वे आते हैं। यह 15 मिनट बाद सक्रिय होता है।
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### बैकग्राउंड जॉब और क्यू
 
-वे जॉब जिन्हें OneUptime Valkey में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब। This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+वे जॉब जिन्हें OneUptime PostgreSQL में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब। This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | हिस्टोग्राम | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | किसी worker के उसे शुरू करने से पहले हर जॉब ने अपनी क्यू में कितनी देर प्रतीक्षा की |
 | `worker.job.retry.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | विफल प्रयास के बाद फिर से शुरू किए गए जॉब |
 | `worker.job.stalled.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | वे जॉब जिनके worker ने उनके पूरा होने से पहले उनका लॉक रिन्यू करना बंद कर दिया |
-| `worker.error.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | किसी क्यू के worker की अपनी त्रुटियाँ, जैसे Valkey से कनेक्शन टूट जाना |
+| `worker.error.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | किसी क्यू के worker की अपनी त्रुटियाँ, जैसे PostgreSQL से कनेक्शन टूट जाना |
 | `queue.enqueue.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | क्यू में जोड़े गए जॉब, `outcome` के हिसाब से: `enqueued`, `deduplicated`, या उस जॉब के लिए `error` जिसे जोड़ा नहीं जा सका, जैसे वह जॉब जिसे क्यू वाले Valkey के उपलब्ध न रहने के दौरान अस्वीकार किया गया |
 | `queue.size` | गेज | `1` | `messaging.system`, `messaging.destination.name`, `state` | अभी हर क्यू में मौजूद जॉब, `state` के हिसाब से: `waiting`, `active`, `delayed`, `failed` और बाकी |
 

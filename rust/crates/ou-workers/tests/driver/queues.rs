@@ -6,8 +6,9 @@ use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on,
     schedule, Probe, TestResult, WITHIN,
 };
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_runtime::app_metrics::worker;
+use ou_runtime::app_metrics::{prometheus_text, worker};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{
     CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
@@ -732,5 +733,172 @@ async fn a_queue_runs_no_more_jobs_at_once_than_its_concurrency() -> TestResult 
     let report = driving.stop(Duration::from_secs(10)).await?;
     assert_eq!(report.jobs_taken, 2);
     assert!(report.unfinished.is_empty());
+    Ok(())
+}
+
+/// `queue.size` as `/metrics` serves it, for `queue` in `state`.
+fn queue_size_line(queue: &str, state: &str, count: u64) -> String {
+    format!(
+        "queue_size{{messaging_destination_name=\"{queue}\",messaging_system=\"bullmq\",state=\"{state}\"}} {count}\n"
+    )
+}
+
+/// A job row of `queue` in `status`, due `due_in_secs` from now, keyed `key`.
+async fn job_in(
+    pool: &PgPool,
+    queue: &str,
+    status: &str,
+    due_in_secs: i64,
+    key: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+           VALUES ($1, '{"jobName":"Test:Sized"}'::jsonb, $2, $3, NOW() + make_interval(secs => $4))"#,
+    )
+    .bind(queue)
+    .bind(status)
+    .bind(key)
+    .bind(due_in_secs as f64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Each queue's jobs are counted by state in `queue.size`, as Node's `readQueueStats` counted
+/// a BullMQ queue's: ready ones waiting, a running one active, one waiting for its time
+/// delayed, a scheduled job's next run scheduled until it falls due, one that failed for good
+/// failed, and a finished one not at all. A partition drained for a queue counts as that
+/// queue, and a queue with no job is reported at zero.
+#[tokio::test]
+async fn each_queue_is_counted_by_state_in_queue_size() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    runtime.also_work_raw_queue(
+        "probe-monitor-test",
+        QueueName::MonitorIngest,
+        "probe-monitor-test",
+    );
+    job_in(&pool, "Worker", "queued", -1, None).await?;
+    job_in(&pool, "Worker", "queued", -1, Some("repeat:Test:Sized:1")).await?;
+    job_in(&pool, "Worker", "queued", 3600, None).await?;
+    job_in(&pool, "Worker", "queued", 3600, Some("repeat:Test:Sized:2")).await?;
+    job_in(&pool, "Worker", "running", -60, None).await?;
+    job_in(&pool, "Worker", "dead_letter", -60, None).await?;
+    job_in(&pool, "Worker", "completed", -60, None).await?;
+    job_in(&pool, "MonitorIngest", "queued", -1, None).await?;
+    job_in(&pool, "probe-monitor-test", "queued", -1, None).await?;
+    job_in(&pool, "probe-monitor-test", "running", -1, None).await?;
+    job_in(&pool, "a-partition-no-queue-drains", "queued", -1, None).await?;
+
+    let read = PgQueueBackend::new(pool.clone()).queue_sizes().await?;
+    assert_eq!(
+        read.get("Worker").map(|sizes| sizes.by_state()),
+        Some([
+            ("waiting", 2),
+            ("active", 1),
+            ("delayed", 1),
+            ("scheduled", 1),
+            ("failed", 1)
+        ])
+    );
+
+    runtime.read_queue_sizes().await;
+    let text = prometheus_text();
+    for (state, count) in [
+        ("waiting", 2),
+        ("active", 1),
+        ("delayed", 1),
+        ("scheduled", 1),
+        ("failed", 1),
+    ] {
+        assert!(
+            text.contains(&queue_size_line("Worker", state, count)),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains(&queue_size_line("MonitorIngest", "waiting", 2)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&queue_size_line("MonitorIngest", "active", 1)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&queue_size_line("Telemetry", "waiting", 0)),
+        "{text}"
+    );
+    assert!(!text.contains("probe-monitor-test"), "{text}");
+    assert!(!text.contains("a-partition-no-queue-drains"), "{text}");
+    Ok(())
+}
+
+/// The driver reads the queues' sizes as it starts, in memory as on PostgreSQL, and a read
+/// that fails reports no queue's size rather than its last one.
+#[tokio::test]
+async fn the_driver_reports_the_queues_sizes_and_nothing_when_it_cannot_read_them() -> TestResult {
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config("worker-a", &[]),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    // The Runbook queue, which no worker here takes: what is in it stays as it is.
+    assert!(!runtime.driven_queues().contains(&QueueName::Runbook));
+    let mut delayed = EnqueueJob::new("Runbook", json!({"jobName": "Test:Sized"}));
+    delayed.delay = Duration::from_secs(3600);
+    queue.enqueue(&delayed).await?;
+    for _ in 0..2 {
+        queue
+            .enqueue(&EnqueueJob::new(
+                "Runbook",
+                json!({"jobName": "Test:Sized"}),
+            ))
+            .await?;
+    }
+    queue
+        .claim_next(QueueName::Runbook, "worker-b", Duration::from_secs(60))
+        .await?
+        .ok_or("a job to claim")?;
+    let due = Utc::now() + ChronoDuration::hours(1);
+    assert!(
+        queue
+            .enqueue_due_run(QueueName::Runbook, "Test:Scheduled", due)
+            .await?
+    );
+    queue.seed_dead_letter(
+        QueueName::Runbook,
+        json!({"jobName": "Test:Sized"}),
+        "failed",
+    );
+
+    let driving = drive(&runtime, quick());
+    eventually(
+        "report the Runbook queue",
+        Duration::from_secs(10),
+        || async { Ok(prometheus_text().contains(&queue_size_line("Runbook", "waiting", 1))) },
+    )
+    .await?;
+    let text = prometheus_text();
+    for (state, count) in [
+        ("active", 1),
+        ("delayed", 1),
+        ("scheduled", 1),
+        ("failed", 1),
+    ] {
+        assert!(
+            text.contains(&queue_size_line("Runbook", state, count)),
+            "{text}"
+        );
+    }
+    driving.stop(Duration::from_secs(10)).await?;
+
+    queue.set_fail_backlog_reads(true);
+    runtime.read_queue_sizes().await;
+    assert!(
+        !prometheus_text().contains("queue_size{"),
+        "a read that failed reports nothing"
+    );
     Ok(())
 }

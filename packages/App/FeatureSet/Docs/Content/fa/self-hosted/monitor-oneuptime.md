@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-بیش از ۱٬۰۰۰ کار در یک صف منتظرند، و شمارشان از ۳۰ دقیقه پیش بیشتر است: کارگرها آن‌ها را کندتر از آنچه می‌رسند برمی‌دارند. پس از ۱۵ دقیقه فعال می‌شود. This release does not record `queue.size` yet.
+بیش از ۱٬۰۰۰ کار در یک صف منتظرند، و شمارشان از ۳۰ دقیقه پیش بیشتر است: کارگرها آن‌ها را کندتر از آنچه می‌رسند برمی‌دارند. پس از ۱۵ دقیقه فعال می‌شود.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### کارهای پس‌زمینه و صف‌ها
 
-کارهایی که OneUptime در Valkey در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+کارهایی که OneUptime در PostgreSQL در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | هیستوگرام | `ms` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | هر کار پیش از آنکه کارگری آن را شروع کند چقدر در صفش منتظر ماند |
 | `worker.job.retry.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | کارهایی که پس از تلاشی ناموفق دوباره شروع شدند |
 | `worker.job.stalled.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | کارهایی که کارگرشان پیش از پایان آن‌ها تمدید قفلشان را متوقف کرد |
-| `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به Valkey |
+| `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به PostgreSQL |
 | `queue.enqueue.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `outcome` | کارهایی که به یک صف اضافه شدند، بر اساس `outcome`: `enqueued`، `deduplicated`، یا `error` برای کاری که نتوانست اضافه شود، مانند کاری که وقتی Valkey صف‌ها در دسترس نیست رد می‌شود |
 | `queue.size` | گِیج | `1` | `messaging.system`، `messaging.destination.name`، `state` | کارهایی که اکنون در هر صف هستند، بر اساس `state`: `waiting`، `active`، `delayed`، `failed` و بقیه |
 

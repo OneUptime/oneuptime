@@ -700,8 +700,14 @@ pub mod http {
 /// `messaging.destination.name` is the queue and `messaging.operation.name` the job;
 /// `messaging.system` is `bullmq`, Node's name for its job queue.
 pub mod worker {
+    use std::collections::BTreeMap;
+    use std::sync::{Once, OnceLock};
+
+    use parking_lot::Mutex;
+
     use super::{
-        counter, gauge, histogram, up_down_counter, Metric, WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        attributes_of, counter, gauge, histogram, up_down_counter, Attributes, Metric,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
     };
 
     /// `messaging.system`, as Node named its job queue.
@@ -790,8 +796,78 @@ pub mod worker {
         &QUEUE_SIZE,
     ];
 
-    /// Those this release does not record: the jobs queued, and the queues' sizes.
-    pub static NOT_RECORDED: [&Metric; 2] = [&ENQUEUE_COUNT, &QUEUE_SIZE];
+    /// Those this release does not record: the jobs queued.
+    pub static NOT_RECORDED: [&Metric; 1] = [&ENQUEUE_COUNT];
+
+    /// How many jobs a queue holds now, by the `state` of `queue.size`, as Node's
+    /// `readQueueStats` counted a BullMQ queue's.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct QueueSizes {
+        /// Ready to run, waiting for a worker (`waiting`, BullMQ's prioritized jobs among them).
+        pub waiting: u64,
+        /// Running now (`active`).
+        pub active: u64,
+        /// Waiting for their time, such as a retry after its backoff (`delayed`).
+        pub delayed: u64,
+        /// A scheduled job's next run, queued ahead of its time (`scheduled`).
+        pub scheduled: u64,
+        /// Failed for good, kept as long as the queue keeps a failed job (`failed`).
+        pub failed: u64,
+    }
+
+    impl QueueSizes {
+        /// Each state's count, by its name in `queue.size`, in Node's order.
+        pub fn by_state(&self) -> [(&'static str, u64); 5] {
+            [
+                ("waiting", self.waiting),
+                ("active", self.active),
+                ("delayed", self.delayed),
+                ("scheduled", self.scheduled),
+                ("failed", self.failed),
+            ]
+        }
+
+        /// Adds `other`'s counts to these.
+        pub fn add(&mut self, other: &QueueSizes) {
+            self.waiting += other.waiting;
+            self.active += other.active;
+            self.delayed += other.delayed;
+            self.scheduled += other.scheduled;
+            self.failed += other.failed;
+        }
+    }
+
+    /// Each queue's sizes as read last, by the queue's name.
+    fn queue_sizes() -> &'static Mutex<BTreeMap<String, QueueSizes>> {
+        static SIZES: OnceLock<Mutex<BTreeMap<String, QueueSizes>>> = OnceLock::new();
+        SIZES.get_or_init(Mutex::default)
+    }
+
+    /// Keeps `sizes`, by queue, as what `queue.size` reports until the next reading. A queue
+    /// left out is reported as nothing, as Node observed nothing of a queue it could not read.
+    pub fn set_queue_sizes(sizes: BTreeMap<String, QueueSizes>) {
+        static OBSERVED: Once = Once::new();
+        OBSERVED.call_once(|| QUEUE_SIZE.observe(observed_queue_sizes));
+        *queue_sizes().lock() = sizes;
+    }
+
+    /// What `queue.size` reads: each queue's count in each state.
+    fn observed_queue_sizes() -> Vec<(f64, Attributes)> {
+        queue_sizes()
+            .lock()
+            .iter()
+            .flat_map(|(queue, sizes)| {
+                sizes.by_state().map(|(state, count)| {
+                    let attributes = attributes_of(&[
+                        ("messaging.system", SYSTEM),
+                        ("messaging.destination.name", queue.as_str()),
+                        ("state", state),
+                    ]);
+                    (count as f64, attributes)
+                })
+            })
+            .collect()
+    }
 
     /// How a job's run ended (`outcome`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1515,14 +1591,70 @@ mod tests {
     #[test]
     fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_worker_metrics() {
         for (language, note) in notes_before_each_table("| `worker.job.count`") {
-            for metric in worker::NOT_RECORDED {
-                assert!(
-                    note.contains(&format!("`{}`", metric.name)),
-                    "{language}: {}\n{note}",
-                    metric.name
-                );
+            for metric in worker::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = worker::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
+            // Nor does the backlog alert, which reads `queue.size`, say it is not recorded.
+            assert!(
+                !page_text(&language).contains("does not record `queue.size`"),
+                "{language}"
+            );
         }
+    }
+
+    #[test]
+    fn each_queue_is_reported_by_state_until_a_reading_leaves_it_out() {
+        let sized = worker::QueueSizes {
+            waiting: 3,
+            active: 1,
+            delayed: 2,
+            scheduled: 4,
+            failed: 5,
+        };
+        worker::set_queue_sizes(BTreeMap::from([
+            ("Test:Sized".to_string(), sized),
+            ("Test:Empty".to_string(), worker::QueueSizes::default()),
+        ]));
+        let text = prometheus_text();
+        assert!(text.contains("# TYPE queue_size gauge\n"), "{text}");
+        for (state, count) in sized.by_state() {
+            assert!(
+                text.contains(&format!(
+                    "queue_size{{messaging_destination_name=\"Test:Sized\",messaging_system=\"bullmq\",state=\"{state}\"}} {count}\n"
+                )),
+                "{text}"
+            );
+        }
+        // A queue with no job is reported too, at zero, as Node reported each queue it had.
+        assert!(
+            text.contains(
+                "queue_size{messaging_destination_name=\"Test:Empty\",messaging_system=\"bullmq\",state=\"waiting\"} 0\n"
+            ),
+            "{text}"
+        );
+        let sent = exported("queue.size").unwrap_or_default();
+        assert_eq!(
+            sent["gauge"]["dataPoints"].as_array().map(Vec::len),
+            Some(10)
+        );
+        assert_eq!(sent["unit"], "1");
+
+        // A queue the last reading left out, as one that could not be read, is reported as
+        // nothing rather than as its last size.
+        worker::set_queue_sizes(BTreeMap::from([("Test:Sized".to_string(), sized)]));
+        assert!(!prometheus_text().contains("Test:Empty"));
+        worker::set_queue_sizes(BTreeMap::new());
+        assert!(!prometheus_text().contains("queue_size{"));
+        assert!(exported("queue.size").is_none());
+
+        let mut sum = sized;
+        sum.add(&sized);
+        assert_eq!(sum.failed, 10);
+        assert_eq!(sum.waiting, 6);
     }
 
     #[test]

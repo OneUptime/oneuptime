@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-В очереди ждут больше 1 000 заданий, и их больше, чем 30 минут назад: воркеры берут задания медленнее, чем те поступают. Срабатывает через 15 минут. This release does not record `queue.size` yet.
+В очереди ждут больше 1 000 заданий, и их больше, чем 30 минут назад: воркеры берут задания медленнее, чем те поступают. Срабатывает через 15 минут.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Фоновые задания и очереди
 
-Задания, которые OneUptime ставит в очереди в Valkey и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | Гистограмма | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Сколько каждое задание ждало в очереди, прежде чем воркер его запустил |
 | `worker.job.retry.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Задания, запущенные снова после неудачной попытки |
 | `worker.job.stalled.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Задания, чей воркер перестал продлевать их блокировку до их завершения |
-| `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к Valkey |
+| `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к PostgreSQL |
 | `queue.enqueue.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Задания, добавленные в очередь, по `outcome`: `enqueued`, `deduplicated` или `error` для задания, которое не удалось добавить, например отклонённого, пока Valkey очередей недоступен |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Задания в каждой очереди сейчас, по `state`: `waiting`, `active`, `delayed`, `failed` и другие |
 
