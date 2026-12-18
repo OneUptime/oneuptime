@@ -7524,6 +7524,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: false,
             allow_choose_event_types: false,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: parse_subscriber_timezones(Some(zones)),
