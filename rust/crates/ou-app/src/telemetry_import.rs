@@ -10,18 +10,20 @@
 
 use crate::probes::ClickHouseInserts;
 use async_trait::async_trait;
-use ou_ingest::otlp_bridge::ingest_otlp_metrics_raw;
-use ou_telemetry::otlp_codec::decode_metrics_json;
+use ou_ingest::otlp_bridge::{ingest_otlp_logs_into, ingest_otlp_metrics_raw};
+use ou_telemetry::ingestion_keys::{IngestionKeyError, ProjectAdmission};
+use ou_telemetry::otlp_codec::{decode_logs_json, decode_metrics_json};
 use ou_telemetry::OtlpIngestService;
 use ou_workers::TelemetryImporter;
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// The server's metrics ingest, as the workers hand it telemetry.
+/// The server's metrics and logs ingest, as the workers hand it telemetry.
 pub struct ServerTelemetryImporter {
     otlp: Option<Arc<OtlpIngestService>>,
     store: ClickHouseInserts,
+    admission: Arc<ProjectAdmission>,
 }
 
 impl std::fmt::Debug for ServerTelemetryImporter {
@@ -34,9 +36,17 @@ impl std::fmt::Debug for ServerTelemetryImporter {
 
 impl ServerTelemetryImporter {
     /// Through `otlp`, the process's shared ingest when it runs Telemetry, else straight into
-    /// `store`.
-    pub fn new(otlp: Option<Arc<OtlpIngestService>>, store: ClickHouseInserts) -> Self {
-        Self { otlp, store }
+    /// `store`; a project admitted as `admission` admits it.
+    pub fn new(
+        otlp: Option<Arc<OtlpIngestService>>,
+        store: ClickHouseInserts,
+        admission: Arc<ProjectAdmission>,
+    ) -> Self {
+        Self {
+            otlp,
+            store,
+            admission,
+        }
     }
 }
 
@@ -62,5 +72,36 @@ impl TelemetryImporter for ServerTelemetryImporter {
         )
         .await
         .map_err(|error| error.to_string())
+    }
+
+    async fn import_logs(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &Value,
+    ) -> Result<usize, String> {
+        let bytes = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
+        let request = decode_logs_json(&bytes).map_err(|error| error.to_string())?;
+        ingest_otlp_logs_into(
+            &self.store,
+            self.otlp.as_deref(),
+            &project_id.to_string(),
+            source_id,
+            None,
+            &request,
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    async fn admit(&self, project_id: Uuid) -> Result<bool, String> {
+        match self.admission.admit(&project_id.to_string()).await {
+            Ok(()) => Ok(true),
+            Err(IngestionKeyError::ProjectBlocked(_) | IngestionKeyError::PaymentRequired(_)) => {
+                Ok(false)
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 }

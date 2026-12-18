@@ -19,6 +19,8 @@ use crate::cloud_reads::aws_read::{
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
+use crate::cloud_streams::event_hubs::TlsKafkaConnector;
+use crate::cloud_streams::reader::{read_azure, StreamAdmission, StreamReadDeps};
 use crate::device_management::check_ins::{record_connection_reads, ReadConnection, ReadWent};
 use crate::device_management::device::Provider;
 use crate::device_management::runner::{FleetOutcome, FleetReader};
@@ -1113,45 +1115,23 @@ pub async fn enqueue_due_azure_event_hubs(
     Ok(queued)
 }
 
-/// Records an honest status on `streamSummary` when an Azure Event Hubs read runs
-/// (never falsely touching `lastPulledAt` / `lastSuccessfulPullAt`).
-pub async fn record_event_hubs_read_attempt(
-    pool: &PgPool,
-    connection_id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let exists: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "CloudConnection"
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND LOWER("provider") = 'azure'"#,
-    )
-    .bind(connection_id)
-    .fetch_optional(pool)
-    .await?;
+/// What a read of an Azure connection's event hubs holds a project to (`isAdmitted`): a plan
+/// with telemetry, then the ingest's own admission - not blocked, and taken by pay-as-you-go
+/// billing.
+struct EventHubsAdmission<'a> {
+    pool: &'a PgPool,
+    deps: &'a ExecutorDeps,
+    importer: &'a dyn ou_workers::TelemetryImporter,
+}
 
-    if exists.is_none() {
-        return Ok(false);
+#[async_trait]
+impl StreamAdmission for EventHubsAdmission<'_> {
+    async fn is_admitted(&self, project_id: Uuid) -> Result<bool, String> {
+        if !telemetry_allowed(self.pool, self.deps, project_id).await {
+            return Ok(false);
+        }
+        self.importer.admit(project_id).await
     }
-
-    let summary = json!({
-        "status": "failed",
-        "lastAttemptAt": iso(now),
-        "lastError": "Azure Event Hubs AMQP streaming reader is not enabled on this worker build yet.",
-    });
-    sqlx::query(
-        r#"UPDATE "CloudConnection"
-           SET "streamSummary" = COALESCE("streamSummary", '{}'::jsonb) || $2::jsonb,
-               "updatedAt" = $3
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(connection_id)
-    .bind(summary)
-    .bind(now)
-    .execute(pool)
-    .await?;
-    Ok(true)
 }
 
 fn payload_connection_id(payload: &Value, alt_key: &str) -> Option<Uuid> {
@@ -1338,12 +1318,55 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                             .to_string(),
                     });
                 };
-                let ran = record_event_hubs_read_attempt(&self.deps.pool, cid, now)
-                    .await
-                    .map_err(failed)?;
+                let Some(importer) = self.deps.telemetry_importer.as_deref() else {
+                    return Err(HandlerError::Failed(format!(
+                        "{EVENT_HUBS_READ_ONE_JOB} hands what it reads to the telemetry ingest, which this process did not give the workers."
+                    )));
+                };
+                let clouds = self
+                    .costs
+                    .clouds
+                    .as_ref()
+                    .map_err(|error| HandlerError::Failed(error.clone()))?;
+                // `shouldBlockPrivateAddresses`: always on OneUptime Cloud.
+                let connector = TlsKafkaConnector {
+                    block_private: self.deps.billing_enabled
+                        || self.deps.env.parse_switch(
+                            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+                            false,
+                            false,
+                            &mut Vec::new(),
+                        ),
+                };
+                let admission = EventHubsAdmission {
+                    pool: &self.deps.pool,
+                    deps: &self.deps,
+                    importer,
+                };
+                let previous_secret = self.deps.env.previous_encryption_secret();
+                let reading = StreamReadDeps {
+                    pool: &self.deps.pool,
+                    clouds,
+                    connector: &connector,
+                    importer,
+                    admission: &admission,
+                    cache: self
+                        .deps
+                        .valkey
+                        .as_deref()
+                        .map(|valkey| valkey as &dyn ou_cache::CacheBackend),
+                    encryption_secret: enc_secret,
+                    previous_encryption_secret: previous_secret.as_deref(),
+                };
+                let outcome = read_azure(&reading, cid, now).await;
+                // What it read is on the connection; the summary names no cloud data.
                 Ok(JobExecutionResult {
-                    records_processed: u64::from(ran),
-                    summary: format!("Processed CloudStream:ReadEventHubs for {cid}."),
+                    records_processed: u64::try_from(outcome.events).unwrap_or(u64::MAX),
+                    summary: format!(
+                        "{EVENT_HUBS_READ_ONE_JOB} {cid}: {}, {} events",
+                        outcome.status.as_str(),
+                        outcome.events
+                    ),
                 })
             }
             other => Ok(JobExecutionResult {
