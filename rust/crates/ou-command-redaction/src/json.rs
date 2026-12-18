@@ -252,7 +252,7 @@ pub(crate) fn number_to_string(value: f64) -> String {
     } else if -6 < n && n <= 0 {
         format!("0.{}{digits}", "0".repeat((-n) as usize))
     } else {
-        let exponent_sign = if n - 1 >= 0 { "+" } else { "-" };
+        let exponent_sign = if n >= 1 { "+" } else { "-" };
         let (first, rest) = digits.split_at(1);
         if rest.is_empty() {
             format!("{first}e{exponent_sign}{}", (n - 1).abs())

@@ -22,10 +22,14 @@ struct ResourceCase {
     count: usize,
 }
 
-fn fixture<T: serde::de::DeserializeOwned>(name: &str) -> Vec<T> {
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn fixture<T: serde::de::DeserializeOwned>(
+    name: &str,
+) -> Result<Vec<T>, Box<dyn std::error::Error>> {
     let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
-    serde_json::from_str(&text).unwrap_or_else(|err| panic!("{path}: {err}"))
+    let text = std::fs::read_to_string(&path).map_err(|err| format!("{path}: {err}"))?;
+    Ok(serde_json::from_str(&text).map_err(|err| format!("{path}: {err}"))?)
 }
 
 fn report(name: &str, total: usize, mismatches: &[String]) {
@@ -43,8 +47,8 @@ fn report(name: &str, total: usize, mismatches: &[String]) {
 }
 
 #[test]
-fn kubectl_output_is_redacted_as_node_redacted_it() {
-    let cases: Vec<KubectlCase> = fixture("kubectl");
+fn kubectl_output_is_redacted_as_node_redacted_it() -> TestResult {
+    let cases: Vec<KubectlCase> = fixture("kubectl")?;
     let mut mismatches = Vec::new();
     for case in &cases {
         let got = redact_kubectl_output(&case.text);
@@ -56,11 +60,12 @@ fn kubectl_output_is_redacted_as_node_redacted_it() {
         }
     }
     report("kubectl", cases.len(), &mismatches);
+    Ok(())
 }
 
 #[test]
-fn resource_command_output_is_redacted_as_node_redacted_it() {
-    let cases: Vec<ResourceCase> = fixture("resource");
+fn resource_command_output_is_redacted_as_node_redacted_it() -> TestResult {
+    let cases: Vec<ResourceCase> = fixture("resource")?;
     let mut mismatches = Vec::new();
     for case in &cases {
         let Some(resource_type) = AiResourceType::parse(&case.resource_type) else {
@@ -83,4 +88,5 @@ fn resource_command_output_is_redacted_as_node_redacted_it() {
         }
     }
     report("resource", cases.len(), &mismatches);
+    Ok(())
 }

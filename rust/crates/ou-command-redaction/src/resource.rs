@@ -269,15 +269,15 @@ fn mask_docker_pretty_env_lines(text: &str) -> Hooked {
             continue;
         };
         let mut block: Vec<&str> = vec![entries];
-        while in_container_spec {
-            let Some(next) = lines.get(index + 1) else {
-                break;
-            };
-            if js::test(&DOCKER_PRETTY_SECTION, next) {
-                break;
+        // Inside a ContainerSpec, the list runs on over the lines until the next section.
+        if in_container_spec {
+            while let Some(next) = lines.get(index + 1) {
+                if js::test(&DOCKER_PRETTY_SECTION, next) {
+                    break;
+                }
+                index += 1;
+                block.push(next);
             }
-            index += 1;
-            block.push(next);
         }
         let (masked, masked_count) = mask_docker_pretty_env_entries(&block.join(" "));
         count += masked_count;
