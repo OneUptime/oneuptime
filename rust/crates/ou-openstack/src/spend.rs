@@ -67,11 +67,29 @@ pub struct RatedPeriod {
 
 /// `readOpenStackRatedByPeriod`: a project's `rated:<region>` facts, summed by period.
 pub fn read_rated_by_period(value: Option<&Value>) -> JsRecord<RatedPeriod> {
-    let mut rated: JsRecord<RatedPeriod> = JsRecord::new();
     let Some(regions) = value.and_then(Value::as_object) else {
-        return rated;
+        return JsRecord::new();
     };
-    for region in regions.values() {
+    rated_of_regions(regions.values())
+}
+
+/// [`read_rated_by_period`] of the facts as JSON text, read region by region in the order the
+/// text lists them, as `JSON.parse` kept them for Node: the order its totals are added in.
+pub fn read_rated_by_period_text(text: Option<&str>) -> JsRecord<RatedPeriod> {
+    // Anything but an object reads as one with no regions.
+    let Some(regions) =
+        text.and_then(|text| serde_json::from_str::<crate::usage::LenientRecord>(text).ok())
+    else {
+        return JsRecord::new();
+    };
+    let entries = regions.0.entries();
+    rated_of_regions(entries.into_iter().map(|(_, region)| region))
+}
+
+/// `readOpenStackRatedByPeriod` of each region's periods, in order.
+fn rated_of_regions<'a>(regions: impl Iterator<Item = &'a Value>) -> JsRecord<RatedPeriod> {
+    let mut rated: JsRecord<RatedPeriod> = JsRecord::new();
+    for region in regions {
         let Some(periods) = region.as_object() else {
             continue;
         };
