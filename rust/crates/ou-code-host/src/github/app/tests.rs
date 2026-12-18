@@ -144,6 +144,24 @@ impl MockGitHub {
             ("GET", ["repos", "acme", _, "pulls"]) => {
                 answer(200, Value::Array(behavior.already_open.clone()))
             }
+            // A pull request a person linked: 41 open, 42 merged, 43 a failing GitHub.
+            ("GET", ["repos", "acme", _, "pulls", "41"]) => answer(
+                200,
+                json!({ "number": 41, "state": "open", "merged": false }),
+            ),
+            ("GET", ["repos", "acme", _, "pulls", "42"]) => answer(
+                200,
+                json!({
+                    "number": 42,
+                    "state": "closed",
+                    "merged": true,
+                    "merge_commit_sha": "0123456789abcdef0123456789abcdef01234567",
+                    "merged_at": "2026-12-01T09:30:00Z",
+                }),
+            ),
+            ("GET", ["repos", "acme", _, "pulls", "43"]) => {
+                answer(502, json!({ "message": "Bad Gateway" }))
+            }
             ("POST", ["repos", "acme", _, "pulls", number, "reviews"]) => {
                 if behavior.refuses_review_comments && body.get("comments").is_some() {
                     return answer(
@@ -769,5 +787,72 @@ async fn an_uninstalled_app_mints_no_token_to_compare_commits_with() -> TestResu
         app.commit_read_token("4242").await,
         Err(GitHubAppError::InstallationNotFound)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_linked_pull_request_is_read_with_a_token_that_reads_pull_requests_alone() -> TestResult {
+    use super::pull_request_sync::{LinkedPullRequestMerge, PullRequestMerge};
+    use crate::pull_request_state::PullRequestState;
+
+    let mock = MockGitHub::new(Behavior::default());
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    assert_eq!(
+        app.linked_pull_request_merge("4242", "acme", "web", 41)
+            .await?,
+        LinkedPullRequestMerge::Read(PullRequestMerge {
+            state: PullRequestState::Open,
+            merge_commit_sha: None,
+            merged_at: None,
+        })
+    );
+    let merged = app
+        .linked_pull_request_merge("4242", "acme", "web", 42)
+        .await?;
+    let LinkedPullRequestMerge::Read(merged) = merged else {
+        return Err("the merged pull request was not read".into());
+    };
+    assert_eq!(merged.state, PullRequestState::Merged);
+    assert_eq!(
+        merged.merge_commit_sha.as_deref(),
+        Some("0123456789abcdef0123456789abcdef01234567")
+    );
+    assert_eq!(
+        merged.merged_at.map(|at| at.to_rfc3339()),
+        Some("2026-12-01T09:30:00+00:00".to_string())
+    );
+    // None the installation sees, and a GitHub that fails, are told apart.
+    assert_eq!(
+        app.linked_pull_request_merge("4242", "acme", "web", 44)
+            .await?,
+        LinkedPullRequestMerge::NotFound
+    );
+    assert!(matches!(
+        app.linked_pull_request_merge("4242", "acme", "web", 43)
+            .await,
+        Err(GitHubAppError::Failed(_))
+    ));
+
+    let seen = mock.seen();
+    let tokens: Vec<&Seen> = seen
+        .iter()
+        .filter(|seen| seen.path == "/app/installations/4242/access_tokens")
+        .collect();
+    assert_eq!(tokens.len(), 4);
+    for token in tokens {
+        assert_eq!(
+            token.body,
+            json!({ "permissions": { "pull_requests": "read", "metadata": "read" } })
+        );
+    }
+    let reads: Vec<&Seen> = seen
+        .iter()
+        .filter(|seen| seen.path.starts_with("/repos/acme/web/pulls/"))
+        .collect();
+    assert_eq!(reads.len(), 4);
+    assert!(reads
+        .iter()
+        .all(|read| read.method == "GET" && read.authorization == "Bearer token-metadata"));
     Ok(())
 }

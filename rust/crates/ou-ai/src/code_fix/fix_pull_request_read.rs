@@ -8,7 +8,9 @@
 //!
 //! And from a new state: the exception a merged fix was for is resolved, and one whose fix
 //! was closed unmerged gets no more automatic fixes (`aiFixDeclinedAt`); the open postmortem
-//! action items a merged pull request was opened for are done, as the incident's feed says.
+//! action items a merged pull request was opened for are done, as the incident's feed says;
+//! and what the pull request teaches is kept as its repository's lessons
+//! ([`super::lessons::capture`], Node's `captureFromPullRequestTransition`).
 //!
 //! Two readers write through here, so both write the same thing the same way: the sweep
 //! ([`super::pull_request_sync`]), which asks each open pull request's host, and the hosts'
@@ -40,6 +42,7 @@ use uuid::Uuid;
 use super::fix_production::check::FixProductionCheck;
 use super::fix_production::picker::FixProductionCheckPicker;
 use super::fix_production::verdict::fields_when_merged;
+use crate::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use crate::store::{AiPipelineStore, AppendRunEventInput, PgAiPipelinesStore};
 use crate::AiError;
 
@@ -104,6 +107,8 @@ pub struct FixPullRequestReads {
     db: Arc<PgService>,
     store: PgAiPipelinesStore,
     picker: FixProductionCheckPicker,
+    /// What keeps a merged or closed pull request's lessons; none keeps none.
+    lessons: Option<LessonCapture>,
 }
 
 impl std::fmt::Debug for FixPullRequestReads {
@@ -121,7 +126,15 @@ impl FixPullRequestReads {
             picker: FixProductionCheckPicker::new(pool.clone()),
             pool,
             db,
+            lessons: None,
         }
+    }
+
+    /// Keeps what a pull request teaches once it is merged or closed, with `capture`.
+    #[must_use]
+    pub fn with_lessons(mut self, capture: LessonCapture) -> Self {
+        self.lessons = Some(capture);
+        self
     }
 
     /// The recipe of run `ai_run_id`, read once (`getTaskTypeForRun`): a run that
@@ -289,6 +302,21 @@ impl FixPullRequestReads {
                 if state == PullRequestState::Merged {
                     self.close_action_items_of(ai_run_id, pull_request.number)
                         .await;
+                }
+            }
+            // What it teaches its repository, best effort.
+            if let Some(capture) = &self.lessons {
+                match capture.capture(pull_request.id, state, now).await {
+                    CaptureOutcome::Recorded(recorded) => tracing::info!(
+                        "AI agent pull request {}: kept {} new and {} reinforced lesson(s) of its repository",
+                        read.label,
+                        recorded.added_count,
+                        recorded.reinforced_count
+                    ),
+                    CaptureOutcome::Skipped(reason) => tracing::debug!(
+                        "AI agent pull request {}: no lessons kept ({reason})",
+                        read.label
+                    ),
                 }
             }
         }
