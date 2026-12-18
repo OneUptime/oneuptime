@@ -185,8 +185,11 @@ pub trait MetricReads: Send + Sync {
     ) -> Result<HashMap<String, String>, String>;
 
     /// Whether the metric catalog records a metric from the service (`hasEverSentMetric`).
-    async fn has_ever_sent_metric(&self, project_id: Uuid, service_id: &str)
-        -> Result<bool, String>;
+    async fn has_ever_sent_metric(
+        &self,
+        project_id: Uuid,
+        service_id: &str,
+    ) -> Result<bool, String>;
 
     /// Whether the metric catalog records a request metric from the service
     /// (`hasEverSentRequestMetric`).
@@ -511,7 +514,11 @@ pub async fn look_at_metrics(
     };
 
     // The busiest metrics, read closely: by an attribute, then by buckets.
-    let metrics = pick_metrics_to_read(volumes.as_deref().unwrap_or_default(), &service_ids, &excluded);
+    let metrics = pick_metrics_to_read(
+        volumes.as_deref().unwrap_or_default(),
+        &service_ids,
+        &excluded,
+    );
     for evidence in read_metrics(reads, project_id, window, &metrics).await {
         kept.keep(&evidence);
     }
@@ -551,8 +558,7 @@ pub async fn look_at_metrics(
             &services_with_metrics,
             &excluded,
         );
-        for evidence in read_missing_metrics(reads, project_id, window, &services, &missing).await
-        {
+        for evidence in read_missing_metrics(reads, project_id, window, &services, &missing).await {
             kept.keep(&evidence);
         }
 
@@ -1128,7 +1134,11 @@ impl ClickHouseMetricReads<'_> {
         }
     }
 
-    async fn rows(&self, statement: &Statement, settings: &QuerySettings) -> Result<Vec<Value>, String> {
+    async fn rows(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<Vec<Value>, String> {
         self.clickhouse
             .query_statement_json_values(statement, settings)
             .await
@@ -1181,7 +1191,10 @@ impl MetricReads for ClickHouseMetricReads<'_> {
             .push_sql(" GROUP BY name, primaryEntityId) WHERE position(namePattern, ")
             .push_text_param(METRIC_NAME_ID_PLACEHOLDER, ParamOptions::plain())
             .push_sql(") > 0 GROUP BY primaryEntityId, namePattern HAVING nameCount >= ")
-            .push_param(ChParamType::UInt64, format!("{}", min_name_count.max(0.0) as u64))
+            .push_param(
+                ChParamType::UInt64,
+                format!("{}", min_name_count.max(0.0) as u64),
+            )
             .push_sql(" ORDER BY nameCount DESC, namePattern ASC, primaryEntityId ASC LIMIT ")
             .push_param(ChParamType::UInt64, limit.to_string());
         Ok(to_metric_name_patterns(
@@ -1312,7 +1325,10 @@ impl MetricReads for ClickHouseMetricReads<'_> {
         push_window(&mut statement, window);
         statement
             .push_sql(" GROUP BY name, primaryEntityId, key HAVING valueCount >= ")
-            .push_param(ChParamType::UInt64, format!("{}", min_value_count.max(0.0) as u64))
+            .push_param(
+                ChParamType::UInt64,
+                format!("{}", min_value_count.max(0.0) as u64),
+            )
             .push_sql(" ORDER BY valueCount DESC, name ASC, primaryEntityId ASC, key ASC LIMIT ")
             .push_param(ChParamType::UInt64, INSIGHT_MAX_ROWS.to_string());
         Ok(to_attribute_cardinality(
@@ -1513,11 +1529,11 @@ impl MetricReads for ClickHouseMetricReads<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
-    use chrono::TimeZone;
+    use parking_lot::Mutex;
 
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
     use crate::insight_scan::metric_insight::{
         MetricAttributeEvidence, MetricBucketProblem, MetricValueShape,
     };
@@ -1546,13 +1562,16 @@ mod tests {
 
     impl Stub {
         fn note(&self, what: String) {
-            self.read.lock().expect("reads").push(what);
+            self.read.lock().push(what);
         }
     }
 
     #[async_trait]
     impl MetricReads for Stub {
-        async fn restricted_service_ids(&self, _project_id: Uuid) -> Result<HashSet<String>, String> {
+        async fn restricted_service_ids(
+            &self,
+            _project_id: Uuid,
+        ) -> Result<HashSet<String>, String> {
             Ok([PRIVATE.to_string()].into_iter().collect())
         }
 
@@ -1714,7 +1733,9 @@ mod tests {
     }
 
     fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 18, 10, 5, 0).single().expect("now")
+        "2026-12-18T10:05:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap_or_default()
     }
 
     fn stub() -> Stub {
@@ -1805,11 +1826,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_look_files_the_four_kinds_of_the_project_own_services() {
+    async fn one_look_files_the_four_kinds_of_the_project_own_services() -> TestResult {
         let reads = stub();
-        let found = look_at_metrics(&reads, Uuid::nil(), now())
-            .await
-            .expect("look");
+        let found = look_at_metrics(&reads, Uuid::nil(), now()).await?;
         let titles: Vec<(&str, &str)> = found
             .iter()
             .map(|candidate| (candidate.insight_type, candidate.title.as_str()))
@@ -1843,12 +1862,15 @@ mod tests {
             attribute.fingerprint,
             format!("metric-high-cardinality:{CHECKOUT}:attribute:http.client.duration")
         );
-        assert_eq!(attribute.metric_name.as_deref(), Some("http.client.duration"));
+        assert_eq!(
+            attribute.metric_name.as_deref(),
+            Some("http.client.duration")
+        );
         assert_eq!(attribute.evidence["metric"]["unit"], "ms");
         assert_eq!(attribute.evidence["metric"]["valueShape"], "Number");
         assert_eq!(
             attribute.telemetry_service_id,
-            Some(Uuid::parse_str(CHECKOUT).expect("id"))
+            Some(Uuid::parse_str(CHECKOUT)?)
         );
 
         let histogram = &found[1].evidence["metric"];
@@ -1870,7 +1892,10 @@ mod tests {
         );
         assert_eq!(missing["sdkLanguage"], "go");
         assert_eq!(found[3].severity, "Low");
-        assert_eq!(found[3].fingerprint, format!("metric-missing-metrics:{EDGE}"));
+        assert_eq!(
+            found[3].fingerprint,
+            format!("metric-missing-metrics:{EDGE}")
+        );
 
         let request = &found[4].evidence["metric"];
         assert_eq!(request["servedProtocols"], json!(["Http", "Messaging"]));
@@ -1883,7 +1908,7 @@ mod tests {
             .iter()
             .all(|candidate| !candidate.fingerprint.contains(PRIVATE)
                 && !candidate.fingerprint.contains(HOST)));
-        let read = reads.read.lock().expect("reads").clone();
+        let read = reads.read.lock().clone();
         // Checkout sends metrics: only the busy services without any are asked of the catalog;
         // checkout's entry spans serve too few requests of any kind to name a request metric.
         assert!(read.contains(&format!("catalog:{EDGE}")));
@@ -1894,10 +1919,11 @@ mod tests {
         )));
         assert!(!read.contains(&format!("operations:{CHECKOUT}:SPAN_KIND_SERVER")));
         assert!(read.contains(&format!("operations:{EDGE}:")));
+        Ok(())
     }
 
     #[tokio::test]
-    async fn a_service_keeps_two_findings_a_look_and_unknown_is_never_missing() {
+    async fn a_service_keeps_two_findings_a_look_and_unknown_is_never_missing() -> TestResult {
         let mut reads = stub();
         // A third finding of checkout's: past the two a service keeps.
         reads.patterns.push(MetricNamePatternReading {
@@ -1907,9 +1933,7 @@ mod tests {
             data_point_count: 800.0,
         });
         reads.broken_catalog.insert(EDGE.to_string());
-        let found = look_at_metrics(&reads, Uuid::nil(), now())
-            .await
-            .expect("look");
+        let found = look_at_metrics(&reads, Uuid::nil(), now()).await?;
         let checkout = found
             .iter()
             .filter(|candidate| candidate.fingerprint.contains(CHECKOUT))
@@ -1919,15 +1943,14 @@ mod tests {
         assert!(found
             .iter()
             .all(|candidate| candidate.insight_type != "MetricMissingMetrics"));
+        Ok(())
     }
 
     #[tokio::test]
-    async fn without_the_hour_s_metrics_no_service_seems_to_send_none() {
+    async fn without_the_hour_s_metrics_no_service_seems_to_send_none() -> TestResult {
         let mut reads = stub();
         reads.broken_volumes = true;
-        let found = look_at_metrics(&reads, Uuid::nil(), now())
-            .await
-            .expect("look");
+        let found = look_at_metrics(&reads, Uuid::nil(), now()).await?;
         let kinds: Vec<&str> = found
             .iter()
             .map(|candidate| candidate.insight_type)
@@ -1937,9 +1960,9 @@ mod tests {
         assert!(reads
             .read
             .lock()
-            .expect("reads")
             .iter()
             .all(|read| !read.starts_with("catalog:")));
+        Ok(())
     }
 
     #[test]
@@ -1968,7 +1991,9 @@ mod tests {
         ]);
         assert_eq!(attributes.len(), 1);
         assert_eq!(attributes[0].reading.sample_values, ["1", ""]);
-        let served = to_served_span_sample(&json!({ "sampled": "900", "http_server": "450", "rpc_server": "-1" }));
+        let served = to_served_span_sample(
+            &json!({ "sampled": "900", "http_server": "450", "rpc_server": "-1" }),
+        );
         assert_eq!(served.http_server_span_count, 450.0);
         assert_eq!(served.rpc_server_span_count, 0.0);
         assert_eq!(escape_like("http_server_"), "http\\_server\\_");

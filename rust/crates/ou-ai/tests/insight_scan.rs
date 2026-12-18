@@ -1741,10 +1741,23 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
         .await?;
     // The catalog: checkout's metric and its unit; legacy sent a metric once, and orders a
     // request metric - neither is missing what it sent before.
-    seed_metric_type(&pool, project_id, checkout, "http.client.duration", Some("ms")).await?;
+    seed_metric_type(
+        &pool,
+        project_id,
+        checkout,
+        "http.client.duration",
+        Some("ms"),
+    )
+    .await?;
     seed_metric_type(&pool, project_id, legacy, "legacy.requests", None).await?;
-    seed_metric_type(&pool, project_id, orders, "http.server.request.duration", Some("s"))
-        .await?;
+    seed_metric_type(
+        &pool,
+        project_id,
+        orders,
+        "http.server.request.duration",
+        Some("s"),
+    )
+    .await?;
 
     let mut metrics = Vec::new();
     // checkout: a gauge recorded with a user id on every point.
@@ -1760,9 +1773,8 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
     }
     // checkout: a histogram on the SDKs' default buckets, made for milliseconds, recording
     // seconds: 95% of its values fall in its smallest bucket.
-    let default_bounds = json!([
-        0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000
-    ]);
+    let default_bounds =
+        json!([0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000]);
     for index in 0..1000 {
         let mut buckets = vec![0; 16];
         let (bucket, min, max) = if index % 20 == 0 {
@@ -1824,8 +1836,18 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
     let mut spans = Vec::new();
     for (service_id, count, name, attributes) in [
         // payments and orders serve HTTP requests; edge's are served, but it sends no metric.
-        (payments, 1100, "POST /charge", json!({ "http.request.method": "POST" })),
-        (orders, 1100, "GET /orders", json!({ "http.request.method": "GET" })),
+        (
+            payments,
+            1100,
+            "POST /charge",
+            json!({ "http.request.method": "POST" }),
+        ),
+        (
+            orders,
+            1100,
+            "GET /orders",
+            json!({ "http.request.method": "GET" }),
+        ),
         (edge, 1200, "GET /", json!({})),
         (legacy, 1200, "GET /legacy", json!({})),
     ] {
@@ -1908,9 +1930,7 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
         "{detail}"
     );
 
-    let histogram = of(format!(
-        "metric-histogram-buckets:{checkout}:orders.placed"
-    ))?;
+    let histogram = of(format!("metric-histogram-buckets:{checkout}:orders.placed"))?;
     assert_eq!(
         histogram.try_get::<String, _>("title")?,
         "orders.placed in checkout puts 95% of its values in its smallest bucket"
@@ -1981,11 +2001,12 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
     // Nothing of the host's, of legacy's stopped metrics, or of orders' stopped request metrics.
     assert_eq!(rows.len(), 5);
     assert!(rows.iter().all(|row| {
-        row.try_get::<String, _>("fingerprint").is_ok_and(|fingerprint| {
-            !fingerprint.contains("host-1")
-                && !fingerprint.contains(&legacy.to_string())
-                && !fingerprint.contains(&orders.to_string())
-        })
+        row.try_get::<String, _>("fingerprint")
+            .is_ok_and(|fingerprint| {
+                !fingerprint.contains("host-1")
+                    && !fingerprint.contains(&legacy.to_string())
+                    && !fingerprint.contains(&orders.to_string())
+            })
     }));
 
     // The hour's look is claimed: a second scan in the hour reads no metric again.

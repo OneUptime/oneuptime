@@ -1068,8 +1068,14 @@ async fn a_high_cardinality_metric_finding_becomes_a_code_request_in_the_service
         items[0]["text"],
         json!("Metric: http.client.duration\nUnit: ms\nWindow: 2026-12-18T08:00:00.000Z to 2026-12-18T09:00:00.000Z\nData points in the window: 50,000\nAttribute: user.id, 12,000 different values, which look like numbers, such as IDs\nAlso many values: order.id (4,000)")
     );
-    assert_eq!(h.finding(HIGH_CARDINALITY).await?.0, "FixOpened".to_string());
+    assert_eq!(
+        h.finding(HIGH_CARDINALITY).await?.0,
+        "FixOpened".to_string()
+    );
     // Asked for again: the finding has its fix.
-    assert!(h.refused(HIGH_CARDINALITY, json!({})).await?.contains("already"));
+    assert!(h
+        .refused(HIGH_CARDINALITY, json!({}))
+        .await?
+        .contains("already"));
     Ok(())
 }

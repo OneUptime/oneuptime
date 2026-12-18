@@ -685,7 +685,10 @@ impl MetricAttributeEvidence {
     fn from_json(value: &Value) -> Option<Self> {
         Some(Self {
             key: value.get("key")?.as_str()?.to_string(),
-            value_count: value.get("valueCount").and_then(Value::as_f64).unwrap_or(0.0),
+            value_count: value
+                .get("valueCount")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
         })
     }
 }
@@ -794,7 +797,9 @@ fn is_same_bounds(bounds: &[f64], expected: &[f64]) -> bool {
 /// values, and 90% or more of them in its smallest bucket (the first one above zero) or above its
 /// largest, or no buckets at all. None when they fit, when it is not a histogram with explicit
 /// buckets, or when its points do not hold together.
-pub fn read_histogram_buckets(reading: &MetricShapeReading) -> Option<MetricHistogramBucketsReading> {
+pub fn read_histogram_buckets(
+    reading: &MetricShapeReading,
+) -> Option<MetricHistogramBucketsReading> {
     if reading.point_type != "Histogram" {
         return None;
     }
@@ -803,7 +808,11 @@ pub fn read_histogram_buckets(reading: &MetricShapeReading) -> Option<MetricHist
         return None;
     }
     let (bounds, counts) = (&reading.bounds, &reading.bucket_counts);
-    if bounds.iter().chain(counts).any(|number| !number.is_finite()) {
+    if bounds
+        .iter()
+        .chain(counts)
+        .any(|number| !number.is_finite())
+    {
         return None;
     }
     if bounds.is_empty() {
@@ -846,7 +855,10 @@ pub fn read_histogram_buckets(reading: &MetricShapeReading) -> Option<MetricHist
         return Some(base(MetricBucketProblem::AboveLargestBucket, largest_share));
     }
     if smallest_share >= METRIC_INSIGHT_MIN_BUCKET_SHARE {
-        return Some(base(MetricBucketProblem::BelowSmallestBucket, smallest_share));
+        return Some(base(
+            MetricBucketProblem::BelowSmallestBucket,
+            smallest_share,
+        ));
     }
     None
 }
@@ -1002,7 +1014,9 @@ pub struct MetricServedSpansReading {
 }
 
 /// `readServedProtocols`: each kind of request with 100 or more spans in the sample, in order.
-pub fn read_served_protocols(reading: Option<&MetricServedSpansReading>) -> Vec<MetricServedProtocol> {
+pub fn read_served_protocols(
+    reading: Option<&MetricServedSpansReading>,
+) -> Vec<MetricServedProtocol> {
     let Some(reading) = reading else {
         return Vec::new();
     };
@@ -1082,9 +1096,12 @@ pub fn metric_insight_fingerprint(
                 .join(":")
             }
         }
-        MetricInsightKind::HistogramBuckets => {
-            [METRIC_HISTOGRAM_BUCKETS_FINGERPRINT_PREFIX, &service_id, &metric].join(":")
-        }
+        MetricInsightKind::HistogramBuckets => [
+            METRIC_HISTOGRAM_BUCKETS_FINGERPRINT_PREFIX,
+            &service_id,
+            &metric,
+        ]
+        .join(":"),
         MetricInsightKind::MissingRequestMetrics => {
             format!("{METRIC_MISSING_REQUEST_METRICS_FINGERPRINT_PREFIX}:{service_id}")
         }
@@ -1113,7 +1130,10 @@ pub fn format_metric_percent(percent: f64) -> String {
     } else {
         js_round(percent * 10.0) / 10.0
     };
-    format!("{}%", ou_telemetry::inventory::js::js_number_to_string(rounded))
+    format!(
+        "{}%",
+        ou_telemetry::inventory::js::js_number_to_string(rounded)
+    )
 }
 
 /// `formatMetricNumber`: "10,000", "2.5", "0.005" - three significant digits below one, two
@@ -1302,7 +1322,12 @@ impl MetricInsightEvidence {
         if let Some(attributes) = &self.other_attributes {
             metric.insert(
                 "otherAttributes".to_string(),
-                Value::Array(attributes.iter().map(MetricAttributeEvidence::to_json).collect()),
+                Value::Array(
+                    attributes
+                        .iter()
+                        .map(MetricAttributeEvidence::to_json)
+                        .collect(),
+                ),
             );
         }
         for (key, value) in [
@@ -1373,7 +1398,12 @@ impl MetricInsightEvidence {
                 .and_then(Value::as_str)
                 .and_then(MetricValueShape::parse),
             other_attributes: metric.get("otherAttributes").and_then(Value::as_array).map(
-                |items| items.iter().filter_map(MetricAttributeEvidence::from_json).collect(),
+                |items| {
+                    items
+                        .iter()
+                        .filter_map(MetricAttributeEvidence::from_json)
+                        .collect()
+                },
             ),
             has_overflow: flag("hasOverflow"),
             name_pattern: text("namePattern"),
@@ -1392,17 +1422,23 @@ impl MetricInsightEvidence {
             max_value: figure("maxValue"),
             span_count: figure("spanCount"),
             failed_span_count: figure("failedSpanCount"),
-            top_operations: metric.get("topOperations").and_then(Value::as_array).map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        Some(MetricTopOperation {
-                            name: item.get("name")?.as_str()?.to_string(),
-                            span_count: item.get("spanCount").and_then(Value::as_f64).unwrap_or(0.0),
+            top_operations: metric
+                .get("topOperations")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            Some(MetricTopOperation {
+                                name: item.get("name")?.as_str()?.to_string(),
+                                span_count: item
+                                    .get("spanCount")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.0),
+                            })
                         })
-                    })
-                    .collect()
-            }),
+                        .collect()
+                }),
             sdk_language: text("sdkLanguage"),
             served_protocols: metric.get("servedProtocols").and_then(Value::as_array).map(
                 |items| {
@@ -1690,7 +1726,11 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
     }];
     lines.push(plain(""));
 
-    if let Some(metric) = evidence.metric_name.as_deref().filter(|name| !name.is_empty()) {
+    if let Some(metric) = evidence
+        .metric_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
         lines.push(line(&["- Metric: `", "`"], &[metric]));
     }
     if let Some(unit) = evidence.unit.as_deref().filter(|unit| !unit.is_empty()) {
@@ -1712,7 +1752,10 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
                 "- An ID in a metric's name makes a new metric for each value",
             ));
         } else {
-            lines.push(line(&["- In the last hour: ", " data points"], &[&data_points]));
+            lines.push(line(
+                &["- In the last hour: ", " data points"],
+                &[&data_points],
+            ));
             lines.push(line(
                 &["- Attribute: `", "`, ", " different values"],
                 &[
@@ -1724,7 +1767,11 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
                 &["- Its values look like: ", ""],
                 &[describe_metric_value_shape(evidence.value_shape)],
             ));
-            if let Some(others) = evidence.other_attributes.as_deref().filter(|others| !others.is_empty()) {
+            if let Some(others) = evidence
+                .other_attributes
+                .as_deref()
+                .filter(|others| !others.is_empty())
+            {
                 let list = code_list(
                     others
                         .iter()
@@ -1746,7 +1793,10 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
     }
 
     if kind == MetricInsightKind::HistogramBuckets {
-        lines.push(line(&["- In the last hour: ", " data points"], &[&data_points]));
+        lines.push(line(
+            &["- In the last hour: ", " data points"],
+            &[&data_points],
+        ));
         lines.push(line(&["- ", ""], &[&describe_bucket_problem(evidence)]));
         let range = describe_value_range(evidence);
         if !range.is_empty() {
@@ -1797,7 +1847,10 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
                     None => lead_with("- Metrics it sent in the last hour include ", &named),
                     Some(sent) if sent > sent_names.len() as f64 => FeedMarkdown::template(
                         &["- Metrics it sent in the last hour: ", ", such as ", ""],
-                        &[MarkdownArg::Text(&count(sent)), MarkdownArg::Markdown(&named)],
+                        &[
+                            MarkdownArg::Text(&count(sent)),
+                            MarkdownArg::Markdown(&named),
+                        ],
                     ),
                     Some(_) => lead_with("- Metrics it sent in the last hour: ", &named),
                 });
@@ -1812,7 +1865,11 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
                 });
             }
         }
-        if let Some(operations) = evidence.top_operations.as_deref().filter(|operations| !operations.is_empty()) {
+        if let Some(operations) = evidence
+            .top_operations
+            .as_deref()
+            .filter(|operations| !operations.is_empty())
+        {
             let list = code_list(
                 operations
                     .iter()
@@ -1827,7 +1884,11 @@ pub fn build_metric_insight_detail(service_name: &str, evidence: &MetricInsightE
                 &list,
             ));
         }
-        if let Some(language) = evidence.sdk_language.as_deref().filter(|language| !language.is_empty()) {
+        if let Some(language) = evidence
+            .sdk_language
+            .as_deref()
+            .filter(|language| !language.is_empty())
+        {
             lines.push(line(
                 &["- Telemetry SDK: ", ""],
                 &[&describe_telemetry_sdk_language(language)],
@@ -1987,7 +2048,11 @@ pub fn build_metric_fix_request_message(
 /// points may be gone by the time the task runs).
 pub fn build_metric_fix_evidence_note(evidence: &MetricInsightEvidence) -> String {
     let mut lines: Vec<String> = Vec::new();
-    if let Some(metric) = evidence.metric_name.as_deref().filter(|name| !name.is_empty()) {
+    if let Some(metric) = evidence
+        .metric_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
         lines.push(format!("Metric: {metric}"));
     }
     if let Some(unit) = evidence.unit.as_deref().filter(|unit| !unit.is_empty()) {
@@ -2000,7 +2065,11 @@ pub fn build_metric_fix_evidence_note(evidence: &MetricInsightEvidence) -> Strin
     if let Some(points) = finite(evidence.data_point_count) {
         lines.push(format!("Data points in the window: {}", count(points)));
     }
-    if let Some(key) = evidence.attribute_key.as_deref().filter(|key| !key.is_empty()) {
+    if let Some(key) = evidence
+        .attribute_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+    {
         lines.push(format!(
             "Attribute: {key}, {} different values, which look like {}",
             count(evidence.attribute_value_count.unwrap_or(0.0)),
@@ -2019,7 +2088,11 @@ pub fn build_metric_fix_evidence_note(evidence: &MetricInsightEvidence) -> Strin
             "The SDK folds new series into its overflow series ({OTEL_METRIC_OVERFLOW_ATTRIBUTE})."
         ));
     }
-    if let Some(pattern) = evidence.name_pattern.as_deref().filter(|pattern| !pattern.is_empty()) {
+    if let Some(pattern) = evidence
+        .name_pattern
+        .as_deref()
+        .filter(|pattern| !pattern.is_empty())
+    {
         lines.push(format!(
             "Names like: {pattern} ({} names; {{id}} stands for the part that changes)",
             count(evidence.name_count.unwrap_or(0.0))
@@ -2093,7 +2166,11 @@ pub fn build_metric_fix_evidence_note(evidence: &MetricInsightEvidence) -> Strin
                 count(operation.span_count)
             ));
         }
-        if let Some(language) = evidence.sdk_language.as_deref().filter(|language| !language.is_empty()) {
+        if let Some(language) = evidence
+            .sdk_language
+            .as_deref()
+            .filter(|language| !language.is_empty())
+        {
             lines.push(format!("Telemetry SDK language: {language}"));
         }
     }
@@ -2103,6 +2180,8 @@ pub fn build_metric_fix_evidence_note(evidence: &MetricInsightEvidence) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const SERVICE_A: &str = "11111111-1111-4111-8111-111111111111";
     const SERVICE_B: &str = "22222222-2222-4222-8222-222222222222";
@@ -2242,7 +2321,10 @@ mod tests {
                 MetricServedProtocol::Messaging,
                 MetricServedProtocol::Http,
             ]),
-            sent_metric_names: Some(vec!["queue.depth".to_string(), "job.{id}.duration".to_string()]),
+            sent_metric_names: Some(vec![
+                "queue.depth".to_string(),
+                "job.{id}.duration".to_string(),
+            ]),
             sent_metric_count: Some(7.0),
             top_operations: Some(vec![MetricTopOperation {
                 name: "POST /orders".to_string(),
@@ -2260,24 +2342,25 @@ mod tests {
     }
 
     #[test]
-    fn a_look_reads_the_whole_clock_hour_before_the_one_it_runs_in() {
+    fn a_look_reads_the_whole_clock_hour_before_the_one_it_runs_in() -> TestResult {
         let window = metric_insight_window(
             Utc.with_ymd_and_hms(2026, 10, 24, 10, 5, 0)
                 .single()
-                .expect("now"),
+                .ok_or("no such time")?,
         );
         assert_eq!(window.start_iso(), WINDOW_START);
         assert_eq!(window.end_iso(), WINDOW_END);
         let on_the_hour = metric_insight_window(
             Utc.with_ymd_and_hms(2026, 10, 24, 10, 0, 0)
                 .single()
-                .expect("now"),
+                .ok_or("no such time")?,
         );
         assert_eq!(on_the_hour.end_iso(), WINDOW_END);
         assert_eq!(
             MetricInsightKind::MissingRequestMetrics.insight_type(),
             "MetricMissingRequestMetrics"
         );
+        Ok(())
     }
 
     #[test]
@@ -2298,13 +2381,22 @@ mod tests {
 
     #[test]
     fn metric_names_collapse_their_ids_leftmost_first() {
-        assert_eq!(metric_name_pattern("job.8812.duration"), "job.{id}.duration");
-        assert_eq!(metric_name_pattern("Job.8812.Duration"), "job.{id}.duration");
+        assert_eq!(
+            metric_name_pattern("job.8812.duration"),
+            "job.{id}.duration"
+        );
+        assert_eq!(
+            metric_name_pattern("Job.8812.Duration"),
+            "job.{id}.duration"
+        );
         assert_eq!(
             metric_name_pattern("tenant.6f1c2d3e-4a5b-4c6d-8e7f-001122334455.requests"),
             "tenant.{id}.requests"
         );
-        assert_eq!(metric_name_pattern("cache.0123456789abcdef.hits"), "cache.{id}.hits");
+        assert_eq!(
+            metric_name_pattern("cache.0123456789abcdef.hits"),
+            "cache.{id}.hits"
+        );
         assert_eq!(
             metric_name_pattern("orders_2026_10_24_total"),
             "orders_{id}_{id}_{id}_total"
@@ -2351,8 +2443,14 @@ mod tests {
             ("ada@example.com", MetricValueShape::Email),
             (" ada@example.com ", MetricValueShape::Email),
             ("/orders/8812", MetricValueShape::UrlWithIds),
-            ("https://shop.example.com/orders/8812/items", MetricValueShape::UrlWithIds),
-            (format!("/orders/{}", uuid(3)).as_str(), MetricValueShape::UrlWithIds),
+            (
+                "https://shop.example.com/orders/8812/items",
+                MetricValueShape::UrlWithIds,
+            ),
+            (
+                format!("/orders/{}", uuid(3)).as_str(),
+                MetricValueShape::UrlWithIds,
+            ),
             ("/orders", MetricValueShape::Text),
             ("/v2/orders", MetricValueShape::Text),
             ("checkout", MetricValueShape::Text),
@@ -2367,26 +2465,41 @@ mod tests {
         }
         // A value is cut before it is read.
         let digits = "1".repeat(METRIC_INSIGHT_MAX_VALUE_LENGTH);
-        assert_eq!(metric_value_shape(&format!("{digits}x")), MetricValueShape::Number);
+        assert_eq!(
+            metric_value_shape(&format!("{digits}x")),
+            MetricValueShape::Number
+        );
         assert_eq!(
             metric_value_shape(&format!("{}x", &digits[1..])),
             MetricValueShape::Text
         );
 
-        let texts = |values: &[&str]| values.iter().map(|value| (*value).to_string()).collect::<Vec<_>>();
+        let texts = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect::<Vec<_>>()
+        };
         let mut uuids: Vec<String> = (0..7).map(uuid).collect();
         uuids.extend(texts(&["a", "b", "c"]));
         assert_eq!(dominant_metric_value_shape(&uuids), MetricValueShape::Uuid);
         assert_eq!(
-            dominant_metric_value_shape(&texts(&["1", "2", "3", "4", "5", "6", "a", "b", "c", "d"])),
+            dominant_metric_value_shape(&texts(&[
+                "1", "2", "3", "4", "5", "6", "a", "b", "c", "d"
+            ])),
             MetricValueShape::Number
         );
         assert_eq!(
-            dominant_metric_value_shape(&texts(&["1", "2", "3", "4", "5", "a", "b", "c", "d", "e"])),
+            dominant_metric_value_shape(&texts(&[
+                "1", "2", "3", "4", "5", "a", "b", "c", "d", "e"
+            ])),
             MetricValueShape::Mixed
         );
         assert_eq!(dominant_metric_value_shape(&[]), MetricValueShape::Mixed);
-        assert_eq!(dominant_metric_value_shape(&texts(&["", "  "])), MetricValueShape::Mixed);
+        assert_eq!(
+            dominant_metric_value_shape(&texts(&["", "  "])),
+            MetricValueShape::Mixed
+        );
         // Only the first hundred values are read.
         let mut sample: Vec<String> = (0..METRIC_INSIGHT_VALUE_SAMPLE_SIZE)
             .map(|index| format!("plan-{}", char::from(b'a' + (index % 26) as u8)))
@@ -2413,7 +2526,11 @@ mod tests {
     fn a_look_reads_the_project_s_own_busiest_metrics_and_exploded_names() {
         let picked = pick_metrics_to_read(
             &[
-                volume("http.server.request.count", &SERVICE_F.to_uppercase(), 5000.0),
+                volume(
+                    "http.server.request.count",
+                    &SERVICE_F.to_uppercase(),
+                    5000.0,
+                ),
                 volume("http.server.duration", SERVICE_A, 9000.0),
                 volume("queue.depth", SERVICE_B, 999.0),
                 volume("system.cpu.utilization", HOST, 100_000.0),
@@ -2439,7 +2556,8 @@ mod tests {
             .map(|index| volume(&format!("metric.{index:02}"), SERVICE_A, 2000.0))
             .collect();
         readings.push(volume("metric.00", SERVICE_B, 2000.0));
-        let picked = pick_metrics_to_read(&readings, &ids(&[SERVICE_A, SERVICE_B]), &HashSet::new());
+        let picked =
+            pick_metrics_to_read(&readings, &ids(&[SERVICE_A, SERVICE_B]), &HashSet::new());
         let named: Vec<String> = picked
             .iter()
             .map(|reading| format!("{} {}", reading.metric_name, &reading.service_id[..1]))
@@ -2447,8 +2565,16 @@ mod tests {
         assert_eq!(
             named,
             [
-                "metric.00 1", "metric.00 2", "metric.01 1", "metric.02 1", "metric.03 1",
-                "metric.04 1", "metric.05 1", "metric.06 1", "metric.07 1", "metric.08 1",
+                "metric.00 1",
+                "metric.00 2",
+                "metric.01 1",
+                "metric.02 1",
+                "metric.03 1",
+                "metric.04 1",
+                "metric.05 1",
+                "metric.06 1",
+                "metric.07 1",
+                "metric.08 1",
             ]
         );
 
@@ -2481,7 +2607,8 @@ mod tests {
     }
 
     #[test]
-    fn the_code_s_attribute_with_the_most_values_past_the_gate_makes_it_high_cardinality() {
+    fn the_code_s_attribute_with_the_most_values_past_the_gate_makes_it_high_cardinality(
+    ) -> TestResult {
         let uuids: Vec<String> = (0..100).map(uuid).collect();
         let reading = read_high_cardinality_attributes(&[
             attribute("resource.service.instance.id", 50_000.0, &uuids),
@@ -2496,7 +2623,7 @@ mod tests {
             attribute("trace.id", 999.0, &[]),
             attribute("order.id", 1100.0, &[]),
         ])
-        .expect("a reading");
+        .ok_or("no reading")?;
         assert_eq!(
             reading.attribute,
             MetricAttributeEvidence {
@@ -2510,7 +2637,14 @@ mod tests {
             .iter()
             .map(|attribute| (attribute.key.as_str(), attribute.value_count))
             .collect();
-        assert_eq!(others, [("session.id", 4000.0), ("cart.id", 1200.0), ("order.id", 1100.0)]);
+        assert_eq!(
+            others,
+            [
+                ("session.id", 4000.0),
+                ("cart.id", 1200.0),
+                ("order.id", 1100.0)
+            ]
+        );
         assert_eq!(
             read_high_cardinality_attributes(&[
                 attribute("resource.service.instance.id", 50_000.0, &[]),
@@ -2524,13 +2658,14 @@ mod tests {
             attribute("b.key", 2000.0, &emails),
             attribute("a.key", 2000.0, &emails),
         ])
-        .expect("a reading");
+        .ok_or("no reading")?;
         assert_eq!(tied.attribute.key, "a.key");
         assert_eq!(tied.value_shape, MetricValueShape::Email);
+        Ok(())
     }
 
     #[test]
-    fn a_histogram_s_buckets_fit_its_values_or_not() {
+    fn a_histogram_s_buckets_fit_its_values_or_not() -> TestResult {
         let with = |change: &dyn Fn(&mut MetricShapeReading)| {
             let mut reading = histogram();
             change(&mut reading);
@@ -2543,8 +2678,14 @@ mod tests {
             reading.count_max = 1500.0;
         });
         assert_eq!(histogram_value_count(&cumulative), 1500.0);
-        assert_eq!(histogram_value_count(&with(&|reading| reading.count_sum = -5.0)), 0.0);
-        assert_eq!(histogram_value_count(&with(&|reading| reading.count_sum = f64::NAN)), 0.0);
+        assert_eq!(
+            histogram_value_count(&with(&|reading| reading.count_sum = -5.0)),
+            0.0
+        );
+        assert_eq!(
+            histogram_value_count(&with(&|reading| reading.count_sum = f64::NAN)),
+            0.0
+        );
 
         assert_eq!(
             read_histogram_buckets(&histogram()),
@@ -2565,7 +2706,7 @@ mod tests {
             reading.bounds = SECONDS_BOUNDS.to_vec();
             reading.bucket_counts = counts.clone();
         });
-        let reading = read_histogram_buckets(&seconds).expect("a reading");
+        let reading = read_histogram_buckets(&seconds).ok_or("no reading")?;
         assert_eq!(reading.smallest_bound, Some(0.005));
         assert_eq!(reading.bound_count, 14);
         assert!(!reading.has_default_bounds);
@@ -2576,7 +2717,7 @@ mod tests {
             reading.bounds = SECONDS_BOUNDS.to_vec();
             reading.bucket_counts = above.clone();
         });
-        let reading = read_histogram_buckets(&milliseconds).expect("a reading");
+        let reading = read_histogram_buckets(&milliseconds).ok_or("no reading")?;
         assert_eq!(reading.problem, MetricBucketProblem::AboveLargestBucket);
         assert_eq!((reading.share, reading.largest_bound), (95.0, Some(10.0)));
         assert_eq!(
@@ -2603,19 +2744,30 @@ mod tests {
                 reading.count_sum = 1000.0;
             }))
         };
-        assert_eq!(shares(900.0, 100.0).map(|reading| reading.share), Some(90.0));
+        assert_eq!(
+            shares(900.0, 100.0).map(|reading| reading.share),
+            Some(90.0)
+        );
         assert_eq!(shares(899.0, 101.0), None);
         // Values of zero are read as zero, whatever bucket they fall in.
         let mut zeros = vec![0.0; 16];
         zeros[0] = 1900.0;
         zeros[1] = 50.0;
         zeros[2] = 50.0;
-        assert_eq!(read_histogram_buckets(&with(&|reading| reading.bucket_counts = zeros.clone())), None);
+        assert_eq!(
+            read_histogram_buckets(&with(&|reading| reading.bucket_counts = zeros.clone())),
+            None
+        );
         // Not fewer than 1,000 values, nor another kind of metric.
-        assert_eq!(read_histogram_buckets(&with(&|reading| reading.count_sum = 999.0)), None);
+        assert_eq!(
+            read_histogram_buckets(&with(&|reading| reading.count_sum = 999.0)),
+            None
+        );
         for point_type in ["Sum", "Gauge", "ExponentialHistogram", "Summary"] {
             assert_eq!(
-                read_histogram_buckets(&with(&|reading| reading.point_type = point_type.to_string())),
+                read_histogram_buckets(&with(
+                    &|reading| reading.point_type = point_type.to_string()
+                )),
                 None
             );
         }
@@ -2627,10 +2779,24 @@ mod tests {
             })),
             None
         );
-        assert_eq!(read_histogram_buckets(&with(&|reading| { reading.bucket_counts.pop(); })), None);
-        assert_eq!(read_histogram_buckets(&with(&|reading| reading.bucket_counts[2] = -100.0)), None);
-        assert_eq!(read_histogram_buckets(&with(&|reading| reading.bucket_counts = vec![0.0; 16])), None);
-        assert_eq!(read_histogram_buckets(&with(&|reading| reading.bounds[0] = f64::NAN)), None);
+        assert_eq!(
+            read_histogram_buckets(&with(&|reading| {
+                reading.bucket_counts.pop();
+            })),
+            None
+        );
+        assert_eq!(
+            read_histogram_buckets(&with(&|reading| reading.bucket_counts[2] = -100.0)),
+            None
+        );
+        assert_eq!(
+            read_histogram_buckets(&with(&|reading| reading.bucket_counts = vec![0.0; 16])),
+            None
+        );
+        assert_eq!(
+            read_histogram_buckets(&with(&|reading| reading.bounds[0] = f64::NAN)),
+            None
+        );
 
         let busier = with(&|reading| reading.data_point_count = 60.0);
         let readings = [
@@ -2651,7 +2817,10 @@ mod tests {
             with(&|reading| reading.overflow_data_point_count = 3.0)
         ]));
         assert!(!has_metric_overflow(&[histogram()]));
-        assert!(!has_metric_overflow(&[with(&|reading| reading.overflow_data_point_count = f64::NAN)]));
+        assert!(!has_metric_overflow(&[with(&|reading| reading
+            .overflow_data_point_count =
+            f64::NAN)]));
+        Ok(())
     }
 
     #[test]
@@ -2676,7 +2845,11 @@ mod tests {
         assert_eq!(picked, [traffic(SERVICE_F, 9000.0)]);
 
         let candidates = pick_services_missing_request_metrics(
-            &[traffic(SERVICE_A, 4200.0), traffic(SERVICE_B, 5000.0), traffic(SERVICE_F, 3000.0)],
+            &[
+                traffic(SERVICE_A, 4200.0),
+                traffic(SERVICE_B, 5000.0),
+                traffic(SERVICE_F, 3000.0),
+            ],
             &ids(&[SERVICE_A, SERVICE_B, SERVICE_F]),
             &[
                 volume("job.8812.duration", SERVICE_A, 10.0),
@@ -2690,7 +2863,10 @@ mod tests {
         );
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].traffic.service_id, SERVICE_A);
-        assert_eq!(candidates[0].metric_names, ["queue.depth", "job.{id}.duration"]);
+        assert_eq!(
+            candidates[0].metric_names,
+            ["queue.depth", "job.{id}.duration"]
+        );
         assert_eq!(candidates[0].metric_count, 3);
         for name in [
             "http.server.request.duration",
@@ -2715,13 +2891,19 @@ mod tests {
             messaging_consumer_span_count: 400.0,
         };
         let protocols = read_served_protocols(Some(&served));
-        assert_eq!(protocols, [MetricServedProtocol::Http, MetricServedProtocol::Messaging]);
+        assert_eq!(
+            protocols,
+            [MetricServedProtocol::Http, MetricServedProtocol::Messaging]
+        );
         assert!(read_served_protocols(None).is_empty());
         assert_eq!(
             missing_request_metric_names(&protocols),
             ["http.server.request.duration", "messaging.process.duration"]
         );
-        assert_eq!(describe_served_protocols(&protocols), "HTTP requests and messages");
+        assert_eq!(
+            describe_served_protocols(&protocols),
+            "HTTP requests and messages"
+        );
         assert_eq!(
             describe_served_protocols(&METRIC_INSIGHT_SERVED_PROTOCOLS),
             "HTTP requests, RPC calls and messages"
@@ -2763,11 +2945,23 @@ mod tests {
             format!("metric-histogram-buckets:{SERVICE_A}:http.server.duration")
         );
         assert_eq!(
-            metric_insight_fingerprint(MetricInsightKind::MissingMetrics, SERVICE_A, None, Some("x"), None),
+            metric_insight_fingerprint(
+                MetricInsightKind::MissingMetrics,
+                SERVICE_A,
+                None,
+                Some("x"),
+                None
+            ),
             format!("metric-missing-metrics:{SERVICE_A}")
         );
         assert_eq!(
-            metric_insight_fingerprint(MetricInsightKind::MissingRequestMetrics, SERVICE_A, None, None, None),
+            metric_insight_fingerprint(
+                MetricInsightKind::MissingRequestMetrics,
+                SERVICE_A,
+                None,
+                None,
+                None
+            ),
             format!("metric-missing-request-metrics:{SERVICE_A}")
         );
     }
@@ -2828,7 +3022,10 @@ mod tests {
             }),
             "http.server.duration in checkout is a histogram with no buckets"
         );
-        assert_eq!(titled(&missing_evidence()), "checkout sends traces but no metrics");
+        assert_eq!(
+            titled(&missing_evidence()),
+            "checkout sends traces but no metrics"
+        );
         assert_eq!(
             titled(&request_evidence()),
             "checkout sends no metrics for the HTTP requests and messages it handles"
@@ -3007,7 +3204,8 @@ mod tests {
         };
         assert!(bounds(1.0, 5.0, 5.0).contains(&"- Buckets: 1 bound, up to 5".to_string()));
         assert!(bounds(2.0, 0.5, 0.5).contains(&"- Buckets: 2 bounds, up to 0.5".to_string()));
-        assert!(bounds(14.0, 0.005, 10.0).contains(&"- Buckets: 14 bounds, from 0.005 to 10".to_string()));
+        assert!(bounds(14.0, 0.005, 10.0)
+            .contains(&"- Buckets: 14 bounds, from 0.005 to 10".to_string()));
         assert_eq!(
             lines(&missing_evidence(), "checkout"),
             [
@@ -3050,8 +3248,14 @@ mod tests {
             },
             "check*out <b>",
         );
-        assert_eq!(detail[0], "**High-cardinality metric in check\\*out \\<b>**");
-        assert!(detail.contains(&"- Metric: `` a`b*c ``".to_string()), "{detail:?}");
+        assert_eq!(
+            detail[0],
+            "**High-cardinality metric in check\\*out \\<b>**"
+        );
+        assert!(
+            detail.contains(&"- Metric: `` a`b*c ``".to_string()),
+            "{detail:?}"
+        );
         assert!(detail.contains(&"- Attribute: `x_y`, 12,000 different values".to_string()));
     }
 
@@ -3072,8 +3276,14 @@ mod tests {
             titled(&histogram_evidence(), "checkout"),
             "Fix the buckets of http.server.duration in checkout"
         );
-        assert_eq!(titled(&missing_evidence(), "checkout"), "Add metrics to checkout");
-        assert_eq!(titled(&request_evidence(), "checkout"), "Add request metrics to checkout");
+        assert_eq!(
+            titled(&missing_evidence(), "checkout"),
+            "Add metrics to checkout"
+        );
+        assert_eq!(
+            titled(&request_evidence(), "checkout"),
+            "Add request metrics to checkout"
+        );
         assert_eq!(
             titled(
                 &MetricInsightEvidence {
@@ -3084,12 +3294,16 @@ mod tests {
             ),
             "Fix the buckets of this metric"
         );
-        assert_eq!(titled(&missing_evidence(), ""), "Add metrics to this service");
+        assert_eq!(
+            titled(&missing_evidence(), ""),
+            "Add metrics to this service"
+        );
 
-        let message: Vec<String> = build_metric_fix_request_message(&attribute_evidence(), "checkout", true)
-            .split('\n')
-            .map(str::to_string)
-            .collect();
+        let message: Vec<String> =
+            build_metric_fix_request_message(&attribute_evidence(), "checkout", true)
+                .split('\n')
+                .map(str::to_string)
+                .collect();
         assert_eq!(
             message,
             [
@@ -3123,8 +3337,9 @@ mod tests {
         assert!(ask(MetricValueShape::UrlWithIds).contains(
             "stop putting user.id on it: record the route template (http.route) instead of the URL."
         ));
-        assert!(ask(MetricValueShape::Timestamp)
-            .contains("stop putting user.id on it: drop it, since every data point already has its time."));
+        assert!(ask(MetricValueShape::Timestamp).contains(
+            "stop putting user.id on it: drop it, since every data point already has its time."
+        ));
         for shape in [MetricValueShape::Text, MetricValueShape::Mixed] {
             assert!(ask(shape).contains("drop it, or bucket it into a few possible values."));
         }

@@ -862,10 +862,26 @@ mod tests {
         ));
         // A metric finding is never an expected error: the two verdicts are ruled out.
         for (insight_type, opening, closing) in [
-            ("MetricHighCardinality", "METRICS TRIAGE", "metrics findings"),
-            ("MetricHistogramBuckets", "METRICS TRIAGE", "metrics findings"),
-            ("MetricMissingMetrics", "OBSERVABILITY TRIAGE", "observability findings"),
-            ("MetricMissingRequestMetrics", "OBSERVABILITY TRIAGE", "observability findings"),
+            (
+                "MetricHighCardinality",
+                "METRICS TRIAGE",
+                "metrics findings",
+            ),
+            (
+                "MetricHistogramBuckets",
+                "METRICS TRIAGE",
+                "metrics findings",
+            ),
+            (
+                "MetricMissingMetrics",
+                "OBSERVABILITY TRIAGE",
+                "observability findings",
+            ),
+            (
+                "MetricMissingRequestMetrics",
+                "OBSERVABILITY TRIAGE",
+                "observability findings",
+            ),
         ] {
             let framing = framing_of(Some(insight_type));
             assert!(
