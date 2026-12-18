@@ -8,7 +8,7 @@
 //! server was installed (#14399). Beside it, what this server read of each
 //! datastore, its queues and itself, for its own pages.
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{SecondsFormat, Utc};
@@ -19,7 +19,8 @@ use ou_db_pg::server_products::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::Row as _;
+use sqlx::{PgPool, Row as _};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::health_catalogue::{catalogue, install_kind_name, HealthFinding, HealthUnchecked};
@@ -29,7 +30,8 @@ use crate::health_findings::{
     QueueHealthStatus, ValkeyHealthStatus, WorkerHealthStatus,
 };
 use crate::status_health::StatusHealth;
-use crate::AdminState;
+use crate::stored_answer::answer_for_reader;
+use crate::{AdminState, HealthSettings};
 
 /// Safe process & host metrics snapshot (no `unsafe` code).
 #[derive(Debug, Clone, Serialize)]
@@ -111,8 +113,10 @@ pub struct AdminHealthSummary {
     pub workers: WorkerHealthStatus,
     /// Probe fleet snapshot.
     pub probes: ProbeFleetHealthStatus,
-    /// Host / process system metrics.
-    pub system: SystemMetricsSummary,
+    /// Host / process system metrics of the process that checked: none in
+    /// the answer the Workers keep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<SystemMetricsSummary>,
 }
 
 fn read_linux_rss_bytes() -> Option<u64> {
@@ -146,8 +150,7 @@ struct GlobalConfigFacts {
     server_products: Option<Value>,
 }
 
-async fn read_global_config(state: &AdminState) -> Option<GlobalConfigFacts> {
-    let pool = state.postgres_pool()?;
+async fn read_global_config(pool: &PgPool) -> Option<GlobalConfigFacts> {
     let row = sqlx::query(
         r#"SELECT "latestReleaseVersion", "serverProducts" FROM "GlobalConfig"
            WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
@@ -174,11 +177,11 @@ async fn read_global_config(state: &AdminState) -> Option<GlobalConfigFacts> {
 
 /// The Enterprise Edition's scheduled backups are on: a backup setting is
 /// saved and not switched off (`EnterpriseBackupSchedule.isOn`).
-async fn are_scheduled_backups_on(state: &AdminState) -> bool {
-    if state.health_settings().is_enterprise_edition != Some(true) {
+async fn are_scheduled_backups_on(pool: Option<&PgPool>, settings: &HealthSettings) -> bool {
+    if settings.is_enterprise_edition != Some(true) {
         return false;
     }
-    let Some(pool) = state.postgres_pool() else {
+    let Some(pool) = pool else {
         return false;
     };
     let setting: Option<Option<bool>> = sqlx::query_scalar(
@@ -284,13 +287,47 @@ pub async fn build_admin_health_summary_with_proof(
         Some(evaluator) => evaluator.evaluate_detailed().await,
         None => unread_report(),
     };
-    let settings = state.health_settings();
-    let config = if report.postgres.reachable {
-        read_global_config(state).await
-    } else {
-        None
+    answer_of_report(
+        report,
+        AnswerFacts {
+            pool: state.postgres_pool(),
+            settings: state.health_settings(),
+            app_version: state.app_version(),
+        },
+        with_address_proof.then(|| Uuid::new_v4().simple().to_string()),
+        Some(collect_system_metrics(state)),
+    )
+    .await
+}
+
+/// What OneUptime Health's answer says beside its checks: the server's
+/// settings and release, and what it reads of PostgreSQL.
+#[derive(Debug, Clone, Copy)]
+pub struct AnswerFacts<'a> {
+    /// PostgreSQL, for the newest release found and the products switched off.
+    pub pool: Option<&'a PgPool>,
+    /// What OneUptime Health reads of the server's settings.
+    pub settings: &'a HealthSettings,
+    /// The release this server runs.
+    pub app_version: &'a str,
+}
+
+/// OneUptime Health's answer of `report` (`InstallationHealthUtil.getAnswer`),
+/// as the Admin Dashboard and the doctors read it: what the Workers keep, and
+/// what a live check serves, with `address_proof` for the doctor's POST and
+/// `system`, what the process that checked reads of itself.
+pub async fn answer_of_report(
+    report: InstallationHealthReport,
+    facts: AnswerFacts<'_>,
+    address_proof: Option<String>,
+    system: Option<SystemMetricsSummary>,
+) -> AdminHealthSummary {
+    let settings = facts.settings;
+    let config = match facts.pool {
+        Some(pool) if report.postgres.reachable => read_global_config(pool).await,
+        _ => None,
     };
-    let current = state.app_version().to_string();
+    let current = facts.app_version.to_string();
     let latest = config
         .as_ref()
         .and_then(|config| config.latest_release_version.clone());
@@ -301,7 +338,7 @@ pub async fn build_admin_health_summary_with_proof(
             settings.is_telemetry_ingestion_stopped,
         )
     });
-    let are_scheduled_backups_on = are_scheduled_backups_on(state).await;
+    let are_scheduled_backups_on = are_scheduled_backups_on(facts.pool, settings).await;
 
     AdminHealthSummary {
         findings: report.findings,
@@ -319,7 +356,7 @@ pub async fn build_admin_health_summary_with_proof(
         self_heartbeat: report.self_heartbeat,
         host_checks: report.host_checks,
         are_scheduled_backups_on,
-        address_proof: with_address_proof.then(|| Uuid::new_v4().simple().to_string()),
+        address_proof,
         checked_at: report
             .checked_at
             .to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -333,7 +370,7 @@ pub async fn build_admin_health_summary_with_proof(
         queues: report.queues,
         workers: report.workers,
         probes: report.probes,
-        system: collect_system_metrics(state),
+        system,
     }
 }
 
@@ -386,20 +423,52 @@ fn unread_report() -> InstallationHealthReport {
 }
 
 fn json_no_store_response(summary: &AdminHealthSummary) -> Response {
+    json_no_store_body(serde_json::to_string(summary).unwrap_or_else(|_| "{}".to_string()))
+}
+
+fn json_no_store_value(answer: &Value) -> Response {
+    json_no_store_body(answer.to_string())
+}
+
+fn json_no_store_body(body: String) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let body = serde_json::to_string(summary).unwrap_or_else(|_| "{}".to_string());
     (StatusCode::OK, headers, body).into_response()
 }
 
-/// `GET /api/admin/health` and `GET /api/admin/health/doctor`.
+/// `GET /api/admin/health`: OneUptime Health's answer, checked now.
 pub(crate) async fn handle_get_health(State(state): State<AdminState>) -> Response {
     let summary = build_admin_health_summary(&state).await;
     json_no_store_response(&summary)
+}
+
+/// `GET /api/admin/health/doctor`, the Admin Dashboard's: the answer the
+/// Workers kept while it is younger than 5 minutes, and with `?live=true`
+/// one checked again, unless an answer is only seconds old (#12786,
+/// `getInstallationHealthAnswerForReader`). A live answer is kept for the
+/// next reader.
+pub(crate) async fn handle_get_doctor(
+    State(state): State<AdminState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let is_live_asked = query.get("live").map(String::as_str) == Some("true");
+    let live_state = state.clone();
+    let answer = answer_for_reader(
+        state.cache_backend().cloned(),
+        state.live_answers(),
+        is_live_asked,
+        Utc::now(),
+        move || async move {
+            let summary = build_admin_health_summary(&live_state).await;
+            serde_json::to_value(&summary).unwrap_or(Value::Null)
+        },
+    )
+    .await;
+    json_no_store_value(&answer)
 }
 
 /// `POST /api/admin/health/doctor` behind `clusterkey` (`Scripts/Install/Doctor.js`,
@@ -647,13 +716,13 @@ mod tests {
             queues: report.queues,
             workers: report.workers,
             probes: report.probes,
-            system: SystemMetricsSummary {
+            system: Some(SystemMetricsSummary {
                 host: "oneuptime.example.com".to_string(),
                 pid: 1,
                 uptime_seconds: 1,
                 cpu_count: 1,
                 rss_bytes: None,
-            },
+            }),
         };
         let mut answer = serde_json::to_value(&summary)?;
         // This server's own readings are its pages', not OneUptime Health's answer.
