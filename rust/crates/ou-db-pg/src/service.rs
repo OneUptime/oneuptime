@@ -4057,9 +4057,12 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement)
-            .await;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108).
+        let result =
+            Box::pin(self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement))
+                .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_create_error(ctx, error, handed_back.as_mut(), statement)
@@ -5427,9 +5430,12 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement)
-            .await;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108).
+        let result =
+            Box::pin(self.update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement))
+                .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_update_error(ctx, error, handed_back.as_mut(), statement)
@@ -5860,15 +5866,17 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .delete_pipeline(
-                ctx,
-                hooks,
-                (delete_by, hard_delete),
-                &mut handed_back,
-                &mut statement,
-            )
-            .await;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108).
+        let result = Box::pin(self.delete_pipeline(
+            ctx,
+            hooks,
+            (delete_by, hard_delete),
+            &mut handed_back,
+            &mut statement,
+        ))
+        .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_delete_error(ctx, error, handed_back.as_mut(), statement)
