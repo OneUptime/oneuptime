@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::command_plan::{CommandRun, CommandRunStatus, CommandStepType, PlanCommand};
 use super::iso_time;
 use super::suggestion::Suggestion;
+use crate::command_switches::{self, Switch};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::toolbox::{validate_command_tokens, AI_COMMANDS_OFF_ENQUEUE_MESSAGE};
 
@@ -273,7 +274,8 @@ async fn wait(
 }
 
 /// Asks the agent of `cluster` the read `text`, as the step `step` of `fix`, and waits for its
-/// answer: none when the cluster has no agent to ask now, or OneUptime AI is off.
+/// answer: none when the cluster has no agent to ask now, OneUptime AI is off, or the cluster's
+/// AI fixes are: a fix reads only what it may fix (`command_switches`).
 pub async fn read_through_agent(
     pool: &PgPool,
     fix: &Suggestion,
@@ -284,6 +286,12 @@ pub async fn read_through_agent(
     let Ok(args) = ou_kubectl_policy::tokenize(text) else {
         return Ok(None);
     };
+    if command_switches::check_cluster(pool, fix.project_id, cluster, Switch::Fixes)
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
     let job: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO "RunnerJob" ("version", "projectId", "stepId", "runsOnGlobalRunner",
                "status", "stepType", "origin", "script", "payload", "timeoutInMs",
