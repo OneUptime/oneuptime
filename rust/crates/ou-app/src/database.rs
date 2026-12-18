@@ -1321,6 +1321,11 @@ fn register_model_hooks_inner(
         )
         .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
+    ou_domain_security::register_model_hooks(
+        registry,
+        deps.postgres.clone(),
+        Arc::new(deps.workspace_messaging.clone()),
+    )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.

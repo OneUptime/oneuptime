@@ -55,13 +55,10 @@ impl ChannelPost<'_> {
             .post(
                 self.project_id,
                 &BotPost {
-                    workspace_type,
                     channel_names: std::slice::from_ref(channel_name),
-                    channel_ids: &[],
-                    chat_ids: &[],
                     team_id,
-                    blocks: self.blocks,
                     text: Some(self.short_text),
+                    ..BotPost::new(workspace_type, self.blocks)
                 },
             )
             .await;
