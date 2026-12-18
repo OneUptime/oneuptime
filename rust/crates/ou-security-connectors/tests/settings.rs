@@ -175,29 +175,29 @@ fn a_requests_objects_provider_and_interval_are_read_as_a_save_reads_them() {
 }
 
 #[test]
-fn a_product_this_server_does_not_read_says_so() {
-    let unread = connector(Provider::GoogleSecOps, nobody())
-        .err()
-        .map(|e| e.to_string());
-    assert_eq!(
-        unread.as_deref(),
-        Some("Google SecOps is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.")
-    );
-    // A product that sends its alerts is only tested.
-    for read in [
-        Provider::CrowdSec,
-        Provider::NeuVector,
-        Provider::OktaSystemLog,
-        Provider::CrowdStrikeFalcon,
-        Provider::MicrosoftDefenderXdr,
-        Provider::MicrosoftSentinel,
-        Provider::MicrosoftEntraId,
-        Provider::SplunkEnterpriseSecurity,
-        Provider::ElasticSecurity,
-        Provider::AwsSecurityHub,
-        Provider::GoogleWorkspace,
-        Provider::Cloudflare,
+fn every_product_of_the_catalog_is_read_by_its_own_connector() {
+    // Google SecOps was the last whose connections were refused for their product.
+    for (provider, name) in [
+        (Provider::MicrosoftSentinel, "MicrosoftSentinelConnector"),
+        (
+            Provider::MicrosoftDefenderXdr,
+            "MicrosoftDefenderXdrConnector",
+        ),
+        (Provider::CrowdStrikeFalcon, "CrowdStrikeFalconConnector"),
+        (Provider::SplunkEnterpriseSecurity, "SplunkConnector"),
+        (Provider::ElasticSecurity, "ElasticSecurityConnector"),
+        (Provider::AwsSecurityHub, "AwsSecurityHubConnector"),
+        (Provider::OktaSystemLog, "OktaConnector"),
+        (Provider::MicrosoftEntraId, "MicrosoftEntraIdConnector"),
+        (Provider::GoogleWorkspace, "GoogleWorkspaceConnector"),
+        (Provider::Cloudflare, "CloudflareConnector"),
+        // A product that sends its alerts is only tested.
+        (Provider::CrowdSec, "CrowdSecConnector"),
+        (Provider::NeuVector, "NeuVectorConnector"),
+        (Provider::GoogleSecOps, "GoogleSecOpsConnector"),
     ] {
-        assert!(connector(read, nobody()).is_ok(), "{read:?}");
+        let read = format!("{:?}", connector(provider, nobody()));
+        assert!(read.starts_with(name), "{provider:?}: {read}");
     }
+    assert_eq!(Provider::ALL.len(), 13);
 }

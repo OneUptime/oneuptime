@@ -1316,6 +1316,53 @@ async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() 
 }
 
 #[tokio::test]
+async fn a_cluster_a_runner_names_first_is_added_once_and_told_on_its_feed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
+    )
+    .bind(format!("clusters-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let id = store
+        .ensure_kubernetes_cluster(project_id, "prod-eu")
+        .await?;
+    assert_eq!(
+        store
+            .ensure_kubernetes_cluster(project_id, "prod-eu")
+            .await?,
+        id
+    );
+    let clusters: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(clusters, 1);
+    // Its feed says how it came, once, as Node's `KubernetesClusterService` wrote it when an
+    // agent's registration made one.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "kubernetesClusterFeedEventType", "feedInfoInMarkdown" FROM "KubernetesClusterFeed" WHERE "kubernetesClusterId" = $1"#,
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "KubernetesClusterCreated"
+                && line.starts_with("🤖 [Kubernetes Cluster prod-eu](")
+                && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_default(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1825,5 +1872,96 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
             json!({ "message": "No runbook webhook answers at this URL." })
         )
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_takes_jobs_only_of_projects_that_use_them_and_three_of_each_at_once(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for (name, uses_global_runners) in [("Uses Global Runners", true), ("Turned Them Off", false)] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners") VALUES (1, $1, $2, $3) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("global-claim-{}", Uuid::new_v4().simple()))
+        .bind(uses_global_runners)
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (uses, turned_off) = (projects[0], projects[1]);
+    let global_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, 'Global Runner', $2, 'k-global-claim', TRUE, TRUE)"#,
+    )
+    .bind(global_id)
+    .bind(format!("global-claim-{}", global_id.simple()))
+    .execute(&pool)
+    .await?;
+    let job = |project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let job_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "runsOnGlobalRunner",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, TRUE, 'Runbook', 's1', 'JavaScript', 'Pending', 'return 1;', '{}'::jsonb, 30000, $3)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(job_id)
+        }
+    };
+    let claim = || {
+        store.claim_next_runner_job(
+            global_id,
+            None,
+            true,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::JavaScript],
+            None,
+            Utc::now(),
+        )
+    };
+
+    // A step of a project that turned global Runners off is never handed to one, also when it
+    // was made before.
+    let waiting = job(turned_off).await?;
+    assert!(claim().await?.is_none());
+
+    // A project that uses them has at most three of its steps on global Runners at once.
+    for _ in 0..5 {
+        job(uses).await?;
+    }
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        taken.push(claim().await?.ok_or("a step to take")?.job_id);
+    }
+    assert!(
+        claim().await?.is_none(),
+        "a fourth step of one project waits"
+    );
+    sqlx::query(r#"UPDATE "RunnerJob" SET "status" = 'Completed' WHERE "_id" = $1"#)
+        .bind(taken[0])
+        .execute(&pool)
+        .await?;
+    assert!(claim().await?.is_some(), "a step that ended makes room");
+
+    let (status,): (String,) =
+        sqlx::query_as(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(waiting)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Pending");
     Ok(())
 }

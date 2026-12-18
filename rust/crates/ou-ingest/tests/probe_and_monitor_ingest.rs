@@ -26,6 +26,7 @@ use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::ClientIpResolver;
 use serde_json::{json, Value};
@@ -46,6 +47,24 @@ async fn send(
     let headers = resp.headers().clone();
     let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
     Ok((status, headers, bytes))
+}
+
+#[test]
+fn the_scheduling_view_reads_the_lanes_of_a_limiter_given_after_it() {
+    let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    let state = state
+        .with_scheduling_metrics(ProbeSchedulingMetrics::new("replica:1"))
+        .with_scheduling_limiter(ProbeSchedulingLimiter::new(3, 4, 2));
+    let slots = |lane: &str| {
+        state
+            .scheduling_metrics
+            .lane_state(lane)
+            .max_concurrent_requests
+    };
+    assert_eq!(
+        ["work", "monitor-list", "network-devices", "monitor-tests"].map(slots),
+        [3, 4, 3, 2]
+    );
 }
 
 #[tokio::test]

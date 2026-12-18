@@ -102,7 +102,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
@@ -137,22 +137,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/check",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Checking whether the people on your on-call policies can be paged is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
-        answer: "Checking whether this server can send email is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
     },
     NotPortedRoute {
         answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
@@ -307,6 +291,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/telemetry-ai/fix",
+        ],
+        issue: 15135,
+    },
+    NotPortedRoute {
         answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/import",
@@ -433,7 +424,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "GET /api/workspace-channel-members/:recordType/:recordId",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -475,7 +466,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
@@ -515,28 +506,28 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the alert's notification rules ask for, posted its Created card, state changes, notes, owners and edits there, invited its owners and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the alert to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
     },
     NotPortedHook {
         table: "AlertEpisode",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
+    },
+    NotPortedHook {
+        table: "AlertVideoCall",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14887,
+        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
     },
     NotPortedHook {
         table: "CephCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "CloudResource",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DashboardOIDC",
@@ -553,13 +544,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new SAML provider's defaults (signature and digest methods) and, when it was switched off, ended its dashboard sign-ins.",
     },
     NotPortedHook {
-        table: "DataAsset",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -570,22 +554,22 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "DatabaseServer",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DockerHost",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DockerSwarmCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "FormOIDC",
@@ -605,22 +589,36 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "Host",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "Incident",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the incident's notification rules ask for, posted its Created card, state changes, notes, owners, roles, postmortem and edits there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the incident to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
+    },
+    NotPortedHook {
+        table: "IncidentAlert",
+        when: &[When::Create, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Said in Node's words, in the incident's feed and the alert's, which alert was linked to or unlinked from which incident, and posted the incident's entry in its Slack, Microsoft Teams, Mattermost and Matrix channels.",
     },
     NotPortedHook {
         table: "IncidentEpisode",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
+    },
+    NotPortedHook {
+        table: "IncidentVideoCall",
+        when: &[When::Create, When::Delete],
+        gap: Gap::Partial,
+        issue: 14887,
+        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
         table: "KubernetesAiAgent",
@@ -628,13 +626,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
-    },
-    NotPortedHook {
-        table: "KubernetesCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "Monitor",
@@ -654,22 +645,22 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "OpenStackCloud",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "PodmanHost",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ProxmoxCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ResourceAiAgent",
@@ -679,13 +670,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
     },
     NotPortedHook {
-        table: "ScheduledMaintenance",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the event's notification rules ask for, posted its Created card, state changes, notes and owners there, invited its owners, and archived them once it was completed.",
-    },
-    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -693,32 +677,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
-        table: "Service",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
-    },
-    NotPortedHook {
         table: "StatusPagePrivateUserSession",
         when: &[When::Update],
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "StorageArray",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
-    },
-    NotPortedHook {
-        table: "UserOnCallLogTimeline",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Drew the run's chat message and the step's channel list again when a page was answered on an alternative phone provider's keypad or by a custom channel's button: those answers are written straight to the table.",
     },
     NotPortedHook {
         table: "UserSession",
@@ -731,15 +694,15 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "VMwareVCenter",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "XcpNgPool",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 

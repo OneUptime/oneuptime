@@ -32,6 +32,7 @@
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
 use crate::call_keypad::{answer_keypad_press, KeypadPress};
+use crate::custom_channel_actions;
 use crate::escalation::{
     pass_on_result_sentence, ExecutionLogRecord, ExecutionLogTimelineRecord,
     OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal, StartExecutionRequest,
@@ -333,6 +334,11 @@ pub fn router() -> Router<Arc<IncidentsDomainState>> {
         .route(
             "/user-notification-log-timeline/pass-on/{itemId}",
             post(timeline_pass_on),
+        )
+        // CustomNotificationChannelAPI's action links (`CustomChannelActions`).
+        .route(
+            "/custom-notification-channel/page/{notificationId}/{action}",
+            post(custom_channel_page_action),
         )
         // PagingLadderAPI
         .route(
@@ -4692,6 +4698,33 @@ async fn timeline_pass_on(
 ) -> Result<Response, DomainError> {
     let fields = posted_fields(&headers, &body);
     handle_pass_on_post(&state, &item_id, &headers, &fields).await
+}
+
+/// `POST /custom-notification-channel/page/:notificationId/:action?token=`: what a custom
+/// channel's service asks of the page it was sent - acknowledge, escalate or resolve - as the
+/// person it paged, with the token of that notification's action links, in the address or the
+/// body (`CustomNotificationChannelAPI`, `CustomChannelActions.act`). Answered with `action`,
+/// `result` and `message`, never kept by a cache.
+async fn custom_channel_page_action(
+    State(state): State<Arc<IncidentsDomainState>>,
+    Path((notification_id, action)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let token = query
+        .get(custom_channel_actions::CUSTOM_CHANNEL_ACTION_TOKEN_PARAM)
+        .filter(|token| !token.is_empty())
+        .cloned()
+        .or_else(|| {
+            posted_fields(&headers, &body)
+                .remove(custom_channel_actions::CUSTOM_CHANNEL_ACTION_TOKEN_PARAM)
+        });
+    let answer =
+        custom_channel_actions::act(&state, &notification_id, &action, token.as_deref()).await?;
+    let mut response = Json(answer.to_json()).into_response();
+    crate::state::apply_no_cache_headers(&mut response);
+    Ok(response)
 }
 
 // ============================================================================

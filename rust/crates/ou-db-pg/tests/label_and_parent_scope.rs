@@ -20,12 +20,17 @@
 //! - A change of a part keeps to the records whose parent the caller may change: the parent's
 //!   update grants limited to labels or to owned records, and blocks with labels on updating it
 //!   (Node's `BasePermission.addParentAccessToQuery`). A delete weighs no grant of the parent's.
+//! - A row of a list is moved only by who may change it; the rows that step aside are the move's
+//!   own, and each row given another number is in the audit log (Node's `ContiguousOrder.move`).
+//! - A read across projects asks only the projects its filter names, holds each project's rows
+//!   to that project's columns, and is refused when no project lets it through (Node's
+//!   `TenantPermission.addTenantScopeToQuery`).
 
 use ou_db_pg::create_scope::PendingRecord;
 use ou_db_pg::{
     DbError, InMemoryPgExecutor, InteractionProps, ListChange, ListChanges, PermissionScope,
-    PgExecutor, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    PgExecutor, PgRow, PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -71,6 +76,15 @@ const PAYMENTS_GROUP: &str = "35000000-0000-4000-8000-000000000001";
 /// Inventory of the incident on Payments, of the one on Search, and of nothing.
 const SEARCH_GROUP: &str = "37000000-0000-4000-8000-000000000001";
 const PAGE_RESOURCE: &str = "38000000-0000-4000-8000-000000000001";
+/// Two more resources of the Payments page, and two of the first Search page.
+const SECOND_PAGE_RESOURCE: &str = "38000000-0000-4000-8000-000000000002";
+const SEARCH_RESOURCE: &str = "38000000-0000-4000-8000-000000000003";
+const SECOND_SEARCH_RESOURCE: &str = "38000000-0000-4000-8000-000000000004";
+/// Another project, its incident (of no label) and what the incident needs.
+const OTHER_PROJECT: &str = "39000000-0000-4000-8000-000000000001";
+const OTHER_STATE: &str = "39000000-0000-4000-8000-000000000002";
+const OTHER_SEVERITY: &str = "39000000-0000-4000-8000-000000000003";
+const IN_OTHER_PROJECT: &str = "39000000-0000-4000-8000-000000000004";
 const PAYMENTS_ITEM: &str = "36000000-0000-4000-8000-000000000001";
 const SEARCH_ITEM: &str = "36000000-0000-4000-8000-000000000002";
 const PLAIN_ITEM: &str = "36000000-0000-4000-8000-000000000003";
@@ -131,8 +145,13 @@ fn with(mut first: Vec<UserPermission>, second: Vec<UserPermission>) -> Vec<User
     first
 }
 
-fn service(executor: Arc<dyn PgExecutor>) -> PgService {
-    PgService::new(executor, PgServiceConfig::default())
+/// The service over `executor`, its audit log kept in `audit`.
+fn service(executor: Arc<dyn PgExecutor>, audit: &Arc<RecordingAuditEmitter>) -> PgService {
+    let config = PgServiceConfig {
+        audit_emitter: Some(audit.clone()),
+        ..PgServiceConfig::default()
+    };
+    PgService::new(executor, config)
 }
 
 /// The project, its labels and teams, and three incidents with a note each, as OneUptime
@@ -323,7 +342,7 @@ async fn seed_parts_of_other_records(service: &PgService) -> TestResult {
     Ok(())
 }
 
-async fn scenario(service: &PgService) -> TestResult {
+async fn scenario(service: &PgService, audit: &RecordingAuditEmitter) -> TestResult {
     seed(service).await?;
     creates_are_held_to_their_labels(service).await?;
     a_record_not_saved_yet_carries_the_labels_it_is_created_with(service).await?;
@@ -334,7 +353,9 @@ async fn scenario(service: &PgService) -> TestResult {
     an_update_gives_a_record_only_parents_its_editor_reads(service).await?;
     a_record_of_no_parent_is_the_whole_projects(service).await?;
     a_change_of_labels_keeps_to_its_editors_permission(service).await?;
-    a_row_is_weighed_by_the_records_its_plain_ids_name(service).await
+    a_row_is_weighed_by_the_records_its_plain_ids_name(service).await?;
+    a_row_of_a_list_is_moved_only_by_who_may_change_it(service, audit).await?;
+    a_read_across_projects_keeps_to_what_each_project_lets_through(service).await
 }
 
 async fn creates_are_held_to_their_labels(service: &PgService) -> TestResult {
@@ -973,15 +994,253 @@ async fn a_row_is_weighed_by_the_records_its_plain_ids_name(service: &PgService)
     Ok(())
 }
 
+/// The order of the resources of `page`, by id.
+async fn resource_orders(
+    service: &PgService,
+    page: &str,
+) -> Result<Vec<(String, i64)>, Box<dyn std::error::Error>> {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let select = row(json!({ "_id": true, "order": true }));
+    let found = service
+        .find_by(
+            table("StatusPageResource")?,
+            row(json!({ "statusPageId": page })),
+            Some(&select),
+            None,
+            0,
+            100,
+            &root,
+            false,
+        )
+        .await?;
+    let mut orders: Vec<(String, i64)> = found
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("_id").and_then(Value::as_str)?.to_string();
+            Some((id, row.get("order").and_then(Value::as_i64)?))
+        })
+        .collect();
+    orders.sort();
+    Ok(orders)
+}
+
+/// An editor who reads every status page and its resources, but changes the resources of the
+/// Payments pages alone: the Search page's resources keep their order, the Payments page's are
+/// put in a new one, and each row given another number is in the audit log as changed by them.
+async fn a_row_of_a_list_is_moved_only_by_who_may_change_it(
+    service: &PgService,
+    audit: &RecordingAuditEmitter,
+) -> TestResult {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let resources = table("StatusPageResource")?;
+    for (id, page, order) in [
+        (SECOND_PAGE_RESOURCE, PAGE, 2),
+        (SEARCH_RESOURCE, SEARCH_PAGE, 1),
+        (SECOND_SEARCH_RESOURCE, SEARCH_PAGE, 2),
+    ] {
+        let data = json!({ "_id": id, "projectId": PROJECT, "statusPageId": page, "displayName": "Search", "order": order });
+        service
+            .create(resources, row(data), &root, Vec::new())
+            .await?;
+    }
+    let editor = reader(vec![
+        grant("ReadProjectStatusPage"),
+        grant("ReadStatusPageResource"),
+        on_payments("EditStatusPageResource"),
+    ]);
+    let search_orders = resource_orders(service, SEARCH_PAGE).await?;
+    let before = audit.events().len();
+    let refused = service
+        .move_in_list(
+            resources,
+            uuid(SECOND_SEARCH_RESOURCE)?,
+            uuid(SEARCH_RESOURCE)?,
+            &editor,
+        )
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::NotAuthorized(
+            "You do not have permission to update this status page resource.".to_string()
+        ))
+    );
+    assert_eq!(resource_orders(service, SEARCH_PAGE).await?, search_orders);
+    assert_eq!(audit.events().len(), before);
+
+    let moved = service
+        .move_in_list(
+            resources,
+            uuid(SECOND_PAGE_RESOURCE)?,
+            uuid(PAGE_RESOURCE)?,
+            &editor,
+        )
+        .await?;
+    assert_eq!(moved.changed_rows.len(), 2);
+    assert_eq!(
+        resource_orders(service, PAGE).await?,
+        vec![
+            (PAGE_RESOURCE.to_string(), 2),
+            (SECOND_PAGE_RESOURCE.to_string(), 1)
+        ]
+    );
+    let mut logged: Vec<(String, String, Option<String>, Option<String>)> = audit.events()
+        [before..]
+        .iter()
+        .map(|event| {
+            (
+                event.record_id.to_ascii_lowercase(),
+                event.operation.clone(),
+                event.user_id.clone(),
+                event.tenant_id.clone(),
+            )
+        })
+        .collect();
+    logged.sort();
+    let changed_by_editor = |id: &str| {
+        (
+            id.to_string(),
+            "update".to_string(),
+            Some(READER.to_string()),
+            Some(PROJECT.to_string()),
+        )
+    };
+    assert_eq!(
+        logged,
+        vec![
+            changed_by_editor(PAGE_RESOURCE),
+            changed_by_editor(SECOND_PAGE_RESOURCE)
+        ]
+    );
+    Ok(())
+}
+
+/// The reader, in two projects: holding `here` in the scene's project and `there` in the other,
+/// reading across both.
+fn reader_across(here: Vec<UserPermission>, there: Vec<UserPermission>) -> InteractionProps {
+    let mut props = InteractionProps::for_user(READER, None::<&str>);
+    props.is_multi_tenant_request = true;
+    props.current_plan = Some(PlanType::Enterprise);
+    for (project, permissions) in [(PROJECT, here), (OTHER_PROJECT, there)] {
+        props.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+    }
+    props
+}
+
+/// A read of incidents across two projects - the scene's, where the reader reads those labelled
+/// Payments, and another, where they read every one - as the Dashboard's lists of every
+/// project read them.
+async fn a_read_across_projects_keeps_to_what_each_project_lets_through(
+    service: &PgService,
+) -> TestResult {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let create = |name: &'static str, data: Value| {
+        let root = root.clone();
+        async move {
+            service
+                .create(table(name)?, row(data), &root, Vec::new())
+                .await?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }
+    };
+    create(
+        "Project",
+        json!({ "_id": OTHER_PROJECT, "name": "Other", "slug": "other" }),
+    )
+    .await?;
+    let state = json!({ "_id": OTHER_STATE, "projectId": OTHER_PROJECT, "name": "Created", "slug": "created", "color": "#ff0000", "order": 1 });
+    create("IncidentState", state).await?;
+    let severity = json!({ "_id": OTHER_SEVERITY, "projectId": OTHER_PROJECT, "name": "High", "slug": "high", "color": "#ff0000", "order": 1 });
+    create("IncidentSeverity", severity).await?;
+    let incident = json!({
+        "_id": IN_OTHER_PROJECT, "projectId": OTHER_PROJECT, "title": "Checkout is down",
+        "currentIncidentStateId": OTHER_STATE, "incidentSeverityId": OTHER_SEVERITY,
+    });
+    create("Incident", incident).await?;
+
+    let incidents = table("Incident")?;
+    let across = reader_across(
+        vec![on_payments("ReadProjectIncident")],
+        vec![grant("ReadProjectIncident")],
+    );
+    let titles = |query: Value, props: InteractionProps| async move {
+        let select = row(json!({ "_id": true, "title": true }));
+        let found = service
+            .find_by(
+                incidents,
+                row(query),
+                Some(&select),
+                None,
+                0,
+                100,
+                &props,
+                false,
+            )
+            .await?;
+        let mut titles: Vec<(String, Option<String>)> = found
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(Value::as_str)?.to_string();
+                Some((
+                    id,
+                    row.get("title").and_then(Value::as_str).map(str::to_string),
+                ))
+            })
+            .collect();
+        titles.sort();
+        Ok::<_, DbError>(titles)
+    };
+    let titled = |id: &str| (id.to_string(), Some("Checkout is down".to_string()));
+    // Each project's rows by its own grants: the other project's title is not held to the
+    // scene's labels.
+    assert_eq!(
+        titles(json!({}), across.clone()).await?,
+        vec![titled(ON_PAYMENTS), titled(IN_OTHER_PROJECT)]
+    );
+    // The projects the filter names, and no other.
+    let other_only = json!({ "projectId": { "_type": "Includes", "value": [OTHER_PROJECT] } });
+    assert_eq!(
+        titles(other_only, across.clone()).await?,
+        vec![titled(IN_OTHER_PROJECT)]
+    );
+    let not_here = json!({ "projectId": { "_type": "NotEqual", "value": OTHER_PROJECT } });
+    assert_eq!(
+        titles(not_here, across.clone()).await?,
+        vec![titled(ON_PAYMENTS)]
+    );
+    // A read no project lets through is refused, not answered with nothing.
+    let reads_labels = || vec![grant("ReadProjectLabel")];
+    let refused = titles(json!({}), reader_across(reads_labels(), reads_labels())).await;
+    assert!(
+        matches!(&refused, Err(DbError::NotAuthorized(why)) if why.contains("ncident")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn parts_and_labelled_records_are_held_to_nodes_label_and_parent_rules_in_memory(
 ) -> TestResult {
-    scenario(&service(Arc::new(InMemoryPgExecutor::new()))).await
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(Arc::new(InMemoryPgExecutor::new()), &audit);
+    scenario(&service, &audit).await
 }
 
 #[tokio::test]
 async fn parts_and_labelled_records_are_held_to_nodes_label_and_parent_rules_on_postgres(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    scenario(&service(Arc::new(SqlxPgExecutor::new(pool, None)))).await
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(Arc::new(SqlxPgExecutor::new(pool, None)), &audit);
+    scenario(&service, &audit).await
 }

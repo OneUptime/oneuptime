@@ -113,13 +113,13 @@ async fn test(
         request_timeout: Duration::from_secs(5),
         skip_availability: false,
     };
-    Ok(connector(Provider::NeuVector, api.clone())?
+    Ok(connector(Provider::NeuVector, api.clone())
         .test_connection(settings, &options)
         .await)
 }
 
 fn refusal(settings: &ConnectorSettings) -> Result<String, ConnectorError> {
-    let connector = connector(Provider::NeuVector, FakeApi::new(|_, _| Ok(not_found())))?;
+    let connector = connector(Provider::NeuVector, FakeApi::new(|_, _| Ok(not_found())));
     Ok(connector
         .validate_settings(settings)
         .err()
@@ -359,7 +359,7 @@ async fn nothing_is_polled_its_alerts_are_sent() -> Outcome {
         poll_interval_in_minutes: 5,
     };
     let api = Controller::new().serve();
-    let read = connector(Provider::NeuVector, api.clone())?
+    let read = connector(Provider::NeuVector, api.clone())
         .fetch_events(
             &with_key(URL),
             FetchWindow {
