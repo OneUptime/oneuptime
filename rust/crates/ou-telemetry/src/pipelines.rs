@@ -14,13 +14,18 @@ use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::{CacheBackend, PubSubBackend};
+use ou_data_classifier::data_type_catalog::built_in_data_type;
+use ou_data_classifier::detectors::built_in_detectors_of;
+use ou_data_classifier::field_name_hints::{contains_word_run, field_name_words};
+use ou_data_classifier::js::JsString;
+use ou_data_classifier::text_readings::{find_detector_ranges, TextReadings};
 use parking_lot::Mutex;
 use regex_automata::meta::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -1591,10 +1596,369 @@ fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)
 /// False for a rule that reads keys rather than values (Sensitive Attribute Keys, Named
 /// Attributes): what it hides is told by the key.
 pub fn does_scrub_rule_find(compiled: &CompiledScrubRule, text: &str) -> bool {
+    does_scrub_rule_find_under_key(compiled, None, text)
+}
+
+/// Whether a rule finds what it hides in `text` held under `key`, as ingest reads an attribute's
+/// value there (`scrubRegExpUnderKey`, #11383): a Phone Number rule a national number alone under
+/// `user.phone`, an SSN rule nine digits under `customer.ssn`. No key, or a key that names
+/// nothing, reads the text alone, as [`does_scrub_rule_find`].
+pub fn does_scrub_rule_find_under_key(
+    compiled: &CompiledScrubRule,
+    key: Option<&str>,
+    text: &str,
+) -> bool {
     !matches!(
         compiled.rule.pattern_type,
         ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
-    ) && !scrub_ranges(text, compiled).is_empty()
+    ) && !found_under_key(text, key, compiled).ranges.is_empty()
+}
+
+/// The data type of a rule's pattern type that Data Security also finds by the name of the
+/// field holding a value (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`, #11383): a Phone Number rule's and
+/// an SSN rule's, which read a value as the key holding it says.
+fn data_type_read_under_key(pattern_type: ScrubPatternType) -> Option<&'static str> {
+    match pattern_type {
+        ScrubPatternType::PhoneNumber => Some("phone-number"),
+        ScrubPatternType::Ssn => Some("us-ssn"),
+        _ => None,
+    }
+}
+
+/// The words of each field name that hints at a data type, by the type's id.
+type NameHintWords = Vec<(&'static str, Vec<Vec<&'static str>>)>;
+
+/// Whether the name of the field holding a value - an attribute's key - names `data_type`, as
+/// Data Security reads a field's name (`getHintsOfKey`, `FieldNameHints`): `user.phone`,
+/// `customer.mobile` and `msisdn` a phone number, `customer.ssn` a Social Security number, and
+/// `user.phones` or `order.id` neither.
+fn does_key_name(key: &str, data_type: &str) -> bool {
+    // The words of each name that hints at a type read under a key, from Data Security's catalog.
+    static NAME_HINTS: LazyLock<NameHintWords> = LazyLock::new(|| {
+        ["phone-number", "us-ssn"]
+            .into_iter()
+            .map(|data_type| {
+                let hints = built_in_data_type(data_type)
+                    .map(|info| {
+                        info.name_hints
+                            .iter()
+                            .map(|hint| hint.split(' ').collect())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (data_type, hints)
+            })
+            .collect()
+    });
+    let Some((_, hints)) = NAME_HINTS.iter().find(|(id, _)| *id == data_type) else {
+        return false;
+    };
+    // A name's words are its runs of ASCII letters and digits, in lower case: a key that writes
+    // none of the hints' first words is read no further.
+    let lower = key.to_ascii_lowercase();
+    if !hints
+        .iter()
+        .any(|hint| hint.first().is_some_and(|word| lower.contains(word)))
+    {
+        return false;
+    }
+    let words = field_name_words(JsString::from(key).as_js());
+    hints.iter().any(|hint| contains_word_run(&words, hint))
+}
+
+/// The data type a rule reads a value held under `key` as: a Phone Number or SSN rule's type when
+/// the key names it, none for any other rule or key.
+fn data_type_named_by_key(key: Option<&str>, compiled: &CompiledScrubRule) -> Option<&'static str> {
+    let data_type = data_type_read_under_key(compiled.rule.pattern_type)?;
+    key.is_some_and(|key| does_key_name(key, data_type))
+        .then_some(data_type)
+}
+
+/// Where Data Security's detectors of `data_type` find a value in `text` held under a key that
+/// names the type, as byte ranges (`findDetectorRanges` with the key's hints, #11383): there the
+/// key is the word each candidate needs - a national number alone, nine digits in a row - and a
+/// whole value of the type's shape is one, `020 1234 5678` under `phone_number`. Each detector
+/// reads the text as written and in every reading it asks for: fullwidth digits too.
+fn detector_ranges_named_by_key(text: &str, data_type: &str) -> Vec<(usize, usize)> {
+    let units = JsString::from(text);
+    let readings = TextReadings::new(units.as_js());
+    let hinted = HashSet::from([data_type.to_string()]);
+    let found = find_detector_ranges(built_in_detectors_of(data_type), &readings, &hinted);
+    utf16_ranges_to_bytes(text, &found)
+}
+
+/// `ranges`, in UTF-16 code units of `text`, as byte ranges of it; one that does not begin and
+/// end between two characters is left out.
+fn utf16_ranges_to_bytes(text: &str, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let mut boundaries: Vec<(usize, usize)> = Vec::with_capacity(text.len() + 1);
+    let mut units = 0usize;
+    for (byte, character) in text.char_indices() {
+        boundaries.push((units, byte));
+        units += character.len_utf16();
+    }
+    boundaries.push((units, text.len()));
+    let byte_at = |unit: usize| {
+        boundaries
+            .binary_search_by_key(&unit, |&(at, _)| at)
+            .ok()
+            .and_then(|index| boundaries.get(index))
+            .map(|&(_, byte)| byte)
+    };
+    ranges
+        .iter()
+        .filter_map(|&(start, end)| Some((byte_at(start)?, byte_at(end)?)))
+        .filter(|(start, end)| start < end)
+        .collect()
+}
+
+/// What a text, a key or a number of a list or a map stored as its JSON text is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonTextPartKind {
+    /// A text of the value, and the escapes written in it.
+    Text(Vec<(usize, usize)>),
+    /// A map's key, which a rule never changes.
+    Key,
+    /// A number, as JSON writes it (#11500).
+    Number,
+}
+
+/// A text, a key or a number of a list or a map stored as its JSON text, and where it is written:
+/// `[start, end)` of the JSON text, between a text's quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JsonTextPart {
+    start: usize,
+    end: usize,
+    kind: JsonTextPartKind,
+}
+
+/// The texts, keys and numbers of `text`, left to right, when it is the JSON text of a list or a
+/// map - as ingest stores an attribute's list, or a map it does not spread into keys of its own
+/// (`readStoredText`) - and none for any other text.
+fn json_text_parts(text: &str) -> Option<Vec<JsonTextPart>> {
+    let trimmed = text.trim_start();
+    if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
+        || !serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|value| value.is_array() || value.is_object())
+    {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut index = 0usize;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'"' {
+            let start = index + 1;
+            let mut escapes = Vec::new();
+            index = start;
+            while let Some(&byte) = bytes.get(index) {
+                match byte {
+                    b'"' => break,
+                    b'\\' => {
+                        let length = if bytes.get(index + 1) == Some(&b'u') {
+                            6
+                        } else {
+                            2
+                        };
+                        escapes.push((index, index + length));
+                        index += length;
+                    }
+                    _ => index += 1,
+                }
+            }
+            let end = index;
+            index += 1;
+            // A key is followed by its colon.
+            let is_key = bytes
+                .get(index..)
+                .unwrap_or_default()
+                .iter()
+                .find(|byte| !byte.is_ascii_whitespace())
+                == Some(&b':');
+            let kind = if is_key {
+                JsonTextPartKind::Key
+            } else {
+                JsonTextPartKind::Text(escapes)
+            };
+            parts.push(JsonTextPart { start, end, kind });
+        } else if byte == b'-' || byte.is_ascii_digit() {
+            let start = index;
+            while bytes.get(index).is_some_and(|byte| {
+                byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E')
+            }) {
+                index += 1;
+            }
+            parts.push(JsonTextPart {
+                start,
+                end: index,
+                kind: JsonTextPartKind::Number,
+            });
+        } else {
+            index += 1;
+        }
+    }
+    Some(parts)
+}
+
+/// The parts of `ranges` - left to right, none overlapping - inside `[start, end)`.
+fn ranges_inside(
+    ranges: &[(usize, usize)],
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let first = ranges.partition_point(|&(_, range_end)| range_end <= start);
+    ranges
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(move |&&(range_start, _)| range_start < end)
+        .map(move |&(range_start, range_end)| (range_start.max(start), range_end.min(end)))
+        .filter(|(range_start, range_end)| range_start < range_end)
+}
+
+/// What a rule hides in a value held under a key.
+#[derive(Debug, Default)]
+struct FoundUnderKey {
+    /// Byte ranges, left to right, none overlapping.
+    ranges: Vec<(usize, usize)>,
+    /// The numbers of a list or a map stored as its JSON text that a range is on (#11500).
+    numbers: Vec<(usize, usize)>,
+}
+
+/// What a rule hides in a value held under `key` (`scrubRegExpUnderKey`, #11383): its pattern's
+/// matches, and for a Phone Number or SSN rule under a key whose name names its type, what Data
+/// Security's detectors find there with the key for the word a number needs - a national number
+/// alone under `user.phone`, nine digits in a row under `customer.ssn`, a whole value of the
+/// type's shape. In a list or a map stored as its JSON text, what they find is placed on the texts
+/// and numbers that hold it, never on a key or on what JSON writes around them, and the pattern's
+/// own matches on its texts alone (`placeRangesOnStrings`, `placeRangesOnNumbers`, #11500). Under a
+/// key that names nothing, or no key, the value is read alone, as before.
+fn found_under_key(input: &str, key: Option<&str>, compiled: &CompiledScrubRule) -> FoundUnderKey {
+    let own = scrub_ranges(input, compiled);
+    let Some(data_type) = data_type_named_by_key(key, compiled) else {
+        return FoundUnderKey {
+            ranges: own,
+            numbers: Vec::new(),
+        };
+    };
+    let found = merge_byte_ranges(detector_ranges_named_by_key(input, data_type));
+    let mut every = own;
+    every.extend_from_slice(&found);
+    let every = merge_byte_ranges(every);
+    let Some(parts) = json_text_parts(input) else {
+        return FoundUnderKey {
+            ranges: every,
+            numbers: Vec::new(),
+        };
+    };
+    let mut placed = FoundUnderKey::default();
+    for part in parts {
+        match part.kind {
+            JsonTextPartKind::Key => {}
+            JsonTextPartKind::Number => {
+                let before = placed.ranges.len();
+                placed
+                    .ranges
+                    .extend(ranges_inside(&found, part.start, part.end));
+                if placed.ranges.len() > before {
+                    placed.numbers.push((part.start, part.end));
+                }
+            }
+            JsonTextPartKind::Text(escapes) => {
+                // A part that starts or ends inside an escape is left out: no escape is cut.
+                let cuts_an_escape =
+                    |at: usize| escapes.iter().any(|&(start, end)| start < at && at < end);
+                placed.ranges.extend(
+                    ranges_inside(&every, part.start, part.end)
+                        .filter(|&(start, end)| !cuts_an_escape(start) && !cuts_an_escape(end)),
+                );
+            }
+        }
+    }
+    placed
+}
+
+/// `input`, a value held under `key`, with what `compiled` hides in it replaced, and how many
+/// pieces it replaced: as [`scrub_string_with_rule`], read under its key ([`found_under_key`]). A
+/// number of a list or a map stored as its JSON text that the rule hides anything in is written as
+/// a text - the number with what the rule hides replaced, the rule's text where it hides it all -
+/// as Node wrote one (#11500), so the JSON stays JSON.
+fn scrub_value_under_key(
+    input: &str,
+    key: Option<&str>,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+    now_str: &str,
+    sidecars: &mut ScrubSidecars,
+) -> (String, u64) {
+    let FoundUnderKey { ranges, numbers } = found_under_key(input, key, compiled);
+    if ranges.is_empty() {
+        return (input.to_string(), 0);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0usize;
+    let mut count = 0u64;
+    let mut pending = ranges.as_slice();
+    for (number_start, number_end) in numbers {
+        while let Some((&(start, end), rest)) = pending
+            .split_first()
+            .filter(|(&(start, _), _)| start < number_start)
+        {
+            out.push_str(&input[last..start]);
+            out.push_str(&apply_scrub_action(
+                &input[start..end],
+                &compiled.rule,
+                project_id,
+                secret,
+                now_str,
+                sidecars,
+            ));
+            last = end;
+            count += 1;
+            pending = rest;
+        }
+        let mut text = String::with_capacity(number_end - number_start);
+        let mut in_number = number_start;
+        while let Some((&(start, end), rest)) = pending
+            .split_first()
+            .filter(|(&(start, _), _)| start < number_end)
+        {
+            text.push_str(&input[in_number..start]);
+            text.push_str(&apply_scrub_action(
+                &input[start..end],
+                &compiled.rule,
+                project_id,
+                secret,
+                now_str,
+                sidecars,
+            ));
+            in_number = end;
+            count += 1;
+            pending = rest;
+        }
+        text.push_str(&input[in_number..number_end]);
+        out.push_str(&input[last..number_start]);
+        out.push_str(&serde_json::Value::String(text).to_string());
+        last = number_end;
+    }
+    for &(start, end) in pending {
+        out.push_str(&input[last..start]);
+        out.push_str(&apply_scrub_action(
+            &input[start..end],
+            &compiled.rule,
+            project_id,
+            secret,
+            now_str,
+            sidecars,
+        ));
+        last = end;
+        count += 1;
+    }
+    out.push_str(&input[last..]);
+    (out, count)
 }
 
 /// Whether a Sensitive Attribute Keys rule's denylist names an attribute's key, as ingest reads
@@ -1698,6 +2062,58 @@ fn flush_value_counts(
     }
 }
 
+/// The attributes the session replay recorders write a record's session id in
+/// (`SESSION_ID_ATTRIBUTE_KEYS`): the id a recording is filed under, which the browser and mobile
+/// recorders hand the page's own telemetry, and which its `sessionId` column keeps.
+pub const SESSION_ID_ATTRIBUTE_KEYS: [&str; 2] = ["session.id", "resource.session.id"];
+
+/// Where an AI call's conversation id is read from (`LlmConversationIdAttributeKeys`), as
+/// [`LlmModelPriceService::enrich_span`] reads it.
+pub const LLM_CONVERSATION_ID_ATTRIBUTE_KEYS: [&str; 5] = [
+    "gen_ai.conversation.id",
+    "session.id",
+    "langfuse.session.id",
+    "traceloop.association.properties.session_id",
+    "ai.telemetry.metadata.sessionId",
+];
+
+/// The attribute keys of a record that hold its own session id or AI conversation id - the
+/// very value its `sessionId` or `llmConversationId` column stores (`correlationIdAttributeKeys`,
+/// #8924). They are correlation ids, as a trace id is, not secrets: a Sensitive Attribute Keys
+/// or Named Attributes rule keeps them, since the record keeps the same id in its column and
+/// hiding it in one field protects nothing while unlinking the record from its recording, its
+/// erasure and what reads the attribute. Every other value under such a key is hidden as before.
+/// Read before any rule changes them.
+pub fn correlation_id_attribute_keys(
+    attributes: &BTreeMap<String, String>,
+    session_id: &str,
+    llm_conversation_id: &str,
+) -> HashSet<&'static str> {
+    let mut kept = HashSet::new();
+    // Each read as its column reads it: the text, trimmed (`extract_session_id`).
+    if !session_id.is_empty() {
+        for key in SESSION_ID_ATTRIBUTE_KEYS {
+            if attributes
+                .get(key)
+                .is_some_and(|value| value.trim() == session_id)
+            {
+                kept.insert(key);
+            }
+        }
+    }
+    if !llm_conversation_id.is_empty() {
+        for key in LLM_CONVERSATION_ID_ATTRIBUTE_KEYS {
+            if attributes
+                .get(key)
+                .is_some_and(|value| value.trim() == llm_conversation_id)
+            {
+                kept.insert(key);
+            }
+        }
+    }
+    kept
+}
+
 /// Fail-closed log scrubbing service.
 #[derive(Debug, Default)]
 pub struct LogScrubRuleService;
@@ -1730,6 +2146,8 @@ impl LogScrubRuleService {
             .get("resource.service.version")
             .cloned()
             .unwrap_or_default();
+        // The attributes holding the log's own session id, which its column keeps (#8924).
+        let correlation_keys = correlation_id_attribute_keys(&log.attributes, &log.session_id, "");
 
         for compiled in rules {
             if let Some(svc_scope) = &compiled.rule.service_id {
@@ -1774,6 +2192,9 @@ impl LogScrubRuleService {
                 )
             {
                 for (k, v) in &mut log.attributes {
+                    if is_key_targeted && correlation_keys.contains(k.as_str()) {
+                        continue;
+                    }
                     let before = v.clone();
                     let changed_n: u64 = if compiled.rule.pattern_type
                         == ScrubPatternType::NamedKeys
@@ -1810,8 +2231,9 @@ impl LogScrubRuleService {
                         if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                             continue;
                         }
-                        let (scrubbed, n) = scrub_string_with_rule(
+                        let (scrubbed, n) = scrub_value_under_key(
                             v,
+                            Some(k.as_str()),
                             compiled,
                             &log.project_id,
                             encryption_secret,
@@ -1887,6 +2309,16 @@ impl TraceScrubRuleService {
             .get("resource.service.version")
             .cloned()
             .unwrap_or_default();
+        // The span's own attributes holding its session id or, on an AI call, its conversation
+        // id: what its columns keep (#8924). The conversation id column is read once the span is
+        // scrubbed, from what this keeps, so it is read here as it will be.
+        let conversation_id = if span.llm_conversation_id.is_empty() {
+            llm_conversation_id_of(&span.attributes)
+        } else {
+            span.llm_conversation_id.clone()
+        };
+        let correlation_keys =
+            correlation_id_attribute_keys(&span.attributes, &span.session_id, &conversation_id);
 
         for compiled in rules {
             if let Some(svc_scope) = &compiled.rule.service_id {
@@ -1941,8 +2373,12 @@ impl TraceScrubRuleService {
             // Span attributes
             if reads.attributes {
                 for (k, v) in &mut span.attributes {
+                    if !reads_text && correlation_keys.contains(k.as_str()) {
+                        continue;
+                    }
                     let before = v.clone();
                     let n = scrub_kv_value(
+                        k,
                         k,
                         v,
                         compiled,
@@ -1969,42 +2405,80 @@ impl TraceScrubRuleService {
                 }
             }
 
-            // A link's attributes are the span's, about the span it points at.
-            let mut maps: Vec<&mut serde_json::Map<String, serde_json::Value>> = Vec::new();
+            // A link's attributes are the span's, about the span it points at, each read under its
+            // key; an event's are read under the name Data Security gives them, its event's name
+            // before its key (#11383): the `number` of an event named `phone` is a phone's.
+            let reads_under_key = data_type_read_under_key(compiled.rule.pattern_type).is_some();
+            let mut maps: Vec<(String, &mut serde_json::Map<String, serde_json::Value>)> =
+                Vec::new();
             if reads.attributes {
                 maps.extend(
                     span.links
                         .iter_mut()
                         .filter_map(|link| link.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut),
+                        .filter_map(serde_json::Value::as_object_mut)
+                        .map(|attributes| (String::new(), attributes)),
                 );
             }
             // Event attributes (e.g. exception.message / exception.stacktrace)
             if reads.events {
-                maps.extend(
-                    span.events
-                        .iter_mut()
-                        .filter_map(|ev| ev.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut),
-                );
+                for event in &mut span.events {
+                    let prefix = format!(
+                        "{}.",
+                        event
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                    );
+                    if let Some(attributes) = event
+                        .get_mut("attributes")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        maps.push((prefix, attributes));
+                    }
+                }
             }
-            for attrs_obj in maps {
+            for (prefix, attrs_obj) in maps {
                 for (k, val) in attrs_obj.iter_mut() {
-                    if let Some(s) = val.as_str() {
-                        let mut owned = s.to_string();
-                        let n = scrub_kv_value(
-                            k,
-                            &mut owned,
-                            compiled,
-                            &span.project_id,
-                            encryption_secret,
-                            &now_str,
-                            sidecars,
-                        );
-                        if n > 0 {
-                            *val = serde_json::Value::String(owned);
-                            record_value_count(&mut counts, &compiled.rule.id, n);
+                    let prefixed;
+                    let read_under: &str = if reads_under_key && !prefix.is_empty() {
+                        prefixed = format!("{prefix}{k}");
+                        &prefixed
+                    } else {
+                        k
+                    };
+                    // A number, a list or a map is read only under a key that names what the rule
+                    // hides (#11383, #11500): elsewhere a timestamp or an id stays the number it
+                    // is.
+                    let named = data_type_named_by_key(Some(read_under), compiled).is_some();
+                    let nested = val.is_array() || val.is_object();
+                    let mut owned = match val {
+                        serde_json::Value::String(text) => text.clone(),
+                        serde_json::Value::Number(number) if named => number.to_string(),
+                        serde_json::Value::Array(_) | serde_json::Value::Object(_) if named => {
+                            val.to_string()
                         }
+                        _ => continue,
+                    };
+                    let n = scrub_kv_value(
+                        k,
+                        read_under,
+                        &mut owned,
+                        compiled,
+                        &span.project_id,
+                        encryption_secret,
+                        &now_str,
+                        sidecars,
+                    );
+                    if n > 0 {
+                        // A list or a map keeps its shape: what the rule hides is replaced in its
+                        // texts, and a number it hides is the rule's text.
+                        *val = if nested {
+                            serde_json::from_str(&owned).unwrap_or(serde_json::Value::String(owned))
+                        } else {
+                            serde_json::Value::String(owned)
+                        };
+                        record_value_count(&mut counts, &compiled.rule.id, n);
                     }
                 }
             }
@@ -2053,8 +2527,13 @@ impl SpanFieldsRead {
     }
 }
 
+/// One rule over an attribute's value `v`, in place, and how many pieces it hid: a key-targeted
+/// rule reads the key `k`, a pattern rule the value, as the key it is read under says
+/// (`read_under`: `k`, or an event's name before it, #11383).
+#[allow(clippy::too_many_arguments)]
 fn scrub_kv_value(
     k: &str,
+    read_under: &str,
     v: &mut String,
     compiled: &CompiledScrubRule,
     project_id: &str,
@@ -2086,8 +2565,15 @@ fn scrub_kv_value(
             if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                 return 0;
             }
-            let (scrubbed, n) =
-                scrub_string_with_rule(v, compiled, project_id, secret, now_str, sidecars);
+            let (scrubbed, n) = scrub_value_under_key(
+                v,
+                Some(read_under),
+                compiled,
+                project_id,
+                secret,
+                now_str,
+                sidecars,
+            );
             if n > 0 {
                 *v = scrubbed;
             }
@@ -3977,20 +4463,7 @@ impl LlmModelPriceService {
         let agent_name = first_attr(attrs, &["gen_ai.agent.name", "agent.name"]);
         let tool_name = first_attr(attrs, &["gen_ai.tool.name", "tool.name"]);
 
-        let has_llm_namespace = attrs.keys().any(|k| {
-            k.starts_with("gen_ai.")
-                || k.starts_with("llm.")
-                || k.starts_with("traceloop.")
-                || k.starts_with("openinference.")
-        });
-        let is_llm = has_llm_namespace
-            || !raw_system.is_empty()
-            || !req_model.is_empty()
-            || !operation.is_empty()
-            || !agent_name.is_empty()
-            || !tool_name.is_empty();
-
-        if !is_llm {
+        if !is_llm_span_attributes(attrs) {
             span.is_llm_span = false;
             return;
         }
@@ -4141,16 +4614,7 @@ impl LlmModelPriceService {
             .unwrap_or(0.0),
         };
 
-        let conversation_id = first_attr(
-            attrs,
-            &[
-                "gen_ai.conversation.id",
-                "session.id",
-                "langfuse.session.id",
-                "traceloop.association.properties.session_id",
-                "ai.telemetry.metadata.sessionId",
-            ],
-        );
+        let conversation_id = first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS);
         // Employee identity ONLY (never gen_ai.user / llm.user / end_user_id!)
         let user_id = first_attr(
             attrs,
@@ -4228,6 +4692,48 @@ impl LlmModelPriceService {
         span.llm_issues = issues;
         span.llm_user_message_preview = user_preview;
     }
+}
+
+/// Whether a span's attributes say it is an AI call: an attribute of an AI namespace, or a
+/// provider, a model, an operation, an agent or a tool named.
+fn is_llm_span_attributes(attrs: &BTreeMap<String, String>) -> bool {
+    let has_llm_namespace = attrs.keys().any(|k| {
+        k.starts_with("gen_ai.")
+            || k.starts_with("llm.")
+            || k.starts_with("traceloop.")
+            || k.starts_with("openinference.")
+    });
+    let named = |keys: &[&str]| !first_attr(attrs, keys).is_empty();
+    has_llm_namespace
+        || named(&[
+            "gen_ai.system",
+            "gen_ai.provider.name",
+            "llm.system",
+            "llm.provider",
+        ])
+        || named(&[
+            "gen_ai.request.model",
+            "llm.model_name",
+            "llm.request.model",
+            "gen_ai.response.model",
+            "llm.response.model",
+        ])
+        || named(&[
+            "gen_ai.operation.name",
+            "llm.request.type",
+            "openinference.span.kind",
+        ])
+        || named(&["gen_ai.agent.name", "agent.name"])
+        || named(&["gen_ai.tool.name", "tool.name"])
+}
+
+/// An AI call's conversation id, as [`LlmModelPriceService::enrich_span`] reads it once the span
+/// is scrubbed; none for a span that is no AI call.
+fn llm_conversation_id_of(attrs: &BTreeMap<String, String>) -> String {
+    if !is_llm_span_attributes(attrs) {
+        return String::new();
+    }
+    first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS)
 }
 
 fn first_attr(attrs: &BTreeMap<String, String>, keys: &[&str]) -> String {

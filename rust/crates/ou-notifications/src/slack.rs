@@ -480,9 +480,13 @@ pub fn build_slack_blocks(
 
 /// Every block of a message that may go out as several, 50 blocks each
 /// (`SlackUtil.sendBlocksToChannel`): none is left out, however many `inputs` there are. An
-/// image is its alt text.
-pub fn slack_blocks_of_long_message(inputs: &[SlackBlockInput]) -> Vec<Value> {
-    slack_blocks(inputs, None, SLACK_MAX_BLOCKS_PER_MESSAGE)
+/// image with no file among `uploaded_file_ids` is its alt text.
+pub fn slack_blocks_of_long_message(
+    inputs: &[SlackBlockInput],
+    uploaded_file_ids: &HashMap<String, String>,
+) -> Vec<Value> {
+    let uploaded_file_ids = (!uploaded_file_ids.is_empty()).then_some(uploaded_file_ids);
+    slack_blocks(inputs, uploaded_file_ids, SLACK_MAX_BLOCKS_PER_MESSAGE)
 }
 
 /// The blocks of `inputs`: as many as there are inputs, and what `max_blocks` leaves to spare
@@ -635,6 +639,15 @@ pub fn is_valid_slack_upload_url(raw_url: &str) -> bool {
 struct CachedUpload {
     file_id: String,
     remembered_at: Instant,
+}
+
+/// The thread a message is posted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlackReply<'a> {
+    /// The message the thread hangs from.
+    pub ts: &'a str,
+    /// Whether the channel shows it too (`reply_broadcast`).
+    pub is_broadcast: bool,
 }
 
 /// Result of posting a message to Slack.
@@ -1131,7 +1144,8 @@ impl SlackClient {
         }
     }
 
-    async fn post_json_api(
+    /// One JSON Web API call: its answer, or its refusal.
+    pub(crate) async fn post_json_api(
         &self,
         method: &str,
         auth_token: &str,
@@ -1221,7 +1235,24 @@ impl SlackClient {
         built: &BuiltSlackBlocks,
         thread_ts: Option<&str>,
     ) -> Result<SlackPostResult, SlackError> {
-        let mut active_thread = thread_ts.map(str::to_owned);
+        let reply = thread_ts.map(|ts| SlackReply {
+            ts,
+            is_broadcast: false,
+        });
+        self.chat_post(auth_token, channel, fallback_text, built, reply)
+            .await
+    }
+
+    /// [`Self::chat_post_message`], in a thread the channel may show its replies of.
+    pub async fn chat_post(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        fallback_text: &str,
+        built: &BuiltSlackBlocks,
+        reply: Option<SlackReply<'_>>,
+    ) -> Result<SlackPostResult, SlackError> {
+        let mut active_thread = reply;
         let mut use_no_images = false;
         let mut retried_without_thread = false;
         let mut retried_without_images = false;
@@ -1239,8 +1270,11 @@ impl SlackClient {
             if !fallback_text.is_empty() {
                 payload.insert("text".to_owned(), json!(escape_slack_text(fallback_text)));
             }
-            if let Some(ts) = &active_thread {
-                payload.insert("thread_ts".to_owned(), json!(ts));
+            if let Some(reply) = &active_thread {
+                payload.insert("thread_ts".to_owned(), json!(reply.ts));
+                if reply.is_broadcast {
+                    payload.insert("reply_broadcast".to_owned(), json!(true));
+                }
             }
 
             match self
@@ -1637,7 +1671,7 @@ impl SlackClient {
     }
 
     /// One form-encoded Web API call, with its refusal's code as the error's.
-    async fn call_form(
+    pub(crate) async fn call_form(
         &self,
         auth_token: &str,
         method: &str,

@@ -165,20 +165,20 @@ async fn an_ai_agent_registering_again_keeps_its_identity_under_a_new_key() -> T
         assert_eq!(ingress.heartbeat(prefix, id, &third_key).await?, StatusCode::OK);
     }
 
-    // A registration that names no release keeps the one known.
+    // A registration that names no release keeps the one known. (The server keeps only the
+    // key's hash: the agent signs off with the key it was answered.)
+    let (k8s_id, k8s_key) = ingress
+        .register(
+            "/kubernetes-ai-agent-ingest",
+            json!({ "clusterName": "gke-dev", "agentVersion": "18.8.0" }),
+        )
+        .await?;
     let k8s = ingress
         .state
-        .get_kubernetes_ai_agent(
-            ingress
-                .register(
-                    "/kubernetes-ai-agent-ingest",
-                    json!({ "clusterName": "gke-dev", "agentVersion": "18.8.0" }),
-                )
-                .await?
-                .0,
-        )
+        .get_kubernetes_ai_agent(k8s_id)
         .ok_or("agent not stored")?;
-    let disconnect = json!({ "agentId": k8s.id.to_string(), "agentKey": k8s.key });
+    assert_eq!(k8s.key, ou_runbook::sha256_hex(&k8s_key));
+    let disconnect = json!({ "agentId": k8s.id.to_string(), "agentKey": k8s_key });
     ingress
         .post("/kubernetes-ai-agent-ingest/disconnect", disconnect)
         .await?;
