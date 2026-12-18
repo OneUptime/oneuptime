@@ -3871,3 +3871,234 @@ async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
     }
     Ok(())
 }
+
+/// Email, SMS and calls set up, as the fixture seeds them. A read on
+/// PostgreSQL says whether the server can send, which a channel refused
+/// before it ever sent cannot: written back as it was read, it would clear
+/// the channel's settings.
+fn set_up(cfg: &mut GlobalConfigState) {
+    cfg.email_configured = true;
+    cfg.email_set_up_problem = None;
+    cfg.twilio_configured = true;
+    cfg.sms_set_up_problem = None;
+    cfg.call_set_up_problem = None;
+}
+
+/// The setup checklist's row of a check, by its id.
+fn setup_check(checklist: &Value, id: &str) -> Result<Value, String> {
+    checklist["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("no {id} check in {checklist}"))
+}
+
+/// The server setup checklist's email, and SMS and calls, say where those
+/// channels stand, as Settings > Emails says it (#15235; Node's
+/// `evaluateEmail` and `evaluateSmsAndCalls` over the channels' statuses):
+/// set up and untested, working since it last worked, failing with its
+/// failure and since when - also when it failed before it ever worked - and
+/// what takes each.
+#[tokio::test]
+async fn the_setup_checklist_says_where_email_sms_and_calls_stand() -> TestResult {
+    let fx = Fixture::new()?;
+    let read = || async {
+        let reply = fx
+            .get("/api/global-config/setup-checklist")
+            .by_master()
+            .send()
+            .await?;
+        reply.assert_ok();
+        Ok::<Value, Box<dyn std::error::Error>>(reply.json)
+    };
+
+    // Set up, and nothing sent yet: untested, with what takes it.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.email_sent_through = Some("smtp.oneuptime.test".to_string());
+        cfg.server_sending_health = None;
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "untested", "{email}");
+    assert_eq!(email["isFinished"], false);
+    assert_eq!(email["time"], Value::Null);
+    assert_eq!(email["sentThrough"], "smtp.oneuptime.test");
+    assert_eq!(email["reason"], Value::Null);
+    assert_eq!(email["tests"], json!(["email"]));
+    assert_eq!(email["channels"][0]["channel"], "email");
+    assert_eq!(email["channels"][0]["state"], "untested");
+    assert_eq!(email["channels"][0]["sentThrough"], "smtp.oneuptime.test");
+    assert!(checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "untested", "{sms}");
+    assert_eq!(sms["tests"], json!(["sms", "call"]));
+    assert_eq!(sms["canChoose"], Value::Null);
+    assert_eq!(sms["channels"][0]["sentThrough"], "Twilio");
+    assert_eq!(sms["channels"][1]["channel"], "call");
+
+    // Email worked; SMS worked and calls fail: email is done since it last
+    // worked, and SMS and calls fail with the call's failure.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.email_sent_through = Some("smtp.oneuptime.test".to_string());
+        cfg.server_sending_health = Some(json!({
+            "email": { "lastWorkedAt": "2026-12-16T10:00:00.000Z" },
+            "sms": { "lastWorkedAt": "2026-12-16T10:00:00.000Z" },
+            "call": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "Twilio error 21215: Account not authorized to call this number",
+            },
+        }));
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "done", "{email}");
+    assert_eq!(email["isFinished"], true);
+    assert_eq!(email["time"], "2026-12-16T10:00:00.000Z");
+    assert_eq!(email["channels"][0]["state"], "working");
+    assert!(!checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "failing", "{sms}");
+    assert_eq!(sms["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(sms["sentThrough"], "Twilio");
+    assert_eq!(
+        sms["reason"],
+        "Twilio error 21215: Account not authorized to call this number"
+    );
+    assert_eq!(sms["channels"][0]["state"], "working");
+    assert_eq!(sms["channels"][1]["state"], "failing");
+    assert_eq!(sms["canChoose"], Value::Null);
+
+    // Email fails: since when, and why.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "535 5.7.8 Authentication credentials invalid",
+            },
+        }));
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(
+        email["reason"],
+        "535 5.7.8 Authentication credentials invalid"
+    );
+    assert_eq!(email["tests"], json!(["email"]));
+    assert!(email.get("isCredentialsRefused").is_none());
+    assert!(checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+
+    // Refused before it ever sent: failing still, never "not set up".
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "connect ECONNREFUSED 10.0.0.5:587",
+            },
+        }));
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["reason"], "connect ECONNREFUSED 10.0.0.5:587");
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(sending.json["channels"][0]["state"], "failing");
+
+    // SMS and calls refused before either ever sent: failing, never "not set up".
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "sms": {
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "Twilio error 20003: Authentication Error",
+            },
+            "call": {
+                "failingSince": "2026-12-16T11:05:00.000Z",
+                "lastFailure": "Twilio error 20003: Authentication Error",
+            },
+        }));
+    })
+    .await?;
+    let sms = setup_check(&read().await?, "sms-and-calls")?;
+    assert_eq!(sms["status"], "failing", "{sms}");
+    assert_eq!(sms["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(sms["reason"], "Twilio error 20003: Authentication Error");
+    assert_eq!(sms["tests"], json!(["sms", "call"]));
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(sending.json["channels"][1]["state"], "failing");
+    assert_eq!(sending.json["channels"][2]["state"], "failing");
+
+    // Its credentials refused at their last check: failing since then, and said so.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "credentialsCheckedAt": "2026-12-16T12:00:00.000Z",
+                "credentialsFailingSince": "2026-12-16T09:00:00.000Z",
+                "credentialsProblem": "The mail server refused the username and password.",
+            },
+        }));
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["isCredentialsRefused"], true);
+    assert_eq!(email["time"], "2026-12-16T12:00:00.000Z");
+    assert_eq!(
+        email["reason"],
+        "The mail server refused the username and password."
+    );
+
+    // Nothing set up: not set up, with why, and nothing to test. (In memory,
+    // as PostgreSQL says it: a set-up problem, and nothing that can send.)
+    configure(&fx, |cfg| {
+        cfg.email_configured = false;
+        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
+        cfg.twilio_configured = false;
+        cfg.sms_set_up_problem = Some("Nothing is set up for SMS.".to_string());
+        cfg.call_set_up_problem = Some("Nothing is set up for phone calls.".to_string());
+        cfg.email_sent_through = None;
+        cfg.server_sending_health = None;
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "not-set-up", "{email}");
+    assert_eq!(email["reason"], "Nothing is set up for email.");
+    assert_eq!(email["sentThrough"], Value::Null);
+    assert_eq!(email["tests"], json!([]));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "not-set-up", "{sms}");
+    assert_eq!(sms["tests"], json!([]));
+    assert_eq!(sms["canChoose"], "skipped");
+    assert_eq!(
+        sms["channels"][0]["setUpProblem"],
+        "Nothing is set up for SMS."
+    );
+    Ok(())
+}
