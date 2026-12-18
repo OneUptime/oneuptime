@@ -90,7 +90,7 @@ With many app, worker and probe replicas, database connections can run out befor
 
 ## Valkey — cache, queues, and sessions
 
-The cache tier runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, as a cache, a work queue and a session store. Any Redis-protocol server can stand in for it, and the sizing below applies either way. It is **memory-bound**, and persistence is **off by default**: it is not a source of truth and can be rebuilt. Size it by queue depth and concurrent sessions; 2–8 GB of memory covers most deployments. The chart gives it a 4 Gi memory limit and caps its data at 75% of that, 3 GiB (`valkey.maxmemory`), where it refuses writes. Its eviction policy is `noeviction`, so watch its memory if queues back up under sustained load. With a `scale` profile of `medium` or larger, a new install also runs a second Valkey just for the queues (`valkey.queue`), kept on a volume so that a restart keeps the queued work. It gets the same resources as the cache unless you set its own, and `valkey.queue.enabled` decides whether it runs.
+The cache tier runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, as a cache, a work queue and a session store. Any Redis-protocol server can stand in for it, and the sizing below applies either way. It is **memory-bound**, and persistence is **off by default**: it is not a source of truth and can be rebuilt. Size it by queue depth and concurrent sessions; 2–8 GB of memory covers most deployments. The chart gives it a 4 Gi memory limit and caps its data at 75% of that, 3 GiB (`valkey.maxmemory`), where it refuses writes. Its eviction policy is `noeviction`, so watch its memory if queues back up under sustained load.
 
 ## Application compute
 
@@ -164,18 +164,16 @@ Find the telemetry you send a day and how long you keep it, then set the row's `
 | --- | --- | --- | --- | --- | --- | --- |
 | Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 2.0 CPUs, 4.1 GiB | `docker-compose.yml` |
 | Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 2.0 CPUs, 4.1 GiB | `docker-compose.yml` |
-| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.4 CPUs, 21.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.4 CPUs, 21.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.4 CPUs, 21.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 45.5 CPUs, 148.0 GiB | None |
-| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 45.5 CPUs, 148.0 GiB | None |
-| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 121.4 CPUs, 381.0 GiB | None |
+| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.2 CPUs, 20.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.2 CPUs, 20.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.2 CPUs, 20.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 44.5 CPUs, 132.0 GiB | None |
+| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 44.5 CPUs, 132.0 GiB | None |
+| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 119.4 CPUs, 349.0 GiB | None |
 
 ClickHouse's volumes come from the [storage formula](#storage-formula), not from a measured install: watch your own disk and adjust, as [Measure before you commit](#measure-before-you-commit) says. The `large` and `petabyte` rows need `highAvailability: true` on a new install: it runs ClickHouse on the Altinity operator, with the profile's shards and two replicas of each. Their volumes are each replica's, set as `clickhouseOperator.altinity.persistence.size`, and PostgreSQL's as `postgresOperator.cnpg.persistence.size`.
 
 The requests are what OneUptime's pods and the built-in databases request at their fewest pods, before autoscaling adds any. With `highAvailability`, the operators run the databases in more pods, each requesting its own: three PostgreSQL instances, two replicas of each ClickHouse shard, and three ClickHouse Keeper nodes. Docker Compose runs everything on one server, so it goes up to `medium`, with the files the row names (see [Docker Compose](/docs/installation/docker-compose)).
-
-These are a new install's requests, with the queue Valkey (`valkey.queue`) from `medium` up. `helm upgrade` to a profile adds none to an install that runs without one, unless `valkey.queue.enabled` says so, and such an install requests 10.2 CPUs, 20.3 GiB on `medium`, 44.5 CPUs, 132.0 GiB on `large` and 119.4 CPUs, 349.0 GiB on `petabyte`.
 
 A profile sizes new volumes only. For an install that has its volumes, set the bigger size and run `helm upgrade`: the chart grows each volume in place, where its storage class allows.
 
@@ -189,7 +187,7 @@ The chart's built-in datastores run as **single instances** by default, under ev
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` runs it on the bundled [CloudNativePG](https://cloudnative-pg.io) operator (`postgresOperator.cnpg.enabled`) with **3 instances** (`postgresOperator.cnpg.instances`): a primary and two hot standbys, with automatic failover. |
 | **ClickHouse** | `highAvailability: true` runs it on the bundled [Altinity](https://github.com/Altinity/clickhouse-operator) operator (`clickhouseOperator.altinity.enabled`) with **2 or more replicas per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Its bundled ClickHouse Keeper runs **3 nodes** for quorum. Add shards (`shardsCount`) once one node's disk or memory is the limit. |
-| **Valkey** | `highAvailability: true` gives the queues a Valkey of their own, on a volume, but the chart does not replicate Valkey: the cache stays a **single pod**. For a cache that fails over, point OneUptime at a Redis or Valkey of your own with Sentinel (`externalValkey.sentinel`), or at a managed service's primary endpoint (`externalValkey`), not a cluster-mode one. |
+| **Valkey** | The chart does not replicate Valkey: the cache stays a **single pod**. For a cache that fails over, point OneUptime at a Redis or Valkey of your own with Sentinel (`externalValkey.sentinel`), or at a managed service's primary endpoint (`externalValkey`), not a cluster-mode one. |
 
 > [!WARNING]
 > `highAvailability: true` moves no data. On an existing install, the single-instance databases stay where they are, and the install notes print the upgrade that moves each one onto its operator, as the chart's guides describe — for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) and for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Turning on either operator yourself would start a new, empty database, so the chart refuses it until the data moves.
