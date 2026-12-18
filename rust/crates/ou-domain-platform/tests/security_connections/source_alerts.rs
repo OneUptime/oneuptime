@@ -211,11 +211,12 @@ async fn a_connections_job_closes_its_alerts_with_the_cases_verdict_note_and_lin
         .close_source_alerts_pausing(&connection_job(&server, &case), false, &NoPause)
         .await?;
     let updates = updates.lock().clone();
-    let ids: Vec<&str> = updates
+    let mut ids: Vec<&str> = updates
         .iter()
         .map(|update| text(update, "alertId"))
         .collect();
-    // Only the connection's alerts: not the detection rule's finding.
+    ids.sort_unstable();
+    // Only the connection's alerts, each once: not the detection rule's finding.
     assert_eq!(ids, ["de_1111", "de_2222"]);
     let feedback = &updates[0]["feedback"];
     assert_eq!(
