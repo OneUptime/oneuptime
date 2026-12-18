@@ -312,6 +312,8 @@ async fn erase_one_security_user(
                 .to_string(),
         );
     };
+    // What is left is read where it was deleted: on the primary (#14692).
+    let ch = &ch.reading_from_primary();
 
     let encryption_secret = deps.service.encryption_secret();
     let prev_secret_owned = deps.env.previous_encryption_secret();

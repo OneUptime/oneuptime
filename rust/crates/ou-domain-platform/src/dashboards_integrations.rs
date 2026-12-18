@@ -12,9 +12,14 @@ use crate::public_dashboard::{
     build_public_component_summaries, build_slo_history_policy,
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
     extract_drawn_data_source_widgets, format_public_slo_record, get_drawn_view_config,
-    interpolate_dashboard_promql_variables, parse_dashboard_theme, read_slo_widget_config,
+    interpolate_dashboard_promql_variables, parse_dashboard_theme,
     resolve_dashboard_variable_selections, sanitize_public_dashboard_view_config,
-    select_public_resource_widget, SloWidgetTarget,
+    select_public_resource_widget, SloWidgetTarget, PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
+};
+use crate::public_dashboard_lists::{
+    build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
+    read_drawn_variables, read_list as read_resource_list, resolved_state_ids, ResourceListPolicy,
+    ResourceStore, SloTarget, DASHBOARD_WIDGET_SORT_REQUEST_FIELD,
 };
 use crate::request_transport::is_https_request;
 use crate::state::{
@@ -32,7 +37,7 @@ use crate::{
     limit_public_dashboard, PlatformError, RequestHeaders,
 };
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -421,9 +426,10 @@ const DASHBOARD_MASTER_PASSWORD_INVALID: &str = "Invalid master password. Please
 const DASHBOARD_SIGN_IN_REQUIRED: &str = "Sign in to view this dashboard.";
 /// `PUBLIC_DASHBOARD_NOT_AVAILABLE_MESSAGE`.
 const PUBLIC_DASHBOARD_NOT_AVAILABLE: &str = "This dashboard is not available.";
-/// What a list widget other than the SLOs' is answered on a public dashboard.
-const PUBLIC_DASHBOARD_LISTS_NOT_SERVED: &str =
-    "A list widget of a public dashboard is not served by this OneUptime server yet.";
+/// What a public dashboard's trace and log lists are answered: their records are read from
+/// the telemetry store, which this route does not read yet (#15351).
+const PUBLIC_DASHBOARD_TELEMETRY_LISTS_NOT_SERVED: &str =
+    "A public dashboard's trace and log lists are not served by this OneUptime server yet.";
 /// `PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION`.
 const PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION: &str = "View dashboard metrics and insights.";
 /// Public image `Cache-Control` (`DASHBOARD_IMAGE_MAX_AGE_SECONDS = 300`).
@@ -1800,242 +1806,17 @@ async fn dashboard_master_password(
         .into_response())
 }
 
-/// Supported resource types for `POST /api/dashboard/resource-list/:dashboardId/:resourceType`
-/// (`PUBLIC_DASHBOARD_RESOURCES` in `DashboardAPI.ts`).
-const PUBLIC_DASHBOARD_RESOURCES: &[(&str, &str)] = &[
-    ("incident", "Incident"),
-    ("alert", "Alert"),
-    ("monitor", "Monitor"),
-    ("network-site", "NetworkSite"),
-    ("host", "Host"),
-    ("kubernetes-resource", "KubernetesResource"),
-    ("docker-host", "DockerHost"),
-    ("docker-container", "DockerContainer"),
-    ("podman-host", "PodmanHost"),
-    ("podman-container", "PodmanContainer"),
-    ("service-level-objective", "ServiceLevelObjective"),
-    ("slo", "ServiceLevelObjective"),
-    ("slo-list", "ServiceLevelObjective"),
-    ("scheduled-maintenance", "ScheduledMaintenance"),
-    ("status-page", "StatusPage"),
-    ("service", "Service"),
-    ("network-device", "NetworkDevice"),
-    ("cloud-resource", "CloudResource"),
-    ("storage-array-resource", "StorageArrayResource"),
-    ("monitors", "Monitor"),
-];
-
-fn resolve_public_dashboard_resource_table(resource_type: &str) -> Option<&'static str> {
-    PUBLIC_DASHBOARD_RESOURCES
-        .iter()
-        .find(|(slug, _)| *slug == resource_type)
-        .map(|(_, table)| *table)
-}
-
-fn pg_public_slo_row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
-    let id: Uuid = row.try_get("_id")?;
-    let name: String = row.try_get("name")?;
-    let target_percentage: f64 = row.try_get("targetPercentage")?;
-    let current_sli: Option<f64> = row.try_get("currentSliPercentage")?;
-    let remaining_pct: Option<f64> = row.try_get("errorBudgetRemainingPercentage")?;
-    let remaining_secs: Option<i32> = row.try_get("errorBudgetRemainingSeconds")?;
-    let burn_rate: Option<f64> = row.try_get("currentBurnRate")?;
-    let slo_status: String = row.try_get("sloStatus")?;
-    let sli_type: String = row.try_get("sliType")?;
-    let remaining_events: Option<f64> = row.try_get("errorBudgetRemainingEvents")?;
-    Ok(json!({
-        "_id": id.to_string(),
-        "name": name,
-        "targetPercentage": target_percentage,
-        "currentSliPercentage": current_sli,
-        "errorBudgetRemainingPercentage": remaining_pct,
-        "errorBudgetRemainingSeconds": remaining_secs,
-        "currentBurnRate": burn_rate,
-        "sloStatus": slo_status,
-        "sliType": sli_type,
-        "errorBudgetRemainingEvents": remaining_events,
-    }))
-}
-
-const PUBLIC_SLO_SELECT_SQL: &str = r#"
-    SELECT "_id",
-           "name",
-           "targetPercentage"::float8 AS "targetPercentage",
-           "currentSliPercentage"::float8 AS "currentSliPercentage",
-           "errorBudgetRemainingPercentage"::float8 AS "errorBudgetRemainingPercentage",
-           "errorBudgetRemainingSeconds",
-           "currentBurnRate"::float8 AS "currentBurnRate",
-           "sloStatus",
-           "sliType",
-           "errorBudgetRemainingEvents"::float8 AS "errorBudgetRemainingEvents"
-    FROM "ServiceLevelObjective"
-"#;
-
-async fn serve_public_slo_resource_list(
-    state: &PlatformDomainState,
-    dash: &DashboardRecord,
-    resource_type: &str,
-    req_body: &Map<String, Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let drawn_view_config = get_drawn_view_config(&dash.view_config);
-
-    if resource_type == "slo-list" {
-        let _widget = select_public_resource_widget(
-            &drawn_view_config,
-            &["SloList"],
-            req_body.get("componentId"),
-        )?;
-        let mut rows: Vec<Value> = Vec::new();
-        if let (Some(pool), Ok(project_uuid)) =
-            (state.store.pg_pool(), Uuid::parse_str(&dash.project_id))
-        {
-            let sql = format!(
-                r#"{PUBLIC_SLO_SELECT_SQL}
-                   WHERE "projectId" = $1
-                     AND COALESCE("isArchived", FALSE) = FALSE
-                     AND "deletedAt" IS NULL
-                   ORDER BY "name" ASC
-                   LIMIT 100"#
-            );
-            let pg_rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(project_uuid)
-                .fetch_all(pool)
-                .await
-                .map_err(|err| {
-                    tracing::warn!(error = %err, "Failed to query public SLO list.");
-                    PlatformError::ServiceUnavailable {
-                        message:
-                            "OneUptime could not reach its database. Please try again in a moment."
-                                .to_string(),
-                        retry_after_secs: None,
-                    }
-                })?;
-            for row in &pg_rows {
-                if let Ok(obj) = pg_public_slo_row_to_json(row) {
-                    rows.push(obj);
-                }
-            }
-        } else {
-            let slos = state.store.list_slos(&dash.project_id).await?;
-            rows = slos
-                .iter()
-                .take(100)
-                .map(format_public_slo_record)
-                .collect();
-        }
-        let count = rows.len();
-        return Ok(Json(json!({ "data": rows, "count": count })));
-    }
-
-    let widget =
-        select_public_resource_widget(&drawn_view_config, &["Slo"], req_body.get("componentId"))?;
-    let variables =
-        resolve_dashboard_variable_selections(&drawn_view_config, req_body.get("variables"));
-    let slo_cfg = read_slo_widget_config(widget, &variables)?;
-
-    let mut rows: Vec<Value> = Vec::new();
-    if let (Some(pool), Ok(project_uuid)) =
-        (state.store.pg_pool(), Uuid::parse_str(&dash.project_id))
-    {
-        match slo_cfg.target {
-            SloWidgetTarget::Pinned(slo_uuid) => {
-                let sql = format!(
-                    r#"{PUBLIC_SLO_SELECT_SQL}
-                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                       LIMIT 1"#
-                );
-                let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                    .bind(slo_uuid)
-                    .bind(project_uuid)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(|err| {
-                        tracing::warn!(error = %err, "Failed to query pinned public SLO.");
-                        PlatformError::ServiceUnavailable {
-                            message: "OneUptime could not reach its database. Please try again in a moment."
-                                .to_string(),
-                            retry_after_secs: None,
-                        }
-                    })?;
-                if let Some(row) = found {
-                    if let Ok(obj) = pg_public_slo_row_to_json(&row) {
-                        rows.push(obj);
-                    }
-                }
-            }
-            SloWidgetTarget::Selected(slo_name) => {
-                let sql = format!(
-                    r#"{PUBLIC_SLO_SELECT_SQL}
-                       WHERE "projectId" = $1
-                         AND "name" = $2
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND "deletedAt" IS NULL
-                       LIMIT 2"#
-                );
-                let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                    .bind(project_uuid)
-                    .bind(&slo_name)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|err| {
-                        tracing::warn!(error = %err, "Failed to query selected public SLO.");
-                        PlatformError::ServiceUnavailable {
-                            message: "OneUptime could not reach its database. Please try again in a moment."
-                                .to_string(),
-                            retry_after_secs: None,
-                        }
-                    })?;
-                if found.len() > 1 {
-                    return Err(PlatformError::BadData(
-                        "More than one Service Level Objective has this name.".to_string(),
-                    ));
-                }
-                if let Some(row) = found.first() {
-                    if let Ok(obj) = pg_public_slo_row_to_json(row) {
-                        rows.push(obj);
-                    }
-                }
-            }
-        }
-    } else {
-        match slo_cfg.target {
-            SloWidgetTarget::Pinned(slo_uuid) => {
-                let slo_id_str = slo_uuid.to_string();
-                if let Some(slo) = state.store.get_slo(&dash.project_id, &slo_id_str).await? {
-                    rows.push(format_public_slo_record(&slo));
-                }
-            }
-            SloWidgetTarget::Selected(slo_name) => {
-                let matches: Vec<_> = state
-                    .store
-                    .list_slos(&dash.project_id)
-                    .await?
-                    .into_iter()
-                    .filter(|s| s.name == slo_name)
-                    .collect();
-                if matches.len() > 1 {
-                    return Err(PlatformError::BadData(
-                        "More than one Service Level Objective has this name.".to_string(),
-                    ));
-                }
-                if let Some(slo) = matches.first() {
-                    rows.push(format_public_slo_record(slo));
-                }
-            }
-        }
-    }
-
-    let count = rows.len();
-    Ok(Json(json!({
-        "data": rows,
-        "count": count,
-    })))
-}
-
+/// What one widget of a public dashboard lists, as Node served it
+/// (`DashboardAPI.servePublicResourceList`): the dashboard as the link lets the visitor in, the
+/// one widget of the resource's types the page draws under the id it asks with, and the read
+/// that widget's own settings make (`PublicDashboardResourceListPolicy`), held to the
+/// dashboard's project. Nothing the visitor sends picks the records, the columns or the order,
+/// beside a column the widget can be sorted by and the picks of the dashboard's own variables.
 async fn dashboard_resource_list(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path((dashboard_id, resource_type)): Path<(String, String)>,
+    RawQuery(raw_query): RawQuery,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     limit_public_dashboard(
@@ -2045,7 +1826,7 @@ async fn dashboard_resource_list(
         &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
     )
     .await?;
-    let Some(table_name) = resolve_public_dashboard_resource_table(&resource_type) else {
+    let Some(resource) = find_public_dashboard_resource(&resource_type) else {
         return Err(PlatformError::BadData(format!(
             "Unsupported dashboard resource type: {resource_type}"
         )));
@@ -2053,16 +1834,172 @@ async fn dashboard_resource_list(
     let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
     let req_body = parse_optional_json_object(&body)?;
 
-    if table_name == "ServiceLevelObjective" {
-        return serve_public_slo_resource_list(&state, &dash, &resource_type, &req_body).await;
+    // The widget and the variables as the public page draws them.
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let widget = select_public_resource_widget(
+        &drawn_view_config,
+        resource.widgets,
+        req_body.get("componentId"),
+    )?;
+    let ResourceStore::Postgres(table_name) = resource.store else {
+        return Err(PlatformError::BadData(
+            PUBLIC_DASHBOARD_TELEMETRY_LISTS_NOT_SERVED.to_string(),
+        ));
+    };
+    let drawn_variables = read_drawn_variables(&drawn_view_config);
+    let policy = build_resource_list_policy(
+        widget,
+        &drawn_variables,
+        req_body.get("variables"),
+        req_body.get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD),
+    )?;
+    if policy.resource_type != resource_type {
+        return Err(PlatformError::BadData(
+            PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE.to_string(),
+        ));
     }
+    let (skip, limit) = read_list_page(raw_query.as_deref())?;
 
-    // What such a widget shows is read through its own settings
-    // (`PublicDashboardResourceListPolicy`), which this server does not do yet: it answers so,
-    // and never with records of the project the widget may not show.
-    Err(PlatformError::BadData(
-        PUBLIC_DASHBOARD_LISTS_NOT_SERVED.to_string(),
+    let rows = match state.store.pg_pool() {
+        Some(pool) => {
+            let service = dashboard_pg_service(pool, &state);
+            let mut query = policy.query.clone();
+            // A root read passes the incident and alert services' own privacy: a public
+            // dashboard shows public rows only, never private ones.
+            if resource_type == "incident" || resource_type == "alert" {
+                query.insert(
+                    "isPrivate".to_string(),
+                    json!({ "_type": "EqualToOrNull", "value": false }),
+                );
+            }
+            if let Some(filter) = policy.resolved_state_filter {
+                let (state_table, state_column) = match resource_type.as_str() {
+                    "incident" => ("IncidentState", "currentIncidentStateId"),
+                    _ => ("AlertState", "currentAlertStateId"),
+                };
+                let state_ids =
+                    resolved_state_ids(&service, state_table, &dash.project_id, filter).await?;
+                keep_to_states(&mut query, state_column, &state_ids);
+            }
+            // The project is the read's last word: neither the request nor a widget redirects
+            // it to another project.
+            query.insert(
+                "projectId".to_string(),
+                Value::String(dash.project_id.clone()),
+            );
+            let steps = policy.read_steps(&query);
+            read_resource_list(
+                pool,
+                &service,
+                table_name,
+                &dash.project_id,
+                &steps,
+                &policy,
+            )
+            .await?
+        }
+        None => in_memory_resource_rows(&state, &dash, &policy).await?,
+    };
+
+    let count = rows.len();
+    Ok(Json(json!({
+        "data": rows,
+        "count": count,
+        "skip": skip,
+        "limit": limit,
+    })))
+}
+
+/// What `?skip=` and `?limit=` say, as a list answer repeats them (`ListData`, each read as a
+/// `PositiveNumber` reads `parseInt`'s answer): the number, `null` for none at all, and a
+/// refusal for one below zero. Absent, a list starts at 0 and holds `DEFAULT_LIMIT`.
+fn read_list_page(raw_query: Option<&str>) -> Result<(Value, Value), PlatformError> {
+    let mut skip: Option<String> = None;
+    let mut limit: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
+        let slot = match key.as_ref() {
+            "skip" => &mut skip,
+            "limit" => &mut limit,
+            _ => continue,
+        };
+        // A parameter given twice reads as its values joined, as Express hands them.
+        match slot {
+            Some(existing) => {
+                existing.push(',');
+                existing.push_str(&value);
+            }
+            None => *slot = Some(value.into_owned()),
+        }
+    }
+    let read = |text: Option<String>, absent: u64| -> Result<Value, PlatformError> {
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            return Ok(json!(absent));
+        };
+        match js_parse_int(&text) {
+            None => Ok(Value::Null),
+            Some(n) if n < 0 => Err(PlatformError::BadData(
+                "positiveNumber cannot be less than 0".to_string(),
+            )),
+            Some(n) => Ok(json!(n)),
+        }
+    };
+    Ok((
+        read(skip, 0)?,
+        read(limit, u64::from(ou_wire::DEFAULT_LIMIT))?,
     ))
+}
+
+/// JavaScript's `parseInt(text, 10)`: the leading whole number, `None` for `NaN`.
+fn js_parse_int(text: &str) -> Option<i64> {
+    let text = text.trim_start();
+    let (negative, rest) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX);
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// A store without PostgreSQL (the test double) keeps the SLOs it was handed and no other
+/// record a list widget shows: it lists those SLOs as the widget names them, and nothing else.
+async fn in_memory_resource_rows(
+    state: &PlatformDomainState,
+    dash: &DashboardRecord,
+    policy: &ResourceListPolicy,
+) -> Result<Vec<Value>, PlatformError> {
+    let limit = policy.limit as usize;
+    match (policy.resource_type, &policy.slo_target) {
+        ("slo", Some(SloTarget::Pinned(slo_id))) => Ok(state
+            .store
+            .get_slo(&dash.project_id, &slo_id.to_string())
+            .await?
+            .iter()
+            .map(format_public_slo_record)
+            .collect()),
+        ("slo", Some(SloTarget::Selected(slo_name))) => Ok(state
+            .store
+            .list_slos(&dash.project_id)
+            .await?
+            .iter()
+            .filter(|slo| slo.name == *slo_name)
+            .take(limit)
+            .map(format_public_slo_record)
+            .collect()),
+        ("slo-list", _) => Ok(state
+            .store
+            .list_slos(&dash.project_id)
+            .await?
+            .iter()
+            .take(limit)
+            .map(format_public_slo_record)
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
 }
 
 // ============================================================================

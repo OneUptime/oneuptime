@@ -18,8 +18,12 @@
 //!   installation is bound to, and what the server asks GitHub as the App.
 //! - [`hosts`]: GitLab, Forgejo and Gitea, and any Git server over HTTPS, reached through
 //!   the guarded transport with a repository's own credentials.
+//! - [`linked_pull_requests`]: a pull request a person linked, its state read through its
+//!   repository's GitHub App installation or connection (`LinkedPullRequestReader`).
 //! - [`minted_tokens`]: the short-lived GitLab tokens a code fix pushes with, and their
 //!   revocation (`CodeRepositoryMintedTokens`).
+//! - [`pull_request_link`]: the address of a pull request a person pastes to link it to what it
+//!   fixes, and the connected repository it is in (`PullRequestLink`).
 //! - [`webhooks`]: GitLab's, Forgejo's and Gitea's webhooks, read into one shape
 //!   (`GitLabWebhookParser`, `ForgejoWebhookParser`).
 //!
@@ -49,7 +53,13 @@ pub mod github;
 pub mod hosts;
 
 #[cfg(feature = "server")]
+pub mod linked_pull_requests;
+
+#[cfg(feature = "server")]
 pub mod minted_tokens;
+
+#[cfg(feature = "server")]
+pub mod pull_request_link;
 
 #[cfg(feature = "server")]
 pub mod webhooks;

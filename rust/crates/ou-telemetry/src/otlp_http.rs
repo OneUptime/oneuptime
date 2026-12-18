@@ -42,6 +42,7 @@ use crate::exception_store::{
 use crate::host_readings::{
     run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
 };
+use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
@@ -620,6 +621,7 @@ impl OtlpIngestService {
         let extract_exceptions = is_log_exception_extraction_enabled();
         let snapshot_dedup = k8s_snapshot_dedup_cache();
         let mut log_inventory = LogInventoryBatch::new();
+        let mut openstack_events = EventBuffer::new();
 
         let mut log_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
@@ -637,6 +639,10 @@ impl OtlpIngestService {
                 stats.dropped_rows += records;
                 continue;
             };
+            let openstack_cloud = resolved
+                .infra_ids
+                .get(&NonServiceResourceKind::OpenStackCloud)
+                .cloned();
 
             for sl in &rl.scope_logs {
                 for rec in &sl.log_records {
@@ -646,7 +652,8 @@ impl OtlpIngestService {
                     // Special log parsers (K8s Events, OpenShift status, Proxmox notifications,
                     // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
-                    apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+                    let openstack_event =
+                        apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
 
                     // The inventories read every record an agent's snapshot sends, before
                     // the unchanged-snapshot skip and the drop filters (Node's inventory
@@ -674,6 +681,16 @@ impl OtlpIngestService {
                         stats.dropped_rows += 1;
                         count_dropped(BudgetSignal::Logs, project_id, filter);
                         continue;
+                    }
+                    // What an OpenStack notification the filters kept says happened, for its
+                    // cloud's feed, change events and parts (`bufferOpenStackEvent`).
+                    if let (Some(cloud_id), Some(event)) =
+                        (openstack_cloud.as_deref(), openstack_event)
+                    {
+                        let at = i64::try_from(row.time_unix_nano)
+                            .map(DateTime::<Utc>::from_timestamp_nanos)
+                            .unwrap_or(now);
+                        openstack_events.push(cloud_id, &row.attributes, event, at);
                     }
                     let pre_scrub = row.clone();
                     LogScrubRuleService::scrub_log(
@@ -743,6 +760,16 @@ impl OtlpIngestService {
                         error = %err,
                         "Failed to upsert TelemetryException issues from OTLP logs"
                     );
+                }
+            }
+        }
+        // Once the logs are stored: what each cloud's notifications say happened goes to its
+        // feed, its change events and its parts (`OpenStackEventRecorder.record`).
+        if !openstack_events.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                let recorder = EventRecorder::new(pool, &self.wal_writer);
+                for (cloud_id, entry) in openstack_events.into_entries() {
+                    recorder.record(project_id, &cloud_id, entry, now).await;
                 }
             }
         }
