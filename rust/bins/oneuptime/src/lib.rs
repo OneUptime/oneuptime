@@ -1202,6 +1202,19 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn help_and_version_succeed_without_starting_the_server() -> Result<(), String> {
+        let mut env = EnvSource::new();
+        let help = run_cli(["oneuptime", "--help"], &mut env, None).await?;
+        assert!(help.contains("Usage: oneuptime"));
+        let version = run_cli(["oneuptime", "--version"], &mut env, None).await?;
+        assert!(version.contains(env!("CARGO_PKG_VERSION")));
+        assert!(run_cli(["oneuptime", "--unknown-flag"], &mut env, None)
+            .await
+            .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn cli_check_config_and_migrate_subcommand() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let env_path = dir.path().join("config.env");
