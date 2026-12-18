@@ -278,6 +278,49 @@ pub struct LicenseSyncUpdate {
 /// Default OneUptime Enterprise license server origin.
 pub const DEFAULT_ENTERPRISE_LICENSE_SERVER_URL: &str = "https://oneuptime.com";
 
+/// Whether plain http may carry the license key (`IsDevelopment || IsTest`): only where
+/// `ENVIRONMENT` says this is a development or a test installation.
+fn allows_insecure_license_server(env: &EnvSource) -> bool {
+    matches!(env.get("ENVIRONMENT"), Some("development" | "test"))
+}
+
+/// Whether `value` is an address the license key may be sent to (`resolveEnterpriseLicenseServerUrl`):
+/// an https URL, or an http one where `allow_insecure`, that parses as a URL.
+fn is_usable_license_server_address(value: &str, allow_insecure: bool) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let is_https = lower.starts_with("https://");
+    let is_http = lower.starts_with("http://");
+    (is_https || (is_http && allow_insecure)) && url::Url::parse(value).is_ok()
+}
+
+/// The license server a self-hosted Enterprise install activates against and reports its seats to
+/// (`resolveEnterpriseLicenseServerUrl`): `ENTERPRISE_LICENSE_SERVER_URL`, trimmed and without its
+/// trailing slashes. The license key travels in these requests, so plain http is taken only in a
+/// development or test environment; anything else unusable - empty, unparseable, another scheme,
+/// or http in production - is the default, rather than the key sent in the clear.
+pub fn resolve_enterprise_license_server_url(env: &EnvSource) -> String {
+    let value = env
+        .get("ENTERPRISE_LICENSE_SERVER_URL")
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/');
+    if value.is_empty()
+        || !is_usable_license_server_address(value, allows_insecure_license_server(env))
+    {
+        return DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string();
+    }
+    value.to_string()
+}
+
+/// An address `name` gives in place of one made from the license server's, held to what the
+/// license server's address is held to: one plain http would carry the key to outside a
+/// development or test environment, or one that does not parse, is not taken.
+fn license_endpoint_override(env: &EnvSource, name: &str) -> Option<String> {
+    env.get_non_empty(name).filter(|value| {
+        is_usable_license_server_address(value, allows_insecure_license_server(env))
+    })
+}
+
 struct PgLicenseEnvConfig {
     token_file_path: Option<String>,
     env_token: Option<String>,
@@ -426,10 +469,8 @@ impl PgLicenseStore {
         cfg.configured_marketplace = env
             .get_non_empty("ENTERPRISE_MARKETPLACE")
             .and_then(|v| parse_configured_marketplace(&v));
-        cfg.license_server_url = env
-            .get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
-            .map(|u| u.trim_end_matches('/').to_string());
-        cfg.validation_url = env.get_non_empty("ENTERPRISE_LICENSE_VALIDATION_URL");
+        cfg.license_server_url = Some(resolve_enterprise_license_server_url(env));
+        cfg.validation_url = license_endpoint_override(env, "ENTERPRISE_LICENSE_VALIDATION_URL");
         cfg.host = env.get_non_empty("HOST");
         cfg.app_version = env.get_non_empty("APP_VERSION");
         if let Some(ref host) = cfg.host {
@@ -4015,14 +4056,15 @@ pub fn resolve_report_user_count_url(env: &EnvSource) -> Option<String> {
         if matches!(lower.as_str(), "none" | "off" | "disabled") {
             return None;
         }
+    }
+    if let Some(explicit) =
+        license_endpoint_override(env, "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL")
+    {
         return Some(explicit);
     }
-    let base = env
-        .get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
-        .unwrap_or_else(|| DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string());
     Some(format!(
         "{}/api/enterprise-license/report-user-count",
-        base.trim_end_matches('/')
+        resolve_enterprise_license_server_url(env)
     ))
 }
 
@@ -4243,6 +4285,109 @@ mod tests {
                 "off"
             )])),
             None
+        );
+    }
+
+    /// The license key travels to the license server, so plain http is taken for its address only
+    /// in a development or test environment, as Node's `resolveEnterpriseLicenseServerUrl` took
+    /// it: in production an http address - or another scheme, or one that does not parse - is
+    /// set aside for the default, and so is an http address given for the validation or the
+    /// seat report alone.
+    #[test]
+    fn the_license_key_goes_to_an_https_server_outside_development_and_test() {
+        const SERVER: &str = "ENTERPRISE_LICENSE_SERVER_URL";
+        let server = |pairs: &[(&str, &str)]| {
+            resolve_enterprise_license_server_url(&EnvSource::from_pairs(pairs.iter().copied()))
+        };
+        assert_eq!(server(&[]), DEFAULT_ENTERPRISE_LICENSE_SERVER_URL);
+        assert_eq!(
+            server(&[(SERVER, " / ")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        assert_eq!(
+            server(&[(SERVER, " https://lic.example.com// ")]),
+            "https://lic.example.com"
+        );
+        assert_eq!(
+            server(&[(SERVER, "http://lic.example.com")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        assert_eq!(
+            server(&[
+                (SERVER, "HTTP://lic.example.com"),
+                ("ENVIRONMENT", "production")
+            ]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        for environment in ["development", "test"] {
+            assert_eq!(
+                server(&[
+                    (SERVER, "http://lic.example.com/"),
+                    ("ENVIRONMENT", environment)
+                ]),
+                "http://lic.example.com"
+            );
+        }
+        assert_eq!(
+            server(&[(SERVER, "ftp://lic.example.com")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        assert_eq!(
+            server(&[(SERVER, "https://lic example.com")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+
+        // The seat report goes where the server is, unless an https address is given for it.
+        let report = |pairs: &[(&str, &str)]| {
+            resolve_report_user_count_url(&EnvSource::from_pairs(pairs.iter().copied()))
+        };
+        assert_eq!(
+            report(&[(SERVER, "http://lic.example.com")]).as_deref(),
+            Some("https://oneuptime.com/api/enterprise-license/report-user-count")
+        );
+        assert_eq!(
+            report(&[(
+                "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                "http://seats.example.com/report"
+            )])
+            .as_deref(),
+            Some("https://oneuptime.com/api/enterprise-license/report-user-count")
+        );
+        assert_eq!(
+            report(&[
+                (
+                    "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                    "http://seats.example.com/report"
+                ),
+                ("ENVIRONMENT", "test"),
+            ])
+            .as_deref(),
+            Some("http://seats.example.com/report")
+        );
+
+        // So does the validation.
+        let validation = |pairs: &[(&str, &str)]| {
+            let store = PgLicenseStore::new(
+                sqlx::postgres::PgPoolOptions::new()
+                    .connect_lazy_with(sqlx::postgres::PgConnectOptions::new()),
+            );
+            store.configure_from_env(&EnvSource::from_pairs(pairs.iter().copied()));
+            store.validation_url()
+        };
+        assert_eq!(
+            validation(&[(SERVER, "http://lic.example.com")]),
+            "https://oneuptime.com/api/enterprise-license/validate"
+        );
+        assert_eq!(
+            validation(&[(
+                "ENTERPRISE_LICENSE_VALIDATION_URL",
+                "http://lic.example.com/validate"
+            )]),
+            "https://oneuptime.com/api/enterprise-license/validate"
+        );
+        assert_eq!(
+            validation(&[(SERVER, "https://lic.example.com/")]),
+            "https://lic.example.com/api/enterprise-license/validate"
         );
     }
 
