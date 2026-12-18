@@ -21,6 +21,7 @@ use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
 use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
@@ -170,6 +171,7 @@ where
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     );
+    let wrong_codes = TwoFactorWrongCodes::new(Arc::clone(&cache) as Arc<dyn WrongCodeCache>);
     let mut state = IdentityAppState::new(
         auth,
         Arc::new(store),
@@ -180,6 +182,7 @@ where
     .with_mailer(mailer)
     .with_attempt_limits(attempt_limits)
     .with_message_limits(message_limits)
+    .with_wrong_codes(wrong_codes)
     .with_captcha(CaptchaVerifier::from_env(env))
     .with_permission_refresher(resolver);
     if let Some(source) = session_lengths {

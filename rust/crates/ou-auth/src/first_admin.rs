@@ -27,6 +27,18 @@ const DERIVED_SETUP_TOKEN_LABEL: &str = "oneuptime-first-admin-setup-token";
 /// (`DERIVED_SETUP_TOKEN_BYTES`).
 const DERIVED_SETUP_TOKEN_BYTES: usize = 16;
 
+/// Waits for, and holds until its transaction ends, the lock the server's
+/// first account is made under (`runFirstMasterAdminElection`): whether the
+/// server has an account is asked again once it is held, in the transaction
+/// that then makes one, so it is made once whoever makes it - a sign-up, or
+/// the migrate job from the server's own settings.
+pub const FIRST_ACCOUNT_LOCK_SQL: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('UserService.firstMasterAdminElection', 0))";
+
+/// What a first account's sign-up is told when another made one meanwhile.
+pub const FIRST_ACCOUNT_MADE_MESSAGE: &str =
+    "This server's first account was just created, so no other was. Sign up again to create yours.";
+
 /// The first account's sign-up without the setup token
 /// (`FIRST_ADMIN_SETUP_MESSAGES.setupTokenMissing`).
 pub const SETUP_TOKEN_MISSING_MESSAGE: &str = "This OneUptime server has no accounts yet, and only the person who installed it can create the first one, which becomes its admin. Open the sign-up link the install printed: it holds the server's setup token.";
