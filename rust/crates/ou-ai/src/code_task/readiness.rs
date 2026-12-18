@@ -36,7 +36,7 @@ use uuid::Uuid;
 
 use super::access::{connection_summaries, Access, ConnectionState};
 use super::gate::{CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_DETAIL};
-use super::host::RepositoryReaders;
+use super::host::{RepositoryReaders, Tree};
 use super::runners::{Decision, KeptOffReason, RepositoryRunnerFacts, RunnerChoice, RunnerStatus};
 use super::source_links::{read_repository, ReadRepository};
 use super::stack_repository::{
@@ -369,7 +369,7 @@ struct ResolvedRepository {
 
 /// A repository AI can work in, as resolution reads it (`ResolvableRepository`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvableRepository {
+pub struct ResolvableRepository {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) organization_name: String,
@@ -731,38 +731,16 @@ impl CodeFixReadiness {
         let Some(readers) = self.readers.as_ref() else {
             return Ok((None, true));
         };
-        let ids: Vec<Uuid> = resolvable.iter().map(|repository| repository.id).collect();
-        let repositories = Access {
-            db: &self.db,
-            props: &InteractionProps::root(),
-            project_id,
-        }
-        .readable_repositories_by_ids(&ids)
-        .await?;
-        let asked = repositories.len();
-        let reading = async {
-            let mut read = Vec::with_capacity(asked);
-            for repository in repositories {
-                // One whose files cannot be read is left out: the others still count.
-                match readers.reader(project_id, &repository).await {
-                    Ok(mut reader) => {
-                        read.extend(read_repository(repository, &mut reader, None).await);
-                    }
-                    Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
-                }
-            }
-            read
-        };
         // Cut short, what was read may name the wrong one: nothing is told by it.
-        let Ok(read) = tokio::time::timeout(TRACE_LOOKUP_TIMEOUT, reading).await else {
+        let Some(read) = read_main_branch_trees(&self.db, readers, project_id, resolvable).await?
+        else {
             return Ok((None, true));
         };
-        let files: Vec<(Uuid, &[String])> = read.iter().map(ReadRepository::files).collect();
-        let paths: Vec<&[String]> = files.iter().map(|(_, paths)| *paths).collect();
+        let paths: Vec<&[String]> = read.trees.iter().map(|(_, tree)| tree.as_slice()).collect();
         let found = repository_of(&candidates, &paths)
-            .and_then(|index| files.get(index))
+            .and_then(|index| read.trees.get(index))
             .map(|(id, _)| *id);
-        Ok((found, read.len() < asked))
+        Ok((found, read.trees.len() < read.asked))
     }
 
     /// `trace`'s frames resolved through the source maps uploaded for its release: none when it
@@ -965,6 +943,57 @@ pub(crate) async fn resolvable_repositories(
                 .is_some_and(|summary| summary.state == ConnectionState::Connected)
         })
         .collect())
+}
+
+/// The files of some of a project's repositories, on their main branches.
+#[derive(Debug, Clone)]
+pub(crate) struct MainBranchTrees {
+    /// How many of the repositories were looked for.
+    pub(crate) asked: usize,
+    /// The files of each whose files were read, by its id.
+    pub(crate) trees: Vec<(Uuid, Tree)>,
+}
+
+/// The files of `repositories` on their main branches (`getTreePaths`), read with `readers`,
+/// all of them within [`TRACE_LOOKUP_TIMEOUT`]: one whose files cannot be read is left out,
+/// the others still count. None when reading them took longer.
+pub(crate) async fn read_main_branch_trees(
+    db: &PgService,
+    readers: &RepositoryReaders,
+    project_id: Uuid,
+    repositories: &[ResolvableRepository],
+) -> Result<Option<MainBranchTrees>, DbError> {
+    let ids: Vec<Uuid> = repositories
+        .iter()
+        .map(|repository| repository.id)
+        .collect();
+    let repositories = Access {
+        db,
+        props: &InteractionProps::root(),
+        project_id,
+    }
+    .readable_repositories_by_ids(&ids)
+    .await?;
+    let asked = repositories.len();
+    let reading = async {
+        let mut trees = Vec::with_capacity(asked);
+        for repository in repositories {
+            // One whose files cannot be read is left out: the others still count.
+            match readers.reader(project_id, &repository).await {
+                Ok(mut reader) => trees.extend(
+                    read_repository(repository, &mut reader, None)
+                        .await
+                        .map(ReadRepository::into_tree),
+                ),
+                Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
+            }
+        }
+        trees
+    };
+    Ok(tokio::time::timeout(TRACE_LOOKUP_TIMEOUT, reading)
+        .await
+        .ok()
+        .map(|trees| MainBranchTrees { asked, trees }))
 }
 
 /// The repository named like the service among `repositories`, else the only one there is

@@ -3142,7 +3142,9 @@ dependencies = [
 name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "regex-automata",
+ "serde",
  "serde_json",
 ]
 

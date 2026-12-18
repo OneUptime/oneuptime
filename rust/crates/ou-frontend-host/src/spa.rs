@@ -32,7 +32,9 @@ use axum::Router;
 use bytes::Bytes;
 use chrono::{Duration, Utc};
 use ou_config::EnvSource;
+use ou_security::OnCallCalendarFeedRateLimit;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
@@ -991,6 +993,21 @@ pub struct SpaHostState {
     pub resolver: Arc<dyn FrontendDomainResolver>,
     /// Rate limiter protecting RSS feeds.
     pub rss_limiter: Arc<EdgeRateLimiter>,
+    /// What the maintenance calendars' requests are counted by, per page and address, with the
+    /// on-call calendars' limits.
+    pub calendar_limits: OnCallCalendarFeedRateLimit,
+}
+
+/// The maintenance calendar a request names, as it is counted
+/// (`StatusPageMaintenanceCalendarFeed.getRateLimitKey`): a short hash, so a host name never
+/// becomes a raw key.
+fn calendar_limit_key(id_or_host: &str) -> String {
+    let page = id_or_host.trim().to_lowercase();
+    if page.is_empty() {
+        return "none".to_string();
+    }
+    let digest = hex::encode(Sha256::digest(page.as_bytes()));
+    format!("s:{}", digest.get(..16).unwrap_or_default())
 }
 
 impl SpaHostState {
@@ -1637,6 +1654,11 @@ impl SpaHostState {
         is_preview: bool,
         client_ip: IpAddr,
     ) -> Response {
+        let calendar = calendar_limit_key(id_or_host);
+        let address = client_ip.to_string();
+        if let Some(refused) = self.calendar_limits.enforce(&calendar, &address).await {
+            return refused;
+        }
         let requested_event = match parse_maintenance_event_query(uri) {
             MaintenanceEventQuery::All => None,
             MaintenanceEventQuery::Event(id) => Some(id),

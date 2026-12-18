@@ -38,6 +38,7 @@ fn host_with(config: SpaHostConfig) -> SpaHostState {
         branding: Arc::new(StaticProductBrandingProvider(None)),
         resolver: Arc::new(InMemoryFrontendResolver::default()),
         rss_limiter: Arc::new(EdgeRateLimiter::default()),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }
 

@@ -744,6 +744,13 @@ pub struct StatusPageRecord {
     /// Whether the owning project is blocked.
     #[serde(default)]
     pub is_project_blocked: bool,
+    /// The addresses and ranges that may read it, public or not (`ipWhitelist`); none
+    /// lets every address in.
+    #[serde(default)]
+    pub ip_allowlist: Vec<String>,
+    /// Whether its readers sign in with single sign-on only (`requireSsoForLogin`).
+    #[serde(default)]
+    pub require_sso_for_login: bool,
     /// Whether search engine indexing is enabled.
     pub is_search_engine_indexing_enabled: bool,
     /// Its master password, when one is turned on and set
@@ -1875,6 +1882,12 @@ pub struct DashboardRecord {
     /// Whether private-user sign-in is required on the public link (`Dashboard.requireSignIn`).
     #[serde(default)]
     pub require_sign_in: bool,
+    /// Whether its private users sign in with single sign-on only (`requireSsoForLogin`).
+    #[serde(default)]
+    pub require_sso_for_login: bool,
+    /// Whether the owning project is blocked: its public link then answers no one.
+    #[serde(default)]
+    pub is_project_blocked: bool,
     /// Owned favicon `File._id`.
     #[serde(default)]
     pub favicon_file_id: Option<String>,
@@ -1912,6 +1925,8 @@ impl Default for DashboardRecord {
             master_password: None,
             ip_whitelist: Vec::new(),
             require_sign_in: false,
+            require_sso_for_login: false,
+            is_project_blocked: false,
             favicon_file_id: None,
             logo_file_id: None,
             dark_theme_logo_file_id: None,
@@ -2384,25 +2399,17 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         }))
     }
 
-    /// Returns whether `email` is a registered private user on `status_page_id`.
-    async fn is_status_page_private_user_email(
-        &self,
-        _status_page_id: &str,
-        _email: &str,
-    ) -> StoreResult<bool> {
-        Ok(false)
-    }
-
-    /// Returns whether `(session_id, private_user_id)` is an active, non-revoked,
-    /// non-expired private user session on `status_page_id` matching Node's
-    /// `StatusPageService.findSignedInSession`.
-    async fn has_active_status_page_private_session(
+    /// The address of the private user signed in to `status_page_id` with `session_id`,
+    /// while that sign-in counts (`StatusPageService.findSignedInSession`): the session
+    /// neither ended nor expired, its user still the page's, and within the page's Require
+    /// SSO to Sign In and Sign Readers Out After.
+    async fn signed_in_status_page_reader(
         &self,
         _status_page_id: &str,
         _session_id: &str,
         _private_user_id: &str,
-    ) -> StoreResult<bool> {
-        Ok(false)
+    ) -> StoreResult<Option<String>> {
+        Ok(None)
     }
 
     /// Returns whether every ID in `resource_ids` is a live resource of `status_page_id`.
@@ -2768,8 +2775,7 @@ pub struct InMemoryPlatformStore {
     subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
     subscribers_full: RwLock<HashMap<String, StatusPageSubscriberFull>>,
     subscriber_policies: RwLock<HashMap<String, StatusPageSubscriberPolicy>>,
-    status_page_private_users: RwLock<HashMap<String, HashSet<String>>>,
-    status_page_private_sessions: RwLock<HashSet<(String, String, String)>>,
+    status_page_private_sessions: RwLock<HashMap<(String, String, String), String>>,
     status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
@@ -2896,28 +2902,23 @@ impl InMemoryPlatformStore {
             .insert(sub.record.id.clone(), sub);
     }
 
-    /// Seeds an allowed private user email on a status page in memory.
-    pub fn seed_status_page_private_user(&self, status_page_id: &str, email: &str) {
-        self.status_page_private_users
-            .write()
-            .entry(status_page_id.to_string())
-            .or_default()
-            .insert(email.trim().to_ascii_lowercase());
-    }
-
     /// Seeds an active private user session `(status_page_id, session_id, private_user_id)`
-    /// on a status page in memory.
+    /// on a status page in memory, of a reader who signs in with `email`.
     pub fn seed_status_page_private_session(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
+        email: &str,
     ) {
-        self.status_page_private_sessions.write().insert((
-            status_page_id.to_string(),
-            session_id.to_string(),
-            private_user_id.to_string(),
-        ));
+        self.status_page_private_sessions.write().insert(
+            (
+                status_page_id.to_string(),
+                session_id.to_string(),
+                private_user_id.to_string(),
+            ),
+            email.to_string(),
+        );
     }
 
     /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
@@ -3399,30 +3400,21 @@ impl PlatformStore for InMemoryPlatformStore {
         }))
     }
 
-    async fn is_status_page_private_user_email(
-        &self,
-        status_page_id: &str,
-        email: &str,
-    ) -> StoreResult<bool> {
-        let lower = email.trim().to_ascii_lowercase();
-        Ok(self
-            .status_page_private_users
-            .read()
-            .get(status_page_id)
-            .is_some_and(|set| set.contains(&lower)))
-    }
-
-    async fn has_active_status_page_private_session(
+    async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
-    ) -> StoreResult<bool> {
-        Ok(self.status_page_private_sessions.read().contains(&(
-            status_page_id.to_string(),
-            session_id.to_string(),
-            private_user_id.to_string(),
-        )))
+    ) -> StoreResult<Option<String>> {
+        Ok(self
+            .status_page_private_sessions
+            .read()
+            .get(&(
+                status_page_id.to_string(),
+                session_id.to_string(),
+                private_user_id.to_string(),
+            ))
+            .cloned())
     }
 
     async fn find_status_page_owner_emails(

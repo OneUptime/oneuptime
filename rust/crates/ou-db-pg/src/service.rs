@@ -5,6 +5,7 @@
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
+use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{
     id_query, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks,
@@ -4149,6 +4150,35 @@ fn parent_named<'a>(
     Some((parent, sent, extract_uuid(sent).ok()?))
 }
 
+impl file_references::RootReader for PgService {
+    async fn rows_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        select: Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let query = Map::from_iter([(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        )]);
+        let found = self
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                &unhooked_root(),
+                false,
+            )
+            .await?;
+        Ok(found.rows)
+    }
+}
+
 /// OneUptime itself, running none of a table's hooks: how the server reads what decides a
 /// request, as no caller.
 pub(crate) fn unhooked_root() -> InteractionProps {
@@ -4571,6 +4601,8 @@ impl PgService {
             )
         })
         .await?;
+        // Node's assertFileReferencesOwnedOnCreate: the files it names are its owner's.
+        file_references::check_create(self, table, &on_create.create_by.data).await?;
         let data = &mut on_create.create_by.data;
 
         // Node's ListOrderMaintainer.planCreate: append @ListOrderColumn records (both
@@ -5998,6 +6030,15 @@ impl PgService {
 
         let track_changes = table.workflow_update && self.config.workflow_emitter.is_some();
         let update_row_ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+        // Node's getFileReferenceChecksOnUpdate: the files it adds are each row's owner's.
+        file_references::check_update(
+            self,
+            table,
+            &update_row_ids,
+            &update_by.data,
+            update_by.list_changes.as_ref(),
+        )
+        .await?;
         if !props.ignore_hooks {
             boxed(|| {
                 self.check_unique_constraints_on_update(

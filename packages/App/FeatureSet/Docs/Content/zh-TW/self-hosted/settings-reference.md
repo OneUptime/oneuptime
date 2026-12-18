@@ -778,10 +778,10 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `TELEMETRY_FANIN_RETRY_BASE_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `250` | `app.telemetryFanInRetryBaseDelayMs`, `worker.telemetryFanInRetryBaseDelayMs`, `telemetryWriter.telemetryFanInRetryBaseDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `10000` | `app.telemetryFanInRetryMaxDelayMs`, `worker.telemetryFanInRetryMaxDelayMs`, `telemetryWriter.telemetryFanInRetryMaxDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | Ack mode for telemetry ClickHouse inserts, and for every other analytics row OneUptime creates (audit log entries, incident and alert metrics, API creates). | true or false | `true` | `telemetryWaitForAsyncInsert` | npm start / helm upgrade |
-| `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end (writer batching + retries). | text |  | extraEnv | npm start / helm upgrade |
-| `TELEMETRY_WRITER_MAX_BODY_BYTES` | Split shipped batches whose JSON body would exceed this many bytes (stay under the 50 MB internal request-body limit. | text |  | extraEnv | npm start / helm upgrade |
-| `TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS` | Writer-side admission cap. | a whole number |  | `telemetryWriter.maxInflightRequests` | npm start / helm upgrade |
+| `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | an address |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end. | a whole number of milliseconds, 1 or more | `90000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_BODY_BYTES` | Split shipped batches of more than this many bytes of rows (stay under the 50 MB a writer reads at once). | a whole number, 1 or more | `30000000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS` | Writer-side admission cap. | a whole number, 1 or more | `100` | `telemetryWriter.maxInflightRequests` | npm start / helm upgrade |
 | `SESSION_REPLAY_INGEST_ENABLED` | Session replay ingest. | true or false | `true` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_ENABLED_BY_DEFAULT` | Whether this deployment offers session replay at all. | true or false | `false` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_DEBUG` | Ask every browser recorder this deployment serves to print its decisions to the console. | true or false | `false` | extraEnv | npm start / helm upgrade |
@@ -821,9 +821,9 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` | Inserts into the metric table wait until ClickHouse has delivered them to every shard (distributed_foreground_insert), so a read right after sees them. | true or false | `false` |  | npm start / helm upgrade |
 | `TELEMETRY_MONITOR_EVALUATION_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_COMPRESS` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_NDJSON` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_COMPRESS` | Whether the batches sent to TELEMETRY_WRITER_URL are gzipped. | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` | The bytes of insert requests a telemetry writer holds at once, as their headers tell them, before it refuses more with 429. | a whole number, 1 or more | `268435456` |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_NDJSON` | Whether the rows sent to TELEMETRY_WRITER_URL go as NDJSON, which the writer hands on as it came, or (false) in one JSON object, as releases before 18.4.0 read them. | true or false | `true` |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT` |  | text |  |  | npm start / helm upgrade |
 | `WORKER_CRITICAL_CONCURRENCY` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
 | `WORKER_CRON_STAGGER_ENABLED` | Whether the workers spread their scheduled jobs over each minute, rather than start them all at its first second. | true or false | `true` |  | npm start / helm upgrade |

@@ -81,6 +81,7 @@ use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
     is_valid_plan_fingerprint, post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
+use crate::run_attempts::classify_failure;
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
@@ -102,7 +103,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -5738,10 +5739,47 @@ fn parse_runner_llm_tools(
     }
 }
 
+/// `/ai-agent-data/llm-completion`: one model call of a coding agent ([`code_fix_llm_answer`]).
+/// A call it does not answer is refused in its words, which also name the kind of failure they
+/// tell (`failureKind`, by the classifier the queue of AI runs uses): the Runner makes a failed
+/// call again, or cuts its conversation to fit, by it - as Node's Runner did reading the words
+/// with `AIRunRetryPolicy`, which a Runner here does not hold.
 async fn code_fix_llm_completion(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
+) -> Response {
+    match code_fix_llm_answer(state, headers, body).await {
+        Ok(answer) => answer.into_response(),
+        Err(refusal) => model_call_refusal(&refusal),
+    }
+}
+
+/// The answer to a model call the server refused, or that failed: the error's own envelope and
+/// status, with the kind of failure its words tell (`failureKind`).
+fn model_call_refusal(refusal: &AiError) -> Response {
+    let message = refusal.to_string();
+    let failure_kind = Map::from_iter([(
+        "failureKind".to_string(),
+        json!(classify_failure(&message).as_str()),
+    )]);
+    let envelope = ou_wire::build_error_response(
+        refusal.exception_code(),
+        &message,
+        ou_wire::ErrorField::Message,
+        Some(&failure_kind),
+        None,
+        None,
+    );
+    let status = axum::http::StatusCode::from_u16(envelope.status)
+        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(envelope.body))).into_response()
+}
+
+async fn code_fix_llm_answer(
+    state: Arc<AiState>,
+    headers: HeaderMap,
+    body: Map<String, Value>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let run = if let Some(tid) = opt_str(&body, "taskId") {
