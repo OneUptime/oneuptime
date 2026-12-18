@@ -1,4 +1,5 @@
-//! Data Security's Overview, and scanning or checking a store now.
+//! Data Security's Overview, scanning or checking a store now, and what the record says of a store
+//! OneUptime declares.
 
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
@@ -204,5 +205,307 @@ async fn a_store_is_scanned_and_checked_now_when_something_scans_it() -> TestRes
         .take_jobs("DataSecurity:ScanStore")
         .await?
         .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_declared_store_s_page_says_what_oneuptime_keeps_why_for_how_long_and_who_reads_it(
+) -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("SecurityViewer").await?;
+    let (events, vault, database) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            // The project keeps its security events for 45 days.
+            r#"UPDATE "Project" SET "telemetryRetentionConfig" = '{"securityEvents": {"default": 45}}'
+               WHERE "_id" = '{project}'"#,
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "purpose", "retention")
+                   VALUES ('{events}', 1, '{{project}}', 'Security Events', 'a', 'Security Events', NULL, '  '),
+                          ('{vault}', 1, '{{project}}', 'Security Address Vault', 'b', 'Security Address Vault',
+                           ' Finding who attacked us ', '90 days'),
+                          ('{database}', 1, '{{project}}', 'orders', 'c', 'PostgreSQL', NULL, NULL)"#
+            ),
+        ])
+        .await?;
+
+    // OneUptime's own words, its retention the project's for security events, read now.
+    let (status, answer) = platform
+        .post_api(&ada, &format!("/data-store/{events}/declared"), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let declared = &answer["declared"];
+    assert_eq!(declared["kind"], "Security Events");
+    assert_eq!(
+        declared["purpose"],
+        "Network and information security (GDPR Recital 49)"
+    );
+    assert_eq!(declared["retentionInDays"], 45);
+    assert_eq!(declared["retentionBasis"], "security-events");
+    assert_eq!(declared["retentionText"], "45\u{a0}days");
+    assert_eq!(declared["isPurposeTheTeams"], false);
+    assert_eq!(declared["isRetentionTheTeams"], false);
+    assert_eq!(declared["readers"], "roles");
+    let permissions = declared["readPermissions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        permissions.contains(&json!("ReadSecurityEvent")),
+        "{declared}"
+    );
+    assert!(permissions.contains(&json!("SecurityViewer")), "{declared}");
+    let names = declared["readerNames"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(names.len(), permissions.len());
+    assert!(names.contains(&json!("Read Security Event")), "{declared}");
+    assert_eq!(
+        declared["dataTypeNames"],
+        json!(["IP address", "Username", "Email address"])
+    );
+    assert_eq!(
+        declared["fields"],
+        json!([
+            "principalIp",
+            "targetIp",
+            "principalUser",
+            "targetUser",
+            "observables"
+        ])
+    );
+    assert_eq!(
+        (&answer["purpose"], &answer["retention"]),
+        (
+            &json!("Network and information security (GDPR Recital 49)"),
+            &json!("45\u{a0}days")
+        )
+    );
+
+    // A vault nobody reads but Security Events' scans, its purpose and retention the team's.
+    let (status, answer) = platform
+        .post_api(&ada, &format!("/data-store/{vault}/declared"), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let declared = &answer["declared"];
+    assert_eq!(declared["retentionInDays"], 30);
+    assert_eq!(
+        declared["retentionText"],
+        "30\u{a0}days after an address was last seen"
+    );
+    assert_eq!(declared["readers"], "security-events-scans-only");
+    assert_eq!(declared["readPermissions"], json!([]));
+    assert_eq!(declared["readerNames"], json!([]));
+    assert_eq!(declared["isPurposeTheTeams"], true);
+    assert_eq!(declared["isRetentionTheTeams"], true);
+    assert_eq!(answer["purpose"], "Finding who attacked us");
+    assert_eq!(answer["retention"], "90 days");
+
+    // A store Data Security's scans find is no declared store; one not there is not found.
+    let (status, answer) = platform
+        .post_api(&ada, &format!("/data-store/{database}/declared"), json!({}))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            refused("OneUptime declares only its own security stores: this store is found by Data Security's scans.")
+        )
+    );
+    let (status, answer) = platform
+        .post_api(
+            &ada,
+            &format!("/data-store/{}/declared", Uuid::new_v4()),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::NOT_FOUND,
+            refused("This data store could not be found.")
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_decision_is_made_on_the_findings_like_it_the_person_keeps_ticked() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("SecurityMember").await?;
+    let (orders, payments, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let [decided, same_store, other_store, on_gone, other_type, settled, free_text] =
+        [(); 7].map(|()| Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "isArchived")
+                   VALUES ('{orders}', 1, '{{project}}', 'orders', 'a', 'PostgreSQL', false),
+                          ('{payments}', 1, '{{project}}', 'payments', 'b', 'MySQL', false),
+                          ('{gone}', 1, '{{project}}', 'legacy', 'c', 'PostgreSQL', true)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId", "findingKey", "location",
+                                                   "locationKind", "dataTypeId", "dataTypeName", "matchCount", "confidence",
+                                                   "isSuppressed", "suppressedReason", "isConfirmed")
+                   VALUES ('{decided}', 1, '{{project}}', '{orders}', 'f1', 'public.orders.card_number', 'Column',
+                           'credit-card-number', 'Credit card number', 3, 'Medium', true, 'Test cards only', false),
+                          ('{same_store}', 1, '{{project}}', '{orders}', 'f2', 'public.refunds.card_number', 'Column',
+                           'credit-card-number', 'Credit card number', 3, 'High', false, NULL, false),
+                          ('{other_store}', 1, '{{project}}', '{payments}', 'f3', 'shop.payments.cardNumber', 'Column',
+                           'credit-card-number', 'Credit card number', 3, 'Low', false, NULL, false),
+                          ('{on_gone}', 1, '{{project}}', '{gone}', 'f4', 'public.old.card_number', 'Column',
+                           'credit-card-number', 'Credit card number', 3, 'Low', false, NULL, false),
+                          ('{other_type}', 1, '{{project}}', '{orders}', 'f5', 'public.orders.card_number', 'Column',
+                           'iban', 'IBAN', 3, 'Low', false, NULL, false),
+                          ('{settled}', 1, '{{project}}', '{payments}', 'f6', 'shop.cards.card_number', 'Column',
+                           'credit-card-number', 'Credit card number', 3, 'Low', false, NULL, true),
+                          ('{free_text}', 1, '{{project}}', '{orders}', 'f7', 'public.notes.body', 'Column',
+                           'credit-card-number', 'Credit card number', 3, 'Low', false, NULL, false)"#
+            ),
+        ])
+        .await?;
+
+    // Listed: the undecided findings of its type in a field of its name, on the stores the person
+    // may read and not archived - this store's first.
+    let similar = format!("/data-store-finding/{decided}/similar");
+    let (status, listed) = platform.post_api(&ada, &similar, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["findingId"], decided.to_string());
+    assert_eq!(listed["decision"], "NotSensitive");
+    assert_eq!(listed["reason"], "Test cards only");
+    assert_eq!(listed["hasName"], true);
+    assert_eq!(
+        listed["findings"],
+        json!([
+            {
+                "findingId": same_store.to_string(),
+                "dataStoreId": orders.to_string(),
+                "storeName": "orders",
+                "storeKind": "PostgreSQL",
+                "location": "public.refunds.card_number",
+                "locationKind": "Column",
+                "dataTypeId": "credit-card-number",
+                "dataTypeName": "Credit card number",
+                "confidence": "High",
+                "aiVerdict": "",
+                "isSameStore": true,
+            },
+            {
+                "findingId": other_store.to_string(),
+                "dataStoreId": payments.to_string(),
+                "storeName": "payments",
+                "storeKind": "MySQL",
+                "location": "shop.payments.cardNumber",
+                "locationKind": "Column",
+                "dataTypeId": "credit-card-number",
+                "dataTypeName": "Credit card number",
+                "confidence": "Low",
+                "aiVerdict": "",
+                "isSameStore": false,
+            },
+        ])
+    );
+
+    // Applied to what stays ticked and is still alike: the rest are left as they were.
+    let (status, applied) = platform
+        .post_api(
+            &ada,
+            &format!("/data-store-finding/{decided}/apply-to-similar"),
+            json!({
+                "findingIds": [
+                    same_store.to_string(),
+                    other_store.to_string().to_uppercase(),
+                    on_gone.to_string(),
+                    other_type.to_string(),
+                    same_store.to_string(),
+                    "not an id",
+                ]
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(
+        applied,
+        json!({ "decision": "NotSensitive", "applied": 2, "skipped": 2 })
+    );
+    let rows = platform
+        .read(&format!(
+            r#"SELECT "_id"::text AS "id", "isSuppressed", "suppressedReason" FROM "DataStoreFinding"
+               WHERE "_id" IN ('{same_store}', '{other_store}', '{on_gone}', '{other_type}', '{free_text}')
+               ORDER BY "findingKey""#
+        ))
+        .await?;
+    assert_eq!(
+        rows,
+        vec![
+            json!({ "id": same_store.to_string(), "isSuppressed": true, "suppressedReason": "Test cards only" }),
+            json!({ "id": other_store.to_string(), "isSuppressed": true, "suppressedReason": "Test cards only" }),
+            json!({ "id": on_gone.to_string(), "isSuppressed": false, "suppressedReason": null }),
+            json!({ "id": other_type.to_string(), "isSuppressed": false, "suppressedReason": null }),
+            json!({ "id": free_text.to_string(), "isSuppressed": false, "suppressedReason": null }),
+        ]
+    );
+    let _ = settled;
+
+    // A finding in free text has no name to be alike by; one nobody decided is decided first.
+    let (status, listed) = platform
+        .post_api(
+            &ada,
+            &format!("/data-store-finding/{free_text}/similar"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["hasName"], false);
+    assert_eq!(listed["decision"], "");
+    assert_eq!(listed["findings"], json!([]));
+    let told = platform
+        .post_api(
+            &ada,
+            &format!("/data-store-finding/{free_text}/apply-to-similar"),
+            json!({ "findingIds": [] }),
+        )
+        .await?;
+    assert_eq!(
+        told,
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Confirm this finding or mark it as not sensitive first: Apply to similar makes the same decision on the findings like it.")
+        )
+    );
+    let told = platform
+        .post_api(
+            &ada,
+            &format!("/data-store-finding/{decided}/apply-to-similar"),
+            json!({ "findingIds": "all" }),
+        )
+        .await?;
+    assert_eq!(
+        told,
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Say which findings to apply the decision to, as a list of their ids.")
+        )
+    );
+    let told = platform
+        .post_api(
+            &ada,
+            &format!("/data-store-finding/{}/similar", Uuid::new_v4()),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        told,
+        (
+            StatusCode::NOT_FOUND,
+            refused("This finding could not be found.")
+        )
+    );
     Ok(())
 }
