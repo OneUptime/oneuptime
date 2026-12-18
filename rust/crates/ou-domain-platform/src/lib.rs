@@ -45,6 +45,7 @@ mod pg_subscribers;
 mod pg_topology;
 pub mod privacy_erasure;
 pub mod public_dashboard;
+pub mod public_dashboard_lists;
 pub mod public_form;
 pub mod receiving_gaps;
 pub mod request_transport;
