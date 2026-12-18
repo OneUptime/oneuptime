@@ -23,7 +23,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::server_products::ServerProducts;
@@ -43,7 +43,7 @@ use crate::always_ask::{
 use crate::api_client::McpApiClient;
 use crate::catalog::{
     execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
-    extract_update_data, not_run_message, BackendReadError, McpCatalog, McpOperation,
+    extract_update_data, extract_written, not_run_message, BackendReadError, McpCatalog, McpOperation,
     McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure, ToolExecutionContext,
     AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
@@ -496,12 +496,13 @@ impl PgMcpBackend {
                 &[]
             };
             let record = self.read_as(props, table_name, record_id, columns).await;
-            [record.as_ref(), Some(written)]
+            let named = [record.as_ref(), Some(written)]
                 .into_iter()
                 .flatten()
                 .filter_map(|columns| ou_db_pg::relation_id::read(columns.get("dataStoreId")?))
                 .find_map(|id| Uuid::parse_str(&id).ok())
-                .map(|id| id.to_string())
+                .map(|id| id.to_string());
+            named
         };
         let record = record_id.map(|id| id.to_string());
         let path = found
