@@ -24,6 +24,9 @@
 //! - SSN: its own pattern's `123-45-6789` in every reading of a number, and every Social Security
 //!   number the detectors find: its groups set apart by dots or spaces too, by the SSA's rules, and
 //!   nine digits in a row beside a word that says SSN, `SSN 536221234` (#11114);
+//! - IP Address: what the detectors call an IP address and nothing else (`ScrubIpAddress`, #10393):
+//!   a public or documentation address, right after a key's colon too (#10936), and in a
+//!   percent-encoded URL (#10467); never a private, loopback or link-local one;
 //! - Postal Code and Coordinates: what the detectors find and nothing else (#11502): a UK postcode
 //!   and a Canadian postal code on their own, a US ZIP code beside a word that names it, a latitude
 //!   and longitude pair, and one coordinate beside a word that names it.
@@ -179,6 +182,8 @@ pub const US_SSN: &str = "us-ssn";
 pub const POSTAL_CODE: &str = "postal-code";
 /// The data type of a Coordinates rule.
 pub const GEOLOCATION: &str = "geolocation";
+/// The data type of an IP Address rule.
+pub const IP_ADDRESS: &str = "ip-address";
 
 /// Whether a text holds at least `min_digits` ASCII digits, or a character that can read as digits
 /// (a `%` escape, or a character of another script, U+0660 on): a cheap single pass that skips a
@@ -355,9 +360,39 @@ pub fn find_coordinate_ranges(text: JsStr<'_>, hinted: bool) -> Vec<TextRange> {
     find_by_detectors(text, GEOLOCATION, hinted)
 }
 
+/// Whether a text may hold an IP address, read in one cheap pass (`ScrubIpAddress.findRanges`): a
+/// colon, an escape or a character of another script, or three dots and four digits.
+fn str_may_hold_an_ip_address(text: &str) -> bool {
+    let mut dots = 0usize;
+    let mut digits = 0usize;
+    for character in text.chars() {
+        if character == ':' || character == '%' || u32::from(character) >= 0x0660 {
+            return true;
+        }
+        if character == '.' {
+            dots += 1;
+        } else if character.is_ascii_digit() {
+            digits += 1;
+        }
+        if dots >= 3 && digits >= 4 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Where an IP Address rule's matches are (`ScrubIpAddress.findRanges`, #10393): exactly what
+/// Data Security calls an IP address - a public or a documentation IPv4 or IPv6 address, found by
+/// the type's own detectors as written and with its percent-escapes read (#10467), right after a
+/// key's colon too (#10936) - and nothing else: a private, loopback or link-local address, a time,
+/// a MAC address and a version stay as they are.
+pub fn find_ip_address_ranges(text: JsStr<'_>) -> Vec<TextRange> {
+    find_by_detectors(text, IP_ADDRESS, false)
+}
+
 /// A built-in pattern type whose matches this module finds (`compileBuiltInScrubPattern`), by the
-/// data type each finds (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`). The IP Address pattern finds its own
-/// (`pipelines`), and a custom pattern or a rule of keys is compiled where its rule is.
+/// data type each finds (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`). A custom pattern or a rule of keys is
+/// compiled where its rule is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltInFinder {
     /// An Email Address rule's.
@@ -372,6 +407,8 @@ pub enum BuiltInFinder {
     PostalCode,
     /// A Coordinates rule's.
     Coordinates,
+    /// An IP Address rule's.
+    IpAddress,
 }
 
 impl BuiltInFinder {
@@ -384,6 +421,7 @@ impl BuiltInFinder {
             Self::Ssn => US_SSN,
             Self::PostalCode => POSTAL_CODE,
             Self::Coordinates => GEOLOCATION,
+            Self::IpAddress => IP_ADDRESS,
         }
     }
 
@@ -391,7 +429,7 @@ impl BuiltInFinder {
     /// #11502): every type Data Security also finds by a field's name or a word beside it - all but
     /// an email address, which is one on its own.
     pub fn reads_under_key(self) -> bool {
-        self != Self::Email
+        !matches!(self, Self::Email | Self::IpAddress)
     }
 
     /// Where the rule finds its matches in `text`, in UTF-16 code units of it.
@@ -403,6 +441,7 @@ impl BuiltInFinder {
             Self::Ssn => find_ssn_ranges(text, hinted),
             Self::PostalCode => find_postal_code_ranges(text, hinted),
             Self::Coordinates => find_coordinate_ranges(text, hinted),
+            Self::IpAddress => find_ip_address_ranges(text),
         }
     }
 
@@ -418,6 +457,7 @@ impl BuiltInFinder {
             Self::Ssn => str_has_enough_digits_or_special(text, 9),
             // Every postal code and coordinate holds a digit, in some reading.
             Self::PostalCode | Self::Coordinates => str_has_enough_digits_or_special(text, 1),
+            Self::IpAddress => str_may_hold_an_ip_address(text),
         }
     }
 
