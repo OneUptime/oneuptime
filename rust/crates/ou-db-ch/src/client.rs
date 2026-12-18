@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -2224,13 +2225,23 @@ pub(crate) fn ndjson_row_count(ndjson: &[u8]) -> usize {
 }
 
 /// A table as the metrics name it (`db.collection.name`): without its database.
-pub(crate) fn collection_name(table: &str) -> &str {
+pub fn collection_name(table: &str) -> &str {
     table.rsplit('.').next().unwrap_or(table)
+}
+
+/// The write-ahead log's batches this process is writing to ClickHouse now.
+static ACTIVE_WAL_INSERTS: AtomicUsize = AtomicUsize::new(0);
+
+/// The write-ahead log's batches this process is writing to ClickHouse now, as Node's fan-in
+/// writer counted its inserts in flight (`oneuptime.telemetry.fanin.active_inserts`).
+pub fn active_wal_inserts() -> usize {
+    ACTIVE_WAL_INSERTS.load(Ordering::Relaxed)
 }
 
 /// One batch the write-ahead log hands on, to ClickHouse or to the telemetry writer, counted
 /// as Node's fan-in writer counted each flush (`dispatchInsert`): its rows and bytes, and by its
 /// outcome how many and how long. One that failed for a while is written again later: a retry.
+/// It is in flight ([`active_wal_inserts`]) until it is finished, or dropped unfinished.
 struct FlushedBatch {
     table: String,
     started: Instant,
@@ -2244,6 +2255,7 @@ impl FlushedBatch {
         if !record.payload.is_empty() {
             telemetry_ingest::FANIN_BATCH_BYTES.record(record.payload.len() as f64, &collection);
         }
+        ACTIVE_WAL_INSERTS.fetch_add(1, Ordering::Relaxed);
         Self {
             table: record.table.clone(),
             started: Instant::now(),
@@ -2266,9 +2278,30 @@ impl FlushedBatch {
     }
 }
 
+impl Drop for FlushedBatch {
+    fn drop(&mut self) {
+        ACTIVE_WAL_INSERTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_is_in_flight_until_it_is_finished_or_dropped() {
+        let record = WalRecord {
+            table: "oneuptime.LogItemV3".to_string(),
+            payload: b"{}\n".to_vec(),
+        };
+        let finished = FlushedBatch::start(&record);
+        let dropped = FlushedBatch::start(&record);
+        assert_eq!(active_wal_inserts(), 2);
+        finished.finish(&Ok(RecordDelivery::Flushed));
+        assert_eq!(active_wal_inserts(), 1);
+        drop(dropped);
+        assert_eq!(active_wal_inserts(), 0);
+    }
 
     #[test]
     fn a_statement_reads_by_its_first_word() {
