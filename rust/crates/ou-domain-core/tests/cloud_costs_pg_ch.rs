@@ -25,7 +25,7 @@ use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, 
 use ou_domain_core::cloud_costs::azure_pacing::forget_pacers;
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CostReading};
+use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -423,7 +423,7 @@ struct World {
     pool: PgPool,
     clickhouse: ClickHouseClient,
     fake: Arc<FakeCloud>,
-    costs: CostReading,
+    costs: CloudReading,
     probe: String,
     project_id: Uuid,
 }
@@ -439,7 +439,7 @@ async fn world(pool: PgPool, clickhouse: ClickHouseClient) -> Result<World, AnyE
     .execute(&pool)
     .await?;
     let deps = deps_for(&pool, clickhouse.clone()).await?;
-    let costs = CostReading {
+    let costs = CloudReading {
         deps,
         clouds: Ok(Clouds::local(
             &base,

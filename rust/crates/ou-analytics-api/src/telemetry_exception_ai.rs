@@ -375,11 +375,7 @@ async fn fix_readiness(
         read_exception(state, caller, id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
     let readiness = state
         .readiness
-        .exception_readiness(
-            exception.project_id,
-            exception.stack_trace.as_deref(),
-            exception.service_id,
-        )
+        .exception_readiness(exception.project_id, exception.trace())
         .await?;
     Ok(readiness.to_json())
 }
@@ -400,7 +396,8 @@ async fn read_exception(
     let internal = |error: sqlx::Error| AnalyticsApiError::Internal(error.to_string());
     let row = sqlx::query(
         r#"SELECT "stackTrace", "primaryEntityId", "message", "exceptionType", "isResolved",
-                  "isArchived", "aiFixDeclinedAt" IS NOT NULL AS "isFixDeclined"
+                  "isArchived", "aiFixDeclinedAt" IS NOT NULL AS "isFixDeclined",
+                  "firstSeenInRelease", "lastSeenInRelease"
            FROM "TelemetryException"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
            LIMIT 1"#,
@@ -428,6 +425,8 @@ async fn read_exception(
                 exception_type: text("exceptionType")?,
                 stack_trace: row.try_get("stackTrace")?,
                 service_id: Some(row.try_get("primaryEntityId")?),
+                first_seen_in_release: row.try_get("firstSeenInRelease")?,
+                last_seen_in_release: row.try_get("lastSeenInRelease")?,
                 is_resolved: is_set("isResolved")?,
                 is_archived: is_set("isArchived")?,
                 is_fix_declined: is_set("isFixDeclined")?,

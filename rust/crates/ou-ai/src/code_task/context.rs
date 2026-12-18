@@ -6,8 +6,9 @@
 //! labels keep from them, is refused as missing - and kept as a snapshot, redacted the way the
 //! AI toolbox redacts what it hands a model and capped.
 //!
-//! An exception's stack trace is as it was reported: Node's also named the original lines of a
-//! minified one, from the release's source maps, which this route does not read yet.
+//! An exception's stack trace is as it was reported - a minified one as the source maps
+//! uploaded for its release name its lines, with the source around them
+//! ([`crate::stack_frame_enricher`]).
 //!
 //! A trace and a log search are read the same way ([`super::telemetry`]): as the person's own
 //! Traces and Logs pages show them.
@@ -22,7 +23,9 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
+use ou_telemetry::source_maps::max_bytes_per_resolve;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::access::{select_of, table, text_at, uuid_at};
@@ -32,6 +35,9 @@ use super::telemetry::{self, TelemetryReads};
 use crate::code_fix::profile_evidence::{read_function, ProfileFunctionAsk, ProfileWindow};
 use crate::daily_limits::to_iso_string;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::stack_frame_enricher::{
+    enrich, format_source_snippets, EnrichInput, EnrichedStackTrace,
+};
 
 /// The context types, as the Dashboard names them (`CodeTaskContextType`).
 const CONTEXT_TYPES: [&str; 10] = [
@@ -601,6 +607,8 @@ pub(crate) struct ContextBuilder<'a> {
     /// What reads the traces, logs and profiles the person may read: none on a server without
     /// them.
     pub(crate) telemetry: Option<&'a dyn TelemetryReads>,
+    /// Where the source maps an exception's frames resolve through are kept.
+    pub(crate) source_maps: Option<&'a PgPool>,
 }
 
 impl ContextBuilder<'_> {
@@ -919,6 +927,8 @@ impl ContextBuilder<'_> {
                     "environment",
                     "isResolved",
                     "primaryEntityId",
+                    "firstSeenInRelease",
+                    "lastSeenInRelease",
                 ]),
                 "That exception was not found in this project, or you cannot see it.",
             )
@@ -940,11 +950,48 @@ impl ContextBuilder<'_> {
         } else {
             format!("{exception_type}: {message}")
         };
-        let stack_trace = sanitize_stack_trace(&text_of(&row, "stackTrace").unwrap_or_default())
+        // A minified trace, as the source maps uploaded for its release name its lines.
+        let raw_stack_trace = text_of(&row, "stackTrace").unwrap_or_default();
+        let service_id = text_of(&row, "primaryEntityId");
+        let (last_release, first_release) = (
+            text_of(&row, "lastSeenInRelease"),
+            text_of(&row, "firstSeenInRelease"),
+        );
+        let enriched = if service_id.is_some()
+            && !raw_stack_trace.is_empty()
+            && (last_release.is_some() || first_release.is_some())
+        {
+            Some(
+                enrich(
+                    self.source_maps,
+                    EnrichInput {
+                        project_id: self.project_id,
+                        service_id: service_id.as_deref(),
+                        service_version: last_release.as_deref(),
+                        fallback_service_version: first_release.as_deref(),
+                        stack_trace: &raw_stack_trace,
+                        include_snippets: true,
+                    },
+                    max_bytes_per_resolve(),
+                )
+                .await,
+            )
+        } else {
+            None
+        }
+        .filter(EnrichedStackTrace::is_resolved);
+        let stack_trace =
+            sanitize_stack_trace(enriched.as_ref().map_or(raw_stack_trace.as_str(), |told| {
+                told.enriched_stack_trace.as_str()
+            }))
             .split('\n')
             .take(STACK_TRACE_LINES)
             .collect::<Vec<_>>()
             .join("\n");
+        let source_snippets = enriched
+            .as_ref()
+            .map(|told| format_source_snippets(&told.frames, 3))
+            .filter(|snippets| !snippets.is_empty());
         let occurrences = match row.get("occuranceCount") {
             Some(Value::Number(count)) => Some(count.to_string()),
             Some(Value::String(count)) => Some(count.clone()),
@@ -966,6 +1013,7 @@ impl ContextBuilder<'_> {
                     ("Resolved", is_resolved.then(|| "yes".to_string())),
                 ]),
                 section("Stack trace", Some(stack_trace)),
+                section("Source code context (from source maps)", source_snippets),
             ]),
         }))
     }

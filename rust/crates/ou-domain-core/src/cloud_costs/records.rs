@@ -265,6 +265,11 @@ impl ReadBudget {
         self.used.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing is left: every request taken, or the time up (`isSpent`).
+    pub fn is_spent(&self) -> bool {
+        Instant::now() >= self.deadline || self.used() >= self.max_requests
+    }
+
     /// Takes one request, or says the read is spent.
     pub fn spend(&self) -> Result<(), ReadError> {
         if self.take() {
