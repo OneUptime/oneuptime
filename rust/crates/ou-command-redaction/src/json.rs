@@ -290,7 +290,9 @@ fn array_index(key: &str) -> Option<u64> {
     if !key.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    key.parse::<u64>().ok().filter(|index| *index < 4_294_967_295)
+    key.parse::<u64>()
+        .ok()
+        .filter(|index| *index < 4_294_967_295)
 }
 
 fn write(value: &JsonValue, out: &mut String) {

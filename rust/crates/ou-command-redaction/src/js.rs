@@ -13,8 +13,7 @@
 use fancy_regex::{Captures, Regex, RegexBuilder};
 
 /// JavaScript's white space and line terminators, as the members of a character class.
-const SPACE_MEMBERS: &str =
-    r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+const SPACE_MEMBERS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
 /// What a regex rule could not do: the expression did not compile, or ran past its backtracking
 /// limit. A redactor that meets one withholds the text rather than pass it on unread.
@@ -25,20 +24,14 @@ pub(crate) struct Unreadable;
 pub(crate) fn is_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{0B}'
-            | '\u{0C}'
-            | '\r'
-            | ' '
-            | '\u{A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -311,11 +304,19 @@ pub(crate) fn replace_lines(
     let mut out = String::with_capacity(text.len());
     let mut start = 0;
     for (at, c) in text.char_indices().filter(|(_, c)| is_line_terminator(*c)) {
-        out.push_str(&replace_all(regex, text.get(start..at).unwrap_or_default(), &mut replace)?);
+        out.push_str(&replace_all(
+            regex,
+            text.get(start..at).unwrap_or_default(),
+            &mut replace,
+        )?);
         out.push(c);
         start = at + c.len_utf8();
     }
-    out.push_str(&replace_all(regex, text.get(start..).unwrap_or_default(), &mut replace)?);
+    out.push_str(&replace_all(
+        regex,
+        text.get(start..).unwrap_or_default(),
+        &mut replace,
+    )?);
     Ok(out)
 }
 
@@ -336,9 +337,17 @@ mod tests {
 
     #[test]
     fn javascript_classes_read_as_javascript_reads_them() {
-        assert_eq!(translate_with(r"[\s,]", false), format!("[{SPACE_MEMBERS},]"));
+        assert_eq!(
+            translate_with(r"[\s,]", false),
+            format!("[{SPACE_MEMBERS},]")
+        );
         assert_eq!(translate_with(r"a\/b", false), "a/b");
-        assert_eq!(translate_with(r#"[^\s"'#:{}[\],]"#, false).matches(r"\[").count(), 1);
+        assert_eq!(
+            translate_with(r#"[^\s"'#:{}[\],]"#, false)
+                .matches(r"\[")
+                .count(),
+            1
+        );
         assert_eq!(translate_with(r"[;&|]", false), r"[;\&|]");
         assert_eq!(translate_with(r"[\s\S]*?", false), "(?s:.)*?");
         let dot = regex(r"^a.b$", "");
@@ -358,7 +367,10 @@ mod tests {
         assert_eq!(translate_with("[x-]", true), r"[x\-xX]");
         assert_eq!(translate_with("[a-cx]", true), "[a-cxA-CxX]");
         assert_eq!(translate_with("[-_./]", true), r"[\-_./]");
-        assert_eq!(translate_with(r"\s\x41", true), format!("[{SPACE_MEMBERS}]\\x{{41}}"));
+        assert_eq!(
+            translate_with(r"\s\x41", true),
+            format!("[{SPACE_MEMBERS}]\\x{{41}}")
+        );
         assert_eq!(translate_with("(?<key>k)", true), "(?<key>[kK])");
         let secret = regex("secret", "i");
         for text in ["secret", "SECRET", "SeCrEt"] {

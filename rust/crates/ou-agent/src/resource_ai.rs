@@ -18,11 +18,11 @@ use crate::otlp::OtlpExporter;
 use crate::proxmox::{parse_pve_candidates, ProxmoxClient, ProxmoxClientConfig};
 use crate::redact::is_credential_key;
 use crate::spawn_sandbox::{self, JobPaths, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
-use ou_command_redaction::redact_resource_command_output;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use ou_command_redaction::redact_resource_command_output;
 use ou_config::EnvSource;
 use ou_database_agent::reader::collect_database;
 use ou_database_agent::work::{
@@ -2272,14 +2272,22 @@ async fn run_command_with_env(
     timeout: Duration,
     redaction_program: &str,
 ) -> ResourceCommandExecutionResult {
-    run_sandboxed(resource_type, redaction_program, bin, args, &[], timeout, |paths| {
-        let mut env = vec![
-            ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
-            ("HOME".to_string(), paths.job.home().display().to_string()),
-        ];
-        env.extend(extra_env.iter().cloned());
-        env
-    })
+    run_sandboxed(
+        resource_type,
+        redaction_program,
+        bin,
+        args,
+        &[],
+        timeout,
+        |paths| {
+            let mut env = vec![
+                ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
+                ("HOME".to_string(), paths.job.home().display().to_string()),
+            ];
+            env.extend(extra_env.iter().cloned());
+            env
+        },
+    )
     .await
 }
 
@@ -2546,15 +2554,7 @@ pub async fn execute_xcpng_api_command(
                 redacted_exec_result(cmd.resource_type, "xo-cli", true, 0, &text, "", None)
             } else {
                 let err = format!("Xen Orchestra HTTP {}", status.as_u16());
-                redacted_exec_result(
-                    cmd.resource_type,
-                    "xo-cli",
-                    false,
-                    1,
-                    "",
-                    &text,
-                    Some(err),
-                )
+                redacted_exec_result(cmd.resource_type, "xo-cli", false, 1, "", &text, Some(err))
             }
         }
         Err(err) => redacted_exec_result(

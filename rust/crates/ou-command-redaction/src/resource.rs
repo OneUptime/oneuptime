@@ -98,7 +98,10 @@ fn next_docker_env_list(text: &str, from: usize) -> Option<(usize, usize, bool)>
             let Some(start) = start.filter(|start| *start >= from) else {
                 continue;
             };
-            if !text.get(start..).is_some_and(|rest| rest.starts_with(literal)) {
+            if !text
+                .get(start..)
+                .is_some_and(|rest| rest.starts_with(literal))
+            {
                 continue;
             }
             let mut index = start + literal.len();
@@ -134,7 +137,10 @@ fn mask_docker_env_values(text: &str) -> Hooked {
             if c == ']' {
                 break;
             }
-            if !text.get(index..).is_some_and(|rest| rest.starts_with(quote)) {
+            if !text
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(quote))
+            {
                 out.push(c);
                 index += c.len_utf8();
                 continue;
@@ -639,7 +645,10 @@ fn mask_proxmox_secrets(text: &str) -> Hooked {
     let mut pending_count = 0;
     let text = replace_all(&PROXMOX_FLAT_JSON_OBJECT, &text, |c| {
         let entry = group(c, 0);
-        let key = match PROXMOX_PENDING_KEY.as_ref().map(|regex| regex.captures(entry)) {
+        let key = match PROXMOX_PENDING_KEY
+            .as_ref()
+            .map(|regex| regex.captures(entry))
+        {
             Some(Ok(Some(key))) => group(&key, 1).to_string(),
             Some(Ok(None)) => return None,
             _ => {
@@ -681,8 +690,7 @@ fn mask_proxmox_secrets(text: &str) -> Hooked {
         let indent = group(c, 1);
         let separator = group(c, 2);
         let cells: Vec<&str> = group(c, 3).split(separator).collect();
-        if cells.len() < 2 || !is_proxmox_secret_name(cells.first().copied().unwrap_or_default())
-        {
+        if cells.len() < 2 || !is_proxmox_secret_name(cells.first().copied().unwrap_or_default()) {
             return None;
         }
         let mut masked: Vec<String> = Vec::with_capacity(cells.len());
@@ -899,7 +907,8 @@ fn is_openstack_harmless_bare_value(value: &str) -> bool {
     if matches!(word, "" | "null" | "None" | "true" | "false") {
         return true;
     }
-    word.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+    word.chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
 }
 
 fn is_already_masked(value: &str) -> bool {
@@ -919,7 +928,10 @@ fn mask_openstack_field(text: &str, field: &str) -> (String, usize) {
         let at = search_from + found;
         let mut index = at + field.len();
         search_from = index;
-        if text.get(index..).is_some_and(|rest| rest.starts_with("\\\"")) {
+        if text
+            .get(index..)
+            .is_some_and(|rest| rest.starts_with("\\\""))
+        {
             index += 2;
         } else if char_at(text, index) == Some('"') {
             index += 1;
@@ -928,15 +940,17 @@ fn mask_openstack_field(text: &str, field: &str) -> (String, usize) {
             index += 1;
         }
         let separator = char_at(text, index);
-        if !matches!(separator, Some(':') | Some('=')) && !is_openstack_table_separator(separator)
-        {
+        if !matches!(separator, Some(':') | Some('=')) && !is_openstack_table_separator(separator) {
             continue;
         }
         index += separator.map_or(1, char::len_utf8);
         while is_openstack_field_space(char_at(text, index)) {
             index += 1;
         }
-        let (start, end) = if text.get(index..).is_some_and(|rest| rest.starts_with("\\\"")) {
+        let (start, end) = if text
+            .get(index..)
+            .is_some_and(|rest| rest.starts_with("\\\""))
+        {
             let start = index + 2;
             (start, read_json_string_end(text, start, true))
         } else if char_at(text, index) == Some('"') {
@@ -1152,8 +1166,9 @@ fn mask_xen_orchestra_secret_blocks(lines: &mut [String]) -> usize {
             index += 1;
             continue;
         }
-        let secret = read_xo_json_string_end(opening, 1)
-            .is_some_and(|key_end| is_xen_orchestra_secret_key(opening.get(1..key_end).unwrap_or_default()));
+        let secret = read_xo_json_string_end(opening, 1).is_some_and(|key_end| {
+            is_xen_orchestra_secret_key(opening.get(1..key_end).unwrap_or_default())
+        });
         if !secret {
             index += 1;
             continue;
@@ -1287,14 +1302,12 @@ fn hooks(program: &str) -> Vec<Hook> {
     match program {
         "ps" | "top" | "systemctl" => vec![|_, _, text| mask_process_credential_arguments(text)],
         "journalctl" => vec![|_, _, text| mask_journal_credential_arguments(text)],
-        "docker" => vec![
-            |_, _, text| mask_docker_env_values(text),
-            |_, _, text| mask_docker_pretty_env_lines(text),
-        ],
-        "ceph" => vec![
-            |_, _, text| mask_ceph_keys(text),
-            |_, _, text| mask_ceph_secret_values(text),
-        ],
+        "docker" => vec![|_, _, text| mask_docker_env_values(text), |_, _, text| {
+            mask_docker_pretty_env_lines(text)
+        }],
+        "ceph" => vec![|_, _, text| mask_ceph_keys(text), |_, _, text| {
+            mask_ceph_secret_values(text)
+        }],
         "pvesh" => vec![|_, _, text| mask_proxmox_secrets(text)],
         "govc" => vec![|_, _, text| mask_govc_secrets(text)],
         "db" => vec![database_hook],
@@ -1386,12 +1399,16 @@ mod tests {
 
     #[test]
     fn a_process_line_splits_as_javascript_splits_it() {
-        assert_eq!(split_words("  a b  "), vec!["", "  ", "a", " ", "b", "  ", ""]);
+        assert_eq!(
+            split_words("  a b  "),
+            vec!["", "  ", "a", " ", "b", "  ", ""]
+        );
         assert_eq!(split_words(""), vec![""]);
         assert_eq!(
             mask_process_line("java -Dapp.db.password=hunter2 --token abc -u bob:pw1"),
             (
-                "java -Dapp.db.password=[redacted] --token [redacted] -u bob:[redacted]".to_string(),
+                "java -Dapp.db.password=[redacted] --token [redacted] -u bob:[redacted]"
+                    .to_string(),
                 3
             )
         );

@@ -67,7 +67,8 @@ fn resource_command_output_is_redacted_as_node_redacted_it() {
             mismatches.push(format!("unknown resource type {}", case.resource_type));
             continue;
         };
-        let got = redact_resource_command_output_with_count(resource_type, &case.program, &case.text);
+        let got =
+            redact_resource_command_output_with_count(resource_type, &case.program, &case.text);
         if got.text != case.out || got.redaction_count != case.count {
             mismatches.push(format!(
                 "{} {}\ninput: {:?}\nnode:  {:?} ({})\nrust:  {:?} ({})",

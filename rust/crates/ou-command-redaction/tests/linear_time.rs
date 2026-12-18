@@ -20,14 +20,26 @@ fn repeat(unit: &str, length: usize) -> String {
 
 fn worst_cases(length: usize) -> Vec<(&'static str, String)> {
     vec![
-        ("a word, spaces, and no colon", format!("a{}b", repeat(" ", length))),
-        ("a word, tabs, and no colon", format!("a{}b", repeat("\t", length))),
+        (
+            "a word, spaces, and no colon",
+            format!("a{}b", repeat(" ", length)),
+        ),
+        (
+            "a word, tabs, and no colon",
+            format!("a{}b", repeat("\t", length)),
+        ),
         (
             "tabs before a colon that ends nothing",
             format!("\u{0}{}\t\u{0}:\t\":\t':", repeat("\t", length)),
         ),
-        ("words and spaces, ending in a quote", format!("{}\"", repeat("ab ", length))),
-        ("a key, spaces, and its colon", format!("password{}: x", repeat(" ", length))),
+        (
+            "words and spaces, ending in a quote",
+            format!("{}\"", repeat("ab ", length)),
+        ),
+        (
+            "a key, spaces, and its colon",
+            format!("password{}: x", repeat(" ", length)),
+        ),
         (
             "many such lines",
             repeat(&format!("a{}b\n", " ".repeat(5000)), length),
@@ -35,7 +47,10 @@ fn worst_cases(length: usize) -> Vec<(&'static str, String)> {
         ("token starts run together", repeat("eyJ", length)),
         ("token starts between hyphens", repeat("-eyJ-", length)),
         ("short token starts after hyphens", repeat("eyJab-", length)),
-        ("a first segment over and over", repeat("eyJeeeeeeeeee", length)),
+        (
+            "a first segment over and over",
+            repeat("eyJeeeeeeeeee", length),
+        ),
         (
             "long runs of token starts before a dot",
             repeat(
@@ -99,21 +114,53 @@ fn kubectl_output_is_read_in_time_in_line_with_its_length() {
 /// Each program's own shapes, run together.
 fn hook_worst_cases(length: usize) -> Vec<(&'static str, &'static str, String)> {
     vec![
-        ("docker", "env lists that never close", repeat("\"Env\": [\"A=", length)),
-        ("docker", "escaped env lists", repeat("\\\"Env\\\": [\\\"A=\\\\", length)),
-        ("docker", "pretty env lines", format!("ContainerSpec:\n Env: {}", repeat("A=1 b ", length))),
+        (
+            "docker",
+            "env lists that never close",
+            repeat("\"Env\": [\"A=", length),
+        ),
+        (
+            "docker",
+            "escaped env lists",
+            repeat("\\\"Env\\\": [\\\"A=\\\\", length),
+        ),
+        (
+            "docker",
+            "pretty env lines",
+            format!("ContainerSpec:\n Env: {}", repeat("A=1 b ", length)),
+        ),
         ("ceph", "key lines", repeat("key = AQ\n", length)),
-        ("ceph", "values that never close", repeat("{\"val\":\"\\", length)),
-        ("govc", "option keys", repeat("{\"key\":\"guestinfo.", length)),
+        (
+            "ceph",
+            "values that never close",
+            repeat("{\"val\":\"\\", length),
+        ),
+        (
+            "govc",
+            "option keys",
+            repeat("{\"key\":\"guestinfo.", length),
+        ),
         ("govc", "dumped keys", repeat("Key: \"", length)),
-        ("pvesh", "objects that never close", repeat("{\"key\":\"cipassword\",", length)),
+        (
+            "pvesh",
+            "objects that never close",
+            repeat("{\"key\":\"cipassword\",", length),
+        ),
         ("pvesh", "table rows", repeat("│ cipassword │", length)),
         ("ps", "flags run together", repeat("--password ", length)),
-        ("journalctl", "records", repeat("{\"MESSAGE\":\"--token x\"}\n", length)),
+        (
+            "journalctl",
+            "records",
+            repeat("{\"MESSAGE\":\"--token x\"}\n", length),
+        ),
         ("openstack", "fields", repeat("user_data: ", length)),
         ("openstack", "token starts", repeat("gAAAA", length)),
         ("xo-cli", "url users", repeat("a://b", length)),
-        ("xo-cli", "secret blocks", repeat("\"user-data\": {\n", length)),
+        (
+            "xo-cli",
+            "secret blocks",
+            repeat("\"user-data\": {\n", length),
+        ),
     ]
 }
 
@@ -139,9 +186,8 @@ fn resource_output_is_read_in_time_in_line_with_its_length() {
 #[test]
 fn tokens_are_still_found_exactly() {
     let signature = "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-    let ordinary = format!(
-        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.{signature}"
-    );
+    let ordinary =
+        format!("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.{signature}");
     let long_header = format!(
         "eyJ{}.eyJzdWIiOiIxMjM0NTY3ODkwIn0.{signature}",
         "x5cMIIC".repeat(700)

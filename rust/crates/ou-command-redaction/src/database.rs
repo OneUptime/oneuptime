@@ -790,7 +790,9 @@ fn keyword_at(text: &[u16], index: usize) -> String {
     if index > 0 && is_word_char(before(text, index)) {
         return String::new();
     }
-    let end = skip_while(text, index, |unit| is_ascii_letter(unit) || unit == UNDERSCORE);
+    let end = skip_while(text, index, |unit| {
+        is_ascii_letter(unit) || unit == UNDERSCORE
+    });
     if end == index {
         return String::new();
     }
@@ -976,8 +978,8 @@ fn mask_json_statement_strings(text: &[u16]) -> (Vec<u16>, usize) {
             continue;
         }
 
-        let is_query_value = query_key_end
-            .is_some_and(|key_end| trim_end(part(text, key_end, quote)).is_empty());
+        let is_query_value =
+            query_key_end.is_some_and(|key_end| trim_end(part(text, key_end, quote)).is_empty());
         query_key_end = None;
         index = scan.end;
 
@@ -1159,10 +1161,7 @@ fn mask_json_credential_settings(text: &[u16]) -> (Vec<u16>, usize) {
 /// `redisMaskedIndexes`: which arguments of a Redis command (`args[0]` is the command) are
 /// secrets or data, as a flag per argument.
 fn redis_masked_arguments<S: AsRef<str>>(args: &[S]) -> Vec<bool> {
-    let lower: Vec<String> = args
-        .iter()
-        .map(|arg| arg.as_ref().to_lowercase())
-        .collect();
+    let lower: Vec<String> = args.iter().map(|arg| arg.as_ref().to_lowercase()).collect();
     let word = |index: usize| lower.get(index).map_or("", String::as_str);
     let command = word(0);
     let mut masked = vec![false; args.len()];
@@ -1845,11 +1844,15 @@ fn mask_secret_phrases(text: &[u16]) -> (Vec<u16>, usize) {
         },
     );
 
-    let text = replace_matches(&text, hello_auth_at, |out, start, end, (first, first_end)| {
-        out.extend_from_slice(part(&text, start, first));
-        mask_word(out, part(&text, first, first_end), &mut count);
-        mask_words(out, part(&text, first_end, end), &mut count);
-    });
+    let text = replace_matches(
+        &text,
+        hello_auth_at,
+        |out, start, end, (first, first_end)| {
+            out.extend_from_slice(part(&text, start, first));
+            mask_word(out, part(&text, first, first_end), &mut count);
+            mask_words(out, part(&text, first_end, end), &mut count);
+        },
+    );
 
     let text = replace_matches(&text, migrate_auth_at, |out, start, end, found| {
         out.extend_from_slice(part(&text, start, found.first));
@@ -1933,8 +1936,7 @@ fn is_field_start(line: &[u16], index: usize) -> bool {
     let mut before_index = index;
     let mut spaces = 0;
     let mut saw_tab = false;
-    while let Some(unit) = before(line, before_index).filter(|&unit| unit == SPACE || unit == TAB)
-    {
+    while let Some(unit) = before(line, before_index).filter(|&unit| unit == SPACE || unit == TAB) {
         saw_tab |= unit == TAB;
         spaces += 1;
         before_index -= 1;

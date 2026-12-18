@@ -82,7 +82,19 @@ const REFERENCE_ONLY_KEYS: [&str; 21] = [
 
 /// Values that carry no material and read better untouched.
 const EXEMPT_VALUES: [&str; 14] = [
-    "", "\"\"", "''", "null", "~", "{}", "[]", "{", "[", "<none>", "<nil>", "<unset>", "<invalid>",
+    "",
+    "\"\"",
+    "''",
+    "null",
+    "~",
+    "{}",
+    "[]",
+    "{",
+    "[",
+    "<none>",
+    "<nil>",
+    "<unset>",
+    "<invalid>",
     "<empty>",
 ];
 
@@ -127,15 +139,11 @@ fn build_json_env_pair_regexes(is_escaped: bool) -> JsonEnvPairRegexes {
     };
     JsonEnvPairRegexes {
         name_first: js::regex(
-            &format!(
-                r"({q}name{q}\s*:\s*{q}({body}){q}\s*,\s*{q}value{q}\s*:\s*{q})({body})({q})"
-            ),
+            &format!(r"({q}name{q}\s*:\s*{q}({body}){q}\s*,\s*{q}value{q}\s*:\s*{q})({body})({q})"),
             "",
         ),
         value_first: js::regex(
-            &format!(
-                r"({q}value{q}\s*:\s*{q})({body})({q}\s*,\s*{q}name{q}\s*:\s*{q}({body}){q})"
-            ),
+            &format!(r"({q}value{q}\s*:\s*{q})({body})({q}\s*,\s*{q}name{q}\s*:\s*{q}({body}){q})"),
             "",
         ),
     }
@@ -408,7 +416,11 @@ fn parse_line(raw: &str) -> Result<ParsedLine<'_>, Unreadable> {
     let key_kind = match captures.get(3) {
         None => KeyKind::Quoted,
         Some(unquoted) => {
-            if unquoted.as_str().chars().any(|c| js::is_space(c) || c == '=') {
+            if unquoted
+                .as_str()
+                .chars()
+                .any(|c| js::is_space(c) || c == '=')
+            {
                 KeyKind::FreeText
             } else {
                 KeyKind::Name
@@ -920,7 +932,8 @@ fn mask_inline_json_data_objects(text: &str) -> Masked {
             search_from = position;
             continue;
         }
-        let replacement = format!("{quote}{REDACTED_MARKER}{quote}:{quote}{REDACTED_MARKER}{quote}");
+        let replacement =
+            format!("{quote}{REDACTED_MARKER}{quote}:{quote}{REDACTED_MARKER}{quote}");
         result = format!(
             "{}{replacement}{}",
             result.get(..body_start).unwrap_or_default(),
@@ -1089,7 +1102,10 @@ fn mask_inline_pairs(text: &str) -> (String, usize) {
             if is_inline_pair_boundary(c) {
                 boundaries.push(c.len_utf8());
             } else if c == '\\'
-                && matches!(char_at(text, position + 1), Some('n') | Some('r') | Some('t'))
+                && matches!(
+                    char_at(text, position + 1),
+                    Some('n') | Some('r') | Some('t')
+                )
             {
                 boundaries.push(2);
             }
@@ -1231,7 +1247,8 @@ fn apply_inline_rules_to_line(line: &ParsedLine<'_>) -> Masked {
         return apply_inline_rules(line.raw);
     };
     let (prefix, prefix_count) = redact_key_prefix(line)?;
-    let (inline, inline_count) = apply_inline_rules(line.raw.get(value_start..).unwrap_or_default())?;
+    let (inline, inline_count) =
+        apply_inline_rules(line.raw.get(value_start..).unwrap_or_default())?;
     Ok((format!("{prefix}{inline}"), prefix_count + inline_count))
 }
 
@@ -1759,7 +1776,8 @@ mod tests {
 
     #[test]
     fn a_secret_loses_its_values_and_keeps_its_keys() {
-        let secret = "apiVersion: v1\nkind: Secret\ndata:\n  password: aHVudGVyMg==\n  user: YWRtaW4=\n";
+        let secret =
+            "apiVersion: v1\nkind: Secret\ndata:\n  password: aHVudGVyMg==\n  user: YWRtaW4=\n";
         let redacted = redact_kubectl_output(secret);
         assert_eq!(
             redacted.text,

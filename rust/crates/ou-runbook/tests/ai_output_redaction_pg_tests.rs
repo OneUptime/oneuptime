@@ -167,7 +167,11 @@ async fn held_job(
         result: None,
     };
     store
-        .upsert_job(&job, Some(holder_id), Some(now + ChronoDuration::minutes(10)))
+        .upsert_job(
+            &job,
+            Some(holder_id),
+            Some(now + ChronoDuration::minutes(10)),
+        )
         .await?;
     Ok(job_id)
 }
@@ -205,12 +209,12 @@ async fn stored(
     pool: &PgPool,
     job_id: Uuid,
 ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
-    Ok(sqlx::query_as(
-        r#"SELECT "output", "errorMessage" FROM "RunnerJob" WHERE "_id" = $1"#,
+    Ok(
+        sqlx::query_as(r#"SELECT "output", "errorMessage" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(job_id)
+            .fetch_one(pool)
+            .await?,
     )
-    .bind(job_id)
-    .fetch_one(pool)
-    .await?)
 }
 
 #[tokio::test]
@@ -414,7 +418,10 @@ async fn an_ai_commands_output_is_stored_with_its_credentials_masked_whatever_it
     .await?;
     assert_eq!(
         stored(&pool, runbook_step).await?,
-        (Some(SECRET_YAML.to_string()), Some(LOGIN_FAILED.to_string()))
+        (
+            Some(SECRET_YAML.to_string()),
+            Some(LOGIN_FAILED.to_string())
+        )
     );
     Ok(())
 }

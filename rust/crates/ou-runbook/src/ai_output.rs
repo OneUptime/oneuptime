@@ -178,7 +178,10 @@ mod tests {
             resource_type: AiResourceType::DatabaseServer,
             program: "db".to_string(),
         };
-        for origin in [RunnerJobOrigin::AiInvestigation, RunnerJobOrigin::AiRemediation] {
+        for origin in [
+            RunnerJobOrigin::AiInvestigation,
+            RunnerJobOrigin::AiRemediation,
+        ] {
             let mut stored = result(text, Some("AUTH hunter2 refused"));
             redact_ai_job_result(
                 &job(origin, json!({ "program": "db" })),
