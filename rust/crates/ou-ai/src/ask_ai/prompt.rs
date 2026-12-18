@@ -137,6 +137,7 @@ fn action_phrase(name: &str) -> Option<&'static str> {
         "set_up_website_monitoring" => Some("a website or API monitor"),
         "set_up_monitor" => Some("an SSL certificate, TCP port, ping, metric, or log monitor"),
         "set_up_slo" => Some("a Monitor Uptime, Request Success, or Request Latency SLO"),
+        "publish_status_page" => Some("a public status page showing monitors"),
         _ => None,
     }
 }
@@ -203,6 +204,12 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
     }
     if offered.iter().any(|name| name.as_str() == "set_up_slo") {
         examples.push("\"create a 99.9% SLO for Checkout\"");
+    }
+    if offered
+        .iter()
+        .any(|name| name.as_str() == "publish_status_page")
+    {
+        examples.push("\"publish a status page\"");
     }
     let mut lines = vec![
         "## Setting things up".to_string(),
@@ -811,6 +818,14 @@ mod tests {
         );
         assert!(slo.contains("\"create a 99.9% SLO for Checkout\""));
         assert!(slo.contains("query_telemetry_resources finds services."));
+        let page = prompt_in(
+            &[],
+            None,
+            PermissionMode::AskForApproval,
+            &["publish_status_page"],
+        );
+        assert!(page.contains("a public status page showing monitors (publish_status_page)"));
+        assert!(page.contains("\"publish a status page\""));
     }
 
     #[test]
