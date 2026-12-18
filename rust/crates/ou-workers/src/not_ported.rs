@@ -278,11 +278,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14998,
         "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the live updates connections and the server setup checklist, and found more within the checks made here.",
     ),
-    partial(
-        "LlmObservability:PullConnection",
-        14466,
-        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry, and Claude Enterprise's and Microsoft 365 Copilot's conversations as AI calls; a Cursor connection records a failed read saying nothing was imported, where Node pulled the team's usage and cost by the hour.",
-    ),
     not_run(
         "OpenStack:RefreshUsage",
         14440,

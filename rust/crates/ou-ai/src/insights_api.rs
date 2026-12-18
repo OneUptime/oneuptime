@@ -8,10 +8,10 @@
 //!   (`DeployRegressionResponder`); this server cannot, so it refuses and changes nothing.
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
 //!   OpenAI or Anthropic organization's admin key, an Azure subscription's app registration, a
-//!   Google Cloud project's service account or an AWS access key reads its last days of usage,
-//!   and one of a Claude Enterprise compliance access key or a Microsoft 365 tenant's app
-//!   registration counts its last days of conversations ([`crate::llm_connections`]); a test of
-//!   Cursor is refused, naming it.
+//!   Google Cloud project's service account, an AWS access key or a Cursor team's Admin API key
+//!   reads its last days of usage, and one of a Claude Enterprise compliance access key or a
+//!   Microsoft 365 tenant's app registration counts its last days of conversations
+//!   ([`crate::llm_connections`]).
 //! - `POST /llm-observability-connection/{id}/read-now`: a read of the connection is queued now
 //!   ([`crate::llm_connections::read`]), after the caller is checked as Node checks them.
 //!
@@ -111,20 +111,6 @@ pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {
         "microsoft-365-copilot" => "Microsoft 365 Copilot",
         _ => return None,
     })
-}
-
-/// The title of the provider `provider` names as stored, exactly (`isLlmConnectionProvider`).
-fn stored_provider_title(provider: &str) -> Option<&'static str> {
-    llm_connection_provider_title(provider)
-        .filter(|_| provider == provider.trim().to_ascii_lowercase())
-}
-
-/// What `/llm-observability-connection/test` answers for a provider whose test this server does
-/// not run yet.
-pub fn llm_connection_test_not_available_message(title: &str) -> String {
-    format!(
-        "Testing {title} connections is not served by this OneUptime server yet. These settings were not checked."
-    )
 }
 
 // ============================================================================
@@ -738,14 +724,6 @@ async fn refuse_while_llm_observability_off(state: &AiState) -> Result<(), AiErr
     Ok(())
 }
 
-/// The settings a test reads with, or why there are none.
-enum SettingsToTest {
-    /// Checked as a save checks them.
-    Tested(Settings),
-    /// A provider whose test this server does not run yet: its title.
-    NotServed(&'static str),
-}
-
 /// What keeps a test from reading.
 enum SettingsRefused {
     /// Settings the form could still fix: the test's answer, next to the field, not a failed
@@ -762,7 +740,7 @@ async fn read_settings_to_test(
     caller: Option<&InteractionProps>,
     project_id: Option<&str>,
     body: &Map<String, Value>,
-) -> Result<SettingsToTest, SettingsRefused> {
+) -> Result<Settings, SettingsRefused> {
     let provider_text = |value: Option<&Value>| match value {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Null) | None => String::new(),
@@ -773,26 +751,24 @@ async fn read_settings_to_test(
         ou_security_connectors::settings::parse_json_object(value, label)
     };
     // A provider that is none of the catalog's is a setting the form can fix
-    // (`getDefinitionOrThrow`); one whose test is not ported is refused as a request.
-    let untested = |stored: &str| match stored_provider_title(stored) {
-        Some(title) => Ok(SettingsToTest::NotServed(title)),
-        None => Err(form(
+    // (`getDefinitionOrThrow`).
+    let untested = || {
+        Err(form(
             provider_text(body.get("provider")),
             LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE.to_string(),
-        )),
+        ))
     };
     match body.get("connectionId") {
         None | Some(Value::Null) => {
             let provider = provider_text(body.get("provider"));
             let Some(tested) = TestedProvider::of(&provider) else {
-                return untested(&provider);
+                return untested();
             };
             let config = parse(body.get("config"), "Settings")
                 .map_err(|message| form(provider.clone(), message))?;
             let secrets = parse(body.get("secrets"), "Credentials")
                 .map_err(|message| form(provider.clone(), message))?;
             validate_settings(tested, config, secrets, true)
-                .map(SettingsToTest::Tested)
                 .map_err(|message| form(provider, message))
         }
         Some(connection_id) => {
@@ -810,7 +786,7 @@ async fn read_settings_to_test(
                 .await
                 .map_err(SettingsRefused::Request)?;
             let Some(tested) = TestedProvider::of(&stored.provider) else {
-                return untested(&stored.provider);
+                return untested();
             };
             // A refusal names the provider the request named, as Node's test answer does.
             let config = match body.get("config") {
@@ -826,7 +802,6 @@ async fn read_settings_to_test(
             let secrets = merge_secrets(tested, &stored.secrets, &provided)
                 .map_err(|message| form(provider.clone(), message))?;
             validate_settings(tested, config, secrets, true)
-                .map(SettingsToTest::Tested)
                 .map_err(|message| form(provider, message))
         }
     }
@@ -930,12 +905,7 @@ pub(crate) async fn llm_observability_connection_test(
     let project_id = authorize_llm_connection_operator(caller.as_ref(), &body)?;
     let settings =
         match read_settings_to_test(&state, caller.as_ref(), project_id.as_deref(), &body).await {
-            Ok(SettingsToTest::Tested(settings)) => settings,
-            Ok(SettingsToTest::NotServed(title)) => {
-                return Err(AiError::BadData(llm_connection_test_not_available_message(
-                    title,
-                )))
-            }
+            Ok(settings) => settings,
             Err(SettingsRefused::Form { provider, message }) => {
                 let result = from_error(&provider, &TestFailure::Settings(message), &[], 0);
                 return Ok(Json(serde_json::to_value(result).unwrap_or(Value::Null)));
@@ -1102,31 +1072,5 @@ mod tests {
         let summary = report_summary(&long).unwrap_or_default();
         assert!(summary.ends_with('\u{2026}'));
         assert!(summary.chars().count() <= MAX_SUMMARY_CHARS);
-    }
-
-    #[test]
-    fn connection_refusals_name_the_provider() {
-        // The register of what is not ported (`ou_app::not_ported`) names the refusal as
-        // written in the source, `{title}` and all.
-        // Said in parts: the register's test reads every whole refusal in the source as one a
-        // route answers.
-        let cursor = llm_connection_test_not_available_message("Cursor");
-        assert!(
-            cursor.starts_with("Testing Cursor connections is not served by this OneUptime"),
-            "{cursor}"
-        );
-        assert!(
-            cursor.ends_with(" server yet. These settings were not checked."),
-            "{cursor}"
-        );
-        // A provider is the catalog's as stored, exactly (`isLlmConnectionProvider`).
-        assert_eq!(stored_provider_title("cursor"), Some("Cursor"));
-        assert_eq!(
-            stored_provider_title("microsoft-365-copilot"),
-            Some("Microsoft 365 Copilot")
-        );
-        assert_eq!(stored_provider_title("Cursor"), None);
-        assert_eq!(stored_provider_title(" cursor"), None);
-        assert_eq!(stored_provider_title("openai-compatible"), None);
     }
 }

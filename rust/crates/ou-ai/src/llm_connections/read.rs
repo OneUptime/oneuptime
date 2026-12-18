@@ -4,8 +4,9 @@
 //!    nor does an installation that turned telemetry ingestion off;
 //! 2. makes sure the connection has its own telemetry service;
 //! 3. reads the provider through the egress guard: a provider account's days since the last read
-//!    ([`super::usage::next_window`]), or a company AI tool's chats since its cursor;
-//! 4. keeps what it read: usage as daily metrics ([`super::writer`]), chats as AI calls through
+//!    ([`super::usage::next_window`]), or the hours its connector plans (Cursor:
+//!    [`super::cursor::plan`]), or a company AI tool's chats since its cursor;
+//! 4. keeps what it read: usage as daily (or hourly) metrics ([`super::writer`]), chats as AI calls through
 //!    the trace ingest ([`super::chat_import`]), skipping the turns already imported;
 //! 5. records the outcome on the connection: when it read, what it found, the error (secrets
 //!    removed) and when it reads next.
@@ -14,9 +15,8 @@
 //! guarded, so one connection's trouble never stops the others.
 //!
 //! OpenAI and Anthropic accounts, Azure OpenAI and Foundry subscriptions, Google Vertex AI
-//! projects, Amazon Bedrock Regions, Claude Enterprise organizations and Microsoft 365 Copilot
-//! tenants are read. A Cursor connection, whose connector is not ported, records, as before, a
-//! failed read that says nothing was imported (#14466).
+//! projects, Amazon Bedrock Regions, Cursor teams, Claude Enterprise organizations and Microsoft
+//! 365 Copilot tenants are read: every provider of the catalog.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -34,10 +34,14 @@ use super::chats::{
     LLM_CHAT_READ_MAX_REQUESTS,
 };
 use super::error::{FailureKind, LlmProviderError};
-use super::usage::{days_between, next_window, start_of_utc_day, UsageFetch, UsageWindow};
-use super::writer::{write, WriteStores, WriteSummary, WriteTarget};
+use super::usage::{
+    add_days, days_between, next_window, start_of_utc_day, UsageFetch, UsageWindow,
+};
+use super::writer::{
+    read_usage_totals, write, UsageBucket, UsageTotals, WriteStores, WriteSummary, WriteTarget,
+};
 use super::{
-    anthropic, azure, bedrock, claude_enterprise, copilot, openai, vertex, ConnectionKind,
+    anthropic, azure, bedrock, claude_enterprise, copilot, cursor, openai, vertex, ConnectionKind,
     Settings, TestedProvider,
 };
 
@@ -61,6 +65,9 @@ const RETRY_AFTER_FAILURE_MINUTES: i64 = 15;
 const RETRY_AFTER_REFUSED_CREDENTIAL_MINUTES: i64 = 60;
 /// A read that stopped part way continues this soon (`CONTINUE_AFTER_MS`).
 const CONTINUE_AFTER_MINUTES: i64 = 1;
+/// What a provider account read by the hour says it used: its past 7 UTC days, today included,
+/// read back from what is stored (`LLM_USAGE_SUMMARY_DAYS`).
+pub const LLM_USAGE_SUMMARY_DAYS: i64 = 7;
 /// A connection its plan keeps from reading is tried again a day later.
 const RETRY_AFTER_PLAN_HOURS: i64 = 24;
 /// What a read a plan skipped says.
@@ -68,9 +75,11 @@ pub const LLM_CONNECTION_PLAN_MESSAGE: &str =
     "AI connections are not part of this project's plan, or telemetry ingestion is turned off.";
 
 impl TestedProvider {
-    /// How often it is read (`pullIntervalInMinutes`).
+    /// How often it is read (`pullIntervalInMinutes`): Cursor adds its usage up by the hour, and
+    /// asks to be read at most once an hour.
     pub const fn pull_interval_minutes(self) -> i64 {
         match self {
+            Self::Cursor => 60,
             Self::OpenAi
             | Self::Anthropic
             | Self::AzureOpenAi
@@ -88,7 +97,8 @@ impl TestedProvider {
             | Self::Anthropic
             | Self::AzureOpenAi
             | Self::GoogleVertexAi
-            | Self::AwsBedrock => 30,
+            | Self::AwsBedrock
+            | Self::Cursor => 30,
             Self::ClaudeEnterprise | Self::Microsoft365Copilot => 7,
         }
     }
@@ -101,6 +111,7 @@ impl TestedProvider {
             Self::AzureOpenAi => "azure.ai.openai",
             Self::GoogleVertexAi => "gcp.vertex_ai",
             Self::AwsBedrock => "aws.bedrock",
+            Self::Cursor => "cursor",
             Self::Microsoft365Copilot => "microsoft.copilot",
         }
     }
@@ -113,6 +124,7 @@ impl TestedProvider {
             Self::AzureOpenAi => "Azure OpenAI",
             Self::GoogleVertexAi => "Google Vertex AI",
             Self::AwsBedrock => "Amazon Bedrock",
+            Self::Cursor => "Cursor",
             Self::ClaudeEnterprise => "Claude Enterprise",
             Self::Microsoft365Copilot => "Microsoft 365 Copilot",
         }
@@ -612,18 +624,9 @@ async fn record(pool: &PgPool, connection_id: Uuid, data: Record) {
     }
 }
 
-/// The title the connection's provider goes by, for one this server cannot read.
-fn untested_provider_title(provider: &str) -> &'static str {
-    crate::insights_api::llm_connection_provider_title(provider).unwrap_or("this provider")
-}
-
-/// What a connection of a provider whose connector is not ported says: nothing was imported.
-pub fn llm_connection_not_read_message(provider: &str) -> String {
-    format!(
-        "Reading {} connections is not available on this server yet, so nothing was imported.",
-        untested_provider_title(provider)
-    )
-}
+/// What a connection of a provider no catalog lists says (`getDefinitionOrThrow`).
+pub const LLM_CONNECTION_UNKNOWN_PROVIDER_MESSAGE: &str =
+    "Provider must be one of the AI providers and AI tools OneUptime can connect to.";
 
 /// Reads one connection now and records what came of it (`LlmConnectionPullRunner.run`).
 pub async fn read_connection(
@@ -685,17 +688,18 @@ pub async fn read_connection(
     };
     let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let read = match provider.kind() {
-        ConnectionKind::ProviderAccount => read_usage(
-            stores,
-            &connection,
-            provider,
-            &settings,
-            starts_over,
-            previous.as_ref(),
-            now,
-        )
-        .await
-        .map(|(result, next_state)| (result, next_state, ReadStatus::Success)),
+        ConnectionKind::ProviderAccount => {
+            read_usage(
+                stores,
+                &connection,
+                provider,
+                &settings,
+                starts_over,
+                previous.as_ref(),
+                now,
+            )
+            .await
+        }
         ConnectionKind::CompanyTool => {
             read_chats(stores, &connection, provider, &settings, starts_over, now).await
         }
@@ -773,7 +777,7 @@ async fn read_usage(
     starts_over: bool,
     previous: Option<&Map<String, Value>>,
     now: DateTime<Utc>,
-) -> Result<(Map<String, Value>, Value), LlmProviderError> {
+) -> Result<(Map<String, Value>, Value, ReadStatus), LlmProviderError> {
     let secrets = settings.secret_values();
     let unreachable =
         |reason: String| LlmProviderError::unreachable(provider.title(), "read", &reason, &secrets);
@@ -789,8 +793,35 @@ async fn read_usage(
         cursor_of(connection.pull_state.as_ref())
     };
     let window = next_window(now, cursor.as_deref(), provider.backfill_days());
+    // A read by the hour (Cursor) plans its own hours, covers what it read in full, and says
+    // where the next read resumes and how many people the team has.
+    let mut hourly: Option<cursor::CursorFetch> = None;
     // The provider's own failure, its secrets removed already: the key is the only secret.
     let fetched: UsageFetch = match provider {
+        TestedProvider::Cursor => {
+            let state = PullState::read(if starts_over {
+                None
+            } else {
+                connection.pull_state.as_ref()
+            });
+            let read = cursor::fetch_usage(
+                stores.transport,
+                settings,
+                &state,
+                now,
+                &cursor::RealPacing,
+                None,
+            )
+            .await?;
+            let fetched = UsageFetch {
+                records: read.records.clone(),
+                request_count: read.request_count,
+                warnings: read.warnings.clone(),
+                resources: None,
+            };
+            hourly = Some(read);
+            fetched
+        }
         TestedProvider::OpenAi => {
             let mut client = openai::client(stores.transport, &settings.admin_key(), None, None);
             openai::fetch_usage(&mut client, window).await?
@@ -854,6 +885,11 @@ async fn read_usage(
             None
         },
     };
+    // A read a bound stopped writes only what it read in full: the rest is read a minute later.
+    let (covered, bucket, complete) = match &hourly {
+        Some(read) => (read.covered_window, UsageBucket::Hour, read.complete),
+        None => (window, UsageBucket::Day, true),
+    };
     let written: WriteSummary = write(
         WriteStores {
             clickhouse,
@@ -862,18 +898,66 @@ async fn read_usage(
             valkey: stores.valkey,
         },
         &target,
-        window,
+        covered,
         &fetched.records,
         now,
+        bucket,
     )
     .await
     .map_err(unreachable)?;
-    let (newest_usage_day, read_since) = usage_coverage(previous, window, &fetched.records);
+    let next_state = match &hourly {
+        Some(read) => read.next_state.to_value(),
+        None => json!({ "cursor": iso(start_of_utc_day(now)) }),
+    };
+    let (newest_usage_day, read_since) = usage_coverage(previous, covered, &fetched.records);
+    // A provider read by the hour reads a few hours at a time: what its connection says it used
+    // is its past 7 days, as stored.
+    let totals: Option<UsageTotals> = match bucket {
+        UsageBucket::Day => None,
+        UsageBucket::Hour => Some(
+            read_usage_totals(
+                clickhouse,
+                &target,
+                add_days(start_of_utc_day(now), -(LLM_USAGE_SUMMARY_DAYS - 1)),
+                if covered.end_day > now {
+                    covered.end_day
+                } else {
+                    now + Duration::milliseconds(1)
+                },
+            )
+            .await
+            .map_err(unreachable)?,
+        ),
+    };
+    // The team's people: this read's count, else the last one kept (`getUsageMembers`).
+    let count = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_f64)
+            .filter(|count| count.is_finite() && *count >= 0.0)
+            .map(|count| count.round() as u64)
+    };
+    let (members, active_members) = match hourly.as_ref().and_then(|read| read.members) {
+        Some(members) => (
+            Some(members as u64),
+            hourly
+                .as_ref()
+                .and_then(|read| read.active_members)
+                .map(|active| active as u64),
+        ),
+        None => (
+            count(previous.and_then(|previous| previous.get("members"))),
+            count(previous.and_then(|previous| previous.get("activeMembers"))),
+        ),
+    };
     let mut result = Map::new();
     result.insert("kind".to_string(), json!("usage"));
     result.insert(
         "days".to_string(),
-        json!(days_between(window.start_day, window.end_day)),
+        json!(if totals.is_some() {
+            LLM_USAGE_SUMMARY_DAYS
+        } else {
+            days_between(window.start_day, window.end_day)
+        }),
     );
     if let Some(newest) = newest_usage_day {
         result.insert("newestUsageDay".to_string(), json!(iso(newest)));
@@ -882,16 +966,55 @@ async fn read_usage(
     if let Some(resources) = fetched.resources {
         result.insert("resources".to_string(), json!(resources));
     }
-    result.insert("daysWithUsage".to_string(), json!(written.days_with_usage));
+    if bucket == UsageBucket::Hour {
+        result.insert("bucket".to_string(), json!("hour"));
+        result.insert(
+            "hoursRead".to_string(),
+            json!(
+                ((covered.end_day - covered.start_day).num_milliseconds() as f64 / 3_600_000.0)
+                    .round() as i64
+            ),
+        );
+        result.insert("complete".to_string(), json!(complete));
+    }
+    result.insert(
+        "daysWithUsage".to_string(),
+        json!(totals.map_or(written.days_with_usage, |totals| totals.days_with_usage)),
+    );
     result.insert("series".to_string(), json!(written.series_count));
     result.insert("pointsWritten".to_string(), json!(written.points_written));
-    result.insert("inputTokens".to_string(), json!(written.input_tokens));
-    result.insert("outputTokens".to_string(), json!(written.output_tokens));
-    result.insert("requests".to_string(), json!(written.requests));
-    result.insert("costUsd".to_string(), json!(written.cost_usd));
+    let (input_tokens, output_tokens, requests, cost_usd) = match totals {
+        Some(totals) => (
+            totals.input_tokens,
+            totals.output_tokens,
+            totals.requests,
+            totals.cost_usd,
+        ),
+        None => (
+            written.input_tokens,
+            written.output_tokens,
+            written.requests,
+            written.cost_usd,
+        ),
+    };
+    result.insert("inputTokens".to_string(), json!(input_tokens));
+    result.insert("outputTokens".to_string(), json!(output_tokens));
+    result.insert("requests".to_string(), json!(requests));
+    result.insert("costUsd".to_string(), json!(cost_usd));
+    if let Some(members) = members {
+        result.insert("members".to_string(), json!(members));
+    }
+    if let Some(active_members) = active_members {
+        result.insert("activeMembers".to_string(), json!(active_members));
+    }
     result.insert("requestCount".to_string(), json!(fetched.request_count));
     result.insert("warnings".to_string(), json!(fetched.warnings));
-    Ok((result, json!({ "cursor": iso(start_of_utc_day(now)) })))
+    let status = if complete {
+        ReadStatus::Success
+    } else {
+        ReadStatus::Partial
+    };
+    Ok((result, next_state, status))
 }
 
 /// A company AI tool's chats since its cursor, kept as AI calls (`run`'s company-tool branch): up
@@ -957,7 +1080,8 @@ async fn read_chats(
         | TestedProvider::Anthropic
         | TestedProvider::AzureOpenAi
         | TestedProvider::GoogleVertexAi
-        | TestedProvider::AwsBedrock => {
+        | TestedProvider::AwsBedrock
+        | TestedProvider::Cursor => {
             return Err(unreachable(
                 "this provider has no conversations to read".to_string(),
             ))
@@ -1029,16 +1153,16 @@ fn conversations_result(
     result
 }
 
-/// Records, on a connection of a provider whose connector is not ported, the read this server
-/// could not make, as Node records a failed read: the attempt, why it failed (which the
-/// connections table shows as "Not working"), a failed result kept over what earlier reads
-/// covered, and the next attempt a day later. It never stamps `lastSuccessfulPullAt`.
+/// Records, on a connection of a provider no catalog lists, the read no connector can make:
+/// the attempt, why it failed (which the connections table shows as "Not working"), a failed
+/// result kept over what earlier reads covered, and the next attempt a day later. It never
+/// stamps `lastSuccessfulPullAt`. (Node's read threw; a recorded failure tells the person.)
 async fn record_not_read(
     pool: &PgPool,
     connection: &Connection,
     now: DateTime<Utc>,
 ) -> ReadOutcome {
-    let message = llm_connection_not_read_message(&connection.provider);
+    let message = LLM_CONNECTION_UNKNOWN_PROVIDER_MESSAGE.to_string();
     let mut result = connection.last_pull_result.clone().unwrap_or_default();
     result.insert("status".to_string(), json!(ReadStatus::Failed.as_str()));
     result.insert("failureKind".to_string(), json!(FailureKind::Other));

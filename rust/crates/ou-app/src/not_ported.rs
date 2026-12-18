@@ -374,13 +374,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 15042,
     },
     NotPortedRoute {
-        answer: "Testing {title} connections is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/llm-observability-connection/test",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",

@@ -65,9 +65,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14466: Test connection of the AI provider accounts and company AI tools whose connector
-    // is not ported yet.
-    ("POST", "/api/llm-observability-connection/test", "#14466"),
     // #15135: Fix with AI on a finding of a telemetry product's AI section.
     ("POST", "/api/telemetry-ai/fix", "#15135"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
