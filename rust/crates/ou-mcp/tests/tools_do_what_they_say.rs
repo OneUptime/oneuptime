@@ -146,6 +146,7 @@ const RUN_HERE: &[&str] = &[
     "get_public_status_page_scheduled_maintenance",
     "get_public_status_page_announcements",
     "record_deployment",
+    "list_ai_insights",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -993,5 +994,44 @@ async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_
         .as_array()
         .is_some_and(|tables| tables.iter().any(|t| t["name"] == "LogItemV3"
             && t["tools"] == json!({ "list": "list_logs", "count": "count_logs" }))));
+    Ok(())
+}
+
+#[test]
+fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_toolsets() -> TestResult
+{
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("list_ai_insights")
+        .ok_or("list_ai_insights")?;
+    // `readOnlyToolAnnotations({ idempotent: true })`.
+    assert_eq!(tool.access, McpToolAccess::Read);
+    assert!(!tool.is_mutating());
+    assert_eq!(tool.annotations.title, "List AI Insights");
+    assert!(tool.annotations.read_only_hint);
+    assert!(!tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["closed-loop", "sre", "telemetry"]);
+    // A read-only server keeps it; it is not in the core listing, and is callable by name.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "list_ai_insights")
+    };
+    for toolset in ["closed-loop", "ai", "sre", "telemetry", "all"] {
+        assert!(listed(Some(&[toolset]), read_only), "{toolset}");
+    }
+    assert!(!listed(None, WritePolicy::default()));
+    assert!(catalog
+        .resolve_callable_tool("list_ai_insights", None, read_only)
+        .is_ok());
     Ok(())
 }

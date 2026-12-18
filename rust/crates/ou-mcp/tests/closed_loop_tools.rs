@@ -27,7 +27,9 @@ use ou_db_pg::{
     UserPermission, UserTenantAccessPermission,
 };
 use ou_mcp::catalog::McpToolFailure;
-use ou_mcp::closed_loop_tools::{READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME};
+use ou_mcp::closed_loop_tools::{
+    LIST_AI_INSIGHTS_TOOL_NAME, READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME,
+};
 use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
 use serde_json::{json, Value};
@@ -863,5 +865,301 @@ async fn a_change_far_from_now_is_recorded_now_and_its_title_is_redacted_in_the_
         .find(|row| row["_id"] == answer["changeEventId"])
         .ok_or("the hotfix's change event")?;
     assert_eq!(hotfix["title"], json!(title));
+    Ok(())
+}
+
+// ============================================================================
+// `list_ai_insights`
+// ============================================================================
+
+/// Inserts `row`'s fields as a row of the Postgres table `table`; every other column is its
+/// default.
+async fn insert_row(pool: &PgPool, table: &str, row: Value) -> TestResult {
+    let columns = row
+        .as_object()
+        .map(|row| {
+            row.keys()
+                .map(|key| format!("\"{key}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{table}\" ({columns}) SELECT {columns} FROM jsonb_populate_record(NULL::\"{table}\", $1)"
+    )))
+    .bind(&row)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("{table} {row}: {error}"))?;
+    Ok(())
+}
+
+/// Makes an AI insight of `project`, last seen `days` ago, with `fields`: its ID.
+async fn insight(
+    pool: &PgPool,
+    project: &str,
+    title: &str,
+    days: i64,
+    fields: Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4().to_string();
+    let seen = (Utc::now() - ChronoDuration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut row = json!({
+        "_id": id, "version": 1, "projectId": project, "title": title,
+        "insightType": "ExceptionSpike", "status": "Detected", "severity": "High",
+        "fingerprint": title, "detailMarkdown": format!("Evidence of {title}"),
+        "firstSeenAt": seen, "lastSeenAt": seen, "occurrenceCount": 2,
+    });
+    if let (Some(row), Some(fields)) = (row.as_object_mut(), fields.as_object()) {
+        row.extend(fields.clone());
+    }
+    insert_row(pool, "AIInsight", row).await?;
+    Ok(id)
+}
+
+/// Makes an AI run of project A of `run_type`, asked for by `user` or by no one: its ID.
+async fn ai_run(
+    pool: &PgPool,
+    run_type: &str,
+    user: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4().to_string();
+    insert_row(
+        pool,
+        "AIRun",
+        json!({ "_id": id, "version": 1, "projectId": PROJECT_A, "runType": run_type, "userId": user }),
+    )
+    .await?;
+    Ok(id)
+}
+
+/// Calls `list_ai_insights` over `/mcp` as `api_key`: whether it failed, and what it said.
+async fn list_insights(
+    app: &Router,
+    api_key: &str,
+    arguments: Value,
+) -> Result<(bool, Value), Box<dyn std::error::Error>> {
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": LIST_AI_INSIGHTS_TOOL_NAME, "arguments": arguments }
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(HEADER_X_API_KEY, api_key)
+        .body(Body::from(body.to_string()))?;
+    let response = app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    let result = &answer["result"];
+    Ok((
+        result["isError"].as_bool().unwrap_or(false),
+        result["structuredContent"].clone(),
+    ))
+}
+
+/// The titles of the insights an answer lists, in order.
+fn titles(answer: &Value) -> Vec<&str> {
+    answer["insights"]
+        .as_array()
+        .map(|insights| {
+            insights
+                .iter()
+                .filter_map(|insight| insight["title"].as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_behind_them(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    // OneUptime's own investigation, which the project reads, and a person's chat, which only
+    // that person reads.
+    let investigation = ai_run(&pool, "Investigation", None).await?;
+    let chat = ai_run(&pool, "Chat", Some(USER)).await?;
+    let long_triage = format!("The deploy broke the cart. {}", "x".repeat(700));
+    let spike = insight(
+        &pool,
+        PROJECT_A,
+        "Checkout exceptions spiked",
+        1,
+        json!({
+            "telemetryServiceId": CHECKOUT, "serviceName": "checkout",
+            "triageAiRunId": investigation, "triageSummaryMarkdown": long_triage,
+            "evidence": { "count": 42, "service": "checkout" },
+        }),
+    )
+    .await?;
+    let latency = insight(
+        &pool,
+        PROJECT_A,
+        "Cart latency regressed",
+        2,
+        json!({ "insightType": "TraceLatencyRegression", "severity": "Medium", "triageAiRunId": chat }),
+    )
+    .await?;
+    insight(
+        &pool,
+        PROJECT_A,
+        "Queue depth drifted",
+        45,
+        json!({ "insightType": "MetricDrift", "severity": "Low", "humanVerdict": "Dismissed" }),
+    )
+    .await?;
+    insight(&pool, PROJECT_B, "Billing exceptions spiked", 1, json!({})).await?;
+    let Mcp { app, backend, keys } = mcp(&pool, client)?;
+
+    // An API key reads the month's insights, but not one a person's own AI run triaged.
+    let (failed, listed) = list_insights(&app, &keys.writer_a, json!({})).await?;
+    assert!(!failed, "{listed}");
+    assert_eq!(titles(&listed), ["Checkout exceptions spiked"], "{listed}");
+    assert_eq!(listed["success"], json!(true));
+    assert_eq!(listed["tool"], json!(LIST_AI_INSIGHTS_TOOL_NAME));
+    assert_eq!(
+        (&listed["returnedCount"], &listed["totalCount"], &listed["skip"], &listed["limit"], &listed["hasMore"]),
+        (&json!(1), &json!(1), &json!(0), &json!(20), &json!(false))
+    );
+    let first = &listed["insights"][0];
+    assert_eq!(first["id"], json!(spike));
+    assert_eq!(first["serviceId"], json!(CHECKOUT));
+    assert_eq!(first["serviceName"], json!("checkout"));
+    assert_eq!(first["insightType"], json!("ExceptionSpike"));
+    assert_eq!(first["severity"], json!("High"));
+    assert_eq!(first["occurrenceCount"], json!(2));
+    assert_eq!(first["triageAiRunId"], json!(investigation));
+    assert_eq!(first["fixAiRunId"], Value::Null);
+    assert_eq!(first["humanVerdict"], Value::Null);
+    assert!(first["lastSeenAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{first}");
+    // A list holds a triage summary to 600 characters, and says it cut one.
+    let triage = first["triageSummary"].as_str().unwrap_or_default();
+    assert_eq!(triage.chars().count(), 600, "{triage}");
+    assert!(triage.starts_with("The deploy broke the cart.") && triage.ends_with('\u{2026}'));
+    assert_eq!(listed["isTruncated"], json!(true));
+    assert!(first.get("detailMarkdown").is_none() && first.get("evidence").is_none());
+    assert_eq!(
+        first["url"],
+        json!(format!("{DASHBOARD}/{PROJECT_A}/ai/insights/{spike}"))
+    );
+    assert_eq!(
+        listed["citation"],
+        json!({ "label": "AI Insights (1 of 1)", "url": format!("{DASHBOARD}/{PROJECT_A}/ai/insights") })
+    );
+    // A read-only key reads them too.
+    let (failed, read_only) = list_insights(&app, &keys.read_only_a, json!({})).await?;
+    assert!(!failed, "{read_only}");
+    assert_eq!(titles(&read_only), ["Checkout exceptions spiked"]);
+
+    // The person whose chat triaged one reads it too, counted.
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool(LIST_AI_INSIGHTS_TOOL_NAME)
+        .ok_or(LIST_AI_INSIGHTS_TOOL_NAME)?;
+    let signed_in = ToolExecutionContext {
+        project_id: Some(PROJECT_A.to_string()),
+        user_id: Some(USER.to_string()),
+        is_oauth: true,
+        delegation_token: Some(READ_ONLY_TOKEN.to_string()),
+        can_write: false,
+        ..ToolExecutionContext::default()
+    };
+    let theirs = backend
+        .execute_tool_reporting_status(&catalog, tool, &serde_json::Map::new(), &signed_in)
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    assert_eq!(
+        titles(&theirs),
+        ["Checkout exceptions spiked", "Cart latency regressed"],
+        "{theirs}"
+    );
+    assert_eq!(theirs["totalCount"], json!(2));
+
+    // Further back, by severity in any case, and by verdict.
+    let (_, longer) = list_insights(&app, &keys.writer_a, json!({ "lookbackDays": 60 })).await?;
+    assert_eq!(
+        titles(&longer),
+        ["Checkout exceptions spiked", "Queue depth drifted"]
+    );
+    let (_, low) = list_insights(
+        &app,
+        &keys.writer_a,
+        json!({ "lookbackDays": 60, "severity": " low " }),
+    )
+    .await?;
+    assert_eq!(titles(&low), ["Queue depth drifted"]);
+    let (_, dismissed) = list_insights(
+        &app,
+        &keys.writer_a,
+        json!({ "lookbackDays": 90, "humanVerdict": "Dismissed" }),
+    )
+    .await?;
+    assert_eq!(titles(&dismissed), ["Queue depth drifted"]);
+
+    // One by its id, with its evidence; not one a person's own AI run triaged.
+    let (_, one) = list_insights(&app, &keys.writer_a, json!({ "insightId": spike })).await?;
+    assert_eq!(titles(&one), ["Checkout exceptions spiked"]);
+    assert_eq!(
+        one["insights"][0]["detailMarkdown"],
+        json!("Evidence of Checkout exceptions spiked")
+    );
+    assert_eq!(
+        one["insights"][0]["evidence"],
+        json!({ "count": 42, "service": "checkout" })
+    );
+    assert_eq!(
+        one["citation"],
+        json!({
+            "label": format!("AI Insight {spike}"),
+            "url": format!("{DASHBOARD}/{PROJECT_A}/ai/insights/{spike}"),
+        })
+    );
+    let (_, hidden) = list_insights(&app, &keys.writer_a, json!({ "insightId": latency })).await?;
+    assert_eq!(hidden["returnedCount"], json!(0), "{hidden}");
+    assert_eq!(hidden["totalCount"], json!(0));
+
+    // Another project's key reads its own.
+    let (_, theirs) = list_insights(&app, &keys.writer_b, json!({})).await?;
+    assert_eq!(titles(&theirs), ["Billing exceptions spiked"]);
+
+    // What Node refused, refused in its words.
+    for (arguments, status, error) in [
+        (
+            json!({ "since": "yesterday" }),
+            400,
+            "Unexpected argument(s) for 'list_ai_insights': since.",
+        ),
+        (
+            json!({ "severity": "Urgent" }),
+            400,
+            "Invalid 'severity': \"Urgent\". Expected one of: High, Medium, Low.",
+        ),
+        (
+            json!({ "insightId": "not-a-uuid" }),
+            400,
+            "'insightId' must be a valid UUID like \"550e8400-e29b-41d4-a716-446655440000\".",
+        ),
+        (
+            json!({ "lookbackDays": "seven" }),
+            400,
+            "Numeric pagination parameter is invalid.",
+        ),
+    ] {
+        let (failed, answer) = list_insights(&app, &keys.writer_a, arguments.clone()).await?;
+        assert!(failed, "{arguments}: {answer}");
+        assert_eq!(answer["statusCode"], json!(status), "{arguments}: {answer}");
+        assert_eq!(answer["error"], json!(error), "{arguments}: {answer}");
+    }
+    // Whoever may not read insights reads none; nor does the Master API Key or a blocked project.
+    for key in [&keys.viewer_a, &keys.master, &keys.blocked_project] {
+        let (failed, answer) = list_insights(&app, key, json!({})).await?;
+        assert!(failed, "{answer}");
+        assert!(answer.get("insights").is_none(), "{answer}");
+    }
     Ok(())
 }
