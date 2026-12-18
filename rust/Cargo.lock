@@ -2620,6 +2620,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-command-redaction"
+version = "18.8.0"
+dependencies = [
+ "fancy-regex",
+ "ou-resource-policy",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
