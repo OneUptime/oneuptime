@@ -2165,7 +2165,17 @@ async fn a_status_page_subscriber_is_texted_through_the_page_s_config_or_the_ser
     let dispatcher =
         ChannelDispatcher::new(pool.clone(), None, &env, true, "https://app.example.com")
             .with_twilio_base_url(twilio);
+    // The status page the texts are about: the SMS log names it.
     let page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Acme Status', $3, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("status-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
     let subscriber = |config: Option<Uuid>| NotificationAbout {
         project_id: Some(project_id),
         status_page_id: Some(page_id),
