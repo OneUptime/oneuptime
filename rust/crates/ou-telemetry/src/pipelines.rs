@@ -108,7 +108,9 @@ pub enum FilterOp {
     LikeSubstring(String),
     /// `LIKE` whose pattern has a `%`: the whole value must match, `%` any run
     /// and `_` any one character, neither crossing a line break, case aside.
-    LikeRegex(Regex),
+    /// The compiled pattern, and its text, which ClickHouse's `match` reads the
+    /// same way when a drop filter's matches are counted.
+    LikeRegex(Regex, String),
     /// Membership (`IN (...)`).
     In(HashSet<String>),
 }
@@ -387,7 +389,8 @@ fn like_op(raw: String) -> Option<FilterOp> {
         }
     }
     pat.push('$');
-    Regex::new(&pat).ok().map(FilterOp::LikeRegex)
+    let regex = Regex::new(&pat).ok()?;
+    Some(FilterOp::LikeRegex(regex, pat))
 }
 
 fn push_regex_escaped(out: &mut String, ch: char) {
@@ -489,7 +492,7 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
                 FilterOp::Eq(target) => &val == target,
                 FilterOp::Ne(target) => &val != target,
                 FilterOp::LikeSubstring(sub) => val.to_lowercase().contains(sub.as_str()),
-                FilterOp::LikeRegex(re) => re.is_match(&val),
+                FilterOp::LikeRegex(re, _) => re.is_match(&val),
                 FilterOp::In(set) => set.contains(&val),
             }
         }
@@ -1562,15 +1565,10 @@ fn find_email_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize
     merge_byte_ranges(ranges)
 }
 
-fn scrub_string_with_rule(
-    input: &str,
-    compiled: &CompiledScrubRule,
-    project_id: &str,
-    secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
-) -> (String, u64) {
-    let matched_ranges: Vec<(usize, usize)> = match compiled.rule.pattern_type {
+/// Where a rule that reads values finds what it hides in `input`, as byte ranges, left to right:
+/// the matches of its pattern, by its pattern type's own finder.
+fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)> {
+    match compiled.rule.pattern_type {
         ScrubPatternType::IpAddress => find_ip_scrub_ranges(input),
         ScrubPatternType::PhoneNumber => find_phone_scrub_ranges(input),
         ScrubPatternType::CreditCard => {
@@ -1584,7 +1582,39 @@ fn scrub_string_with_rule(
             .flat_map(|re| js_global_matches(re, input))
             .map(|m| (m.start(), m.end()))
             .collect(),
-    };
+    }
+}
+
+/// Whether a rule finds what it hides in `text`, as ingest finds it when it scrubs a value
+/// (`ScrubRegExp.matchRanges` holds a match): an IP Address rule a public or documentation
+/// address, a Credit Card rule a number that passes Luhn, a Custom rule a match of its pattern.
+/// False for a rule that reads keys rather than values (Sensitive Attribute Keys, Named
+/// Attributes): what it hides is told by the key.
+pub fn does_scrub_rule_find(compiled: &CompiledScrubRule, text: &str) -> bool {
+    !matches!(
+        compiled.rule.pattern_type,
+        ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+    ) && !scrub_ranges(text, compiled).is_empty()
+}
+
+/// Whether a Sensitive Attribute Keys rule's denylist names an attribute's key, as ingest reads
+/// the key (`SCRUB_RULE_SENSITIVE_KEY_REGEX`, case aside).
+pub fn is_sensitive_attribute_key(key: &str) -> bool {
+    builtin_scrub_regexes()
+        .sensitive_keys
+        .as_ref()
+        .is_some_and(|re| re.is_match(key))
+}
+
+fn scrub_string_with_rule(
+    input: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+    now_str: &str,
+    sidecars: &mut ScrubSidecars,
+) -> (String, u64) {
+    let matched_ranges = scrub_ranges(input, compiled);
 
     if matched_ranges.is_empty() {
         return (input.to_string(), 0);

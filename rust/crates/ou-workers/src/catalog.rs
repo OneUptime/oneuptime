@@ -522,8 +522,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// AI's runs, its insight scan reads with its detectors and redaction, its GitHub run
 /// outcomes answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync
 /// reads OneUptime AI's pull requests from their code hosts, its minted token sweep revokes
-/// the short-lived GitLab tokens code fixes pushed with on GitLab, and its sweep over
-/// OneUptime AI's fixes settles those their runs left undone, `ou_domain_core`'s cloud
+/// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
+/// AI's fixes settle those their runs left undone and see whether the others helped, and its
+/// evaluator has a rule whose fixes stopped helping ask again, `ou_domain_core`'s cloud
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud cost views get a group per value of their
 /// tag or per owner team, its cloud savings make changes in customers' clouds
@@ -532,16 +533,17 @@ impl DomainJobExecutor for NoRustExecutor {
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their
 /// certificates and `HOST`'s from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
-/// its network jobs roll sites up, import and age out what discovery found and provision
-/// alert policies' monitors through the services' hooks,
+/// its network jobs roll sites up, add a Meraki organization's devices, import and age out
+/// what discovery found and provision alert policies' monitors through the services' hooks,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
-/// to, `ou_telemetry_jobs` meters telemetry usage, erases
-/// the session recordings people ask to have erased and publishes the session replay
-/// budgets, and `ou_monitor` judges Probe Status monitors and keeps how far behind each
-/// probe is. The domain's executor here refuses them, and a registry without the domain
-/// crate's executors neither schedules nor takes them.
+/// to, `ou_telemetry_jobs` meters telemetry usage and publishes it as metrics, erases the
+/// session recordings people ask to have erased, publishes the session replay budgets and works
+/// out the values of the measurements projects define, and `ou_monitor` judges Probe Status
+/// monitors and keeps how far behind each probe is. The domain's executor here refuses them,
+/// and a registry without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
+    "AI:EvaluateAdaptiveAutonomy",
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
@@ -552,6 +554,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIInsight:ScanForInsights",
     "AlertOwner:SendUnresolvedReminderNotification",
     "AutoRemediation:SettleStrandedSuggestions",
+    "AutoRemediation:VerifyRemediations",
     "Certificates:NotifyCustomDomainOwners",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
@@ -572,7 +575,9 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "Measurement:Backfill",
     "NetworkAlertPolicy:ReconcilePolicies",
+    "NetworkControllerConnection:AddDevices",
     "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
     "NetworkDeviceDiscovery:ProcessAutoImportRules",
     "NetworkDeviceDiscovery:RequeueRecurringScans",
@@ -596,6 +601,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryUsage:MeterTelemetryUsage",
+    "TelemetryUsage:PublishTelemetryUsageMetrics",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].

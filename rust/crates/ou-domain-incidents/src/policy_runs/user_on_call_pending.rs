@@ -1430,16 +1430,6 @@ async fn record_transient_failure(
             );
         }
         let _ = deps.cache.delete(&fk).await;
-        // If every page on the run's current escalation level has now ended in Error,
-        // accelerate escalation (`executeNextEscalationRuleInMinutes = 0`) so the run
-        // moves immediately to the next level (`OnCallUndeliveredLevel`, `#14414` F4d).
-        if let Err(err) = accelerate_if_level_undelivered(deps.pool, log_id).await {
-            tracing::error!(
-                log_id = %log_id,
-                error = %err,
-                "Failed to accelerate undelivered escalation level"
-            );
-        }
     } else {
         let retry_at = now.timestamp_millis() + backoff_minutes(tries) * 60_000;
         let rec = LogFailureBackoff {
@@ -1456,52 +1446,6 @@ async fn record_transient_failure(
         }
     }
     report.failed = report.failed.saturating_add(1);
-}
-
-async fn accelerate_if_level_undelivered(
-    pool: &PgPool,
-    user_log_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    let row: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyEscalationRuleId"
-           FROM "UserOnCallLog"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_log_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some((exec_id, Some(rule_id))) = row else {
-        return Ok(());
-    };
-    let still_reachable: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "UserOnCallLog"
-               WHERE "onCallDutyPolicyExecutionLogId" = $1
-                 AND "onCallDutyPolicyEscalationRuleId" = $2
-                 AND "deletedAt" IS NULL
-                 AND "status" <> 'Error'
-           )"#,
-    )
-    .bind(exec_id)
-    .bind(rule_id)
-    .fetch_one(pool)
-    .await?;
-    if !still_reachable {
-        sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog"
-               SET "executeNextEscalationRuleInMinutes" = 0,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "lastExecutedEscalationRuleId" = $2
-                 AND "status" = 'Executing'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(exec_id)
-        .bind(rule_id)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
 }
 
 async fn load_cover_page_record(

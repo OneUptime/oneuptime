@@ -257,6 +257,7 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
             project_llm: Arc::clone(&llm) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(PgAiRunLimitsReader::new(f.pool.clone())),
             external_mcp: None,
+            model_service: None,
         },
         Some(run),
         None,

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::{approve_and_execute_suggestion_pg, evaluate_rules_for_incident};
 use ou_jobs::{ClaimedJob, PgJobQueue};
 use serde_json::json;
@@ -45,7 +46,7 @@ async fn a_runbook_a_person_approved_waits_for_a_worker() -> TestResult {
         &world.pool,
         world.project_id,
         fix,
-        None,
+        Approver::NotSignedIn(None),
         None,
         None,
         "Dashboard",

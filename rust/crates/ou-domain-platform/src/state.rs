@@ -33,6 +33,7 @@ use ou_db_pg::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
@@ -4284,6 +4285,10 @@ pub struct PlatformDomainState {
     /// Microsoft Teams app and its locks in Valkey; where none is set, one
     /// made from the store's database for each request.
     pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
+    /// What posts a test as a project's bot ("Send Test Now"). The server sets its own, with
+    /// the tables' hooks and the Microsoft Teams app; where none is set, one made from the
+    /// store's database for each request.
+    pub workspace_bot_posts: Option<WorkspaceBotPosts>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4359,6 +4364,7 @@ impl PlatformDomainState {
             receiving_coverage,
             import_query_converter: None,
             workspace_user_groups: None,
+            workspace_bot_posts: None,
         }
     }
 
@@ -4567,6 +4573,12 @@ impl PlatformDomainState {
     /// Keeps the on-call user groups in step through `engine`.
     pub fn with_workspace_user_groups(mut self, engine: Arc<WorkspaceUserGroupSync>) -> Self {
         self.workspace_user_groups = Some(engine);
+        self
+    }
+
+    /// Posts tests as projects' bots through `posts`.
+    pub fn with_workspace_bot_posts(mut self, posts: WorkspaceBotPosts) -> Self {
+        self.workspace_bot_posts = Some(posts);
         self
     }
 
