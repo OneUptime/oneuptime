@@ -335,10 +335,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
+        answer: "OneUptime AI's fixes from a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/ai-investigation/code-fix-suggestion",
-            "POST /api/ai-investigation/create-fix-task",
             "POST /api/ai-investigation/create-performance-fix-task",
             "POST /api/ai-investigation/create-profile-fix-task",
             "POST /api/ai-investigation/create-telemetry-improvement-task",
@@ -353,7 +351,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/cloud-savings/fix-in-code",
         ],
-        issue: 14468,
+        issue: 14929,
     },
     NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
@@ -519,13 +517,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14510,
     },
     NotPortedRoute {
-        answer: "Testing a workspace summary is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-notification-summary/test/:workspaceNotificationSummaryId",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -573,11 +564,18 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
     },
     NotPortedHook {
-        table: "CloudAccount",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
+        table: "CephCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "CloudResource",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and named one after its identifier, stored trimmed.",
     },
     NotPortedHook {
         table: "DashboardOIDC",
@@ -608,6 +606,27 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
     },
     NotPortedHook {
+        table: "DatabaseServer",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "DockerHost",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "DockerSwarmCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "FormOIDC",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -620,6 +639,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
+    },
+    NotPortedHook {
+        table: "Host",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "HostConnectionTest",
@@ -650,6 +676,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
     },
     NotPortedHook {
+        table: "KubernetesCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "Monitor",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -668,14 +701,14 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules, owners or overrides changed.",
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules or owners changed.",
     },
     NotPortedHook {
-        table: "OnCallDutyPolicyUserOverride",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Checked override times, people and team permissions, refused overlapping overrides, protected past ones, posted feed and Slack or Teams messages and refreshed the roster at once.",
+        table: "OpenStackCloud",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "OpenStackCloudCheck",
@@ -692,11 +725,32 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
     },
     NotPortedHook {
+        table: "PodmanHost",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "ProxmoxCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "ResourceAiAgent",
         when: &[When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14521,
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
+    },
+    NotPortedHook {
+        table: "RumApplication",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
     },
     NotPortedHook {
         table: "ScheduledMaintenance",
@@ -713,11 +767,32 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
+        table: "ServerlessFunction",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
+    },
+    NotPortedHook {
+        table: "Service",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored.",
+    },
+    NotPortedHook {
         table: "StatusPagePrivateUserSession",
         when: &[When::Update],
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
+    },
+    NotPortedHook {
+        table: "StorageArray",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored.",
     },
     NotPortedHook {
         table: "StorageArrayConnection",
@@ -745,7 +820,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Looked again at a level once one of its notifications was reported undelivered, and moved its run on at once when none of the level's pages could reach anybody; an answer an alternative provider's keypad or a custom channel's button writes straight to the table redraws neither the run's chat message nor the step's channel list.",
+        missing: "Drew the run's chat message and the step's channel list again when a page was answered on an alternative phone provider's keypad or by a custom channel's button: those answers are written straight to the table.",
     },
     NotPortedHook {
         table: "UserSession",
@@ -755,11 +830,25 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
+        table: "VMwareVCenter",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "XcpNgConnectionTest",
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
         missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
+    },
+    NotPortedHook {
+        table: "XcpNgPool",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 
