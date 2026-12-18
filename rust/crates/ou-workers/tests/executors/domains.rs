@@ -691,7 +691,8 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .fetch_one(&pool)
     .await?;
 
-    // 4. Expired SecurityBlock + stuck SecurityPlaybookRun + AI-held SecurityCase
+    // 4. Expired SecurityBlock + AI-held SecurityCase (a stuck playbook run is
+    // `ou-domain-security`'s to recover, `RUN_BY_A_DOMAIN_CRATE`)
     let sec_block_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "SecurityBlock"
            (version, "projectId", "indicatorType", value, action, state, "expiresAt")
@@ -732,17 +733,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .bind(sec_status_id)
     .bind(sec_priority_id)
     .bind(now - ChronoDuration::minutes(10))
-    .fetch_one(&pool)
-    .await?;
-
-    let playbook_run_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityPlaybookRun"
-           (version, "projectId", "securityCaseId", "playbookName", trigger, status, "startedAt")
-           VALUES (1, $1, $2, 'IsolateHost', 'Manual', 'Running', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(sec_case_id)
-    .bind(now - ChronoDuration::minutes(60))
     .fetch_one(&pool)
     .await?;
 
@@ -804,12 +794,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         )
         .await?
         .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(&deps, "SecurityPlaybooks:RecoverRuns", JobDeadline::none())
-            .await?
-            .records_processed,
         1
     );
     assert_eq!(
@@ -877,13 +861,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
             .fetch_one(&pool)
             .await?;
     assert_eq!(block_state, "Expired");
-
-    let pb_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "SecurityPlaybookRun" WHERE _id = $1"#)
-            .bind(playbook_run_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(pb_status, "Failed");
 
     let case_row = sqlx::query(
         r#"SELECT "aiHoldOutcome", "acknowledgeMissedAt" FROM "SecurityCase" WHERE _id = $1"#,

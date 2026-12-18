@@ -35,7 +35,6 @@ const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
 const KUBERNETES_REFRESH_INTERVALS_KEPT: i32 = 3;
 const CONNECTION_TEST_EXPIRE_MINUTES: i64 = 10;
-const PLAYBOOK_RUN_TIMEOUT_MINUTES: i64 = 30;
 const FEED_FETCH_RETENTION_DAYS: i64 = 30;
 const CAPTURE_RETENTION_DAYS: i64 = 30;
 const NETWORK_POLL_STALE_MINUTES: i64 = 15;
@@ -297,29 +296,12 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             }
 
             // Network (13)
-            "NetworkControllerConnection:ReadDueConnections" => {
-                advance_due_connections(
-                    &self.deps,
-                    "NetworkControllerConnection",
-                    15,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "NetworkControllerConnection:Read" => {
-                mark_single_connection_read(
-                    &self.deps,
-                    "NetworkControllerConnection",
-                    ctx,
-                    "networkControllerConnectionId",
-                )
-                .await?
-            }
             "NetworkDeviceMonitor:CheckStalePolls" => {
                 check_stale_network_device_polls(&self.deps, &ctx.deadline).await?
             }
-            // Network sites' rollups and discovery's jobs roll up, import and write what Node's
-            // did: they are `ou_domain_core::infra_jobs`'s, which the server registers over this.
+            // Network sites' rollups, discovery's jobs and network controllers' reads roll up,
+            // import, read and write what Node's did: they are `ou_domain_core::infra_jobs`'s,
+            // which the server registers over this.
             "NetworkSite:RecomputeStaleRollups"
             | "NetworkSite:RecomputeDueRollups"
             | "NetworkDeviceDiscovery:AgeOutDiscoveredDevices"
@@ -329,7 +311,9 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "NetworkDeviceDiscovery:SweepDiscoveryImports"
             | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory"
             | "NetworkAlertPolicy:ReconcilePolicies"
-            | "NetworkControllerConnection:AddDevices" => {
+            | "NetworkControllerConnection:AddDevices"
+            | "NetworkControllerConnection:Read"
+            | "NetworkControllerConnection:ReadDueConnections" => {
                 return Err(HandlerError::Failed(format!(
                     "{} is run by the network jobs' executors (ou_domain_core::infra_jobs), which this process did not register.",
                     spec.name
@@ -344,19 +328,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 delete_expired_packet_captures(&self.deps, &ctx.deadline).await?
             }
 
-            // DeviceManagement (2)
-            "DeviceManagementConnection:ReadDueConnections" => {
-                advance_due_connections(&self.deps, "DeviceManagementConnection", 15, &ctx.deadline)
-                    .await?
-            }
-            "DeviceManagementConnection:Read" => {
-                mark_single_connection_read(
-                    &self.deps,
-                    "DeviceManagementConnection",
-                    ctx,
-                    "deviceManagementConnectionId",
-                )
-                .await?
+            // DeviceManagement (2): a connection's read stores its fleet's devices, apps, groups
+            // and check-ins as Node's did: `ou_domain_core::infra_jobs`'s, which the server
+            // registers over this.
+            "DeviceManagementConnection:ReadDueConnections" | "DeviceManagementConnection:Read" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the device management jobs' executor (ou_domain_core::infra_jobs), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // DataObservability (10)
@@ -460,11 +439,15 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_security_cases_job(&self.deps, spec.name, &ctx.deadline).await?
             }
 
-            // SecurityPlaybooks (2)
-            "SecurityPlaybooks:RecoverRuns" => {
-                recover_stuck_security_playbook_runs(&self.deps, &ctx.deadline).await?
+            // SecurityPlaybooks (2): a run takes its steps, and the recovery pass queues lost runs
+            // again and fails those a worker left - `ou_domain_security`'s, which the server
+            // registers over this one.
+            "SecurityPlaybooks:RecoverRuns" | "SecurityPlaybooks:RunPlaybook" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the security playbook executors (ou_domain_security), which this process did not register.",
+                    spec.name
+                )));
             }
-            "SecurityPlaybooks:RunPlaybook" => run_security_playbook(&self.deps, ctx).await?,
 
             // ThreatIntel (2)
             "ThreatIntel:PollThreatIntelFeeds" => {
@@ -767,11 +750,11 @@ async fn cleanup_stale_cloud_resources(
 /// NEVER THE WHOLE INVENTORY AT ONCE (Node's rule for Proxmox and XCP-ng, `#7439`),
 /// here as in every inventory prune of this file: a child goes only while another
 /// child of the same parent is fresh. A parent whose reads stopped describing its
-/// objects - an agent that cannot read its API, ingest catching up on a backlog, or
-/// a server that does not write the inventory from telemetry yet (`#14502`) - has
-/// not lost every object, and pruning then would empty its pages for a fault that
-/// is not in it. Without it, every connected parent's inventory from before the
-/// upgrade went 15 minutes after it (`#14440`).
+/// objects - an agent that cannot read its API, or ingest catching up on a backlog -
+/// has not lost every object, and pruning then would empty its pages for a fault that
+/// is not in it. The one exception is a function's warm environments: its platform
+/// recycles them all, and a function its platform's own metrics keep alive has none
+/// once it scaled to zero (Node's rule, checked again for `#14502`).
 #[allow(clippy::too_many_arguments)]
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
@@ -792,17 +775,23 @@ async fn cleanup_connected_parent_children(
 
     let mut total_deleted = 0u64;
     let mut after_id: Option<Uuid> = None;
-    let del_sql = format!(
-        r#"DELETE FROM "{child_table}" AS c
-           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
-           WHERE c."{parent_fk_col}" = p.parent_id
-             AND c."lastSeenAt" < p.cutoff
-             AND EXISTS (
+    let while_one_is_fresh = if child_table == "ServerlessFunctionInstance" {
+        String::new()
+    } else {
+        format!(
+            r#" AND EXISTS (
                  SELECT 1 FROM "{child_table}" AS fresh
                  WHERE fresh."{parent_fk_col}" = p.parent_id
                    AND fresh."lastSeenAt" >= p.cutoff
                    AND fresh."deletedAt" IS NULL
              )"#
+        )
+    };
+    let del_sql = format!(
+        r#"DELETE FROM "{child_table}" AS c
+           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
+           WHERE c."{parent_fk_col}" = p.parent_id
+             AND c."lastSeenAt" < p.cutoff{while_one_is_fresh}"#
     );
     while !deadline.has_passed() {
         let parents = fetch_connected_parents(&deps.pool, parent_table, after_id).await?;
@@ -2031,72 +2020,6 @@ async fn check_security_case_response_steps(
     .bind(now)
     .bind(next_check)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn recover_stuck_security_playbook_runs(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(PLAYBOOK_RUN_TIMEOUT_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = 'Failed',
-               "completedAt" = $1,
-               "errorMessage" = 'Playbook run timed out and was recovered.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityPlaybookRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND COALESCE("startedAt", "createdAt") < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn run_security_playbook(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let run_id = data
-        .get("securityPlaybookRunId")
-        .or_else(|| data.get("runId"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(id) = run_id else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = 'Completed',
-               "startedAt" = COALESCE("startedAt", $2),
-               "completedAt" = $2,
-               "updatedAt" = $2
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "status" IN ('Pending', 'Queued', 'Running')"#,
-    )
-    .bind(id)
-    .bind(now)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;

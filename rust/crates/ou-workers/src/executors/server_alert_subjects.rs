@@ -22,18 +22,26 @@
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//! - `globalRunners`: a global Runner that heartbeated once is marked
+//!   offline by `Runner:UpdateLiveStatus` (`GlobalRunnerHeartbeats.getOutage`,
+//!   `read_global_runners`);
+//! - `valkeyPressure`: Valkey under memory or eviction pressure
+//!   (`evaluateValkeyPressure`, [`valkey_pressure`] of
+//!   [`read_valkey_health`]);
 //! - `backgroundWork`: no server takes jobs from paging's, notifications' or
 //!   the scheduled jobs' queue, or their scheduled jobs are late
 //!   (`QueueLiveness`, read from `ou_jobs`);
 //! - `postgresConnections`: PostgreSQL's connections nearly all used
 //!   (`readPostgresConnectionCounts`);
+//! - `clickhouseBackpressure`: ClickHouse pushes back on the telemetry's
+//!   inserts, so ingest pauses (`TelemetryInsertBackpressure.isActive`,
+//!   the marker the telemetry writer keeps in Valkey);
 //! - `clickhouseDisk`: ClickHouse's fullest disk almost full
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack and Microsoft Teams apps, the global probes behind or stopped,
-//! the global Runners, the App replicas refusing probe work, Valkey under
-//! pressure, ClickHouse's insert backpressure, and backups (see
+//! kept as it was: the Slack and Microsoft Teams apps, the global probes
+//! behind or stopped, the App replicas refusing probe work, and backups (see
 //! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
 
 use std::collections::BTreeMap;
@@ -55,7 +63,16 @@ use crate::executors::server_sending_states::{
     read_extended_channel_states, ServerChannelState, ServerExtendedChannel,
     ServerExtendedChannelState, ServerSendingState, ServerSendingStates,
 };
+use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
+use ou_admin::own_work::{read_global_runners, GlobalRunner};
+use ou_admin::valkey_health::{
+    read_valkey_health, valkey_pressure, ValkeyPressure, COUNTER_READINGS_KEY,
+    DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
+};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_db_pg::server_products::SERVER_PRODUCTS_ENV_VAR;
 
 /// At most one message about a subject an hour (`SERVER_ALERT_MIN_INTERVAL_MS`).
 pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
@@ -65,7 +82,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 11] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 14] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -74,8 +91,11 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 11] = [
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
     ServerAlertSubject::GlobalProbes,
+    ServerAlertSubject::GlobalRunners,
     ServerAlertSubject::BackgroundWork,
+    ServerAlertSubject::ValkeyPressure,
     ServerAlertSubject::PostgresConnections,
+    ServerAlertSubject::ClickhouseBackpressure,
     ServerAlertSubject::ClickhouseDisk,
 ];
 
@@ -262,6 +282,48 @@ pub struct ClickhouseDiskSignal {
     pub critical_percent: f64,
 }
 
+/// What the Outage Notifications say of the global Runners, from the marks
+/// `Runner:UpdateLiveStatus` keeps (`GlobalRunnersOutage`): failing while
+/// one is marked offline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalRunnersOutage {
+    /// The global Runners marked offline, the one silent longest first.
+    pub offline: Vec<GlobalRunner>,
+    /// The global Runners that have ever heartbeated, marked or not.
+    pub total: usize,
+}
+
+impl GlobalRunnersOutage {
+    /// A global Runner is marked offline.
+    pub fn is_failing(&self) -> bool {
+        !self.offline.is_empty()
+    }
+}
+
+/// `GlobalRunnerHeartbeatsUtil.getOutage`: of the global Runners that have
+/// ever heartbeated, those marked offline, the one silent longest first.
+/// None - nothing to say - when none has ever heartbeated: nobody started
+/// one yet, which the server setup checklist says.
+pub fn global_runners_outage(runners: &[GlobalRunner]) -> Option<GlobalRunnersOutage> {
+    let ran: Vec<&GlobalRunner> = runners
+        .iter()
+        .filter(|runner| runner.last_alive.is_some())
+        .collect();
+    if ran.is_empty() {
+        return None;
+    }
+    let mut offline: Vec<GlobalRunner> = ran
+        .iter()
+        .filter(|runner| runner.marked_offline_at.is_some())
+        .map(|runner| (*runner).clone())
+        .collect();
+    offline.sort_by_key(|runner| runner.last_alive);
+    Some(GlobalRunnersOutage {
+        offline,
+        total: ran.len(),
+    })
+}
+
 /// Where the subjects told here stand; one not read says nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubjectSignals {
@@ -271,8 +333,14 @@ pub struct SubjectSignals {
     pub global_probes: Option<GlobalProbesCount>,
     /// Its background work.
     pub background_work: Option<BackgroundWorkSignal>,
+    /// Valkey's memory and evictions; none when it was not read, or while
+    /// its memory is between the near-limit and the fix lines.
+    pub valkey_pressure: Option<ValkeyPressure>,
     /// PostgreSQL's connections.
     pub postgres_connections: Option<PostgresConnectionsSignal>,
+    /// Whether ClickHouse pushes back on the telemetry's inserts; none when
+    /// Valkey, which holds the marker, was not read.
+    pub clickhouse_backpressure: Option<bool>,
     /// ClickHouse's disk.
     pub clickhouse_disk: Option<ClickhouseDiskSignal>,
     /// Where its WhatsApp and Telegram stand; none when they were not read.
@@ -280,6 +348,9 @@ pub struct SubjectSignals {
     /// The custom notification channels that are on; none when they were not
     /// read (`ServerAlertCustomChannelsSignal`).
     pub custom_channels: Option<Vec<CustomChannelFact>>,
+    /// The global Runners marked offline; none when they were not read, no
+    /// global Runner ever heartbeated, or no Runner work runs on the server.
+    pub global_runners: Option<GlobalRunnersOutage>,
 }
 
 impl SubjectSignals {
@@ -289,10 +360,13 @@ impl SubjectSignals {
             sending,
             global_probes: None,
             background_work: None,
+            valkey_pressure: None,
             postgres_connections: None,
+            clickhouse_backpressure: None,
             clickhouse_disk: None,
             extended_channels: None,
             custom_channels: None,
+            global_runners: None,
         }
     }
 }
@@ -568,14 +642,79 @@ async fn read_clickhouse_disk(
     evaluate_clickhouse_disk(&readings, is_on != Some(false), near_limit.map(f64::from))
 }
 
+/// Valkey's memory and evictions (`readValkeyPressure`), judged from the
+/// line from which ingest refuses telemetry as the ingest reads it
+/// (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`); none when it could not
+/// be read.
+async fn read_valkey_pressure(
+    valkey: Option<&ValkeyCacheBackend>,
+    env: &EnvSource,
+) -> Option<ValkeyPressure> {
+    let valkey = valkey?;
+    let mut warnings = Vec::new();
+    let refused_from = u64::try_from(env.parse_int(
+        "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
+        i64::try_from(DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT).unwrap_or(85),
+        Some(0),
+        Some(100),
+        &mut warnings,
+    ))
+    .unwrap_or(DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT);
+    match tokio::time::timeout(
+        READ_TIMEOUT,
+        read_valkey_health(valkey, COUNTER_READINGS_KEY),
+    )
+    .await
+    {
+        Ok(Ok((info, window))) => valkey_pressure(&info, window, refused_from),
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "Could not read Valkey health; master admins are told nothing of Valkey pressure this time.");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("Could not read Valkey health in time; master admins are told nothing of Valkey pressure this time.");
+            None
+        }
+    }
+}
+
+/// Whether ClickHouse pushes back on the telemetry's inserts
+/// (`readClickhouseBackpressure`): the marker the telemetry writer keeps in
+/// Valkey while it does. None when Valkey did not answer, where Node said
+/// it does not.
+async fn read_clickhouse_backpressure(valkey: Option<&ValkeyCacheBackend>) -> Option<bool> {
+    let valkey = valkey?;
+    match tokio::time::timeout(
+        READ_TIMEOUT,
+        CacheBackend::get(valkey, INSERT_BACKPRESSURE_KEY),
+    )
+    .await
+    {
+        Ok(Ok(marker)) => Some(marker.is_some()),
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "Could not read ClickHouse insert backpressure; master admins are told nothing of it this time.");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("Could not read ClickHouse insert backpressure in time; master admins are told nothing of it this time.");
+            None
+        }
+    }
+}
+
 /// Where the subjects told here stand now; a reader that fails says
-/// nothing of its subject this time, and changes nothing.
+/// nothing of its subject this time, and changes nothing. `env` is the
+/// server's environment, for `SERVER_PRODUCTS` and the line from which
+/// ingest refuses telemetry.
 pub async fn read_subject_signals(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    valkey: Option<&ValkeyCacheBackend>,
+    env: &EnvSource,
     sending: ServerSendingStates,
     now: DateTime<Utc>,
 ) -> SubjectSignals {
+    let server_products = env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default();
     let global_probes = match read_global_probes(pool).await {
         Ok(probes) => probes,
         Err(err) => {
@@ -597,10 +736,22 @@ pub async fn read_subject_signals(
             None
         }
     };
+    // Marked by `Runner:UpdateLiveStatus` (`readGlobalRunnersOutage`); none
+    // while the products whose work they run are switched off.
+    let global_runners = match read_global_runners(pool, server_products).await {
+        Ok(runners) => global_runners_outage(&runners),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the global Runners; master admins are told nothing of them this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
+        global_runners,
         background_work: read_background_work(pool, now).await,
+        valkey_pressure: read_valkey_pressure(valkey, env).await,
+        clickhouse_backpressure: read_clickhouse_backpressure(valkey).await,
         postgres_connections: read_postgres_connections(pool).await,
         clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
         extended_channels,
@@ -713,13 +864,24 @@ pub fn condition(
             }
             Some(condition_of(probes.reporting <= 0))
         }
+        ServerAlertSubject::GlobalRunners => signals
+            .global_runners
+            .as_ref()
+            .map(|outage| condition_of(outage.is_failing())),
         ServerAlertSubject::BackgroundWork => signals
             .background_work
+            .as_ref()
+            .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::ValkeyPressure => signals
+            .valkey_pressure
             .as_ref()
             .map(|signal| condition_of(signal.is_failing)),
         ServerAlertSubject::PostgresConnections => signals
             .postgres_connections
             .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::ClickhouseBackpressure => {
+            signals.clickhouse_backpressure.map(condition_of)
+        }
         ServerAlertSubject::ClickhouseDisk => signals
             .clickhouse_disk
             .as_ref()
@@ -961,11 +1123,30 @@ pub fn text(
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
         ),
+        ServerAlertSubject::GlobalRunners => {
+            global_runners_text(is_failing, server, signals.global_runners.as_ref())
+        }
         ServerAlertSubject::BackgroundWork => {
             background_work_text(is_failing, server, signals.background_work.as_ref())
         }
+        ServerAlertSubject::ValkeyPressure => {
+            valkey_pressure_text(is_failing, server, signals.valkey_pressure.as_ref())
+        }
         ServerAlertSubject::PostgresConnections => {
             postgres_connections_text(is_failing, server, signals.postgres_connections)
+        }
+        ServerAlertSubject::ClickhouseBackpressure => {
+            if is_failing {
+                (
+                    format!("ClickHouse on {server} is refusing telemetry inserts"),
+                    format!("ClickHouse on {server} is under insert backpressure and telemetry ingestion is paused. {SERVER_ALERT_SEE_WHY}"),
+                )
+            } else {
+                (
+                    format!("ClickHouse on {server} is accepting telemetry inserts again"),
+                    format!("ClickHouse on {server} is accepting telemetry inserts again and ingestion has resumed."),
+                )
+            }
         }
         ServerAlertSubject::ClickhouseDisk => {
             clickhouse_disk_text(is_failing, server, signals.clickhouse_disk.as_ref())
@@ -1146,6 +1327,75 @@ fn custom_channels_text(
 
 /// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
 const CUSTOM_CHANNELS_NAMED: usize = 2;
+
+/// Valkey under pressure (`getValkeyPressureText`): why, in a few words,
+/// and what it risks. This release has one Valkey: never the queue Valkey.
+fn valkey_pressure_text(
+    is_failing: bool,
+    server: &str,
+    signal: Option<&ValkeyPressure>,
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("Valkey on {server} is healthy again"),
+            format!(
+                "Valkey on {server} is back within its memory limit with noeviction configured."
+            ),
+        );
+    }
+    let body = match signal.and_then(|signal| signal.reason.as_deref()) {
+        Some(reason) => format!("Valkey on {server} is under pressure ({reason}), risking lost background jobs and locks. {SERVER_ALERT_SEE_WHY}"),
+        None => format!("Valkey on {server} is under memory or eviction pressure, risking lost background jobs and locks. {SERVER_ALERT_SEE_WHY}"),
+    };
+    (format!("Valkey on {server} is under pressure"), body)
+}
+
+/// How a message names a global Runner (`GlobalRunnerHeartbeatsUtil.getLabel`):
+/// "Global Runner eu-west", or its name alone when that already says Runner;
+/// its id when it has no name.
+fn global_runner_label(runner: &GlobalRunner) -> String {
+    let name = runner
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| runner.id.to_string(), str::to_string);
+    if name.to_lowercase().contains("runner") {
+        name
+    } else {
+        format!("Global Runner {name}")
+    }
+}
+
+/// The global Runners (`GlobalRunnerHeartbeatsUtil.getOutageText`): one by
+/// name, several counted - OneUptime Health lists each - and what happens to
+/// the runbook steps meanwhile.
+fn global_runners_text(
+    is_failing: bool,
+    server: &str,
+    outage: Option<&GlobalRunnersOutage>,
+) -> (String, String) {
+    let offline = outage.map_or(&[][..], |outage| outage.offline.as_slice());
+    let Some(first) = offline.first().filter(|_| is_failing) else {
+        return (
+            format!("Global Runners of {server} heartbeat again"),
+            format!("Global Runners of {server} heartbeat again: none is offline."),
+        );
+    };
+    let total = outage.map_or(0, |outage| outage.total).max(offline.len());
+    let what_happens = if total > offline.len() {
+        "runbook steps run on the other global Runners."
+    } else {
+        "runbook steps that use global Runners wait and then fail."
+    };
+    let which = if offline.len() == 1 {
+        format!("{} of {server} is offline", global_runner_label(first))
+    } else {
+        format!("{} global Runners of {server} are offline", offline.len())
+    };
+    let body = format!("{which}: {what_happens} {SERVER_ALERT_SEE_WHY}");
+    (which, body)
+}
 
 /// Twilio's error code in a failure, with what it means
 /// (`ServerChannelAlerts.getTwilioCodeWords`): `Twilio error (\d{4,6})\b`,
@@ -1781,6 +2031,201 @@ mod tests {
         assert_eq!(
             first_look(
                 ServerAlertSubject::CustomChannels,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+    }
+
+    fn global_runner(
+        id: u128,
+        name: Option<&str>,
+        silent_minutes: Option<i64>,
+        is_marked: bool,
+    ) -> Result<GlobalRunner, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalRunner {
+            id: Uuid::from_u128(id),
+            name: name.map(str::to_string),
+            last_alive: silent_minutes.map(|minutes| now - Duration::minutes(minutes)),
+            marked_offline_at: is_marked.then_some(now),
+        })
+    }
+
+    #[test]
+    fn global_runners_are_told_from_their_offline_marks() -> TestResult {
+        // None ever heartbeated: nothing to say, as nobody started one yet.
+        assert_eq!(
+            global_runners_outage(&[global_runner(1, Some("eu-west"), None, false)?]),
+            None
+        );
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::GlobalRunners, &signals), None);
+
+        // One heartbeats, one never did: working.
+        signals.global_runners = global_runners_outage(&[
+            global_runner(1, Some("eu-west"), Some(1), false)?,
+            global_runner(2, Some("new"), None, true)?,
+        ]);
+        assert_eq!(
+            signals.global_runners.as_ref().map(|outage| outage.total),
+            Some(1)
+        );
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalRunners, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        // One marked offline while another heartbeats: told by name.
+        let one = global_runners_outage(&[
+            global_runner(1, Some("eu-west"), Some(30), true)?,
+            global_runner(2, Some("us-east"), Some(1), false)?,
+        ]);
+        signals.global_runners = one.clone();
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalRunners, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            global_runners_text(true, "s", one.as_ref()),
+            (
+                "Global Runner eu-west of s is offline".to_string(),
+                "Global Runner eu-west of s is offline: runbook steps run on the other global Runners. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+
+        // Every one offline: counted, the one silent longest first; a name
+        // that says Runner is said alone, and one with no name by its id.
+        let all = global_runners_outage(&[
+            global_runner(1, Some("Global Runner"), Some(10), true)?,
+            global_runner(2, Some(" "), Some(60), true)?,
+        ])
+        .ok_or("outage")?;
+        assert_eq!(all.offline[0].id, Uuid::from_u128(2));
+        assert_eq!(global_runner_label(&all.offline[1]), "Global Runner");
+        assert_eq!(
+            global_runner_label(&all.offline[0]),
+            format!("Global Runner {}", Uuid::from_u128(2))
+        );
+        assert_eq!(
+            global_runners_text(true, "s", Some(&all)).1,
+            "2 global Runners of s are offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard."
+        );
+        let alone = GlobalRunnersOutage {
+            offline: all.offline[1..].to_vec(),
+            total: 1,
+        };
+        assert_eq!(
+            global_runners_text(true, "s", Some(&alone)).1,
+            "Global Runner of s is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            global_runners_text(false, "s", Some(&all)),
+            (
+                "Global Runners of s heartbeat again".to_string(),
+                "Global Runners of s heartbeat again: none is offline.".to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::GlobalRunners,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clickhouse_backpressure_is_told_while_its_marker_is_there() {
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(
+            condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
+            None
+        );
+        signals.clickhouse_backpressure = Some(true);
+        let message = |condition: ServerAlertCondition| SubjectMessage {
+            subject: ServerAlertSubject::ClickhouseBackpressure,
+            condition,
+            channels: Vec::new(),
+            is_reminder: false,
+            since: None,
+        };
+        assert_eq!(
+            condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = Utc::now();
+        assert_eq!(
+            text(&message(ServerAlertCondition::Failing), "s", &signals, now),
+            (
+                "ClickHouse on s is refusing telemetry inserts".to_string(),
+                "ClickHouse on s is under insert backpressure and telemetry ingestion is paused. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        signals.clickhouse_backpressure = Some(false);
+        assert_eq!(
+            condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        assert_eq!(
+            text(&message(ServerAlertCondition::Working), "s", &signals, now),
+            (
+                "ClickHouse on s is accepting telemetry inserts again".to_string(),
+                "ClickHouse on s is accepting telemetry inserts again and ingestion has resumed."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn valkey_pressure_is_told_with_why() {
+        let pressure = |reason: Option<&str>| ValkeyPressure {
+            is_failing: reason.is_some(),
+            reason: reason.map(str::to_string),
+        };
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // Not read, or between the lines: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::ValkeyPressure, &signals),
+            None
+        );
+        signals.valkey_pressure = Some(pressure(Some("memory is at 91% of its limit")));
+        assert_eq!(
+            condition(ServerAlertSubject::ValkeyPressure, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            valkey_pressure_text(true, "s", signals.valkey_pressure.as_ref()),
+            (
+                "Valkey on s is under pressure".to_string(),
+                "Valkey on s is under pressure (memory is at 91% of its limit), risking lost background jobs and locks. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        assert_eq!(
+            valkey_pressure_text(true, "s", None).1,
+            "Valkey on s is under memory or eviction pressure, risking lost background jobs and locks. See OneUptime Health in the Admin Dashboard."
+        );
+        signals.valkey_pressure = Some(pressure(None));
+        assert_eq!(
+            condition(ServerAlertSubject::ValkeyPressure, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        assert_eq!(
+            valkey_pressure_text(false, "s", signals.valkey_pressure.as_ref()),
+            (
+                "Valkey on s is healthy again".to_string(),
+                "Valkey on s is back within its memory limit with noeviction configured."
+                    .to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::ValkeyPressure,
                 ServerAlertCondition::Failing
             )
             .told,
