@@ -1330,3 +1330,65 @@ async fn twilio_callbacks_refused_and_not_arriving_are_found() -> TestResult {
     );
     Ok(())
 }
+
+/// What the last Network check found is said on OneUptime Health too
+/// (#14998, the Node release's `networkFindings`, #12778): read from where
+/// the check kept it - Valkey, and this process - beside the checks.
+#[tokio::test]
+async fn the_hosts_the_last_network_check_could_not_reach_are_findings() -> TestResult {
+    use ou_admin::network_check::{
+        NetworkCheckHostResult, NetworkCheckOutcome, NetworkCheckResult, NetworkCheckService,
+        NetworkCheckStore, NetworkCheckTarget,
+    };
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let store = NetworkCheckStore::new(Some(Arc::clone(&cache)))
+        .with_key(&format!("ou-admin-test:{}:network-check", Uuid::new_v4()));
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .with_network_check_store(store.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!ids(&without).iter().any(|id| id.starts_with("network-")));
+
+    store
+        .run(async {
+            NetworkCheckResult {
+                checked_at: Utc::now().to_rfc3339(),
+                resolvers: vec!["10.0.0.2".to_string()],
+                hosts: vec![NetworkCheckHostResult {
+                    target: NetworkCheckTarget {
+                        service: NetworkCheckService::Slack,
+                        host: "slack.com".to_string(),
+                        port: 443,
+                        is_tls: true,
+                        uses_proxy: false,
+                    },
+                    outcome: NetworkCheckOutcome::DnsFailed,
+                    via: None,
+                    latency_ms: None,
+                    addresses: Vec::new(),
+                    issuer: None,
+                    error: Some("ENOTFOUND".to_string()),
+                }],
+            }
+        })
+        .await;
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_network_check_store(store)
+        .evaluate_detailed()
+        .await;
+    let dns = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "network-dns-failed")
+        .ok_or_else(|| format!("the name that did not resolve: {:?}", ids(&report)))?;
+    assert_eq!(dns.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        dns.sentence,
+        "The DNS servers this server uses (10.0.0.2) gave no address for slack.com, so OneUptime cannot connect there."
+    );
+    Ok(())
+}
