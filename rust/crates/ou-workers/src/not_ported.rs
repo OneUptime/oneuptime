@@ -111,7 +111,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, and keeps the repository's lessons from a merged or closed one on GitHub; Node also kept them from GitLab's, Forgejo's and Gitea's, and set the production check a merged fix is watched with.",
     ),
     not_run(
         "AIAgent:VerifyFixesInProduction",
@@ -141,7 +141,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager; Node also read the Azure resources' metrics, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries, read a resource Azure refused its type's metrics for with its own definitions and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -343,10 +343,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
     ),
-    not_run(
+    partial(
         "SecurityCases:FollowLinkedPullRequests",
         14511,
-        "Followed the state of the pull requests linked to a case on the code host; nothing here asks a code host.",
+        "Follows the pull requests linked to a security case to their merge or close, but does not match a merged one to the deploy that shipped it, nor follow a Data Security issue's linked fixes.",
     ),
     partial(
         "SecurityCases:ReviewAiHolds",
@@ -436,7 +436,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Slack or Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of App replicas refusing probe work and of backups.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",

@@ -818,6 +818,7 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
         huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(64)),
         member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
         auth_resolver: None,
+        cluster_key_authorization: None,
     });
     let app = build_router(state);
 
