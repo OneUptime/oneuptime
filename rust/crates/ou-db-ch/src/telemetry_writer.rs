@@ -18,11 +18,12 @@
 //! refuses for what they hold ([`ROWS_REFUSED`]) are handled as ClickHouse's
 //! own such refusals are: halved to find which, and those set aside.
 
-use crate::client::{split_ndjson_bytes, ClickHouseError};
+use crate::client::{collection_name, split_ndjson_bytes, ClickHouseError};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_http_kit::InternalServiceClient;
+use ou_runtime::app_metrics::telemetry_ingest;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -120,6 +121,9 @@ impl TelemetryWriterClient {
         while let Some(rows) = posts.pop() {
             if rows.len() > self.settings.max_body_bytes {
                 if let Some((first, second)) = split_ndjson_bytes(&rows) {
+                    // A batch too large for one post (Node's `countSplit`).
+                    telemetry_ingest::WRITER_FORWARD_SPLITS_COUNT
+                        .add(1.0, &[("db.collection.name", collection_name(table))]);
                     posts.push(second);
                     posts.push(first);
                     continue;
@@ -141,11 +145,22 @@ impl TelemetryWriterClient {
             .http
             .post(&endpoint)
             .header("Content-Type", content_type);
+        // The bytes handed to the writers, as written and, gzipped, as sent.
+        let collection = collection_name(table);
+        telemetry_ingest::WRITER_FORWARD_BYTES.add(
+            body.len() as f64,
+            &[("db.collection.name", collection), ("encoding", "raw")],
+        );
         let body = if self.settings.compresses && body.len() >= GZIP_THRESHOLD_BYTES {
             request = request.header("Content-Encoding", "gzip");
             let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
             encoder.write_all(&body)?;
-            encoder.finish()?
+            let gzipped = encoder.finish()?;
+            telemetry_ingest::WRITER_FORWARD_BYTES.add(
+                gzipped.len() as f64,
+                &[("db.collection.name", collection), ("encoding", "gzip")],
+            );
+            gzipped
         } else {
             body
         };
