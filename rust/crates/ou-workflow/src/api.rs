@@ -7,7 +7,7 @@
 use crate::components::{
     pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, PRIVATE_RECORD_TABLES,
 };
-use crate::engine::{WorkflowEngine, WorkflowQueue, WorkflowStore};
+use crate::engine::{RunByHand, WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
 use crate::principal::RunPrincipal;
 use crate::record_events::is_update_watched;
@@ -459,6 +459,8 @@ const STEP_SAMPLES_READ_REFUSED_MESSAGE: &str =
 struct MemberRequest {
     body: Value,
     session: Option<AuthenticatedMember>,
+    /// What the session's resolver read of the caller, when one read it.
+    props: Option<InteractionProps>,
 }
 
 /// Permissions that allow editing workflows (and running them / individual steps).
@@ -495,11 +497,15 @@ async fn member_request(
     refuses_while_off: bool,
 ) -> Result<MemberRequest, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
-    let session = read_session(state, raw_query, headers, Some(&body)).await?;
+    let (session, props) = read_session_and_props(state, raw_query, headers, Some(&body)).await?;
     if refuses_while_off {
         refuse_while_workflows_off(state).await?;
     }
-    Ok(MemberRequest { body, session })
+    Ok(MemberRequest {
+        body,
+        session,
+        props,
+    })
 }
 
 /// `ServerProductRoutes.refuseWhileOff(ProductKey.Workflows)`: while the server has
@@ -604,11 +610,24 @@ async fn read_session(
     headers: &HeaderMap,
     body: Option<&Value>,
 ) -> Result<Option<AuthenticatedMember>, Response> {
+    Ok(read_session_and_props(state, raw_query, headers, body)
+        .await?
+        .0)
+}
+
+/// [`read_session`], with what the resolver read of the caller when one read it: the grants a
+/// run by hand is asked against ([`WorkflowStore::assert_may_run_by_hand`]).
+async fn read_session_and_props(
+    state: &WorkflowState,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    body: Option<&Value>,
+) -> Result<(Option<AuthenticatedMember>, Option<InteractionProps>), Response> {
     if let Some(token) = node_header_text(headers, "authorization")
         .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
     {
         if let Some(member) = state.member_tokens.lock().get(&token).cloned() {
-            return Ok(Some(member));
+            return Ok((Some(member), None));
         }
     }
 
@@ -617,17 +636,17 @@ async fn read_session(
         let props = resolve_user_middleware(resolver.as_ref(), &input)
             .await
             .map_err(|refusal| db_error_to_workflow_response(refusal.error))?;
-        return Ok(member_from_interaction_props(&props));
+        return Ok((member_from_interaction_props(&props), Some(props)));
     }
 
     let Some(token) = node_header_text(headers, "authorization")
         .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let member = state.member_tokens.lock().get(&token).cloned();
     member
-        .map(Some)
+        .map(|member| (Some(member), None))
         .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_INVALID_MESSAGE))
 }
 
@@ -701,6 +720,37 @@ fn assert_may_run(member: &AuthenticatedMember) -> Result<(), Response> {
         StatusCode::UNPROCESSABLE_ENTITY,
         WORKFLOW_RUN_REFUSED_MESSAGE,
     ))
+}
+
+/// `WorkflowRunAccess`'s questions past the permission, asked of the store when the session's
+/// resolver read the caller: they hold what `wf` runs as, and `wf` is one their grant reaches.
+async fn assert_may_run_by_hand(
+    state: &WorkflowState,
+    request: &MemberRequest,
+    member: &AuthenticatedMember,
+    wf: &WorkflowDefinition,
+    one_step: bool,
+) -> Result<(), Response> {
+    let Some(props) = request.props.as_ref() else {
+        return Ok(());
+    };
+    let access = RunByHand {
+        props,
+        may_edit: member.can_edit_workflows,
+        may_run_only: member.can_run_workflows,
+        run_only_permissions: WORKFLOW_RUN_ONLY_PERMISSIONS,
+        one_step,
+        refusal: if one_step {
+            WORKFLOW_STEP_RUN_REFUSED_MESSAGE
+        } else {
+            WORKFLOW_RUN_REFUSED_MESSAGE
+        },
+    };
+    state
+        .store
+        .assert_may_run_by_hand(wf, &access)
+        .await
+        .map_err(error_answer)
 }
 
 /// The workflow a route names, if it is in the member's project: CommonAPI's
@@ -987,6 +1037,7 @@ async fn manual_run(
     let member = assert_project_member(&request, raw_query, headers)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
+    assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
     // `(req.body?.data as JSONObject) || {}`, and a dry run only when asked for with `true`.
     // Not ported: resolveRunRecordValues, which looks up a record trigger's record when
     // it is named by its number (INC-8), and failOnUnresolvedReferences, which
@@ -1071,6 +1122,7 @@ async fn run_again(
         .ok_or_else(not_authorized_for_project)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, &run.workflow_id).await?;
+    assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
     // readTriggerValues: what a run started with is kept as an object, or not at all.
     // (Node also refuses a run with no workflow, which a run here cannot be.)
     if !run.trigger_values.is_object() {
@@ -1131,6 +1183,7 @@ async fn run_step(
         ));
     }
     let wf = workflow_in_project(state, &member, workflow_id).await?;
+    assert_may_run_by_hand(state, &request, &member, &wf, true).await?;
     let pinned_step_outputs = parse_pinned_step_outputs(request.body.get("pinnedStepOutputs"))?;
     let step = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),

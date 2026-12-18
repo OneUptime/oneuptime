@@ -535,6 +535,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, add a Meraki organization's devices, import and age out
 /// what discovery found and provision alert policies' monitors through the services' hooks,
+/// its network controller and device management connections' reads store what Meraki and the
+/// device management services list,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
@@ -573,6 +575,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DeviceManagementConnection:Read",
+    "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
     "FormCerts:CheckSslProvisioningStatus",
     "FormCerts:OrderSSL",
@@ -582,6 +586,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Measurement:Backfill",
     "NetworkAlertPolicy:ReconcilePolicies",
     "NetworkControllerConnection:AddDevices",
+    "NetworkControllerConnection:Read",
+    "NetworkControllerConnection:ReadDueConnections",
     "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
     "NetworkDeviceDiscovery:ProcessAutoImportRules",
     "NetworkDeviceDiscovery:RequeueRecurringScans",

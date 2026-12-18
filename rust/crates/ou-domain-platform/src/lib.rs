@@ -82,6 +82,7 @@ pub mod sigma_correlations;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
+pub mod slo_metric_counting;
 pub mod slo_metrics;
 pub mod slo_notifications;
 pub mod slo_request_filter;
