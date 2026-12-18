@@ -1413,6 +1413,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.database.licensing(),
         crate::billing_enabled(context.env),
     )));
+    // Where the server's WhatsApp and Telegram stand, for when either fails.
+    let state = state.with_extended_channel_source(Arc::new(
+        ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

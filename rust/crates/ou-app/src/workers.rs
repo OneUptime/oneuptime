@@ -674,6 +674,11 @@ fn executor_deps_watching(
                 composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
