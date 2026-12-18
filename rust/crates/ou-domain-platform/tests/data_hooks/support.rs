@@ -3,6 +3,7 @@
 //! people who write, and readers of what the writes left behind.
 
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{
     AuditEmitter, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission,
@@ -38,6 +39,20 @@ pub struct Harness {
 impl Harness {
     /// A harness, or none when no test PostgreSQL is configured.
     pub async fn start() -> TestResult<Option<Self>> {
+        Self::start_with(None).await
+    }
+
+    /// A harness whose hooks read a linked pull request's state through `hosts`, as the server's
+    /// read it through each repository's connection.
+    pub async fn start_reading_pull_requests(
+        hosts: Arc<dyn LinkedPullRequestStates>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_with(Some(hosts)).await
+    }
+
+    async fn start_with(
+        hosts: Option<Arc<dyn LinkedPullRequestStates>>,
+    ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -54,10 +69,13 @@ impl Harness {
             .await?;
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let cache = Arc::new(LocalCacheBackend::new(100));
-        let deps = SecurityDataHookDeps::new(
+        let mut deps = SecurityDataHookDeps::new(
             Some(pool.clone()),
             Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
         );
+        if let Some(hosts) = hosts {
+            deps = deps.with_linked_pull_requests(hosts);
+        }
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(&mut hooks, &deps)?;
         let audit = Arc::new(RecordingAuditEmitter::default());
