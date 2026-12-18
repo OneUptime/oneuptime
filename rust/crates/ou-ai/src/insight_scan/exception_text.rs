@@ -264,7 +264,7 @@ fn is_message_line_needed(label: &str, message: &str) -> bool {
     !message.is_empty() && !label.contains(message)
 }
 
-fn line(literals: &[&str], values: &[&str]) -> MarkdownText {
+pub(crate) fn line(literals: &[&str], values: &[&str]) -> MarkdownText {
     let args: Vec<MarkdownArg<'_>> = values
         .iter()
         .map(|value| MarkdownArg::Text(value))
@@ -272,7 +272,7 @@ fn line(literals: &[&str], values: &[&str]) -> MarkdownText {
     FeedMarkdown::template(literals, &args)
 }
 
-fn plain(text: &str) -> MarkdownText {
+pub(crate) fn plain(text: &str) -> MarkdownText {
     FeedMarkdown::template(&[text], &[])
 }
 
@@ -315,7 +315,7 @@ fn describe_own_code(own_code: Option<&ExceptionOwnCodeReading>) -> Vec<Markdown
     }]
 }
 
-fn join_lines(lines: &[MarkdownText]) -> String {
+pub(crate) fn join_lines(lines: &[MarkdownText]) -> String {
     let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
     FeedMarkdown::join(&args, "\n").into_string()
 }

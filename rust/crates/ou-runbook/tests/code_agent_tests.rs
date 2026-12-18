@@ -903,6 +903,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 1: Run reproduction test -> fails (Red confirmed!) + call server telemetry tool
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Reproducing bug first.".to_string(),
                 tool_calls: vec![
                     LlmToolCall {
@@ -920,6 +921,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 2: Edit source file to fix bug
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Applying fix.".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "c3".to_string(),
@@ -934,6 +936,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 3: Re-run reproduction test -> passes (Green confirmed!)
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Verifying fix.".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "c4".to_string(),
@@ -944,6 +947,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 4: Conclude
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Fixed value.txt so check.test.sh passes.".to_string(),
                 tool_calls: Vec::new(),
             },
@@ -1014,6 +1018,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         replies: Mutex::new(VecDeque::from([
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "try 1".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l1".to_string(),
@@ -1023,6 +1028,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "try 2".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l2".to_string(),
@@ -1032,6 +1038,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "try 3".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l3".to_string(),
@@ -1042,6 +1049,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Stopped going round in a loop, the model is asked for a last answer, without tools.
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "missing.txt is not in the repository.".to_string(),
                 tool_calls: Vec::new(),
             },
@@ -1261,6 +1269,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         replies: Mutex::new(VecDeque::from([
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r1".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "1".to_string(),
@@ -1270,6 +1279,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r2".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "2".to_string(),
@@ -1279,6 +1289,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r3".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "3".to_string(),
@@ -1288,6 +1299,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r4-nudge".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "4".to_string(),
@@ -1297,6 +1309,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "asking".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "5".to_string(),
@@ -1327,6 +1340,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     let skip_server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([LlmCompletionResponse {
             limits: None,
+            context_window_tokens: None,
             content: "done".to_string(),
             tool_calls: Vec::new(),
         }])),

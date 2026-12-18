@@ -11,6 +11,7 @@ use crate::otlp_codec::{
     SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
 };
 use crate::scrub_built_in_patterns::{does_key_name, utf16_ranges_to_bytes, BuiltInFinder};
+use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
 use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
 use hmac::{Hmac, Mac};
@@ -1882,6 +1883,34 @@ impl LogScrubRuleService {
         // The attributes holding the log's own session id, which its column keeps (#8924).
         let correlation_keys = correlation_id_attribute_keys(&log.attributes, &log.session_id, "");
 
+        // The Sensitive Attribute Keys rules read the keys of a body that is the JSON text of a
+        // list or a map before any rule changes its text, whatever their scope says (#6513): every
+        // text under a key that looks secret is hidden, inside a JSON text a string of it holds
+        // too (#8993).
+        for compiled in
+            rules.iter().filter(|compiled| {
+                compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys
+                    && compiled.rule.service_id.as_ref().is_none_or(|service| {
+                        service.is_empty() || service == &log.primary_entity_id
+                    })
+            })
+        {
+            if let Some(body) = log.body.as_mut() {
+                let (scrubbed, n) = hide_json_secrets(
+                    body,
+                    compiled,
+                    &log.project_id,
+                    encryption_secret,
+                    &now_str,
+                    sidecars,
+                );
+                if n > 0 {
+                    *body = scrubbed;
+                    record_value_count(&mut counts, &compiled.rule.id, n);
+                }
+            }
+        }
+
         for compiled in rules {
             if let Some(svc_scope) = &compiled.rule.service_id {
                 if !svc_scope.is_empty() && svc_scope != &log.primary_entity_id {
@@ -1958,7 +1987,19 @@ impl LogScrubRuleService {
                             );
                             1
                         } else {
-                            0
+                            // The secrets under the keys of a JSON text it holds (#8993).
+                            let (scrubbed, n) = hide_json_secrets(
+                                v,
+                                compiled,
+                                &log.project_id,
+                                encryption_secret,
+                                &now_str,
+                                sidecars,
+                            );
+                            if n > 0 {
+                                *v = scrubbed;
+                            }
+                            n
                         }
                     } else {
                         if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
@@ -2207,6 +2248,26 @@ impl TraceScrubRuleService {
                             {
                                 Some(sensitive_key_numbers(k, val))
                             }
+                            // A list or a map under a key that names no secret: the texts under
+                            // the secret keys inside it (#8993), read as its JSON text.
+                            ScrubPatternType::SensitiveKeys if nested => {
+                                let (scrubbed, n) = hide_json_secrets(
+                                    &val.to_string(),
+                                    compiled,
+                                    &span.project_id,
+                                    encryption_secret,
+                                    &now_str,
+                                    sidecars,
+                                );
+                                if let Some(read) = (n > 0)
+                                    .then(|| serde_json::from_str(&scrubbed).ok())
+                                    .flatten()
+                                {
+                                    *val = read;
+                                    record_value_count(&mut counts, &compiled.rule.id, n);
+                                }
+                                None
+                            }
                             _ => None,
                         };
                         if let Some(numbers) = numbers {
@@ -2303,6 +2364,29 @@ impl SpanFieldsRead {
             events: all || fields == ScrubFieldsTarget::Events,
         }
     }
+}
+
+/// What a Sensitive Attribute Keys rule hides of a text no secret key names - an attribute's
+/// value, an event's text, a log body - and how many texts it hid: when the text is the JSON text
+/// of a list or a map, the texts under each key inside it that names a secret, a key inside an OTLP
+/// `{key, value}` pair naming its value, and the JSON texts its strings hold read the same way
+/// (`hideUnderSensitiveKeys`, #8993, #6513). Any other text is kept as it is.
+fn hide_json_secrets(
+    text: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+    now_str: &str,
+    sidecars: &mut ScrubSidecars,
+) -> (String, u64) {
+    let is_sensitive_key = |key: &str| compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
+    let mut hide_text = |text: &str| {
+        apply_scrub_action(text, &compiled.rule, project_id, secret, now_str, sidecars)
+    };
+    let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text);
+    let scrubbed = hide_under_sensitive_keys(text, &mut rule);
+    let hidden = rule.hidden();
+    (scrubbed, hidden)
 }
 
 /// Which numbers of a value a rule of keys hides.
@@ -2471,7 +2555,13 @@ fn scrub_kv_value(
                 *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
                 1
             } else {
-                0
+                // The secrets under the keys of a JSON text it holds (#8993).
+                let (scrubbed, n) =
+                    hide_json_secrets(v, compiled, project_id, secret, now_str, sidecars);
+                if n > 0 {
+                    *v = scrubbed;
+                }
+                n
             }
         }
         _ => {
