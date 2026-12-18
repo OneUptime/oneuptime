@@ -5,6 +5,8 @@
 //! through `PgService`, so each is held here: a read, a count and a grouped count, an update
 //! and a delete, through a relation and through the parts of a record, and a create under one
 //! (a part is never moved to another record by a member: its key is no member's to update).
+//! OneUptime AI's fixes, which name an incident or an alert or neither, are read as the incident
+//! or alert they name is.
 
 use async_trait::async_trait;
 use ou_db_pg::record_privacy::{private_parent_write_reason, PRIVATE_WRITE_REASON};
@@ -44,6 +46,9 @@ const NOTE_ON_PRIVATE: &str = "1f000000-0000-4000-8000-000000000002";
 const LOG_ON_PUBLIC: &str = "1f000000-0000-4000-8000-000000000003";
 const LOG_ON_PRIVATE: &str = "1f000000-0000-4000-8000-000000000004";
 const LOG_ON_NOTHING: &str = "1f000000-0000-4000-8000-000000000005";
+const FIX_ON_PUBLIC: &str = "2a000000-0000-4000-8000-000000000001";
+const FIX_ON_PRIVATE: &str = "2a000000-0000-4000-8000-000000000002";
+const FIX_ON_NOTHING: &str = "2a000000-0000-4000-8000-000000000003";
 
 /// What the hook below reads as a note to move under the private incident.
 const MOVED_BY_A_HOOK: &str = "Moved by a hook";
@@ -553,6 +558,71 @@ async fn reads_and_counts(service: &PgService, people: &People) -> TestResult {
     Ok(())
 }
 
+/// OneUptime AI's fixes, read and counted as Node's `AutoRemediationSuggestionService` reads
+/// them (`applyOptional*RelatedRecordPrivacyFilter`): one about a private incident only by those
+/// who see the incident, one about no incident or alert by everyone who reads fixes. The fixes
+/// go again at the end, so the writes below find what they found before.
+async fn fixes(service: &PgService, people: &People) -> TestResult {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let fixes = table("AutoRemediationSuggestion")?;
+    for (id, incident) in [
+        (FIX_ON_PUBLIC, Some(PUBLIC)),
+        (FIX_ON_PRIVATE, Some(PRIVATE)),
+        (FIX_ON_NOTHING, None),
+    ] {
+        let data = json!({
+            "_id": id, "projectId": PROJECT, "incidentId": incident, "status": "Suggested",
+            "executionMode": "Suggest", "suggestionType": "Runbook",
+            "autoResolveOnRecovery": false,
+        });
+        service.create(fixes, row(data), &root, Vec::new()).await?;
+    }
+    let member = |user: &str| person(user, vec![grant("ProjectMember", None)]);
+    let sorted = |ids: &[&str]| {
+        let mut ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        ids.sort();
+        ids
+    };
+    let others = sorted(&[FIX_ON_PUBLIC, FIX_ON_NOTHING]);
+    let every = sorted(&[FIX_ON_PUBLIC, FIX_ON_PRIVATE, FIX_ON_NOTHING]);
+    // A member who owns no private incident reads and counts the others, and finds the private
+    // incident's fix by its id no more than the incident; nor does one only invited to the team
+    // that owns it.
+    for reader in [member(OUTSIDER), member(INVITED)] {
+        let name = "AutoRemediationSuggestion";
+        assert_eq!(read_ids(service, name, json!({}), &reader).await?, others);
+        assert_eq!(count(service, name, json!({}), &reader).await?, 2);
+        let on_private = json!({ "incidentId": PRIVATE });
+        assert_eq!(count(service, name, on_private, &reader).await?, 0);
+        let id = uuid::Uuid::parse_str(FIX_ON_PRIVATE)?;
+        assert_eq!(
+            service.find_one_by_id(fixes, id, None, &reader).await?,
+            None
+        );
+        let by_status = ["status".to_string()];
+        let groups = service
+            .count_by_group(fixes, Map::new(), &by_status, &reader, false)
+            .await?;
+        assert_eq!(
+            groups.groups.iter().map(|group| group.count).sum::<u64>(),
+            2
+        );
+    }
+    // Its owners read it - named on it, or a member of a team that owns it - as a Project Admin
+    // does.
+    for reader in [member(NAMED), member(TEAMMATE), people.admin.clone()] {
+        let name = "AutoRemediationSuggestion";
+        assert_eq!(read_ids(service, name, json!({}), &reader).await?, every);
+        assert_eq!(count(service, name, json!({}), &reader).await?, 3);
+    }
+    for id in [FIX_ON_PUBLIC, FIX_ON_PRIVATE, FIX_ON_NOTHING] {
+        let id = uuid::Uuid::parse_str(id)?;
+        service.delete_one_by_id(fixes, id, true, &root).await?;
+    }
+    Ok(())
+}
+
 async fn updates_and_deletes(service: &PgService, people: &People) -> TestResult {
     let update = DatabaseRequestType::Update;
     let delete = DatabaseRequestType::Delete;
@@ -755,12 +825,94 @@ async fn creates_and_deletes(service: &PgService, people: &People) -> TestResult
     Ok(())
 }
 
+/// What a write would do, asked of its checks without making it (`find_one_updatable_by_id`,
+/// `find_one_deletable_by_id`, `check_caller_may_create`, as a record's page asks), is what the
+/// write then does, for every person: each change, delete and create asked first, then made.
+async fn asked_without_writing(service: &PgService, people: &People) -> TestResult {
+    let everyone = [
+        ("admin", &people.admin),
+        ("named", &people.named),
+        ("teammate", &people.teammate),
+        ("invited", &people.invited),
+        ("outsider", &people.outsider),
+        ("editor", &people.editor),
+        ("labelled", &people.labelled),
+        ("limited", &people.limited),
+        ("blind", &people.blind),
+    ];
+    let incidents = table("Incident")?;
+    let notes = table("IncidentInternalNote")?;
+    let mut select = Map::new();
+    select.insert("_id".to_string(), json!(true));
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let mut made = (0, 0, 0);
+    for (who, props) in everyone {
+        for incident in [PUBLIC, PRIVATE] {
+            let id = uuid::Uuid::parse_str(incident)?;
+            let asked = service
+                .find_one_updatable_by_id(incidents, id, &select, props)
+                .await;
+            let renamed = row(json!({ "title": format!("Renamed by {who}") }));
+            let written = service
+                .update_one_by_id(incidents, id, renamed, None, props)
+                .await;
+            let is_written = matches!(written, Ok(n) if n > 0);
+            assert_eq!(
+                matches!(asked, Ok(Some(_))),
+                is_written,
+                "{who} changing incident {incident}: asked {asked:?}, wrote {written:?}"
+            );
+            made.0 += usize::from(is_written);
+
+            let note = row(json!({ "projectId": PROJECT, "incidentId": incident, "note": who }));
+            let asked = service
+                .check_caller_may_create(notes, note.clone(), props)
+                .await;
+            let created = service.create(notes, note, props, Vec::new()).await;
+            assert_eq!(
+                asked.is_ok(),
+                created.is_ok(),
+                "{who} adding a note to incident {incident}: asked {asked:?}, made {:?}",
+                created.map(|_| ())
+            );
+            made.1 += usize::from(asked.is_ok());
+
+            let theirs =
+                row(json!({ "projectId": PROJECT, "incidentId": incident, "note": "Old" }));
+            let note = service
+                .create(notes, theirs, &root, Vec::new())
+                .await?
+                .record;
+            let id = uuid::Uuid::parse_str(note["_id"].as_str().ok_or("the note's _id")?)?;
+            let asked = service
+                .find_one_deletable_by_id(notes, id, &select, props)
+                .await;
+            let deleted = service.delete_one_by_id(notes, id, false, props).await;
+            let is_deleted = matches!(deleted, Ok(n) if n > 0);
+            assert_eq!(
+                matches!(asked, Ok(Some(_))),
+                is_deleted,
+                "{who} deleting a note on incident {incident}: asked {asked:?}, deleted {deleted:?}"
+            );
+            made.2 += usize::from(is_deleted);
+        }
+    }
+    // Some of each were made, and some refused: the answers were weighed both ways.
+    for count in [made.0, made.1, made.2] {
+        assert!(count > 0 && count < 2 * everyone.len(), "{made:?}");
+    }
+    Ok(())
+}
+
 async fn scenario(service: &PgService) -> TestResult {
     seed(service).await?;
     let people = people();
     reads_and_counts(service, &people).await?;
+    fixes(service, &people).await?;
     updates_and_deletes(service, &people).await?;
-    creates_and_deletes(service, &people).await
+    creates_and_deletes(service, &people).await?;
+    asked_without_writing(service, &people).await
 }
 
 #[tokio::test]

@@ -23,6 +23,8 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::RateLimitStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -43,6 +45,13 @@ pub enum PgRunbookStoreError {
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 }
+
+/// How many of one project's jobs global Runners hold at once, at most
+/// (`MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT`), so no project keeps them to itself.
+pub const MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT: i64 = 3;
+
+/// The advisory lock every global Runner's claim takes (`GLOBAL_RUNNER_CLAIM_LOCK_KEY`).
+const GLOBAL_RUNNER_CLAIM_LOCK_KEY: &str = "global-runner-claim";
 
 /// Computes lowercase SHA-256 hex digest of `secret` (matching Node's `keyHash` / `secretKeyHash`).
 pub fn sha256_hex(secret: &str) -> String {
@@ -129,14 +138,111 @@ pub fn deterministic_resource_uuid(
     Uuid::from_bytes(bytes)
 }
 
-/// Constant-time check matching either a SHA-256 hex hash or a direct secret value.
-fn secret_matches_stored(presented: &str, stored_hash_or_plain: &str) -> bool {
-    if stored_hash_or_plain.is_empty() || presented.is_empty() {
-        return false;
+/// The resource type a Database Agent registers as.
+pub const DATABASE_SERVER_RESOURCE_TYPE: &str = "DatabaseServer";
+
+/// How the row of each type of resource an AI agent serves is found by what the agent calls it
+/// (Node's `findOrCreateByIdentity`): the name or identifier its telemetry reports, and a cloud
+/// account by its cloud and id.
+const AGENT_RESOURCE_STATEMENTS: &[(&str, &str)] = &[
+    (
+        "Host",
+        r#"SELECT "_id" FROM "Host" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("hostIdentifier") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "DockerHost",
+        r#"SELECT "_id" FROM "DockerHost" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("hostIdentifier") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "PodmanHost",
+        r#"SELECT "_id" FROM "PodmanHost" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("hostIdentifier") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "DockerSwarmCluster",
+        r#"SELECT "_id" FROM "DockerSwarmCluster" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("name") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "ProxmoxCluster",
+        r#"SELECT "_id" FROM "ProxmoxCluster" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("name") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "VMwareVCenter",
+        r#"SELECT "_id" FROM "VMwareVCenter" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("name") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "CephCluster",
+        r#"SELECT "_id" FROM "CephCluster" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("name") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "OpenStackCloud",
+        r#"SELECT "_id" FROM "OpenStackCloud" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("name") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "XcpNgPool",
+        r#"SELECT "_id" FROM "XcpNgPool" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND (LOWER("poolIdentifier") = LOWER($2) OR LOWER("name") = LOWER($2)) ORDER BY (LOWER("poolIdentifier") = LOWER($2)) DESC NULLS LAST, "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "AwsAccount",
+        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "provider" = 'aws' AND "accountId" = $2 ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "AzureSubscription",
+        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "provider" = 'azure' AND LOWER("accountId") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+    (
+        "GoogleCloudProject",
+        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "provider" = 'gcp' AND "accountId" = $2 ORDER BY "createdAt" ASC LIMIT 1"#,
+    ),
+];
+
+/// The default port of each engine the Database Agent ships a configuration for
+/// (`getDefaultDatabasePort`).
+fn default_database_port(system: &str) -> Option<u16> {
+    match system {
+        "postgresql" | "postgres" | "pg" | "pgsql" => Some(5432),
+        "mysql" | "mariadb" | "percona" => Some(3306),
+        "redis" | "valkey" | "keydb" | "dragonfly" => Some(6379),
+        "mongodb" | "mongo" => Some(27017),
+        "microsoft.sql_server" | "sqlserver" | "sql_server" | "mssql" => Some(1433),
+        "oracle.db" | "oracle" | "oracledb" => Some(1521),
+        "elasticsearch" | "opensearch" => Some(9200),
+        "memcached" => Some(11211),
+        _ => None,
     }
-    let hashed = sha256_hex(presented);
-    timing_safe_equal(&hashed, stored_hash_or_plain)
-        || timing_safe_equal(presented, stored_hash_or_plain)
+}
+
+/// The endpoint a Database Agent's identity names (`<system>|<address>[:<port>]`,
+/// `parseDatabaseEndpointIdentity`), as `DatabaseServerEndpoint` keeps it: the host lower-cased,
+/// with its port or its engine's default one, an IPv6 address in brackets.
+pub fn database_endpoint_of_identity(identifier: &str) -> Option<String> {
+    let (system, address) = identifier.split_once('|')?;
+    let system = system.trim().to_lowercase();
+    let address = address.trim().to_lowercase();
+    if system.is_empty() || address.is_empty() || address.contains('|') {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = address.strip_prefix('[') {
+        let (inside, after) = rest.split_once(']')?;
+        (format!("[{inside}]"), after.strip_prefix(':'))
+    } else {
+        match address.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host.to_string(), Some(port)),
+            Some(_) => (format!("[{address}]"), None),
+            None => (address.clone(), None),
+        }
+    };
+    let host = host.trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port.filter(|port| !port.is_empty()) {
+        Some(port) => Some(port.parse::<u16>().ok().filter(|port| *port > 0)?),
+        None => default_database_port(&system),
+    };
+    Some(match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 fn slug_for(name: &str, id: Uuid) -> String {
@@ -266,6 +372,72 @@ pub enum StepRunnerResolution {
 
 /// Prefix of OpenSSL / `SaltedAES` base64 ciphertext (`base64("Salted__")`).
 const SALTED_AES_PREFIX: &str = "U2FsdGVkX1";
+
+/// A telemetry ingestion key presented to register an agent: the project it is of, its type
+/// (`Server`, `Browser`, `Mobile`), the service it is pinned to, if any, and the requests a
+/// minute it may make (`TelemetryIngestionKeyPolicy`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedIngestKey {
+    /// The key's own id (`TelemetryIngestionKey._id`), what its requests are counted under.
+    pub id: Option<Uuid>,
+    /// The key's project.
+    pub project_id: Uuid,
+    /// `TelemetryIngestionKey.keyType`; none on keys made before types, which are server keys.
+    pub key_type: Option<String>,
+    /// `TelemetryIngestionKey.pinnedServiceName`, when the key is held to one service.
+    pub pinned_service_name: Option<String>,
+    /// `TelemetryIngestionKey.requestsPerMinuteLimit`, when its owner set one.
+    pub requests_per_minute_limit: Option<i64>,
+}
+
+impl PresentedIngestKey {
+    fn of_row(project_id: Uuid, row: &sqlx::postgres::PgRow) -> Self {
+        let text = |column: &str| {
+            row.try_get::<Option<String>, _>(column)
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            id: row.try_get::<Option<Uuid>, _>("_id").ok().flatten(),
+            project_id,
+            key_type: text("keyType"),
+            pinned_service_name: text("pinnedServiceName"),
+            requests_per_minute_limit: row
+                .try_get::<Option<i32>, _>("requestsPerMinuteLimit")
+                .ok()
+                .flatten()
+                .map(i64::from),
+        }
+    }
+}
+
+/// The AI agents a registration makes rows of, each kept in a table of its own
+/// (`KubernetesAiAgent`, `ResourceAiAgent`), whose rows an ingestion key may create only so many
+/// of (`MAX_*_AI_AGENTS_PER_PROJECT`, `MAX_NEW_*_AI_AGENTS_PER_PROJECT_PER_HOUR`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiAgentTable {
+    /// `KubernetesAiAgent`: one per cluster.
+    Kubernetes,
+    /// `ResourceAiAgent`: one per resource, of every resource type together.
+    Resource,
+}
+
+impl AiAgentTable {
+    fn counts_sql(self) -> &'static str {
+        match self {
+            Self::Kubernetes => {
+                r#"SELECT COUNT(*) AS "total", COUNT(*) FILTER (WHERE "createdAt" > $2) AS "lastHour"
+                   FROM "KubernetesAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+            }
+            Self::Resource => {
+                r#"SELECT COUNT(*) AS "total", COUNT(*) FILTER (WHERE "createdAt" > $2) AS "lastHour"
+                   FROM "ResourceAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+            }
+        }
+    }
+}
 
 /// PostgreSQL-backed store for Runbooks, Executions, Runners, RunnerJobs,
 /// Kubernetes AI Agents, Resource AI Agents, External MCP Servers, Telemetry
@@ -1225,6 +1397,18 @@ impl PgRunbookStore {
         .bind(&short_name)
         .execute(&self.pool)
         .await?;
+        // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
+        // registration made one, and its project's label and owner rules are applied
+        // (`onCreateSuccess`).
+        let record = id.to_string();
+        write_discovered_line_in(&self.pool, "KubernetesCluster", &record).await;
+        apply_rules_to_discovered_resource(
+            &self.pool,
+            "KubernetesCluster",
+            &project_id.to_string(),
+            &record,
+        )
+        .await;
         Ok(id)
     }
 
@@ -1516,7 +1700,17 @@ impl PgRunbookStore {
         let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
 
         let claimed_id: Option<Uuid> = if is_global_runner {
-            sqlx::query_scalar(
+            // Node's `claimNextGlobalJob`: never a job of a project that has turned global
+            // Runners off, read on this claim, and never more than
+            // `MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT` of one project's jobs at once. One global
+            // claim at a time, under a transaction's advisory lock, so two claims made at the
+            // same moment cannot both read room in one project's count.
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(GLOBAL_RUNNER_CLAIM_LOCK_KEY)
+                .execute(&mut *tx)
+                .await?;
+            let claimed: Option<Uuid> = sqlx::query_scalar(
                 r#"
                 WITH next_job AS (
                     SELECT j."_id"
@@ -1528,6 +1722,19 @@ impl PgRunbookStore {
                       AND (j."targetAgentId" IS NULL OR j."targetAgentId" = $1)
                       AND j."origin" = ANY($2)
                       AND j."stepType" = ANY($3)
+                      AND EXISTS (
+                          SELECT 1 FROM "Project" p
+                          WHERE p."_id" = j."projectId"
+                            AND p."useGlobalRunners" = true
+                            AND p."deletedAt" IS NULL
+                      )
+                      AND (
+                          SELECT COUNT(*) FROM "RunnerJob" r
+                          WHERE r."projectId" = j."projectId"
+                            AND r."runsOnGlobalRunner" = true
+                            AND r."status" IN ('Claimed', 'Running')
+                            AND r."deletedAt" IS NULL
+                      ) < $6
                     ORDER BY j."createdAt" ASC, j."_id" ASC
                     FOR UPDATE OF j SKIP LOCKED
                     LIMIT 1
@@ -1549,8 +1756,11 @@ impl PgRunbookStore {
             .bind(&step_types)
             .bind(now)
             .bind(lease_expires_at)
-            .fetch_optional(&self.pool)
-            .await?
+            .bind(MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            claimed
         } else {
             sqlx::query_scalar(
                 r#"
@@ -1930,6 +2140,41 @@ impl PgRunbookStore {
         Ok(cluster_id)
     }
 
+    /// How many agents of `table` the project holds, and how many of them were created since
+    /// `since` (`assertAgentMayBeCreated`'s two counts).
+    pub async fn count_ai_agents(
+        &self,
+        table: AiAgentTable,
+        project_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<(i64, i64), PgRunbookStoreError> {
+        let row = sqlx::query(table.counts_sql())
+            .bind(project_id)
+            .bind(since)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((row.try_get("total")?, row.try_get("lastHour")?))
+    }
+
+    /// Removes the project's resource AI agents not heard from since `before`, or never
+    /// (`ResourceAiAgentService.reclaimLongOfflineAgents`): how many.
+    pub async fn reclaim_resource_ai_agents_silent_since(
+        &self,
+        project_id: Uuid,
+        before: DateTime<Utc>,
+    ) -> Result<u64, PgRunbookStoreError> {
+        let removed = sqlx::query(
+            r#"UPDATE "ResourceAiAgent" SET "deletedAt" = NOW(), "updatedAt" = NOW()
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ("lastAliveAt" IS NULL OR "lastAliveAt" < $2)"#,
+        )
+        .bind(project_id)
+        .bind(before)
+        .execute(&self.pool)
+        .await?;
+        Ok(removed.rows_affected())
+    }
+
     /// Updates `KubernetesAiAgent` liveness timestamp & connected status.
     pub async fn heartbeat_kubernetes_ai_agent(
         &self,
@@ -2014,11 +2259,15 @@ impl PgRunbookStore {
     }
 
     /// Finds the `ResourceAiAgent` registered for `(project_id, resource_type, resource_identifier)`.
+    ///
+    /// The agent of the resource `resource_id` comes first, whatever name it registered under:
+    /// a resource has one agent.
     pub async fn find_resource_ai_agent(
         &self,
         project_id: Uuid,
         resource_type: &str,
         resource_identifier: &str,
+        resource_id: Option<Uuid>,
     ) -> Result<Option<RegisteredResourceAiAgent>, PgRunbookStoreError> {
         let row = sqlx::query(
             r#"
@@ -2027,14 +2276,16 @@ impl PgRunbookStore {
             FROM "ResourceAiAgent"
             WHERE "projectId" = $1
               AND "resourceType" = $2
-              AND "resourceIdentifier" = $3
+              AND ("resourceIdentifier" = $3 OR "resourceId" = $4)
               AND "deletedAt" IS NULL
+            ORDER BY ("resourceId" IS NOT DISTINCT FROM $4) DESC, "createdAt" ASC
             LIMIT 1
             "#,
         )
         .bind(project_id)
         .bind(resource_type)
         .bind(resource_identifier)
+        .bind(resource_id)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -2114,6 +2365,8 @@ impl PgRunbookStore {
                 "updatedAt" = NOW(),
                 "version" = "ResourceAiAgent"."version" + 1,
                 "keyHash" = EXCLUDED."keyHash",
+                "resourceId" = EXCLUDED."resourceId",
+                "resourceIdentifier" = EXCLUDED."resourceIdentifier",
                 "agentVersion" = COALESCE(EXCLUDED."agentVersion", "ResourceAiAgent"."agentVersion"),
                 "lastAliveAt" = EXCLUDED."lastAliveAt",
                 "connectionStatus" = EXCLUDED."connectionStatus",
@@ -2132,6 +2385,143 @@ impl PgRunbookStore {
         .execute(&self.pool)
         .await?;
         Ok(resource_id)
+    }
+
+    /// The row of the resource an agent names itself by, in its project (Node's
+    /// `resolveResource`); none while OneUptime has not seen that resource, or for a type it
+    /// keeps no rows of.
+    pub async fn find_agent_resource(
+        &self,
+        project_id: Uuid,
+        resource_type: &str,
+        resource_identifier: &str,
+    ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        if resource_type == DATABASE_SERVER_RESOURCE_TYPE {
+            return self
+                .find_database_server_of_agent(project_id, resource_identifier)
+                .await;
+        }
+        let Some((_, statement)) = AGENT_RESOURCE_STATEMENTS
+            .iter()
+            .find(|(of, _)| *of == resource_type)
+        else {
+            return Ok(None);
+        };
+        Ok(sqlx::query_scalar(*statement)
+            .bind(project_id)
+            .bind(resource_identifier.trim())
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// The database a Database Agent serves (`resolveDatabaseServerId`): the one whose id it
+    /// was given (`DATABASE_SERVER_ID`), or the one that owns the endpoint it names as
+    /// `<system>|<address>[:<port>]`.
+    async fn find_database_server_of_agent(
+        &self,
+        project_id: Uuid,
+        resource_identifier: &str,
+    ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        let identifier = resource_identifier.trim();
+        if let Ok(pinned) = Uuid::parse_str(identifier) {
+            return Ok(sqlx::query_scalar(
+                r#"SELECT "_id" FROM "DatabaseServer"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pinned)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?);
+        }
+        let endpoint = database_endpoint_of_identity(identifier);
+        Ok(sqlx::query_scalar(
+            r#"SELECT ds."_id" FROM "DatabaseServer" ds
+               LEFT JOIN "DatabaseServerEndpoint" de
+                 ON de."databaseServerId" = ds."_id" AND de."deletedAt" IS NULL
+                AND de."projectId" = ds."projectId" AND de."endpoint" = $3
+               WHERE ds."projectId" = $1 AND ds."deletedAt" IS NULL
+                 AND (de."_id" IS NOT NULL OR LOWER(ds."databaseIdentifier") = LOWER($2))
+               ORDER BY (de."_id" IS NOT NULL) DESC, ds."createdAt" ASC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(identifier)
+        .bind(endpoint.unwrap_or_default())
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Keeps `posture` on the agent's row, when it differs from the one there.
+    pub async fn set_resource_ai_agent_posture(
+        &self,
+        agent_id: Uuid,
+        posture: &Value,
+    ) -> Result<(), PgRunbookStoreError> {
+        sqlx::query(
+            r#"UPDATE "ResourceAiAgent" SET "posture" = $2
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "posture" IS DISTINCT FROM $2"#,
+        )
+        .bind(agent_id)
+        .bind(posture)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Ties an agent that registered before OneUptime had seen its resource to the resource's
+    /// row, once there is one; an agent whose resource is known is left as it is.
+    pub async fn tie_agent_to_resource(
+        &self,
+        agent_id: Uuid,
+    ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        let Some(row) = sqlx::query(
+            r#"SELECT "projectId", "resourceType", "resourceIdentifier", "resourceId"
+               FROM "ResourceAiAgent" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let project_id: Uuid = row.try_get("projectId")?;
+        let resource_type: String = row.try_get("resourceType")?;
+        let identifier: Option<String> = row.try_get("resourceIdentifier")?;
+        let resource_id: Uuid = row.try_get("resourceId")?;
+        let identifier = identifier.unwrap_or_default();
+        // Only the id made up for a resource nobody had seen is replaced.
+        if identifier.trim().is_empty()
+            || resource_id != deterministic_resource_uuid(project_id, &resource_type, &identifier)
+        {
+            return Ok(Some(resource_id));
+        }
+        let Some(found) = self
+            .find_agent_resource(project_id, &resource_type, &identifier)
+            .await?
+            .filter(|found| *found != resource_id)
+        else {
+            return Ok(Some(resource_id));
+        };
+        // A resource has one agent: where another holds it already, this one keeps its own id.
+        let tied = sqlx::query(
+            r#"UPDATE "ResourceAiAgent" AS agent SET "resourceId" = $2
+               WHERE agent."_id" = $1
+                 AND NOT EXISTS (
+                   SELECT 1 FROM "ResourceAiAgent" other
+                   WHERE other."projectId" = agent."projectId"
+                     AND other."resourceType" = agent."resourceType"
+                     AND other."resourceId" = $2
+                     AND other."deletedAt" IS NULL)"#,
+        )
+        .bind(agent_id)
+        .bind(found)
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(if tied.rows_affected() == 1 {
+            found
+        } else {
+            resource_id
+        }))
     }
 
     /// Updates `ResourceAiAgent` liveness timestamp & connected status.
@@ -2175,9 +2565,13 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Constant-time verification of a presented agent key against a stored hash or plaintext key.
-    pub fn verify_agent_key(presented: &str, stored_key_or_hash: &str) -> bool {
-        secret_matches_stored(presented, stored_key_or_hash)
+    /// Constant-time check of a presented AI agent key against the agent's stored `keyHash`: the
+    /// hash of what was presented must be it, as Node's `KubernetesAiAgentService` and
+    /// `ResourceAiAgentService` compared, so the stored hash itself lets nobody in.
+    pub fn verify_agent_key(presented: &str, stored_key_hash: &str) -> bool {
+        !presented.is_empty()
+            && !stored_key_hash.is_empty()
+            && timing_safe_equal(&sha256_hex(presented), stored_key_hash)
     }
 
     // ========================================================================
@@ -2373,10 +2767,24 @@ impl PgRunbookStore {
         token: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        Ok(self
+            .resolve_telemetry_ingest_key(token, now)
+            .await?
+            .map(|key| key.project_id))
+    }
+
+    /// The telemetry ingestion key `token` is, as an agent's registration presents it: its
+    /// project, its type and the service it is pinned to (`TelemetryIngest`'s policy).
+    pub async fn resolve_telemetry_ingest_key(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PresentedIngestKey>, PgRunbookStoreError> {
         let token_hash = sha256_hex(token);
         let rows = sqlx::query(
             r#"
-            SELECT "projectId", "secretKey", "secretKeyHash"
+            SELECT "_id", "projectId", "secretKey", "secretKeyHash", "keyType", "pinnedServiceName",
+                   "requestsPerMinuteLimit"
             FROM "TelemetryIngestionKey"
             WHERE "isEnabled" = true
               AND "deletedAt" IS NULL
@@ -2402,7 +2810,7 @@ impl PgRunbookStore {
                 .decrypt_secret_column(Some(secret_key.clone()))
                 .is_some_and(|plain| timing_safe_equal(token, &plain));
             if hash_matches || timing_safe_equal(token, &secret_key) || decrypted_matches {
-                return Ok(Some(project_id));
+                return Ok(Some(PresentedIngestKey::of_row(project_id, &row)));
             }
         }
 
@@ -2412,7 +2820,8 @@ impl PgRunbookStore {
         if self.encryption_secret.is_some() {
             let enc_rows = sqlx::query(
                 r#"
-                SELECT "projectId", "secretKey"
+                SELECT "_id", "projectId", "secretKey", "keyType", "pinnedServiceName",
+                       "requestsPerMinuteLimit"
                 FROM "TelemetryIngestionKey"
                 WHERE "isEnabled" = true
                   AND "deletedAt" IS NULL
@@ -2429,7 +2838,7 @@ impl PgRunbookStore {
                 let secret_key: String = row.try_get("secretKey")?;
                 if let Some(plain) = self.decrypt_secret_column(Some(secret_key)) {
                     if timing_safe_equal(token, &plain) {
-                        return Ok(Some(project_id));
+                        return Ok(Some(PresentedIngestKey::of_row(project_id, &row)));
                     }
                 }
             }

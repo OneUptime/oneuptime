@@ -1317,17 +1317,13 @@ Denne profil kører altså på en server med 4 CPU-kerner og 6 GB hukommelse, me
 
 ## Hukommelsesgrænser
 
-På en server, hvor Docker har mindre end 16 GB hukommelse, giver `npm start` hver tjeneste sin egen hukommelsesgrænse og skriver den i `config.env`. Et travlt øjeblik får så én tjeneste til at arbejde inden for sin egen grænse i stedet for at løbe hele serveren tør for hukommelse. Med PostgreSQL's delte buffere udgør grænserne tilsammen omkring fire femtedele af hukommelsen, og `npm start` viser, hvad den har sat.
+På en server, hvor Docker har mindre end 16 GB hukommelse, giver `npm start` ClickHouse, Valkey og `probe-1` hver sin hukommelsesgrænse og skriver den i `config.env`. OneUptimes egne tjenester kører ikke længere Node.js og har ingen grænse at sætte: `npm start` holder i stedet en andel af hukommelsen til hver af dem, lige så meget som dens Node.js-heap havde. Et travlt øjeblik får så én tjeneste til at arbejde inden for sin egen grænse i stedet for at løbe hele serveren tør for hukommelse. Med PostgreSQL's delte buffere og de holdte andele udgør grænserne tilsammen omkring fire femtedele af hukommelsen, og `npm start` viser, hvad den har sat.
 
 | Indstilling | Hvad den begrænser | Andel af hukommelsen | Mindst |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | Node.js-heapen i `app`, i MB | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, i bytes | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Node.js-heapen i `probe-1`, i MB | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hele `probe-1`: dens Node.js-proces og browserne i dens syntetiske kørsler | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | Node.js-heapen i `ingress`, i MB | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Node.js-heapen i `global-runner`, i MB | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hele `probe-1`: sonden og browserne i dens syntetiske kørsler | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` er 2048 MB på hver server, den sættes på: plads til sonden og én syntetisk kørsel på op til 1,5 GiB, så `probe-1` kører sine syntetiske kørsler én ad gangen, og dens log siger det, når den starter. Den indgår ikke i de fire femtedele, da en kørsels browser, som regel 600 til 900 MiB, kun bruger sin hukommelse, mens kørslen står på. Så længe `config.env` sætter `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` eller `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, giver `npm start` ikke `probe-1` nogen grænse og siger det ved hver start: En `config.env` fra version 18.3.0 eller tidligere sætter dem til `4` og `1610612736`, fire kørsler ad gangen på op til 1,5 GiB hver, hvilket 2048 MB ikke kan rumme. Tøm begge for at få grænsen sat.
 
@@ -1335,21 +1331,14 @@ På en server, hvor Docker har mindre end 16 GB hukommelse, giver `npm start` hv
 
 `npm start` skriver også den hukommelse, den dimensionerede grænserne til, i `config.env` som `ONEUPTIME_MEMORY_SIZED_FOR`. Når Dockers hukommelse ændrer sig med mere end 5 %, som når du ændrer serverens størrelse, dimensionerer den igen hver grænse, der stadig har den værdi, den skrev. Med 16 GB eller mere, og uden skalerings-overlayet, tømmer den dem, så hver tjeneste igen tager sin egen standard. Den udskriver hver grænse, den ændrede. En grænse, du har ændret, bliver, som du satte den; når den er mindre end halvdelen af, hvad `npm start` ville give den, siger `npm start` det ved hver start.
 
-En Node.js-tjeneste, der har brug for mere end sin grænse, stopper med `JavaScript heap out of memory` i sine logs og starter igen. Bliver den ved med at genstarte, nævner `npm run doctor` den indstilling, du skal hæve. ClickHouse afviser en forespørgsel, der ville bringe den over grænsen, og en fuld Valkey afviser skrivninger, som afsenderne af telemetri prøver igen. `probe-2` tager `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, som `npm start` overlader til dig.
+ClickHouse afviser en forespørgsel, der ville bringe den over grænsen, og en fuld Valkey afviser skrivninger, som afsenderne af telemetri prøver igen. En `config.env` fra før 18.8.0 kan stadig indeholde de Node.js-heaps, som `npm start` skrev, såsom `APP_NODE_MAX_HEAP_MB`: `npm start` tømmer hver af dem, der stadig har den værdi, den skrev, da intet læser dem længere, og serveren nævner en, du selv har sat.
 
-Med skalerings-overlayet dimensionerer `npm start` grænserne på enhver server, også med 16 GB eller mere, og heapene for overlayets tjenester `worker`, `critical-worker` og `telemetry-writer` med dem. Dens Valkey tager `SCALE_VALKEY_MAX_MEMORY`, 4 GB, når den er tom, i stedet for `VALKEY_MAX_MEMORY`, og PostgreSQL 1 GB shared buffers. Så tager de andre mindre andele, en heap én gang for hver replika, og ClickHouse tager, hvad der er tilbage af 85 % af hukommelsen. Ingen heap får mere end 8096 MB, imagenes egen standard.
+Med skalerings-overlayet dimensionerer `npm start` grænserne på enhver server, også med 16 GB eller mere, og holder en andel til hver replika af overlayets tjenester `worker`, `critical-worker` og `telemetry-writer`. Dens Valkey tager `SCALE_VALKEY_MAX_MEMORY`, 4 GB, når den er tom, i stedet for `VALKEY_MAX_MEMORY`, og PostgreSQL 1 GB shared buffers. Så er tjenesternes andele mindre, og ClickHouse tager, hvad der er tilbage af 85 % af hukommelsen. Ingen tjeneste får holdt mere end 8096 MB.
 
 | Indstilling | Hvad den begrænser | Andel af hukommelsen | Mindst |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | Node.js-heapen i `app`, i MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | Node.js-heapen i hver `worker`, i MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | Node.js-heapen i hver `critical-worker`, i MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | Node.js-heapen i hver `telemetry-writer`, i MB | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, i bytes | Resten af 85 % | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Node.js-heapen i `probe-1`, i MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hele `probe-1`: dens Node.js-proces og browserne i dens syntetiske kørsler | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | Node.js-heapen i `ingress`, i MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Node.js-heapen i hver `global-runner`, i MB | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hele `probe-1`: sonden og browserne i dens syntetiske kørsler | 1/8 | 2048 MB |
 
 På en server med 16 GB, hvor hvert lag kører med sine to replikaer, udgør grænserne 85 % af hukommelsen. `probe-1` kører ét syntetisk tjek ad gangen på en server med 16 GB, to ad gangen med 32 GB og fire med 64 GB. Når `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` eller `TELEMETRY_WRITER_REPLICAS` kører flere replikaer og bringer grænserne over ni tiendedele af hukommelsen, nævner `npm start` den indstilling, der skal sænkes. Tag overlayet ud på en server med 16 GB eller mere, så tømmer `npm start` de grænser, den skrev.
 
@@ -1403,7 +1392,7 @@ Sæt disse i `config.env`, og behold kun de profiler, du bruger, og deres indsti
 
 `worker`-containerne starter kun kø-workers (`APP_ROLE=worker`), og `telemetry-writer`-containerne kun telemetri-endpoints (`APP_ROLE=telemetry-writer`): ingen af dem betjener API'et, UI'et eller dokumentationen eller lytter efter OTLP over gRPC eller MQTT. Skal en af dem også starte API'et, UI'et og dokumentationen, så sæt `WORKER_APP_ROLE=all` eller `TELEMETRY_WRITER_APP_ROLE=all` i `config.env`. `critical-worker`-containerne starter alene de kritiske køers workers (`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`), uanset hvad `WORKER_QUEUES` i `config.env` giver de andre.
 
-Med overlayet dimensionerer `npm start` hver tjenestes hukommelsesgrænse efter serveren, heapene i `worker` og `telemetry-writer` medregnet, som afsnittet om hukommelsesgrænser ovenfor siger.
+Med overlayet dimensionerer `npm start` hukommelsesgrænserne efter serveren og holder en andel af hukommelsen til hver `worker`, `critical-worker` og `telemetry-writer`, som afsnittet om hukommelsesgrænser ovenfor siger.
 
 Du kan også finjustere datalagrenes grænser direkte i `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` og Valkeys hukommelse: under dette overlay er det `SCALE_VALKEY_MAX_MEMORY` (`4gb`, når den er tom), ikke `VALKEY_MAX_MEMORY`.
 
@@ -1915,7 +1904,7 @@ Hvis det sker igen, så tjek, at autovacuum er slået til, for PostgreSQL og for
 
 PostgreSQL kan svare, mens OneUptimes forespørgsler fejler: hver forbindelse i OneUptimes egen pulje er optaget af langsomme eller blokerede forespørgsler, så hver forespørgsel venter på en og fejler. OneUptime-tilstand åbner så en forbindelse for sig selv uden for puljen og siger, at puljen er fuld, mens PostgreSQL svarer. Dens PostgreSQL-låseventetider og lange transaktioner nævner de sessioner, der står i vejen: afslut dem først. En pulje, der var fuld, da tjekket begyndte, og da det sluttede, med forespørgsler, der venter, er værd at se på, selv mens dens forespørgsler stadig kommer igennem.
 
-Hver containers pulje har `DATABASE_MAX_OPEN_CONNECTIONS` forbindelser, 20 som standard. Hvis OneUptime har brug for flere, så hæv den i `config.env` inden for PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 som standard) med plads til hver containers pulje, og kør derefter `npm start`.
+Hver containers pulje har `DATABASE_MAX_OPEN_CONNECTIONS` forbindelser, 50 som standard. Hvis OneUptime har brug for flere, så hæv den i `config.env` inden for PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 som standard) med plads til hver containers pulje, og kør derefter `npm start`.
 :::
 
 :::details PostgreSQL's disk er ved at blive fyldt

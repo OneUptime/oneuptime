@@ -3,9 +3,10 @@
 //! `Cloud:SendCloudCostReports` sends each report that fell due with its figures and a
 //! CSV of them: to the people and the members of the teams it names, through their own
 //! notification settings and as each may read the costs; to its addresses outside the
-//! project and its Slack channels, read as the Cloud admin who set them. It moves the
-//! report to its next send in the report's time zone, and marks it sent only when it
-//! reached someone: a report whose costs cannot be read goes to no one, with no zeros.
+//! project and its Slack and Microsoft Teams channels, read as the Cloud admin who set
+//! them. It moves the report to its next send in the report's time zone, and marks it sent
+//! only when it reached someone: a report whose costs cannot be read goes to no one, with
+//! no zeros.
 //! The Reports page's preview and the copy a person sends themselves read the same
 //! figures as the person asking. Each test checks what was sent, posted and written.
 
@@ -28,8 +29,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PermissionScope, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_cost_reports::channels::TEAMS_CHANNEL_NOT_SERVED;
-use ou_domain_core::cloud_cost_reports::content::{StoredReport, VIEW_REPORT_NOT_SERVED};
+use ou_domain_core::cloud_cost_reports::content::StoredReport;
 use ou_domain_core::cloud_cost_reports::job::send_due;
 use ou_domain_core::cloud_cost_reports::routes::{
     routes, ReportRoutesState, MAY_NOT_READ_REPORT, REPORT_NOT_FOUND,
@@ -43,6 +43,9 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -62,6 +65,9 @@ const SECRET: &str = "cloud-cost-reports-test-secret";
 const SIGNING: &str = "cloud-cost-reports-test-signing";
 const SLACK_TOKEN: &str = "xoxb-cloud-cost-reports";
 const REPORT_NAME: &str = "Weekly spend";
+/// The Microsoft Teams team Finance, and its channel Costs.
+const TEAM: &str = "11111111-1111-1111-1111-111111111111";
+const TEAMS_CHANNEL: &str = "19:costs@thread.tacv2";
 const EC2: &str = "Amazon Elastic Compute Cloud";
 const S3: &str = "Amazon Simple Storage Service";
 
@@ -159,7 +165,7 @@ fn attached_csv(message: &EmailMessage) -> Result<(String, String), AnyError> {
 }
 
 // ---------------------------------------------------------------------------------------
-// A Slack that keeps what it was asked
+// A Slack and a Microsoft Teams that keep what they were asked
 // ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -209,6 +215,16 @@ async fn slack(
             ],
             "response_metadata": {"next_cursor": ""}
         }),
+        // The bot is in the private channel, as whoever invited it made it, and in no other.
+        "/conversations.members" if asks_about(&body, "GPRIV") => json!({
+            "ok": true, "members": ["UANA", "UBOT"], "response_metadata": {"next_cursor": ""}
+        }),
+        "/conversations.members" => json!({
+            "ok": true, "members": ["UANA"], "response_metadata": {"next_cursor": ""}
+        }),
+        "/conversations.join" if asks_about(&body, "GPRIV") => {
+            json!({"ok": false, "error": "method_not_supported_for_channel_type"})
+        }
         "/conversations.join" => json!({"ok": true, "channel": {"id": "C777"}}),
         "/chat.postMessage" => {
             json!({"ok": true, "channel": "C777", "ts": "1765695600.000100"})
@@ -218,20 +234,98 @@ async fn slack(
     axum::Json(answer).into_response()
 }
 
-async fn start_slack() -> Result<(Arc<FakeSlack>, String), AnyError> {
-    let fake = Arc::new(FakeSlack::default());
-    let app = Router::new().fallback(slack).with_state(Arc::clone(&fake));
+/// Whether a request names a channel, however Slack is sent its fields.
+fn asks_about(body: &Bytes, channel: &str) -> bool {
+    String::from_utf8_lossy(body).contains(channel)
+}
+
+async fn serve(app: Router) -> Result<String, AnyError> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok((fake, format!("http://{address}")))
+    Ok(format!("http://{address}"))
+}
+
+async fn start_slack() -> Result<(Arc<FakeSlack>, String), AnyError> {
+    let fake = Arc::new(FakeSlack::default());
+    let url = serve(Router::new().fallback(slack).with_state(Arc::clone(&fake))).await?;
+    Ok((fake, url))
+}
+
+/// A Microsoft Teams whose one team, Finance, has a channel Costs OneUptime's app may post in:
+/// its sign-in, its Graph and its Bot Framework, which keeps the cards.
+async fn teams(
+    State(fake): State<Arc<FakeSlack>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path().to_string();
+    let authorization = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    fake.asked.lock().push(Asked {
+        path: path.clone(),
+        authorization,
+        body: String::from_utf8_lossy(&body).to_string(),
+    });
+    let team = format!("/v1.0/teams/{TEAM}");
+    let answer = match path.as_str() {
+        path if path.ends_with("/oauth2/v2.0/token") => {
+            json!({"access_token": "teams.token", "expires_in": 3600})
+        }
+        "/v1.0/teams" => json!({"value": [{"id": TEAM, "displayName": "Finance"}]}),
+        path if path == format!("{team}/channels") => json!({"value": [
+            {"id": TEAMS_CHANNEL, "displayName": "Costs", "membershipType": "standard"}
+        ]}),
+        path if path == format!("{team}/installedApps") => {
+            json!({"value": [{"id": "1", "teamsApp": {"externalId": "app-1"}}]})
+        }
+        path if path.starts_with("/v3/conversations/") => json!({"id": "activity-1"}),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"error": {"code": "NotFound", "message": "Not here."}})),
+            )
+                .into_response()
+        }
+    };
+    axum::Json(answer).into_response()
+}
+
+async fn start_teams() -> Result<(Arc<FakeSlack>, String), AnyError> {
+    let fake = Arc::new(FakeSlack::default());
+    let url = serve(Router::new().fallback(teams).with_state(Arc::clone(&fake))).await?;
+    Ok((fake, url))
 }
 
 // ---------------------------------------------------------------------------------------
 // The project
 // ---------------------------------------------------------------------------------------
+
+/// The project's connection to a workspace, its token encrypted as the server keeps it.
+async fn connect(
+    service: &PgService,
+    project: Uuid,
+    (workspace, workspace_id, token): (&str, &str, &str),
+    misc_data: Value,
+) -> TestResult {
+    let table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
+    let mut row: PgRow = Map::new();
+    row.insert("projectId".to_string(), json!(project.to_string()));
+    row.insert("workspaceType".to_string(), json!(workspace));
+    row.insert("workspaceProjectId".to_string(), json!(workspace_id));
+    row.insert("authToken".to_string(), json!(token));
+    row.insert("miscData".to_string(), misc_data);
+    service
+        .create(table, row, &InteractionProps::root(), Vec::new())
+        .await?;
+    Ok(())
+}
 
 /// A project with its people, their teams and roles, a cloud account and its costs, the
 /// project's Slack connection, and a weekly report due at [`due`].
@@ -486,21 +580,14 @@ async fn world(
     .execute(pool)
     .await?;
 
-    // The project's Slack connection, its bot token encrypted as the server keeps it.
     let service = service_of(pool);
-    let table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
-    let mut row: PgRow = Map::new();
-    row.insert("projectId".to_string(), json!(project.to_string()));
-    row.insert("workspaceType".to_string(), json!("Slack"));
-    row.insert("workspaceProjectId".to_string(), json!("T0001"));
-    row.insert("authToken".to_string(), json!(SLACK_TOKEN));
-    row.insert(
-        "miscData".to_string(),
+    connect(
+        &service,
+        project,
+        ("Slack", "T0001", SLACK_TOKEN),
         json!({"botUserId": "UBOT", "teamName": "Acme"}),
-    );
-    service
-        .create(table, row, &InteractionProps::root(), Vec::new())
-        .await?;
+    )
+    .await?;
 
     seed_costs(clickhouse, project, account, weeks_of(sent_at)).await?;
 
@@ -551,10 +638,31 @@ impl World {
         clickhouse: &ClickHouseClient,
         slack_url: &str,
     ) -> Result<ReportSender, AnyError> {
-        Ok(ReportSender::from_executor_deps(
-            &self.deps(clickhouse),
-            SlackClient::new(slack_url, false),
-        )?)
+        // No Microsoft Teams answers here.
+        self.sender_with(clickhouse, slack_url, "http://127.0.0.1:9")
+    }
+
+    /// The sender, posting in the fake Slack at `slack_url` and the fake Microsoft Teams at
+    /// `teams_url`.
+    fn sender_with(
+        &self,
+        clickhouse: &ClickHouseClient,
+        slack_url: &str,
+        teams_url: &str,
+    ) -> Result<ReportSender, AnyError> {
+        let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        teams.sign_in_origin_override = Some(teams_url.to_string());
+        teams.graph_origin_override = Some(teams_url.to_string());
+        let posts = WorkspaceBotPosts::new(self.pool.clone(), Arc::clone(&self.service))
+            .with_slack_client(SlackClient::new(slack_url, false))
+            .with_teams_client(teams)
+            .with_teams_app(TeamsAppCredentials {
+                client_id: Some("app-1".to_string()),
+                client_secret: Some("secret".to_string()),
+                tenant_id: Some("bot-tenant".to_string()),
+            });
+        let deps = self.deps(clickhouse).with_workspace_bot_posts(posts);
+        Ok(ReportSender::from_executor_deps(&deps)?)
     }
 
     /// The report's `nextSendAt`, `lastSentAt` and `lastSendResult`.
@@ -604,6 +712,11 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let w = world(&pool, &clickhouse, due()).await?;
+    // Will reads OneUptime in German: his report's money and days are German's too.
+    sqlx::query(r#"UPDATE "User" SET "language" = 'de' WHERE "_id" = $1"#)
+        .bind(w.will)
+        .execute(&pool)
+        .await?;
     let (fake, slack_url) = start_slack().await?;
     let sender = w.sender(&clickhouse, &slack_url)?;
 
@@ -636,11 +749,17 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
             "{}",
             email.subject
         );
-        assert!(email.html.contains("$40.00"), "{address}: the total");
+        let (total, before, days) = if address == "will@example.com" {
+            ("40,00\u{a0}$", "30,00\u{a0}$", "7.–13. Dez. 2026")
+        } else {
+            ("$40.00", "$30.00", "Dec 7\u{2009}–\u{2009}13, 2026")
+        };
+        assert!(email.html.contains(total), "{address}: the total");
         assert!(
-            email.html.contains("$30.00"),
+            email.html.contains(before),
             "{address}: the previous week's total"
         );
+        assert!(email.subject.ends_with(days), "{}", email.subject);
         assert!(email.html.contains(EC2), "{address}: the service that rose");
         let (file_name, csv) = attached_csv(&email)?;
         assert!(file_name.ends_with(".csv"), "{file_name}");
@@ -666,6 +785,7 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
         paths,
         [
             "/conversations.list",
+            "/conversations.members",
             "/conversations.join",
             "/chat.postMessage"
         ]
@@ -673,7 +793,7 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
     assert!(asked
         .iter()
         .all(|asked| asked.authorization == format!("Bearer {SLACK_TOKEN}")));
-    let posted: Value = serde_json::from_str(&asked[2].body)?;
+    let posted: Value = serde_json::from_str(&asked[3].body)?;
     assert_eq!(posted["channel"], "C777");
     let blocks = posted["blocks"].to_string();
     assert!(
@@ -702,7 +822,7 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
         result["skipped"],
         json!([
             {"who": "Sam Support", "reason": "may-not-read"},
-            {"who": "Costs", "reason": "not-posted", "detail": TEAMS_CHANNEL_NOT_SERVED}
+            {"who": "Costs", "reason": "not-posted", "detail": "This project is not connected to Microsoft Teams. Please ask a Project Admin to connect Microsoft Teams in Project Settings > Workspace > Microsoft Teams."}
         ])
     );
     let _ = (w.vera, w.will, w.sam, w.ada);
@@ -751,32 +871,262 @@ async fn a_report_whose_costs_cannot_be_read_goes_to_no_one_and_is_not_marked_se
     Ok(())
 }
 
+/// A cost view whose one group, Compute, takes EC2 and is the Compute team's; what nobody
+/// takes is S3. The view's ID and the group's.
+async fn seed_view(pool: &PgPool, project: Uuid, compute: Uuid) -> Result<(Uuid, Uuid), AnyError> {
+    let (view, group) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'By team', NOW(), NOW())"#,
+    )
+    .bind(view)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name",
+               "order", "rules", "teamId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Compute', 1, $4, $5, NOW(), NOW())"#,
+    )
+    .bind(group)
+    .bind(project)
+    .bind(view)
+    .bind(json!([{"conditions": [{"field": "service", "operator": "is", "values": [EC2]}]}]))
+    .bind(compute)
+    .execute(pool)
+    .await?;
+    Ok((view, group))
+}
+
+/// A report of a cost view says what each group is charged and what none takes, with the
+/// groups' figures as its CSV; each group's team gets its own group's section alone. A report
+/// of one cost group says what that group is charged.
 #[tokio::test]
-async fn a_report_of_a_cost_view_says_it_is_not_served_and_is_not_marked_sent() -> TestResult {
+async fn a_report_of_a_cost_view_goes_out_and_each_groups_team_gets_its_section() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let w = world(&pool, &clickhouse, due()).await?;
-    w.set(r#"UPDATE "CloudCostReport" SET "scope" = 'CostView', "slackChannelNames" = NULL, "microsoftTeamsChannelNames" = NULL WHERE "_id" = $1"#)
-        .await?;
-    let (_fake, slack_url) = start_slack().await?;
+    let compute = team(&pool, w.project, "Compute", "CloudViewer").await?;
+    person(
+        &pool,
+        w.project,
+        compute,
+        "Cleo Compute",
+        "cleo@example.com",
+    )
+    .await?;
+    let (view, group) = seed_view(&pool, w.project, compute).await?;
+    sqlx::query(
+        r#"UPDATE "CloudCostReport" SET "scope" = 'CostView', "cloudCostViewId" = $2,
+               "isSentToGroupTeams" = TRUE, "microsoftTeamsChannelNames" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(w.report)
+    .bind(view)
+    .execute(&pool)
+    .await?;
+    let (fake, slack_url) = start_slack().await?;
     let sender = w.sender(&clickhouse, &slack_url)?;
-
     assert_eq!(
         send_due(&sender, due() + Duration::seconds(45), None).await?,
         1
     );
 
-    assert_eq!(w.outbox.count(), 0);
     let (_, last_sent, result) = w.sends().await?;
-    assert_eq!(last_sent, None);
-    let errors: Vec<String> =
-        serde_json::from_value(result.ok_or("lastSendResult")?["errors"].clone())?;
-    assert_eq!(errors.len(), 3, "{errors:?}");
+    let result = result.ok_or("lastSendResult")?;
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(last_sent.is_some());
+    assert_eq!(result["people"], 2);
+    assert_eq!(result["groupSections"], 1);
+    assert_eq!(result["addresses"], 1);
+    assert_eq!(result["channels"], 1);
+    let only = |address: &str| -> Result<EmailMessage, AnyError> {
+        let [email] = w
+            .outbox
+            .to(address)
+            .try_into()
+            .map_err(|_| format!("one email to {address}"))?;
+        Ok(email)
+    };
+    for address in ["vera@example.com", "finance@example.com"] {
+        let email = only(address)?;
+        for said in [
+            "By cost group",
+            "Compute",
+            "Unallocated",
+            "$40.00",
+            "$30.00",
+            "$10.00",
+        ] {
+            assert!(email.html.contains(said), "{address}: {said}");
+        }
+        let (file_name, csv) = attached_csv(&email)?;
+        assert!(
+            file_name.starts_with("cloud-costs-by-cost-group-by-team-billed-"),
+            "{file_name}"
+        );
+        assert_eq!(
+            csv,
+            format!(
+                concat!(
+                    "\"group\",\"group_id\",\"period_start\",\"currency\",\"cost_basis\",\"total\",\"cloud\",\"line_items\",\"shared_in\",\"shared_out\"\n",
+                    "\"Compute\",\"{group}\",\"2026-12-07\",\"USD\",\"billed\",\"30\",\"30\",\"0\",\"0\",\"0\"\n",
+                    "\"Unallocated\",\"\",\"2026-12-07\",\"USD\",\"billed\",\"10\",\"10\",\"0\",\"0\",\"0\"\n",
+                ),
+                group = group
+            )
+        );
+    }
+    // The group's team: what the group is charged against the week before, and no more.
+    let section = only("cleo@example.com")?;
+    assert!(section.html.contains("$30.00") && section.html.contains("$20.00"));
+    assert!(!section.html.contains("$40.00"), "the whole's total");
+    let (_, csv) = attached_csv(&section)?;
     assert!(
-        errors
-            .iter()
-            .all(|error| error.ends_with(VIEW_REPORT_NOT_SERVED)),
-        "{errors:?}"
+        csv.contains(&csv_line(due(), EC2, "30", "20", "50")),
+        "{csv}"
+    );
+    assert!(!csv.contains(S3), "{csv}");
+    // The button opens Costs by the view's groups.
+    let posted = fake
+        .asked()
+        .into_iter()
+        .find(|asked| asked.path == "/chat.postMessage")
+        .ok_or("a post")?;
+    assert!(
+        posted.body.contains(&format!("by=group&view={view}")),
+        "{}",
+        posted.body
+    );
+
+    // A report of the group itself.
+    sqlx::query(
+        r#"UPDATE "CloudCostReport" SET "scope" = 'CostGroup', "cloudCostGroupId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(w.report)
+    .bind(group)
+    .execute(&pool)
+    .await?;
+    let content = ReportReader::new(pool, clickhouse, "https://oneuptime.example.com/dashboard")
+        .read_for(
+            &w.report.to_string(),
+            &InteractionProps::root(),
+            &w.project.to_string(),
+            due(),
+        )
+        .await?;
+    assert_eq!(content.section.kind, "group");
+    assert_eq!(content.section.name, "Compute");
+    assert_eq!(
+        (content.section.total, content.section.previous_total),
+        (30.0, 20.0)
+    );
+    assert_eq!(content.section.rises.len(), 1);
+    assert_eq!(content.section.rises[0].name, EC2);
+    Ok(())
+}
+
+/// A report's Microsoft Teams channels get a card with its figures and a button that opens
+/// Costs, as the project's bot, in the team the report names - looked up again when the
+/// connection does not hold it. A team nobody has skips its channels, and says so; a private
+/// Slack channel the bot is in is posted in, though the bot could not join it.
+#[tokio::test]
+async fn a_report_is_posted_in_its_teams_channels_and_in_a_private_slack_channel() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let w = world(&pool, &clickhouse, due()).await?;
+    let (slack, slack_url) = start_slack().await?;
+    let (teams, teams_url) = start_teams().await?;
+    // Its teams were read before Finance was made.
+    connect(
+        &w.service,
+        w.project,
+        ("MicrosoftTeams", "tenant-1", "teams-token"),
+        json!({
+            "botId": "app-1",
+            "availableTeams": {"sales": {"id": "22222222-2222-2222-2222-222222222222", "name": "Sales"}},
+            "installedTeams": {"19:finance": {
+                "graphTeamId": TEAM, "teamsThreadId": "19:finance", "name": "Finance", "serviceUrl": teams_url
+            }}
+        }),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken" SET "miscData" = "miscData" || $2
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(w.project)
+    .bind(json!({"channelCache": {"finance-private": {"id": "GPRIV", "name": "finance-private"}}}))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "CloudCostReport" SET "slackChannelNames" = $2, "microsoftTeamsChannelNames" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.report)
+    .bind(json!(["#finance-private"]))
+    .bind(json!(["Costs", "Nowhere"]))
+    .execute(&pool)
+    .await?;
+
+    let sender = w.sender_with(&clickhouse, &slack_url, &teams_url)?;
+    let now = due() + Duration::seconds(45);
+    assert_eq!(send_due(&sender, now, None).await?, 1);
+
+    let asked = slack.asked();
+    let paths: Vec<&str> = asked.iter().map(|asked| asked.path.as_str()).collect();
+    assert_eq!(paths, ["/conversations.members", "/chat.postMessage"]);
+    assert!(asked[1].body.contains("GPRIV"), "{}", asked[1].body);
+
+    let cards: Vec<Asked> = teams
+        .asked()
+        .into_iter()
+        .filter(|asked| asked.path.starts_with("/v3/conversations/"))
+        .collect();
+    let [card] = cards.as_slice() else {
+        return Err(format!("one card, not {cards:?}").into());
+    };
+    assert!(card.path.contains("19:costs"), "{}", card.path);
+    assert_eq!(card.authorization, "Bearer teams.token");
+    let activity: Value = serde_json::from_str(&card.body)?;
+    let card = &activity["attachments"][0]["content"];
+    assert_eq!(card["body"][0]["text"], json!(REPORT_NAME));
+    let lines = card["body"][1]["text"].as_str().unwrap_or_default();
+    assert!(lines.contains("$40.00"), "{card}");
+    let button = &card["actions"][0];
+    assert_eq!(button["type"], "Action.OpenUrl");
+    let url = button["url"].as_str().unwrap_or_default();
+    assert!(
+        url.contains(&format!("{}/cloud/costs", w.project)),
+        "{card}"
+    );
+    let (_, _, result) = w.sends().await?;
+    let result = result.ok_or("lastSendResult")?;
+    assert_eq!(result["channels"], 2);
+    assert_eq!(result["errors"], json!([]));
+    assert_eq!(
+        result["skipped"][1],
+        json!({"who": "Nowhere", "reason": "not-posted", "detail": "Channel \"Nowhere\" was not found in this Microsoft Teams team. It may have been renamed or deleted."})
+    );
+
+    // A team nobody has: each of its channels is skipped, and nothing is posted.
+    w.set(r#"UPDATE "CloudCostReport" SET "microsoftTeamsTeamName" = 'Treasury', "nextSendAt" = '2026-12-21T07:00:00Z' WHERE "_id" = $1"#)
+        .await?;
+    let next = at("2026-12-21T07:00:45Z");
+    assert_eq!(send_due(&sender, next, None).await?, 1);
+    let posted = teams.asked();
+    let posted = posted.iter().filter(|asked| asked.path.starts_with("/v3/"));
+    assert_eq!(posted.count(), 1);
+    let (_, _, result) = w.sends().await?;
+    let result = result.ok_or("lastSendResult")?;
+    let detail = "The Microsoft Teams team \"Treasury\" was not found. Edit the report and pick its team from the list.";
+    let skipped = result["skipped"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        skipped.get(1..).unwrap_or_default(),
+        [
+            json!({"who": "Costs", "reason": "teams-team-unknown", "detail": detail}),
+            json!({"who": "Nowhere", "reason": "teams-team-unknown", "detail": detail}),
+        ],
+        "{result}"
     );
     Ok(())
 }

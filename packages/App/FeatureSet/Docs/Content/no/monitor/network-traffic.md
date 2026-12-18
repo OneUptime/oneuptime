@@ -263,8 +263,6 @@ Klikk på en adresse, eller finn den, så snevres siden inn til den, med et kort
 
 ### DNS-navn fra sonden
 
-Sonden i denne utgivelsen slår ikke opp adresser i DNS ennå: inntil den gjør det, kommer flytene uten DNS-navn, en adresse som ingenting annet gir navn, viser ikke noe navn, og variablene nedenfor har ingen virkning.
-
 DNS-navn slås opp av sonden som mottok flytene, med resolveren verten dens bruker: inne i nettverket deres, der private adresser har navn. Sonden beholder bare et navn når navnets egne A- eller AAAA-poster peker tilbake på adressen, så en utdatert eller forfalsket reverse-post navngir ingenting, og et navn i hosts-filen på verten til sonden brukes som det er. Den sender navnene med flytene, og de lagres sammen med dem: et tidsrom viser navnene adressene hadde da.
 
 Oppslagene holder aldri flytene tilbake. De travleste adressene slås opp først, høyst 300 i minuttet og åtte om gangen; et navn huskes i en time, en adresse uten navn i 30 minutter, og et oppslag som mislyktes, prøves igjen etter 5 minutter. Loopback-, link-local-, multicast- og broadcast-adresser slås aldri opp. De globale sondene i en driftet OneUptime, som alle kontoer deler, slår bare opp offentlige adresser; deres egne sonder, og sondene i deres egen OneUptime-installasjon, slår også opp private adresser.
@@ -305,7 +303,8 @@ Hvis Trafikk-siden fortsatt viser oppsettstrinnene sine:
 Hvis en adresse ikke viser noe navn:
 
 - **Gi den et.** Klikk på adressen og deretter på **Gi adressen et navn** på kortet over tallene.
-- **DNS-navn.** Sonden i denne utgivelsen slår ikke opp adresser i DNS ennå, så verken en DNS-post eller `PROBE_FLOW_NAME_DNS_SERVERS` gir en adresse et navn: gi den et navn som ovenfor.
+- **DNS-navnene dens.** Navnets egen A- eller AAAA-post må peke tilbake på adressen; en reverse-post alene er ikke nok. Et navn som legges til i DNS, navngir flytene som kommer etter det.
+- **Sondens resolver.** Hvis verten til sonden ikke ser den interne DNS-en deres, setter dere `PROBE_FLOW_NAME_DNS_SERVERS` til en DNS-server som har reverse-sonene deres.
 
 Hvis en Meraki-tilkobling sier at den ikke kan lese:
 

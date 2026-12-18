@@ -1,0 +1,1693 @@
+//! An incident's Slack and Microsoft Teams channels (#14853), over a real PostgreSQL holding the
+//! Node release's schema (`OU_TEST_PG_URL`; skipped without it) and a local fake that answers as
+//! Slack and Microsoft Teams do. The incident is created and changed through the service every
+//! write of the Dashboard and the API runs through, and its follow-up job runs as the worker runs
+//! it: the requests the workspaces are sent are what Node's `WorkspaceNotificationRuleService`
+//! sent - the channel its rule opens, its "Created" card first and what was said of it meanwhile
+//! after it, its owner invited, each change posted, and the channel archived once it is resolved.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
+use ou_db_pg::SqlxPgExecutor;
+use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::state::NotificationDispatcher;
+use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
+use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
+use ou_workers::consumers::record_created_follow_up::{
+    FollowUpHandlerKind, RecordCreatedFollowUpConsumer,
+};
+use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
+use ou_workers::execution::JobDeadline;
+use ou_workers::queues::QueueName;
+use ou_workers::{ExecutorDeps, PgQueueBackend};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::{AssertSqlSafe, PgPool};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
+const TENANT: &str = "11111111-2222-4333-8444-555555555555";
+const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+// ---------------------------------------------------------------- the fake
+
+#[derive(Debug, Clone)]
+struct Call {
+    method: String,
+    path: String,
+    body: Value,
+}
+
+#[derive(Debug, Default)]
+struct Workspaces {
+    calls: Vec<Call>,
+    next: u32,
+}
+
+type Shared = Arc<Mutex<Workspaces>>;
+
+/// Answers as Slack's Web API and Microsoft Graph and the Bot Framework do.
+async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let path = uri.path().replace("%3A", ":").replace("%40", "@");
+    let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
+        Value::Object(
+            url::form_urlencoded::parse(&body)
+                .map(|(key, value)| (key.to_string(), json!(value)))
+                .collect(),
+        )
+    });
+    let mut state = shared.lock();
+    state.calls.push(Call {
+        method: method.to_string(),
+        path: path.clone(),
+        body: body.clone(),
+    });
+    state.next += 1;
+    let next = state.next;
+    let ok = |answer: Value| Json(answer).into_response();
+    match (method.as_str(), path.as_str()) {
+        ("POST", "/api/conversations.create") => {
+            ok(json!({ "ok": true, "channel": { "id": format!("C{next}"), "name": body["name"] } }))
+        }
+        ("POST", "/api/conversations.info") => ok(json!({ "ok": true, "channel": {
+            "id": body["channel"], "name": "incident-1", "topic": { "value": "", "creator": "" },
+        } })),
+        ("POST", "/api/conversations.members") => ok(json!({ "ok": true, "members": ["U_BOT"] })),
+        ("POST", "/api/users.lookupByEmail") => {
+            ok(json!({ "ok": false, "error": "users_not_found" }))
+        }
+        ("POST", "/api/chat.postMessage") => {
+            ok(json!({ "ok": true, "channel": body["channel"], "ts": format!("{next}.1") }))
+        }
+        ("POST", slack) if slack.starts_with("/api/") => ok(json!({ "ok": true })),
+        ("POST", token) if token.ends_with("/oauth2/v2.0/token") => {
+            ok(json!({ "access_token": "fresh", "expires_in": 3599 }))
+        }
+        ("POST", create) if create.starts_with("/v1.0/teams/") && create.ends_with("/channels") => {
+            ok(
+                json!({ "id": format!("19:channel{next}@thread.tacv2"), "displayName": body["displayName"] }),
+            )
+        }
+        ("GET", channel) if channel.contains("/channels/19:") => {
+            ok(json!({ "displayName": "incident-1", "membershipType": "standard" }))
+        }
+        ("GET", roster) if roster.ends_with("/pagedmembers") => ok(json!({ "members": [] })),
+        ("POST", activity) if activity.starts_with("/v3/conversations/") => {
+            ok(json!({ "id": format!("activity-{next}") }))
+        }
+        _ => ok(json!({})),
+    }
+}
+
+// ------------------------------------------------------------- the project
+
+struct World {
+    _database: ou_testkit::TestPgDatabase,
+    pool: PgPool,
+    service: Arc<PgService>,
+    relay: WorkspaceMessagingRelay,
+    workspaces: Shared,
+    base: String,
+    project: Uuid,
+    /// The states of the project's incidents, by name.
+    states: [(&'static str, Uuid); 3],
+    severity: Uuid,
+}
+
+impl World {
+    async fn new() -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        PgQueueBackend::new(pool.clone()).ensure_schema().await?;
+        let workspaces = Shared::default();
+        let app = Router::new()
+            .fallback(answer)
+            .with_state(Arc::clone(&workspaces));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // The hooks tell the engine through the relay, as the app wires them.
+        let relay = WorkspaceMessagingRelay::new();
+        let mut hooks = PgHookRegistry::new();
+        register_base_model_hooks(
+            &mut hooks,
+            &ModelHookDeps::default()
+                .with_postgres(pool.clone())
+                .with_workspace_messaging(relay.clone())
+                .with_dashboard_url(DashboardUrl::new(true, "ou.test")),
+        )?;
+        let deps = IncidentsHookDeps::new(false)
+            .with_postgres(pool.clone())
+            .with_workspace_messaging(relay.clone())
+            .with_dashboard_url(DashboardUrl::new(true, "ou.test"));
+        register_model_hooks(&mut hooks, &deps)?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: "record-channels-secret".to_string(),
+                ..PgServiceConfig::default()
+            },
+        ));
+        let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        teams.sign_in_origin_override = Some(base.clone());
+        teams.graph_origin_override = Some(base.clone());
+        let engine =
+            LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), "https://ou.test")
+                .with_slack_client(SlackClient::new(format!("{base}/api"), false))
+                .with_teams_client(teams)
+                .with_teams_app(TeamsAppCredentials::from_settings(|name| {
+                    Some(
+                        match name {
+                            "MICROSOFT_TEAMS_APP_CLIENT_ID" => "app-id",
+                            "MICROSOFT_TEAMS_APP_CLIENT_SECRET" => "app-secret",
+                            _ => TENANT,
+                        }
+                        .to_string(),
+                    )
+                }))
+                .with_ssrf_policy(SsrfPolicy {
+                    allow_private_networks: true,
+                    allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                    ..SsrfPolicy::default()
+                })
+                .with_topic_settle_time(Duration::ZERO);
+        relay.fill(Arc::new(engine) as Arc<dyn WorkspaceMessaging>);
+
+        let project = Uuid::new_v4();
+        let states = ["Identified", "Acknowledged", "Resolved"].map(|name| (name, Uuid::new_v4()));
+        let world = Self {
+            _database: database,
+            pool,
+            service,
+            relay,
+            workspaces,
+            base,
+            project,
+            states,
+            severity: Uuid::new_v4(),
+        };
+        world
+            .execute(format!(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{project}', 1, 'Acme', 'acme')"#
+            ))
+            .await?;
+        for (order, (name, id)) in states.iter().enumerate() {
+            world
+                .execute(format!(
+                    r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug",
+                           "color", "order", "isCreatedState", "isAcknowledgedState",
+                           "isResolvedState")
+                       VALUES ('{id}', 1, '{project}', '{name}', '{id}', '#ff0000', {order},
+                               {}, {}, {})"#,
+                    order == 0,
+                    order == 1,
+                    order == 2,
+                ))
+                .await?;
+        }
+        world
+            .execute(format!(
+                r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
+                       "color", "order")
+                   VALUES ('{}', 1, '{project}', 'Critical', 'critical', '#ff0000', 1)"#,
+                world.severity
+            ))
+            .await?;
+        Ok(Some(world))
+    }
+
+    async fn execute(&self, sql: String) -> TestResult {
+        sqlx::query(AssertSqlSafe(sql)).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn create(&self, table: &str, row: Value, misc: Value) -> TestResult<String> {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut create_by = CreateBy::new(
+            row.as_object().cloned().unwrap_or_default(),
+            InteractionProps::root(),
+        );
+        create_by.misc_data_props = misc.as_object().cloned().unwrap_or_default();
+        let created = self.service.create_with(table, create_by).await?;
+        Ok(created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no id")?
+            .to_string())
+    }
+
+    async fn connect(&self, workspace: &str) -> TestResult {
+        let (token, project_id, misc_data) = match workspace {
+            "Slack" => ("xoxb", "T_ACME", json!({ "botUserId": "U_BOT" })),
+            _ => (
+                "graph",
+                TENANT,
+                json!({
+                    "botId": "app-id",
+                    "teamId": TEAM,
+                    "installedTeams": { TEAM: {
+                        "graphTeamId": TEAM, "teamsThreadId": "19:team@thread.tacv2",
+                        "name": "Ops", "serviceUrl": self.base,
+                    } },
+                }),
+            ),
+        };
+        self.create(
+            "WorkspaceProjectAuthToken",
+            json!({
+                "projectId": self.project, "workspaceType": workspace, "authToken": token,
+                "workspaceProjectId": project_id, "miscData": misc_data,
+            }),
+            json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn rule(&self, workspace: &str, rule: Value) -> TestResult {
+        self.rule_for("Incident", workspace, rule).await
+    }
+
+    async fn rule_for(&self, event_type: &str, workspace: &str, rule: Value) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
+                   "eventType", "workspaceType", "notificationRule")
+               VALUES ($1, 1, $2, 'War room', $3, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project)
+        .bind(event_type)
+        .bind(workspace)
+        .bind(rule)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The states and severities alerts and maintenance events start in.
+    async fn seed_other_kinds(&self) -> TestResult<(Uuid, Uuid)> {
+        let project = self.project;
+        let (alert_state, alert_severity, scheduled) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        self.execute(format!(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState")
+               VALUES ('{alert_state}', 1, '{project}', 'Created', '#ff0000', 1, TRUE)"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+                   "order")
+               VALUES ('{alert_severity}', 1, '{project}', 'High', 'high', '#ff0000', 1)"#
+        ))
+        .await?;
+        for (id, name, order, is_scheduled, is_ongoing, is_ended) in [
+            (scheduled, "Scheduled", 1, true, false, false),
+            (Uuid::new_v4(), "Ongoing", 2, false, true, false),
+            (Uuid::new_v4(), "Ended", 3, false, false, true),
+        ] {
+            self.execute(format!(
+                r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name",
+                       "slug", "color", "order", "isScheduledState", "isOngoingState",
+                       "isEndedState")
+                   VALUES ('{id}', 1, '{project}', '{name}', '{id}', '#3b82f6', {order},
+                           {is_scheduled}, {is_ongoing}, {is_ended})"#
+            ))
+            .await?;
+        }
+        Ok((alert_severity, scheduled))
+    }
+
+    /// Somebody of the project, with the account they connected in Slack.
+    async fn person(&self, name: &str, slack: &str) -> TestResult<Uuid> {
+        let (id, project, team) = (Uuid::new_v4(), self.project, Uuid::new_v4());
+        self.execute(format!(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+               VALUES ('{id}', 1, '{name}', '{name}@acme.test', '{id}')"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{team}', 1, '{project}', 'Team of {name}', '{team}')"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               VALUES ('{}', 1, '{project}', '{team}', '{id}', TRUE)"#,
+            Uuid::new_v4()
+        ))
+        .await?;
+        self.create(
+            "WorkspaceUserAuthToken",
+            json!({
+                "projectId": project, "userId": id, "workspaceType": "Slack",
+                "workspaceUserId": slack, "authToken": "xoxp", "miscData": {},
+            }),
+            json!({}),
+        )
+        .await?;
+        Ok(id)
+    }
+
+    /// Updates a record as `user`, a member of the project, as the Dashboard does.
+    async fn update_as(&self, table: &str, id: &str, data: Value, user: Uuid) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        self.service
+            .update_one_by_id(
+                table,
+                Uuid::parse_str(id)?,
+                data.as_object().cloned().unwrap_or_default(),
+                None,
+                &props,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Creates a record as `user`, a member of the project, as the Dashboard does.
+    async fn create_as(&self, table: &str, row: Value, user: Uuid) -> TestResult<String> {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        let created = self
+            .service
+            .create_with(
+                table,
+                CreateBy::new(row.as_object().cloned().unwrap_or_default(), props),
+            )
+            .await?;
+        Ok(created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no id")?
+            .to_string())
+    }
+
+    /// Deletes a record as `user`, a member of the project, as the Dashboard does.
+    async fn delete_as(&self, table: &str, id: &str, user: Uuid) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        self.service
+            .delete_one_by_id(table, Uuid::parse_str(id)?, false, &props)
+            .await?;
+        Ok(())
+    }
+
+    /// The project's monitor status a new monitor starts in.
+    async fn seed_monitor_status(&self) -> TestResult {
+        self.execute(format!(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                   "priority", "isOperationalState", "isOfflineState")
+               VALUES ('{}', 1, '{}', 'Operational', 'operational', '#22c55e', 1, TRUE, FALSE)"#,
+            Uuid::new_v4(),
+            self.project
+        ))
+        .await
+    }
+
+    /// Runs the follow-up job a new record's create queued, as the worker runs it.
+    async fn run_follow_up(&self, record_id: &str) -> TestResult {
+        let payload: Value = sqlx::query_scalar(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp' AND "payload"->>'jobName' = 'RecordCreatedFollowUp'
+                 AND "payload"->'data'->>'recordId' ILIKE $1"#,
+        )
+        .bind(record_id)
+        .fetch_one(&self.pool)
+        .await?;
+        self.run_job(
+            "RecordCreatedFollowUp",
+            FollowUpHandlerKind::RecordCreated,
+            payload,
+        )
+        .await
+    }
+
+    /// Runs the job that tells an episode's channels of a record a grouping rule added to it, as
+    /// the worker runs it.
+    async fn run_members_added(&self, episode_id: &str, record_id: &str) -> TestResult {
+        let payload: Value = sqlx::query_scalar(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp' AND "payload"->>'jobName' = 'EpisodeMembersAddedPost'
+                 AND "payload"->'data'->>'episodeId' ILIKE $1
+                 AND "payload"->'data'->'recordIds' @> jsonb_build_array($2::text)"#,
+        )
+        .bind(episode_id)
+        .bind(record_id)
+        .fetch_one(&self.pool)
+        .await?;
+        self.run_job(
+            "EpisodeMembersAddedPost",
+            FollowUpHandlerKind::EpisodeMembersAdded,
+            payload,
+        )
+        .await
+    }
+
+    async fn run_job(&self, job: &str, kind: FollowUpHandlerKind, payload: Value) -> TestResult {
+        let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
+            .with_env(EnvSource::from_pairs([
+                ("HOST", "ou.test"),
+                ("HTTP_PROTOCOL", "https"),
+            ]))
+            .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
+        let consumer = RecordCreatedFollowUpConsumer::new(deps, kind);
+        let ctx = WorkerJobContext::new(
+            job,
+            QueueName::RecordCreatedFollowUp,
+            payload,
+            JobDeadline::none(),
+        );
+        consumer
+            .run(ctx)
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(())
+    }
+
+    /// Moves the incident to the state of that name, as the Dashboard does.
+    async fn move_to(&self, incident: &str, state: &str) -> TestResult {
+        let (_, state) = self
+            .states
+            .iter()
+            .find(|(name, _)| *name == state)
+            .ok_or("no such state")?;
+        self.create(
+            "IncidentStateTimeline",
+            json!({ "projectId": self.project, "incidentId": incident, "incidentStateId": state }),
+            json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// A page of `user` for `incident` as the escalation engine writes it before it sends it:
+    /// the run, its line, and the person's page, scheduled; the run pages observers when
+    /// `observers`. The run's id.
+    async fn page(&self, incident: &str, user: Uuid, observers: bool) -> TestResult<Uuid> {
+        let (run, line, page, project) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), self.project);
+        self.execute(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId",
+                   "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType",
+                   "isObserverPage")
+               VALUES ('{run}', 1, '{project}', '{incident}', 'Executing', 'Started',
+                       'Incident Created', {observers})"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "version", "projectId",
+                   "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status",
+                   "statusMessage", "alertSentToUserId")
+               VALUES ('{line}', 1, '{project}', '{run}', 'Incident Created', 'Executing',
+                       'Sending notification to user.', '{user}')"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "userId",
+                   "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId",
+                   "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
+                   "userNotificationEventType")
+               VALUES ('{page}', 1, '{project}', '{user}', '{incident}', '{run}', '{line}',
+                       'Scheduled', 'Scheduled', 'Incident Created')"#
+        ))
+        .await?;
+        Ok(run)
+    }
+
+    /// Sends the page of `user` the run `run` wrote, as the escalation engine sends it, through
+    /// the server's dispatcher, which tells the workspaces through the relay as the app wires it.
+    async fn send_page(&self, run: Uuid, user: Uuid) {
+        let dispatcher = LiveNotificationDispatcher::new(
+            self.pool.clone(),
+            None,
+            Arc::new(InMemoryTwilioAccounts::new()),
+            "record-channels-secret",
+            None,
+        )
+        .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
+        // Whether the person was reached by email or text is not what this is about: they have
+        // no way to be reached here.
+        let _ = dispatcher
+            .dispatch_page_outcome(
+                &self.project.to_string(),
+                &run.to_string(),
+                &user.to_string(),
+                "Checkout down",
+            )
+            .await;
+    }
+
+    /// What a record's feed says of the events of `event_type`, with each entry's colour, oldest
+    /// first: `feed` its table, `column` the record's column there.
+    async fn entries(
+        &self,
+        (feed, column, type_column): (&str, &str, &str),
+        record: &str,
+        event_type: &str,
+    ) -> TestResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{feed}"
+               WHERE "{column}" = $1::uuid AND "{type_column}" = $2 ORDER BY "createdAt", "_id""#
+        )))
+        .bind(record)
+        .bind(event_type)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The bodies sent to a path that contains `path`, in order.
+    fn sent(&self, path: &str) -> Vec<Value> {
+        self.workspaces
+            .lock()
+            .calls
+            .iter()
+            .filter(|call| format!("{} {}", call.method, call.path).contains(path))
+            .map(|call| call.body.clone())
+            .collect()
+    }
+
+    /// Waits for `count` bodies sent to `path`, which is done in the background.
+    async fn sent_soon(&self, path: &str, count: usize) -> Vec<Value> {
+        for _ in 0..200 {
+            let sent = self.sent(path);
+            if sent.len() >= count {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        self.sent(path)
+    }
+}
+
+/// A Slack message's words.
+fn words(message: &Value) -> String {
+    let blocks = message["blocks"].as_array().cloned().unwrap_or_default();
+    let mut words: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| {
+            block["text"]["text"]
+                .as_str()
+                .or_else(|| block["elements"][0]["text"].as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    if words.is_empty() {
+        words.extend(message["text"].as_str().map(str::to_string));
+    }
+    words.join("\n")
+}
+
+// --------------------------------------------------------------- the tests
+
+#[tokio::test]
+async fn an_incident_opens_its_slack_channel_and_is_told_there_as_it_changes() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "shouldInviteOwnersToNewChannel": true,
+                "archiveChannelAutomatically": true,
+            }),
+        )
+        .await?;
+    let bob = world.person("bob", "U_BOB").await?;
+
+    // Created with Bob as its owner; a note is written before its channel is open.
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({ "ownerUsers": [bob] }),
+        )
+        .await?;
+    world
+        .create(
+            "IncidentInternalNote",
+            json!({ "projectId": world.project, "incidentId": incident, "note": "Rolling back the deploy" }),
+            json!({}),
+        )
+        .await?;
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before the channel and its Created card"
+    );
+
+    world.run_follow_up(&incident).await?;
+
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0]["name"], "incident-1");
+    let channel = "C1";
+    let posts = world.sent_soon("chat.postMessage", 2).await;
+    assert!(posts.len() >= 2, "{posts:?}");
+    assert!(
+        posts.iter().all(|post| post["channel"] == channel),
+        "{posts:?}"
+    );
+    // The Created card first, the note after it.
+    assert!(
+        words(&posts[0]).contains("Checkout down"),
+        "{}",
+        words(&posts[0])
+    );
+    assert!(
+        posts[1..]
+            .iter()
+            .any(|post| words(post).contains("Rolling back the deploy")),
+        "{posts:?}"
+    );
+    // Bob, its owner, is in its channel.
+    let invited = world.sent_soon("conversations.invite", 1).await;
+    assert!(
+        invited.iter().any(|invite| invite["users"]
+            .as_str()
+            .is_some_and(|users| users.contains("U_BOB"))),
+        "{invited:?}"
+    );
+
+    // A change of state is told in its channel.
+    let before = world.sent("chat.postMessage").len();
+    world.move_to(&incident, "Acknowledged").await?;
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("Acknowledged")),
+        "{posts:?}"
+    );
+
+    // Resolved, it is told so and its channel is archived, as its rule asks.
+    let before = posts.len();
+    world.move_to(&incident, "Resolved").await?;
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("Resolved")),
+        "{posts:?}"
+    );
+    let archived = world.sent_soon("conversations.archive", 1).await;
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0]["channel"], channel);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incident_opens_its_microsoft_teams_channel_and_posts_its_created_card() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("MicrosoftTeams").await?;
+    world
+        .rule(
+            "MicrosoftTeams",
+            json!({ "shouldCreateNewChannel": true, "existingTeam": TEAM, "teamToCreateChannelIn": TEAM }),
+        )
+        .await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+
+    let created = world.sent(&format!("POST /v1.0/teams/{TEAM}/channels"));
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0]["displayName"], "incident-1");
+    let activities = world.sent_soon("/activities", 1).await;
+    assert!(!activities.is_empty());
+    assert!(
+        activities[0].to_string().contains("Checkout down"),
+        "{}",
+        activities[0]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn alerts_episodes_and_maintenance_events_open_their_channels_and_hear_their_notes(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let (alert_severity, scheduled) = world.seed_other_kinds().await?;
+    let now = chrono::Utc::now();
+    let kinds = [
+        (
+            "Alert",
+            "Alert",
+            json!({ "projectId": world.project, "title": "Disk full", "alertSeverityId": alert_severity }),
+            "AlertInternalNote",
+            "alertId",
+        ),
+        (
+            "Incident Episode",
+            "IncidentEpisode",
+            json!({ "projectId": world.project, "title": "Checkout outage" }),
+            "IncidentEpisodeInternalNote",
+            "incidentEpisodeId",
+        ),
+        (
+            "Scheduled Maintenance",
+            "ScheduledMaintenance",
+            json!({
+                "projectId": world.project, "title": "Database upgrade",
+                "currentScheduledMaintenanceStateId": scheduled,
+                "startsAt": now.to_rfc3339(), "endsAt": (now + chrono::Duration::hours(1)).to_rfc3339(),
+            }),
+            "ScheduledMaintenanceInternalNote",
+            "scheduledMaintenanceId",
+        ),
+    ];
+    for (event_type, ..) in &kinds {
+        world
+            .rule_for(
+                event_type,
+                "Slack",
+                json!({ "shouldCreateNewChannel": true }),
+            )
+            .await?;
+    }
+    for (event_type, table, record, note_table, note_column) in kinds {
+        let opened = world.sent("conversations.create").len();
+        let posted = world.sent("chat.postMessage").len();
+        let title = record["title"].as_str().unwrap_or_default().to_string();
+        let id = world.create(table, record, json!({})).await?;
+        world.run_follow_up(&id).await?;
+
+        let created = world.sent("conversations.create");
+        assert_eq!(created.len(), opened + 1, "{event_type}: {created:?}");
+        let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+        let card = posts.get(posted).ok_or("no Created card")?;
+        assert!(
+            words(card).contains(&title),
+            "{event_type}: {}",
+            words(card)
+        );
+        let channel = card["channel"].clone();
+
+        let mut note =
+            json!({ "projectId": world.project, "note": format!("Looking into {title}") });
+        note[note_column] = json!(id);
+        world.create(note_table, note, json!({})).await?;
+        let posts = world.sent_soon("chat.postMessage", posted + 2).await;
+        assert!(
+            posts[posted + 1..]
+                .iter()
+                .any(|post| post["channel"] == channel
+                    && words(post).contains(&format!("Looking into {title}"))),
+            "{event_type}: {posts:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_role_given_on_an_incident_is_told_in_its_channel() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let role = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentRole" ("_id", "version", "projectId", "name", "slug", "color",
+                   "isPrimaryRole", "isDeleteable", "canAssignMultipleUsers", "createdAt",
+                   "updatedAt")
+               VALUES ('{role}', 1, '{}', 'Responder', '{role}', '#8b5cf6', FALSE, TRUE, TRUE,
+                       NOW(), NOW())"#,
+            world.project
+        ))
+        .await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    let posted = world.sent_soon("chat.postMessage", 1).await.len();
+    assert!(posted >= 1, "the Created card is out");
+
+    // Bob is given a role: the incident's channel hears of it, in Node's words.
+    world
+        .create(
+            "IncidentMember",
+            json!({ "projectId": world.project, "incidentId": incident, "userId": bob, "incidentRoleId": role }),
+            json!({}),
+        )
+        .await?;
+    let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+    assert!(
+        posts[posted..].iter().any(|post| {
+            let said = words(post);
+            post["channel"] == "C1" && said.contains("Responder") && said.contains("bob")
+        }),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_card() -> TestResult {
+    on_a_deep_stack(an_episode_a_grouping_rule_opens_opening_its_channel)
+}
+
+async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "Incident Episode",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority",
+                   "isEnabled", "enableTimeWindow", "timeWindowMinutes")
+               VALUES ('{}', 1, '{}', 'Checkout outages', 1, TRUE, TRUE, 30)"#,
+            Uuid::new_v4(),
+            world.project
+        ))
+        .await?;
+
+    // An incident the rule groups opens an episode, whose follow-up job opens its channel.
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    let (episode, title): (String, String) = sqlx::query_as(
+        r#"SELECT e."_id"::text, e."title" FROM "IncidentEpisodeMember" m
+           JOIN "IncidentEpisode" e ON e."_id" = m."incidentEpisodeId"
+           WHERE m."incidentId" = $1::uuid"#,
+    )
+    .bind(&incident)
+    .fetch_one(&world.pool)
+    .await?;
+    world.run_follow_up(&episode).await?;
+
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    let posts = world.sent_soon("chat.postMessage", 1).await;
+    let card = posts.first().ok_or("no Created card")?;
+    assert_eq!(card["channel"], "C1", "{card}");
+    assert!(words(card).contains(&title), "{}", words(card));
+
+    // The next incident the rule groups joins the episode, and its channel is told.
+    let posted = world.sent("chat.postMessage").len();
+    let next = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down again", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    let joined: String = sqlx::query_scalar(
+        r#"SELECT "incidentEpisodeId"::text FROM "IncidentEpisodeMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&next)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(joined, episode);
+    world.run_members_added(&episode, &next).await?;
+    let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+    assert!(
+        posts[posted..].iter().any(|post| {
+            let said = words(post);
+            post["channel"] == "C1"
+                && said.contains("added to episode")
+                && said.contains("Checkout down again")
+        }),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+/// Who was invited, in the Slack invitations `invites`.
+fn invited(invites: &[Value]) -> Vec<String> {
+    invites
+        .iter()
+        .filter_map(|invite| invite["users"].as_str())
+        .flat_map(|users| users.split(','))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The person a page reaches joins the channel of the incident it pages for whose rule adds
+/// on-call responders, as soon as they are paged (Node's
+/// `runWorkspaceRulesForOnCallNotification`); somebody a run pages as an observer is kept
+/// informed and not pulled in, and a rule that adds no on-call responders adds nobody paged.
+#[tokio::test]
+async fn the_person_a_page_reaches_joins_the_incidents_channel() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "shouldAutomaticallyInviteOnCallUsersToNewChannel": true,
+            }),
+        )
+        .await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    assert_eq!(world.sent("conversations.create").len(), 1);
+    assert_eq!(
+        invited(&world.sent("conversations.invite")),
+        Vec::<String>::new()
+    );
+
+    // Bob is paged as an observer, then Ada as a responder: Ada joins the channel, Bob does not.
+    let observing = world.page(&incident, bob, true).await?;
+    world.send_page(observing, bob).await;
+    let responding = world.page(&incident, ada, false).await?;
+    world.send_page(responding, ada).await;
+    let invites = world.sent_soon("conversations.invite", 1).await;
+    assert_eq!(invited(&invites), ["U_ADA"], "{invites:?}");
+    assert!(
+        invites.iter().all(|invite| invite["channel"] == "C1"),
+        "{invites:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(invited(&world.sent("conversations.invite")), ["U_ADA"]);
+    Ok(())
+}
+
+/// A rule that opens a channel and adds no on-call responders adds nobody a page reaches.
+#[tokio::test]
+async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    assert_eq!(world.sent("conversations.create").len(), 1);
+
+    let run = world.page(&incident, ada, false).await?;
+    world.send_page(run, ada).await;
+    // What a page posts in the channel, if anything, has gone out by now.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        invited(&world.sent("conversations.invite")),
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+const INCIDENT_FEED: (&str, &str, &str) = ("IncidentFeed", "incidentId", "incidentFeedEventType");
+const MONITOR_FEED: (&str, &str, &str) = ("MonitorFeed", "monitorId", "monitorFeedEventType");
+const POLICY_FEED: (&str, &str, &str) = (
+    "OnCallDutyPolicyFeed",
+    "onCallDutyPolicyId",
+    "onCallDutyPolicyFeedEventType",
+);
+const ALERT_FEED: (&str, &str, &str) = ("AlertFeed", "alertId", "alertFeedEventType");
+
+/// An alert linked to an incident, then unlinked, is told in Node's words on both records'
+/// feeds (`IncidentAlertService.createLinkFeedItems`), and in the incident's channel by the person
+/// who linked it.
+#[tokio::test]
+async fn an_alert_linked_to_an_incident_is_told_on_both_feeds_and_in_the_incidents_channel(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let alert = world
+        .create(
+            "Alert",
+            json!({ "projectId": world.project, "title": "Disk full", "alertSeverityId": alert_severity }),
+            json!({}),
+        )
+        .await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    let posted = world.sent_soon("chat.postMessage", 1).await.len();
+
+    // Ada links the alert to the incident.
+    let link = world
+        .create(
+            "IncidentAlert",
+            json!({ "projectId": world.project, "incidentId": incident, "alertId": alert, "createdByUserId": ada }),
+            json!({}),
+        )
+        .await?;
+    let project = world.project;
+    let alert_page = format!("https://ou.test/dashboard/{project}/alerts/{alert}");
+    let incident_page = format!("https://ou.test/dashboard/{project}/incidents/{incident}");
+    let linked = world
+        .entries(INCIDENT_FEED, &incident, "AlertLinked")
+        .await?;
+    assert_eq!(linked.len(), 1, "{linked:?}");
+    let (said, color) = &linked[0];
+    assert!(said.starts_with("🔗 Linked **[Alert #1]("), "{said}");
+    assert!(said.contains(&format!("]({alert_page})**")), "{said}");
+    assert!(said.contains(")** to **[Incident #1]("), "{said}");
+    assert!(said.ends_with(")**: Disk full"), "{said}");
+    assert_eq!(color, "#ffbf53");
+    let on_alert = world
+        .entries(ALERT_FEED, &alert, "LinkedToIncident")
+        .await?;
+    assert_eq!(on_alert.len(), 1, "{on_alert:?}");
+    assert!(
+        on_alert[0].0.starts_with("🔗 Linked to **[Incident #1]("),
+        "{on_alert:?}"
+    );
+    assert!(
+        on_alert[0].0.contains(&format!("]({incident_page})**")),
+        "{on_alert:?}"
+    );
+    assert!(
+        on_alert[0].0.ends_with(")**: Checkout down"),
+        "{on_alert:?}"
+    );
+    // In the incident's channel, by Ada.
+    let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+    let told = posts[posted..]
+        .iter()
+        .map(words)
+        .find(|said| said.contains("Alert #1"))
+        .ok_or("the link is not told in the channel")?;
+    // "Ada linked …": the post opens with who made the change.
+    assert!(told.contains("ada") && told.contains("linked"), "{told}");
+
+    // Unlinked.
+    let link_table = find_table("IncidentAlert").ok_or("IncidentAlert")?;
+    world
+        .service
+        .delete_by(
+            link_table,
+            DeleteBy::new(
+                json!({ "_id": link })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let unlinked = world
+        .entries(INCIDENT_FEED, &incident, "AlertUnlinked")
+        .await?;
+    assert_eq!(unlinked.len(), 1, "{unlinked:?}");
+    assert!(
+        unlinked[0].0.starts_with("Unlinked **[Alert #1]("),
+        "{unlinked:?}"
+    );
+    assert!(
+        unlinked[0].0.contains(")** from **[Incident #1]("),
+        "{unlinked:?}"
+    );
+    assert_eq!(unlinked[0].1, "#6b7280");
+    let off_alert = world
+        .entries(ALERT_FEED, &alert, "UnlinkedFromIncident")
+        .await?;
+    assert_eq!(off_alert.len(), 1, "{off_alert:?}");
+    assert!(
+        off_alert[0].0.starts_with("Unlinked from **[Incident #1]("),
+        "{off_alert:?}"
+    );
+    let posts = world.sent_soon("chat.postMessage", posted + 2).await;
+    assert!(
+        posts[posted..]
+            .iter()
+            .map(words)
+            .any(|said| said.to_lowercase().contains("unlinked")),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+/// An incident declared from alerts tells of them once, in one entry that is the first line of
+/// its feed (`createDeclaredFromAlertsFeedItem`), naming a private alert without its title; the
+/// links themselves write no entry of their own on it, and each alert's feed says which incident
+/// it was linked to.
+#[tokio::test]
+async fn an_incident_declared_from_alerts_tells_of_them_once() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let mut alerts = Vec::new();
+    for (title, is_private) in [("Disk full", false), ("Payroll export failed", true)] {
+        alerts.push(
+            world
+                .create(
+                    "Alert",
+                    json!({ "projectId": world.project, "title": title, "isPrivate": is_private, "alertSeverityId": alert_severity }),
+                    json!({}),
+                )
+                .await?,
+        );
+    }
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({ "alertIdsToLink": alerts }),
+        )
+        .await?;
+
+    let declared = world
+        .entries(INCIDENT_FEED, &incident, "AlertLinked")
+        .await?;
+    assert_eq!(declared.len(), 1, "{declared:?}");
+    let (said, color) = &declared[0];
+    assert!(
+        said.starts_with("🔗 Declared from 2 alerts:\n\n- **[Alert #1]("),
+        "{said}"
+    );
+    assert!(said.contains(")**: Disk full\n- **[Alert #2]("), "{said}");
+    assert!(said.ends_with(")** (private alert)"), "{said}");
+    assert!(!said.contains("Payroll"), "{said}");
+    assert_eq!(color, "#ffbf53");
+    // The first line of its feed.
+    let first: String = sqlx::query_scalar(
+        r#"SELECT "incidentFeedEventType" FROM "IncidentFeed" WHERE "incidentId" = $1::uuid
+           ORDER BY "postedAt", "createdAt" LIMIT 1"#,
+    )
+    .bind(&incident)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(first, "AlertLinked");
+    for alert in &alerts {
+        let on_alert = world.entries(ALERT_FEED, alert, "LinkedToIncident").await?;
+        assert_eq!(on_alert.len(), 1, "{on_alert:?}");
+        assert!(
+            on_alert[0].0.ends_with(")**: Checkout down"),
+            "{on_alert:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A new on-call policy opens the channel its rule asks for and posts its "On-Call Policy
+/// Created" message there, after its feed says so in Node's words
+/// (`OnCallDutyPolicyService.onCreateSuccess`, `createChannelsAndInviteUsersToChannels`).
+#[tokio::test]
+async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary", "description": "Pages the payments team" }),
+            json!({}),
+        )
+        .await?;
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+           WHERE "onCallDutyPolicyId" = $1::uuid
+             AND "onCallDutyPolicyFeedEventType" = 'OnCallDutyPolicyCreated'"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("#### 📞 On-Call Policy Created:\n\n**Payments primary**:"),
+        "{said:?}"
+    );
+    assert!(said[0].contains("Pages the payments team"), "{said:?}");
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before the channel"
+    );
+
+    world.run_follow_up(&policy).await?;
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    let posts = world.sent_soon("chat.postMessage", 1).await;
+    assert!(
+        posts.iter().map(words).any(
+            |said| said.contains("On-Call Policy Created") && said.contains("Payments primary")
+        ),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+/// A new monitor opens the channel its rule asks for and posts "Monitor Created" there first,
+/// naming the label its label rule gave it, then the owners its create and its owner rule added,
+/// each as its feed says it in Node's words; an edit of its name by a person is told in its feed
+/// and its channel too, and one that writes back what it holds is not; deleted, it tells its
+/// channel so and archives it, as its rule asks (`MonitorService.onCreateSuccess`,
+/// `handleWorkspaceOperationsAsync`, `onUpdateSuccess`, `onBeforeDelete`).
+#[tokio::test]
+async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_edited() -> TestResult
+{
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "Monitor",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true, "archiveChannelAutomatically": true }),
+        )
+        .await?;
+    world.seed_monitor_status().await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let rules = rules_for_every_new(&world.pool, &world.project.to_string(), "Monitor").await?;
+    let label = rules.label.clone().ok_or("no label")?;
+    let label_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1::uuid"#)
+            .bind(&label)
+            .fetch_one(&world.pool)
+            .await?;
+
+    let monitor = world
+        .create(
+            "Monitor",
+            json!({
+                "projectId": world.project, "name": "Checkout API",
+                "description": "Checks the checkout", "monitorType": "Manual",
+            }),
+            json!({ "ownerUsers": [ana] }),
+        )
+        .await?;
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorCreated")
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (created_entry, color) = &said[0];
+    assert!(
+        created_entry
+            .starts_with("#### 🌎 Monitor Created:\n\n**Checkout API**:\n\nChecks the checkout"),
+        "{created_entry}"
+    );
+    assert!(
+        created_entry.contains("➡️ **Monitor Status**: Operational")
+            && created_entry.contains("⚙️ **Monitor Type**: Manual")
+            && created_entry.contains(&label_name),
+        "{created_entry}"
+    );
+    let (labels, owners) = ruled(&world.pool, "Monitor", &monitor).await?;
+    assert_eq!(labels, std::slice::from_ref(&label));
+    assert!(
+        owners.iter().any(|(owner, _)| *owner == rules.owner),
+        "{owners:?}"
+    );
+    assert_eq!(color, "#22c55e");
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before its channel and its Created message"
+    );
+
+    world.run_follow_up(&monitor).await?;
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0]["name"], "checkoutapi");
+    let posts = world.sent_soon("chat.postMessage", 3).await;
+    assert!(posts.len() >= 3, "{posts:?}");
+    let created_channel = posts[0]["channel"].clone();
+    // "Monitor Created" first, the owners its create and its owner rule added after it.
+    let first = words(&posts[0]);
+    assert!(
+        first.contains("Monitor Created")
+            && first.contains("Checkout API")
+            && first.contains(&label_name),
+        "{first}"
+    );
+    let owners_told = posts[1..]
+        .iter()
+        .filter(|post| words(post).contains("as the owner"))
+        .count();
+    assert_eq!(owners_told, 2, "{posts:?}");
+
+    // Ana renames it: its feed and its channel are told, opening with her.
+    let before = posts.len();
+    world
+        .update_as(
+            "Monitor",
+            &monitor,
+            json!({ "name": "Checkout API v2" }),
+            ana,
+        )
+        .await?;
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorUpdated")
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (updated_entry, color) = &said[0];
+    assert!(
+        updated_entry.starts_with(&format!(
+            "✏️ Updated Monitor **[Checkout API v2](https://ou.test/dashboard/{}/monitors/{monitor})**.",
+            world.project
+        )),
+        "{updated_entry}"
+    );
+    assert!(
+        updated_entry.ends_with("\n\n**Name**:\n\nCheckout API v2"),
+        "{updated_entry}"
+    );
+    assert_eq!(color, "#6b7280");
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("updated Monitor") && words(post).contains("v2")),
+        "{posts:?}"
+    );
+
+    // Writing back what it holds, as its Details card does, says nothing.
+    world
+        .update_as(
+            "Monitor",
+            &monitor,
+            json!({ "name": "Checkout API v2", "description": "Checks the checkout\n" }),
+            ana,
+        )
+        .await?;
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorUpdated")
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    // Deleted, it tells its channel so and archives it.
+    let before = world.sent("chat.postMessage").len();
+    world.delete_as("Monitor", &monitor, ana).await?;
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("This monitor is deleted")),
+        "{posts:?}"
+    );
+    let archived = world.sent_soon("conversations.archive", 1).await;
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0]["channel"], created_channel);
+    Ok(())
+}
+
+/// A new on-call policy takes its project's label and owner rules before its "On-Call Policy
+/// Created" entry is written, which names the label a rule gave it, as
+/// `OnCallDutyPolicyService.onCreateSuccess` applied them before announcing the policy (#14664).
+#[tokio::test]
+async fn an_on_call_policys_rules_are_applied_before_it_is_announced() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let project = world.project.to_string();
+    let rules = rules_for_every_new(&world.pool, &project, "OnCallDutyPolicy").await?;
+    let label = rules.label.clone().ok_or("no label")?;
+    let label_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1::uuid"#)
+            .bind(&label)
+            .fetch_one(&world.pool)
+            .await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary" }),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        ruled(&world.pool, "OnCallDutyPolicy", &policy).await?,
+        took(&rules)
+    );
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+           WHERE "onCallDutyPolicyId" = $1::uuid
+             AND "onCallDutyPolicyFeedEventType" = 'OnCallDutyPolicyCreated'"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&label_name), "{said:?}");
+    Ok(())
+}
+
+/// Somebody and a team added to an on-call policy's escalation rule, and somebody taken off it
+/// again, are told in the policy's feed in Node's words, which keep the rule and its order, and in
+/// its channel, which hears who or what and the policy, opening with who made the change
+/// (`OnCallDutyPolicyEscalationRuleUserService`, `OnCallDutyPolicyEscalationRuleTeamService`).
+#[tokio::test]
+async fn who_is_added_to_and_taken_off_an_escalation_rule_is_told_in_the_policys_channel(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary" }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&policy).await?;
+    let rule = world
+        .create(
+            "OnCallDutyPolicyEscalationRule",
+            json!({
+                "projectId": world.project, "onCallDutyPolicyId": policy, "name": "Level 1",
+                "order": 1, "escalateAfterInMinutes": 30,
+            }),
+            json!({}),
+        )
+        .await?;
+    let link = format!(
+        "https://ou.test/dashboard/{}/on-call-duty/policies/{policy}",
+        world.project
+    );
+    let lines = |posts: &[Value]| -> Vec<String> {
+        posts
+            .iter()
+            .map(words)
+            .filter(|said| said.contains("on-call policy"))
+            .collect()
+    };
+
+    // Ana puts Bob on the rule.
+    let row = world
+        .create_as(
+            "OnCallDutyPolicyEscalationRuleUser",
+            json!({
+                "projectId": world.project, "onCallDutyPolicyId": policy,
+                "onCallDutyPolicyEscalationRuleId": rule, "userId": bob,
+            }),
+            ana,
+        )
+        .await?;
+    let said = world.entries(POLICY_FEED, &policy, "UserAdded").await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (entry, color) = &said[0];
+    assert!(entry.starts_with("👨🏻‍💻 Added **[bob]("), "{entry}");
+    assert!(
+        entry.ends_with(&format!(
+            ")** to the [On-Call Policy Payments primary]({link}) escalation rule **Level 1** with order **1**."
+        )),
+        "{entry}"
+    );
+    assert_eq!(color, "#6b7280");
+    let posts = world.sent_soon("chat.postMessage", 2).await;
+    let told = lines(&posts);
+    assert_eq!(told.len(), 1, "{posts:?}");
+    assert!(
+        told[0].contains("added")
+            && told[0].contains("bob")
+            && told[0].contains("Payments primary"),
+        "{told:?}"
+    );
+    assert!(
+        !told[0].contains("Level 1"),
+        "the channel hears no rule: {told:?}"
+    );
+
+    // Ana puts a team on it.
+    let team = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{team}', 1, '{}', 'SRE', '{team}')"#,
+            world.project
+        ))
+        .await?;
+    world
+        .create_as(
+            "OnCallDutyPolicyEscalationRuleTeam",
+            json!({
+                "projectId": world.project, "onCallDutyPolicyId": policy,
+                "onCallDutyPolicyEscalationRuleId": rule, "teamId": team,
+            }),
+            ana,
+        )
+        .await?;
+    let said = world.entries(POLICY_FEED, &policy, "TeamAdded").await?;
+    assert_eq!(
+        said,
+        [(
+            format!("👨🏻‍👩🏻‍👦🏻 Added team **SRE** from the [On-Call Policy Payments primary]({link}) escalation rule **Level 1** with order **1**."),
+            "#6b7280".to_string(),
+        )]
+    );
+    let posts = world.sent_soon("chat.postMessage", posts.len() + 1).await;
+    assert!(
+        lines(&posts)
+            .iter()
+            .any(|said| said.contains("added team") && said.contains("SRE")),
+        "{posts:?}"
+    );
+
+    // Ana takes Bob off it.
+    let before = posts.len();
+    world
+        .delete_as("OnCallDutyPolicyEscalationRuleUser", &row, ana)
+        .await?;
+    let said = world.entries(POLICY_FEED, &policy, "UserRemoved").await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (entry, color) = &said[0];
+    assert!(
+        entry.starts_with("👨🏻‍💻 Removed **[bob](")
+            && entry.ends_with(&format!(
+                ")** from the [On-Call Policy Payments primary]({link}) for escalation rule Level 1 with order 1."
+            )),
+        "{entry}"
+    );
+    assert_eq!(color, "#ef4444");
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        lines(&posts[before..])
+            .iter()
+            .any(|said| said.contains("removed") && said.contains("bob")),
+        "{posts:?}"
+    );
+    Ok(())
+}

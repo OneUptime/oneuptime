@@ -1,0 +1,802 @@
+//! Every table of a database, from its catalog, without reading a row: what a collection on
+//! OneUptime's workers reads (Node's `TableHealthCollector.ts`, `TableHealthTarget.ts` and the
+//! connection-secret helpers of `DatabaseSampler.ts`, at `9d77202ce4e`).
+//!
+//! Automatic table health needs, for each table and view, its columns, its row count and size,
+//! and a sign of when it last changed. Every engine keeps those in its own catalog and
+//! statistics, so the collector reads nothing else; then the store's due checks and freshness
+//! columns run in the same session. A statistic the login may not read is left out with a
+//! warning; only a database that cannot be reached, or a catalog that cannot be listed, fails
+//! the collection. The connection string is never logged and is taken out of every error.
+//!
+//! PostgreSQL and MySQL/MariaDB are read with the statements a Database Agent reads them with
+//! ([`ou_database_agent`]). The other engines Node collected are not read by this server yet:
+//! their collection fails, saying so.
+
+use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
+use crate::data_observability::check_planner::{PlannedDataCheck, PlannedFreshnessRead};
+use chrono::{DateTime, Utc};
+use ou_database_agent::catalog::{
+    is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
+};
+use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_age, CheckValue};
+use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
+use ou_database_agent::work::DatabaseAgentLineageEdge;
+use serde_json::{json, Map, Value};
+use sqlx::mysql::MySqlConnectOptions;
+use sqlx::postgres::PgConnectOptions;
+use std::collections::HashSet;
+use std::str::FromStr;
+
+/// The most tables one collection reads.
+pub const MAX_TABLES_PER_COLLECTION: usize = 5_000;
+/// The most columns one collection reads.
+pub const MAX_COLUMNS_PER_COLLECTION: usize = 200_000;
+/// The most warnings one collection keeps.
+pub const MAX_COLLECTION_WARNINGS: usize = 20;
+/// The most lineage edges one collection reports.
+pub const MAX_LINEAGE_EDGES_PER_COLLECTION: usize = 5_000;
+/// The query history a store's first collection reads, and the most any collection reads.
+pub const MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// Read before the last hour lineage was read in, so a query ending in between is never missed.
+pub const QUERY_HISTORY_MARGIN_IN_SECONDS: i64 = 15 * 60;
+const HOUR_IN_MS: i64 = 60 * 60 * 1000;
+
+/// What a read replica cannot say, as its database's warning.
+pub const READ_REPLICA_WARNING: &str = "This is a read replica. It does not count the writes it replays, or the reads on its primary, so a table's last change comes from its rows and size, and its reads are left out. Connect the primary to count both.";
+
+/// Why the checks that were due wait.
+pub const BUSY_DATABASE_WARNING: &str =
+    "The database looked busy, so the checks that were due wait for the next collection.";
+
+/// The longest error kept for one check.
+pub const MAX_CHECK_ERROR_LENGTH: usize = 500;
+
+/// `getQueryHistoryLookbackInSeconds`: how far back a collection reads the query history, or
+/// 0 when it reads no lineage this time - at a store's first collection of each hour, back to
+/// the start of the hour of its last collection with a margin; a week at its first.
+pub fn query_history_lookback_in_seconds(
+    last_collected_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> i64 {
+    let Some(last) = last_collected_at else {
+        return MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS;
+    };
+    let last_hour = last.timestamp_millis().div_euclid(HOUR_IN_MS);
+    if now.timestamp_millis().div_euclid(HOUR_IN_MS) <= last_hour {
+        return 0;
+    }
+    MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS.min(
+        (now.timestamp_millis() - last_hour * HOUR_IN_MS).div_euclid(1000)
+            + QUERY_HISTORY_MARGIN_IN_SECONDS,
+    )
+}
+
+/// One table of a collection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectedTable {
+    /// Its schema.
+    pub schema: String,
+    /// Its name.
+    pub name: String,
+    /// Its kind (`DataAssetKind`).
+    pub kind: String,
+    /// Its rows, by the engine's statistics.
+    pub estimated_rows: Option<u64>,
+    /// Its size.
+    pub size_in_bytes: Option<u64>,
+    /// A counter that grows with every insert, update and delete.
+    pub write_count: Option<u64>,
+    /// How long ago the engine says the table last changed.
+    pub seconds_since_change: Option<u64>,
+    /// A counter that grows with every read.
+    pub read_count: Option<u64>,
+    /// How long ago the engine says the table was last read.
+    pub seconds_since_read: Option<u64>,
+    /// Its columns; none when the collection could not read all of them.
+    pub columns: Option<Vec<DataAssetColumn>>,
+    /// Whether the columns were worked out from its data, not read from a schema.
+    pub columns_are_inferred: bool,
+    /// Whether `seconds_since_change` came from the table's freshness column.
+    pub is_change_time_from_data: bool,
+    /// Whether this collection left its columns unread by design.
+    pub columns_not_read: bool,
+    /// A Dataverse table's entity set name.
+    pub entity_set_name: Option<String>,
+}
+
+/// One table feeding another, as the database itself shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectedLineageEdge {
+    /// `Query History` or `View Definition`.
+    pub source: String,
+    /// The upstream table's database, when it is another's.
+    pub upstream_database: Option<String>,
+    /// The upstream table's schema.
+    pub upstream_schema: String,
+    /// The upstream table.
+    pub upstream_table: String,
+    /// The downstream table's schema.
+    pub downstream_schema: String,
+    /// The downstream table.
+    pub downstream_table: String,
+    /// How long ago the last query that moved the data ended; none for a view.
+    pub seconds_since_seen: Option<u64>,
+    /// Whose queries moved it; none for a view.
+    pub seen_by: Option<String>,
+}
+
+impl From<DatabaseAgentLineageEdge> for CollectedLineageEdge {
+    fn from(edge: DatabaseAgentLineageEdge) -> Self {
+        Self {
+            source: edge.source.to_string(),
+            upstream_database: edge.upstream_database,
+            upstream_schema: edge.upstream_schema,
+            upstream_table: edge.upstream_table,
+            downstream_schema: edge.downstream_schema,
+            downstream_table: edge.downstream_table,
+            seconds_since_seen: edge.seconds_since_seen,
+            seen_by: edge.seen_by,
+        }
+    }
+}
+
+/// The database a collection read: its name, host and port. Never a credential.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableHealthTarget {
+    /// The database's name.
+    pub database_name: Option<String>,
+    /// Its host.
+    pub host: Option<String>,
+    /// Its port.
+    pub port: Option<u16>,
+}
+
+impl TableHealthTarget {
+    /// The target as the store keeps it (`tableHealthTarget`).
+    pub fn to_json(&self) -> Value {
+        json!({
+            "databaseName": self.database_name,
+            "host": self.host,
+            "port": self.port,
+        })
+    }
+}
+
+/// What one run of a check read, or why it could not run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataCheckRunResult {
+    /// The check.
+    pub check_id: String,
+    /// What it read.
+    pub values: Vec<CheckValue>,
+    /// Why it could not run, sanitized.
+    pub error: Option<String>,
+    /// A few of the rows it found failing, already masked, when the project keeps them.
+    pub failing_rows: Option<Vec<Map<String, Value>>>,
+    /// Why its first try failed for a moment, when it ran when started again.
+    pub restarted_after: Option<String>,
+}
+
+impl DataCheckRunResult {
+    /// A check that could not run.
+    pub fn failed(check_id: impl Into<String>, error: impl Into<String>) -> Self {
+        Self {
+            check_id: check_id.into(),
+            values: Vec::new(),
+            error: Some(error.into()),
+            failing_rows: None,
+            restarted_after: None,
+        }
+    }
+}
+
+/// What one collection read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableHealthSnapshot {
+    /// The engine read.
+    pub engine: String,
+    /// When.
+    pub collected_at: DateTime<Utc>,
+    /// The tables.
+    pub tables: Vec<CollectedTable>,
+    /// False when the table list was cut at its limit, so absence proves nothing.
+    pub is_complete: bool,
+    /// What the collection could not read.
+    pub warnings: Vec<String>,
+    /// The database read.
+    pub target: Option<TableHealthTarget>,
+    /// What each due check read; none when no check ran.
+    pub check_results: Option<Vec<DataCheckRunResult>>,
+    /// How long the engine's counters have counted for.
+    pub seconds_since_stats_reset: Option<u64>,
+    /// Tables feeding others, as the database shows it; none when not read this time.
+    pub lineage: Option<Vec<CollectedLineageEdge>>,
+    /// Whether every view's definition was read.
+    pub is_view_lineage_complete: bool,
+}
+
+/// How a collection reads a store.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TableHealthCollectOptions {
+    /// The most tables.
+    pub max_tables: usize,
+    /// The most columns.
+    pub max_columns: usize,
+    /// The store's scan exclusions.
+    pub exclusions: Vec<String>,
+    /// The store's due checks.
+    pub checks: Vec<PlannedDataCheck>,
+    /// The tables whose change time comes from a column of their own.
+    pub freshness_reads: Vec<PlannedFreshnessRead>,
+    /// Leave the checks for the next collection when the database is busy.
+    pub wait_when_busy: bool,
+    /// How far back to read the query history; 0 reads no lineage.
+    pub query_history_lookback_in_seconds: i64,
+}
+
+impl TableHealthCollectOptions {
+    /// `DEFAULT_COLLECT_OPTIONS`.
+    pub fn new() -> Self {
+        Self {
+            max_tables: MAX_TABLES_PER_COLLECTION,
+            max_columns: MAX_COLUMNS_PER_COLLECTION,
+            ..Self::default()
+        }
+    }
+}
+
+/// The scheme MariaDB connection strings may use.
+fn without_mariadb_scheme(value: &str) -> String {
+    let trimmed = value.trim();
+    match trimmed.get(..10) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("mariadb://") => {
+            format!("mysql://{}", &trimmed[10..])
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
+/// `getConnectionSecrets`: the whole string, its password (as written and decoded) and its
+/// `user:password`, and every `Password=`, `Pwd=`, `ClientSecret=` and `Secret=` value - to take
+/// out of error messages. Longest first; none shorter than three characters.
+pub fn connection_secrets(connection_string: &str) -> Vec<String> {
+    let mut secrets: Vec<String> = vec![connection_string.to_string()];
+    let mut add = |secret: String| {
+        if !secrets.contains(&secret) {
+            secrets.push(secret);
+        }
+    };
+    let normalized = {
+        let lower = connection_string.to_ascii_lowercase();
+        [
+            "jdbc:mssql://",
+            "jdbc:sqlserver://",
+            "mssql://",
+            "sqlserver://",
+        ]
+        .iter()
+        .find(|scheme| lower.starts_with(*scheme))
+        .map_or_else(
+            || connection_string.to_string(),
+            |scheme| format!("mssql://{}", &connection_string[scheme.len()..]),
+        )
+    };
+    match url::Url::parse(&normalized) {
+        Ok(parsed) => {
+            if let Some(password) = parsed.password().filter(|p| !p.is_empty()) {
+                add(password.to_string());
+                add(percent_decode(password).unwrap_or_else(|| password.to_string()));
+                add(format!("{}:{password}", parsed.username()));
+            }
+        }
+        Err(_) => {
+            // A URL's user and password, read by hand: scheme://user:password@...
+            if let Some((user, password)) = url_user_info(connection_string) {
+                if !password.is_empty() {
+                    add(password.to_string());
+                    add(format!("{user}:{password}"));
+                    if let Some(decoded) = percent_decode(password) {
+                        add(decoded);
+                    }
+                }
+            }
+        }
+    }
+    for pair in connection_string.split(';') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_lowercase();
+        if matches!(key.as_str(), "password" | "pwd" | "clientsecret" | "secret") {
+            let value = value.trim();
+            let unquoted = ['"', '\'']
+                .iter()
+                .find_map(|quote| {
+                    value
+                        .strip_prefix(*quote)
+                        .and_then(|rest| rest.strip_suffix(*quote))
+                })
+                .unwrap_or(value);
+            add(unquoted.to_string());
+        }
+    }
+    secrets.retain(|secret| secret.chars().count() >= 3);
+    // Longest first, the order kept among equals.
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.encode_utf16().count()));
+    secrets
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(text)
+        .decode_utf8()
+        .ok()
+        .map(|decoded| decoded.into_owned())
+}
+
+/// `^[a-z][a-z0-9+.-]*://([^:@/]*):([^@/]*)@`, case-insensitive.
+fn url_user_info(value: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = value.split_once("://")?;
+    let mut chars = scheme.chars();
+    if !chars.next()?.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    {
+        return None;
+    }
+    let at = rest.find('@')?;
+    let info = &rest[..at];
+    if info.contains('/') {
+        return None;
+    }
+    let (user, password) = info.split_once(':')?;
+    if user.contains(':') || user.contains('@') || password.contains('@') {
+        return None;
+    }
+    Some((user, password))
+}
+
+/// `sanitizeErrorMessage`: every secret out, the first line, 300 characters at most.
+pub fn sanitize_error_message(message: &str, secrets: &[String]) -> String {
+    let mut text = message.to_string();
+    for secret in secrets {
+        text = text.replace(secret.as_str(), "****");
+    }
+    let first_line = text.split('\n').next().unwrap_or_default();
+    ou_database_agent::js::utf16_prefix(first_line, 300).to_string()
+}
+
+const MAX_TARGET_NAME_LENGTH: usize = 240;
+
+/// `readName`: a name a span carries - never a path, a query or a credential.
+fn read_target_name(value: Option<&str>) -> Option<String> {
+    let name = ou_database_agent::js::js_trim(value?);
+    (!name.is_empty()
+        && ou_database_agent::js::utf16_len(name) <= MAX_TARGET_NAME_LENGTH
+        && !name.chars().any(|c| {
+            ou_database_agent::js::is_js_white_space(c) || matches!(c, '/' | '?' | '#' | '@')
+        }))
+    .then(|| name.to_string())
+}
+
+fn read_target_port(value: Option<&str>) -> Option<u16> {
+    let number = ou_database_agent::js::js_string_to_number(value?);
+    (number.fract() == 0.0 && number > 0.0 && number < 65536.0).then_some(number as u16)
+}
+
+fn is_url(value: &str) -> bool {
+    let Some((scheme, _)) = value.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+}
+
+/// `readConnectionTarget` of a PostgreSQL, Redshift or MySQL connection string: its database,
+/// host and port, from its URL or libpq's `key=value` form.
+pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<TableHealthTarget> {
+    let value = connection_string.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if is_url(value) {
+        let url = url::Url::parse(value).ok()?;
+        let params: std::collections::HashMap<String, String> =
+            url.query_pairs().into_owned().collect();
+        let path_database = url
+            .path()
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .and_then(percent_decode)
+            .unwrap_or_default();
+        let database = if path_database.is_empty() {
+            params.get("dbname").cloned().unwrap_or_default()
+        } else {
+            path_database
+        };
+        let host = url
+            .host_str()
+            .and_then(percent_decode)
+            .filter(|h| !h.is_empty())
+            .or_else(|| params.get("host").cloned())
+            .unwrap_or_default();
+        let port = url
+            .port()
+            .map(|p| p.to_string())
+            .or_else(|| params.get("port").cloned());
+        return Some(TableHealthTarget {
+            database_name: read_target_name(Some(&database)),
+            host: read_target_name(Some(&host)),
+            port: read_target_port(port.as_deref()),
+        });
+    }
+    if engine == "postgresql" {
+        let pairs = libpq_pairs(value);
+        return Some(TableHealthTarget {
+            database_name: read_target_name(pairs.get("dbname").map(String::as_str)),
+            host: read_target_name(pairs.get("host").map(String::as_str)),
+            port: read_target_port(pairs.get("port").map(String::as_str)),
+        });
+    }
+    None
+}
+
+/// libpq's `key=value key='value'` form.
+fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
+    let mut pairs = std::collections::HashMap::new();
+    let chars: Vec<char> = value.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        // A key: word characters.
+        let start = i;
+        while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+            continue;
+        }
+        let key: String = chars[start..i].iter().collect::<String>().to_lowercase();
+        let mut j = i;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if chars.get(j) != Some(&'=') {
+            continue;
+        }
+        j += 1;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let mut raw = String::new();
+        if chars.get(j) == Some(&'\'') {
+            j += 1;
+            while j < chars.len() && chars[j] != '\'' {
+                if chars[j] == '\\' && j + 1 < chars.len() {
+                    j += 1;
+                }
+                raw.push(chars[j]);
+                j += 1;
+            }
+            j += 1;
+        } else {
+            while j < chars.len() && !chars[j].is_whitespace() {
+                raw.push(chars[j]);
+                j += 1;
+            }
+        }
+        pairs.insert(key, raw);
+        i = j;
+    }
+    pairs
+}
+
+/// How the session of a store's connection string is opened.
+pub(crate) async fn open_session(
+    engine: &str,
+    connection_string: &str,
+) -> Result<ReadOnlySession, SessionError> {
+    match engine {
+        "postgresql" => {
+            let options =
+                PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
+            ReadOnlySession::open_postgres(options).await
+        }
+        "mysql" => {
+            let options = MySqlConnectOptions::from_str(&without_mariadb_scheme(connection_string))
+                .map_err(SessionError::from)?;
+            ReadOnlySession::open_mysql(options).await
+        }
+        other => Err(SessionError(format!(
+            "Data Observability cannot collect {other} databases yet."
+        ))),
+    }
+}
+
+/// Whether this server reads `engine`'s catalog itself.
+pub fn is_collected_here(engine: &str) -> bool {
+    matches!(engine, "postgresql" | "mysql")
+}
+
+fn params_of(params: &[String]) -> Vec<Param> {
+    params.iter().cloned().map(Param::Text).collect()
+}
+
+async fn read_catalog(
+    session: &mut ReadOnlySession,
+    options: &TableHealthCollectOptions,
+) -> Result<CatalogRead, SessionError> {
+    match session.engine() {
+        ou_database_agent::work::DatabaseAgentEngine::Postgresql => {
+            read_postgres_catalog(
+                session,
+                options.max_tables,
+                options.max_columns,
+                READ_REPLICA_WARNING,
+            )
+            .await
+        }
+        ou_database_agent::work::DatabaseAgentEngine::Mysql => {
+            read_mysql_catalog(session, options.max_tables, options.max_columns).await
+        }
+    }
+}
+
+fn to_collected(table: ou_database_agent::work::DatabaseAgentTable) -> CollectedTable {
+    CollectedTable {
+        schema: table.schema,
+        name: table.name,
+        kind: table.kind,
+        estimated_rows: table.estimated_rows,
+        size_in_bytes: table.size_in_bytes,
+        write_count: table.write_count,
+        seconds_since_change: table.seconds_since_change,
+        read_count: table.read_count,
+        seconds_since_read: table.seconds_since_read,
+        columns: table.columns,
+        columns_are_inferred: false,
+        is_change_time_from_data: table.is_change_time_from_data == Some(true),
+        columns_not_read: false,
+        entity_set_name: None,
+    }
+}
+
+/// `collectTableHealth`: one store's catalog, its due checks and its freshness columns, read
+/// in one session. A database that cannot be reached, or a catalog that cannot be listed, is
+/// the error - with every secret of the connection string taken out.
+pub async fn collect_table_health(
+    engine: &str,
+    connection_string: &str,
+    options: &TableHealthCollectOptions,
+) -> Result<TableHealthSnapshot, String> {
+    let secrets = connection_secrets(connection_string);
+    let sanitize = |message: &str| sanitize_error_message(message, &secrets);
+    let mut session = open_session(engine, connection_string)
+        .await
+        .map_err(|e| sanitize(&e.0))?;
+    let result = collect_in_session(&mut session, engine, options, &sanitize).await;
+    session.close().await;
+    let mut snapshot = result.map_err(|e| sanitize(&e.0))?;
+    snapshot.target = read_connection_target(engine, connection_string);
+    Ok(snapshot)
+}
+
+async fn collect_in_session(
+    session: &mut ReadOnlySession,
+    engine: &str,
+    options: &TableHealthCollectOptions,
+    sanitize: &(dyn Fn(&str) -> String + Sync),
+) -> Result<TableHealthSnapshot, SessionError> {
+    // To the millisecond, as Node's `new Date()` is.
+    let collected_at = crate::data_observability::js::to_ms(Utc::now());
+    let read = read_catalog(session, options).await?;
+    // Lineage is extra: an engine that cannot say it never fails the collection.
+    let lineage = if options.query_history_lookback_in_seconds > 0 {
+        Some(read_view_lineage_of(session).await)
+    } else {
+        None
+    };
+    let has_reads = !options.checks.is_empty() || !options.freshness_reads.is_empty();
+    let waits = has_reads && options.wait_when_busy && is_busy(session).await;
+    let mut check_results = Vec::new();
+    if !waits {
+        // Each check on its own: one that cannot run never stops the others.
+        for check in &options.checks {
+            check_results.push(run_check(session, check, sanitize).await);
+        }
+    }
+    let mut freshness_ages: Vec<(String, Option<u64>)> = Vec::new();
+    let mut freshness_warnings = Vec::new();
+    if !waits {
+        for item in &options.freshness_reads {
+            let Some(sql) = &item.sql else {
+                freshness_ages.push((item.table_key.clone(), None));
+                continue;
+            };
+            match session.rows(sql, &params_of(&item.params)).await {
+                Ok(rows) => freshness_ages.push((
+                    item.table_key.clone(),
+                    rows.first()
+                        .and_then(|row| read_freshness_age(row.get("value"), collected_at)),
+                )),
+                Err(error) => freshness_warnings.push(format!(
+                    "The freshness column of {} could not be read: {}",
+                    item.table_key,
+                    ou_database_agent::js::utf16_prefix(&error.0, 200)
+                )),
+            }
+        }
+    }
+
+    let mut warnings: Vec<String> = read.warnings.clone();
+    if let Some(lineage) = &lineage {
+        warnings.extend(lineage.warning.clone());
+    }
+    if waits {
+        warnings.push(BUSY_DATABASE_WARNING.to_string());
+    }
+    warnings.extend(freshness_warnings);
+    let warnings: Vec<String> = warnings.iter().map(|w| sanitize(w)).collect();
+
+    let table_count = read.tables.len();
+    let assembled = assemble_tables(
+        read.tables,
+        read.columns,
+        options.max_tables,
+        options.max_columns,
+        &options.exclusions,
+        &HashSet::new(),
+    );
+    let mut all_warnings = warnings;
+    all_warnings.extend(assembled.warnings);
+    all_warnings.truncate(MAX_COLLECTION_WARNINGS);
+    let excluded = ou_database_agent::rows::read_exclusions(&options.exclusions);
+    let tables = assembled
+        .tables
+        .into_iter()
+        .map(|table| {
+            let mut table = to_collected(table);
+            let key = data_table_key(&table.schema, &table.name);
+            if let Some((_, age)) = freshness_ages.iter().find(|(k, _)| *k == key) {
+                table.seconds_since_change = *age;
+                table.is_change_time_from_data = true;
+            }
+            table
+        })
+        .collect();
+    let (lineage_edges, is_view_lineage_complete) = match lineage {
+        Some(lineage) => (
+            Some(
+                lineage
+                    .edges
+                    .into_iter()
+                    .filter(|edge| {
+                        !ou_database_agent::rows::is_table_excluded(
+                            &edge.downstream_schema,
+                            &edge.downstream_table,
+                            &excluded,
+                        ) && !ou_database_agent::rows::is_table_excluded(
+                            &edge.upstream_schema,
+                            &edge.upstream_table,
+                            &excluded,
+                        )
+                    })
+                    .take(MAX_LINEAGE_EDGES_PER_COLLECTION)
+                    .map(CollectedLineageEdge::from)
+                    .collect(),
+            ),
+            lineage.is_complete,
+        ),
+        None => (None, false),
+    };
+    Ok(TableHealthSnapshot {
+        engine: engine.to_string(),
+        collected_at,
+        tables,
+        is_complete: table_count < options.max_tables,
+        warnings: all_warnings,
+        target: None,
+        check_results: (!options.checks.is_empty() && !waits).then_some(check_results),
+        seconds_since_stats_reset: read.seconds_since_stats_reset,
+        lineage: lineage_edges,
+        is_view_lineage_complete,
+    })
+}
+
+/// One check's aggregate, read-only; its failure the database's words, sanitized.
+async fn run_check(
+    session: &mut ReadOnlySession,
+    check: &PlannedDataCheck,
+    sanitize: &(dyn Fn(&str) -> String + Sync),
+) -> DataCheckRunResult {
+    match session.rows(&check.sql, &params_of(&check.params)).await {
+        Ok(rows) => DataCheckRunResult {
+            check_id: check.check_id.clone(),
+            values: read_check_rows(&check.check_type, check.is_segmented, &rows),
+            error: None,
+            failing_rows: None,
+            restarted_after: None,
+        },
+        Err(error) => DataCheckRunResult::failed(
+            check.check_id.clone(),
+            ou_database_agent::js::utf16_prefix(&sanitize(&error.0), MAX_CHECK_ERROR_LENGTH),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lineage_is_read_at_each_hours_first_collection() -> Result<(), chrono::ParseError> {
+        let at = |text: &str| DateTime::parse_from_rfc3339(text).map(|t| t.to_utc());
+        assert_eq!(
+            query_history_lookback_in_seconds(None, at("2026-01-01T00:00:00Z")?),
+            MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS
+        );
+        assert_eq!(
+            query_history_lookback_in_seconds(
+                Some(at("2026-01-01T10:05:00Z")?),
+                at("2026-01-01T10:55:00Z")?
+            ),
+            0
+        );
+        assert_eq!(
+            query_history_lookback_in_seconds(
+                Some(at("2026-01-01T10:55:00Z")?),
+                at("2026-01-01T11:00:30Z")?
+            ),
+            3630 + 900
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn secrets_are_taken_out_of_errors() {
+        let secrets = connection_secrets("postgres://reader:s3cr%3Et@db.internal:5432/shop");
+        assert!(secrets.contains(&"s3cr%3Et".to_string()));
+        assert!(secrets.contains(&"s3cr>t".to_string()));
+        assert_eq!(
+            sanitize_error_message("password authentication failed for s3cr>t\nmore", &secrets),
+            "password authentication failed for ****"
+        );
+        let ado = connection_secrets("Server=x;User Id=a;Password='p@ss;word'");
+        assert!(ado.iter().any(|s| s == "'p@ss"), "{ado:?}");
+    }
+
+    #[test]
+    fn the_target_names_the_database_never_a_login() {
+        assert_eq!(
+            read_connection_target(
+                "postgresql",
+                "postgres://u:p@db.example.com:6432/shop?sslmode=require"
+            ),
+            Some(TableHealthTarget {
+                database_name: Some("shop".to_string()),
+                host: Some("db.example.com".to_string()),
+                port: Some(6432),
+            })
+        );
+        assert_eq!(
+            read_connection_target(
+                "postgresql",
+                "host=db.local port=5433 dbname='my db' user=x"
+            ),
+            Some(TableHealthTarget {
+                database_name: None,
+                host: Some("db.local".to_string()),
+                port: Some(5433),
+            })
+        );
+        assert_eq!(
+            read_connection_target("mysql", "mariadb://u:p@maria:3306/app"),
+            Some(TableHealthTarget {
+                database_name: Some("app".to_string()),
+                host: Some("maria".to_string()),
+                port: Some(3306),
+            })
+        );
+    }
+}

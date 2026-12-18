@@ -4,7 +4,7 @@
 //! Feeds, and Internal Telemetry-Writer Endpoints.
 
 use crate::auth::{
-    authenticate_http, bearer_as_sent, check_project_signal_shed_429,
+    authenticate_http, bearer_as_sent, check_project_signal_shed_429, check_telemetry_token,
     ingestion_disabled_ok_response, read_oneuptime_token, read_token_or, stamp_key_use,
     thrown_refusal, CloudStreamLookup, CloudStreamRefusalReason, CloudStreamSighting, IngestSignal,
     IngestionKeyError, KeyType, OidcVerifyError, TelemetryIngestSurface, TelemetryKeyStore,
@@ -12,40 +12,42 @@ use crate::auth::{
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
-use crate::dsym::{
-    self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
-};
+use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
-    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
+    budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json,
+    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
+};
+use crate::pushed_alerts::{
+    requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
 use crate::secondary_decoders::{
-    build_kubernetes_cost_rows_and_metrics, build_product_analytics_rows,
-    cloudwatch_json_metric_to_otlp, cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp,
-    mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
-    try_decode_firehose_otlp10_metrics, wrap_scope_logs, DEFAULT_SECONDARY_RETENTION_DAYS,
+    build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
+    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, mqtt_payload_to_otlp_metrics,
+    resolve_kubernetes_cluster_id, try_decode_firehose_otlp10_metrics, wrap_scope_logs,
+    DEFAULT_SECONDARY_RETENTION_DAYS,
 };
-use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
+use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
+use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rate};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
-    header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
-    parse_multipart_form, unexplained_refusal_response, verify_hmac_sha1_hex,
-    verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
+    map_wire_codec_error, parse_multipart_form, read_body_within, unexplained_refusal_response,
+    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_rows_http, BodyReadRefusal,
+    ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::change_events::{
     build_change_event_db_row, extract_change_event_entries, parse_change_event_entry,
@@ -54,13 +56,27 @@ use ou_db_ch::change_events::{
 };
 use ou_db_ch::IngestBuffer;
 use ou_monitor::probe_flow_syslog::{
-    syslog_message_to_log_item_v3_row, DEFAULT_SYSLOG_RETENTION_DAYS,
+    map_syslog_severity, syslog_facility_label, syslog_message_to_log_item_v3_row,
+    syslog_severity_label, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
+use ou_monitor::syslog_device_matcher::{find_syslog_device_in_project, SyslogDeviceAttribution};
+use ou_network_events::syslog::message::{
+    parse_syslog_message, syslog_structured_data_attribute_key, ParsedSyslogMessage,
+};
+use ou_network_events::syslog::normalizer::{
+    normalize as normalize_syslog, NormalizedSyslogMessage,
+};
+use ou_network_events::syslog::vendor::{SyslogParseInput, SyslogParserId};
+use ou_network_events::{mark_network_event, network_event_name, NetworkEventAttribute};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
-use ou_telemetry::auth::{BudgetSignal, RpmDecision};
+use ou_security::request_body_too_large_response;
+use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision};
+use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
@@ -71,13 +87,14 @@ use ou_telemetry::otlp_codec::{
 };
 use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
@@ -100,8 +117,6 @@ pub const PUBSUB_MAX_WIRE_BYTES: usize = 1024 * 1024;
 pub const PUBSUB_MAX_DATA_BYTES: usize = 512 * 1024;
 /// OpAMP protobuf message cap (1 MiB).
 pub const OPAMP_MAX_BYTES: usize = 1024 * 1024;
-/// Product analytics batch wire cap (64 KiB, `PRODUCT_ANALYTICS_MAX_BATCH_BYTES`).
-pub const PRODUCT_ANALYTICS_MAX_BATCH_BYTES: usize = 64 * 1024;
 /// Maximum Kubernetes cost allocation rows per request (`MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST`).
 pub const MAX_K8S_COST_ALLOCATIONS: usize = 5_000;
 /// Maximum single MQTT packet size (256 KiB payload + 8 KiB header headroom).
@@ -128,6 +143,181 @@ pub fn router(state: TelemetryState) -> Router {
     router_with_mqtt(state, Arc::new(broker))
 }
 
+/// What a secondary route that reads a body takes its caller's key with, by the route's path (with
+/// or without `/telemetry`, and a trailing slash): the key its handler reads - from OneUptime's
+/// headers, or where its clients send it - and the surface it writes to, as the handler hands
+/// them to [`authenticate_http`]; and whether the handler answers before its key while ingestion
+/// is switched off. `None` for a route that reads no body, or whose caller is told apart another
+/// way (Firehose's and Pub/Sub's stream keys, a Fivetran delivery's signature over its body, the
+/// writer's cluster key).
+fn secondary_body_route(
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<(Option<String>, TelemetryIngestSurface, bool)> {
+    use TelemetryIngestSurface as S;
+    let path = path.strip_prefix("/telemetry").unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    let oneuptime = || read_oneuptime_token(headers);
+    let token_or_bearer = || read_token_or(headers, extract_bearer_token(headers));
+    Some(match path {
+        "/fluentd/v1/logs" => (oneuptime(), S::Fluent, true),
+        "/syslog/v1/logs" => (oneuptime(), S::Syslog, true),
+        "/vercel/v1/logs" => (oneuptime(), S::VercelLogDrain, true),
+        "/pyroscope/ingest" | "/pyroscope/push.v1.PusherService/Push" => {
+            (extract_pyroscope_token(headers), S::Pyroscope, true)
+        }
+        "/change-events/v1/ingest" => (oneuptime(), S::ChangeEvents, true),
+        "/security-events/v1/ingest" => (
+            compatible_key(headers, &[KeyScheme::Basic]),
+            S::SecurityEvents,
+            true,
+        ),
+        "/openlineage/api/v1/lineage" => (token_or_bearer(), S::OpenLineage, true),
+        "/dbt/v1/artifacts" => (token_or_bearer(), S::DbtArtifacts, true),
+        "/kubernetes-cost/ingest" => (oneuptime(), S::KubernetesCost, true),
+        "/opamp/v1" => (oneuptime(), S::HostCollectorManagement, false),
+        "/dsyms/v1/upload" => (
+            read_token_or(headers, bearer_as_sent(headers)),
+            S::Dsym,
+            true,
+        ),
+        "/android-agent/v1/log-sessions" => (oneuptime(), S::AndroidAgentLogSessions, false),
+        _ => {
+            // The URL carries an Airbyte webhook's key, unless the request names one itself.
+            let key = path.strip_prefix("/airbyte/v1/webhook/")?;
+            if key.is_empty() || key.contains('/') {
+                return None;
+            }
+            let key = percent_encoding::percent_decode_str(key).decode_utf8_lossy();
+            (
+                read_token_or(headers, Some(key.trim().to_string())),
+                S::SyncWebhooks,
+                true,
+            )
+        }
+    })
+}
+
+/// A secondary route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`, #10222): the key its handler reads is checked here first -
+/// missing or unknown, switched off, expired, of a type that may not write there - and refused in
+/// the guard's own words, before a byte of the body is read. A key accepted goes on to the
+/// handler, which reads the body and checks the key again, counting it against the key's requests
+/// a minute. A query the handler cannot read it refuses before it reads the body, so such a
+/// request goes on to it.
+async fn key_before_body(
+    State(state): State<TelemetryState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !matches!(*request.method(), Method::POST | Method::PUT) {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    let Some((token, surface, answers_while_off)) = secondary_body_route(path, request.headers())
+    else {
+        return next.run(request).await;
+    };
+    if answers_while_off && state.shedding.is_ingestion_disabled() {
+        return next.run(request).await;
+    }
+    let trimmed = path
+        .strip_prefix("/telemetry")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    let query_unread = match trimmed {
+        "/pyroscope/ingest" => Query::<PyroscopeQuery>::try_from_uri(request.uri()).is_err(),
+        "/security-events/v1/ingest" => {
+            Query::<SecurityEventQuery>::try_from_uri(request.uri()).is_err()
+        }
+        _ => false,
+    };
+    if query_unread {
+        return next.run(request).await;
+    }
+    let checked = check_telemetry_token(
+        state.key_store.as_ref(),
+        request.headers(),
+        token.as_deref(),
+        surface,
+    )
+    .await;
+    match checked {
+        Ok(_) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// What each secondary route's requests are counted under in the telemetry ingestion metrics, as
+/// Node mounted `ingestMetricsMiddleware(signal, surface)` on each: none for OpAMP, the Android
+/// agent's log sessions, MQTT over WebSocket (counted by the broker, message by message) and the
+/// telemetry writer.
+fn secondary_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != Method::POST {
+        return None;
+    }
+    let webhooks = IngestRoute::new("webhooks", S::SyncWebhooks.as_slug());
+    let pyroscope = IngestRoute::new("profiles", S::Pyroscope.as_slug());
+    route_ending(
+        path,
+        &[
+            (
+                "/fluentd/v1/logs",
+                IngestRoute::new("logs", S::Fluent.as_slug()),
+            ),
+            (
+                "/syslog/v1/logs",
+                IngestRoute::new("logs", S::Syslog.as_slug()),
+            ),
+            (
+                "/aws-firehose/v1/metrics",
+                IngestRoute::new("metrics", "aws-firehose"),
+            ),
+            (
+                "/aws-firehose/v1/logs",
+                IngestRoute::new("logs", "aws-firehose"),
+            ),
+            (
+                "/gcp-pubsub/v1/logs",
+                IngestRoute::new("logs", "gcp-pubsub"),
+            ),
+            (
+                "/vercel/v1/logs",
+                IngestRoute::new("logs", S::VercelLogDrain.as_slug()),
+            ),
+            ("/pyroscope/ingest", pyroscope),
+            ("/pyroscope/push.v1.PusherService/Push", pyroscope),
+            (
+                "/change-events/v1/ingest",
+                IngestRoute::new("change-events", S::ChangeEvents.as_slug()),
+            ),
+            (
+                "/security-events/v1/ingest",
+                IngestRoute::new("security-events", S::SecurityEvents.as_slug()),
+            ),
+            (
+                "/openlineage/api/v1/lineage",
+                IngestRoute::new("lineage", S::OpenLineage.as_slug()),
+            ),
+            (
+                "/dbt/v1/artifacts",
+                IngestRoute::new("artifacts", S::DbtArtifacts.as_slug()),
+            ),
+            (
+                "/kubernetes-cost/ingest",
+                IngestRoute::new("kubernetes-cost", S::KubernetesCost.as_slug()),
+            ),
+            ("/fivetran/v1/webhook/{ingestionKeyId}", webhooks),
+            ("/airbyte/v1/webhook/{ingestionKey}", webhooks),
+            (
+                "/dsyms/v1/upload",
+                IngestRoute::new("symbols", S::Dsym.as_slug()),
+            ),
+        ],
+    )
+}
+
 async fn authorize_cluster_key_middleware(
     State(key_store): State<Arc<dyn TelemetryKeyStore>>,
     req: Request,
@@ -142,6 +332,7 @@ async fn authorize_cluster_key_middleware(
 /// Builds the secondary telemetry router with an explicitly configured `MqttBroker`.
 pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> Router {
     let key_store = state.key_store.clone();
+    let key_state = state.clone();
     let prefixed = Router::new()
         .route("/fluentd/v1/logs", post(fluent_ingest))
         .route("/syslog/v1/logs", post(syslog_http_ingest))
@@ -159,10 +350,6 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .route("/openlineage/api/v1/lineage", post(openlineage_ingest))
         .route("/dbt/v1/artifacts", post(dbt_artifacts_ingest))
         .route("/kubernetes-cost/ingest", post(kubernetes_cost_ingest))
-        .route(
-            "/session-replay/v1/events",
-            post(product_analytics_events_ingest),
-        )
         .route(
             "/fivetran/v1/webhook/{ingestionKeyId}",
             post(fivetran_webhook_ingest),
@@ -208,10 +395,18 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .merge(internal_metrics)
         .merge(ws_mqtt)
         .layer(axum::middleware::from_fn_with_state(
+            key_state,
+            key_before_body,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
             key_store,
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            secondary_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -291,7 +486,15 @@ async fn fluent_ingest(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused(TelemetryIngestSurface::Fluent),
+        )
+        .await?;
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total_records }))).into_response())
@@ -494,489 +697,268 @@ fn fluent_record_to_otlp_log(record: Value, now_ns: u64) -> (String, String, Otl
 // 2. Syslog (`POST /syslog/v1/logs` + UDP/TCP RFC 3164 & RFC 5424 Listener)
 // ============================================================================
 
-/// Parsed representation of an RFC 5424 or RFC 3164 syslog line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParsedSyslogMessage {
-    /// Original trimmed line.
-    pub raw: String,
-    /// Message text (after header / structured data / BOM stripped).
-    pub message: String,
-    /// Raw PRI value (`0..=191`).
-    pub priority: Option<u16>,
-    /// Syslog facility (`priority / 8`).
-    pub facility: Option<u16>,
-    /// Syslog severity (`priority % 8`, 0 = emerg .. 7 = debug).
-    pub severity: Option<u16>,
-    /// RFC 5424 version (present for RFC 5424 messages).
-    pub version: Option<u16>,
-    /// Parsed RFC 5424 or RFC 3164 timestamp.
-    pub timestamp: Option<DateTime<Utc>>,
-    /// Hostname field.
-    pub hostname: Option<String>,
-    /// Application / tag name.
-    pub app_name: Option<String>,
-    /// Process ID.
-    pub proc_id: Option<String>,
-    /// RFC 5424 MSGID.
-    pub msg_id: Option<String>,
-    /// Parsed RFC 5424 structured data (`sd_id -> { param -> value }`).
-    pub structured_data: HashMap<String, HashMap<String, String>>,
+/// What a syslog message says beyond its header (`SyslogEventNormalizer.normalizeParsed`): its
+/// vendor's fields and the network event it is. An RFC 3164 tag is part of many vendors' own
+/// format, so the content read is the tag and the message. `device_vendor` is the maker of the
+/// network device the message is from, when it is known.
+fn normalize_parsed_syslog(
+    msg: &ParsedSyslogMessage,
+    device_vendor: Option<&str>,
+) -> NormalizedSyslogMessage {
+    // The text after the header as the line wrote it; a message read from a probe's own fields
+    // has its tag put back in front of it, as Node's probe ingest did.
+    let content = msg
+        .content
+        .clone()
+        .or_else(|| match (&msg.version, msg.app_name.as_deref()) {
+            (None, Some(app)) if !app.is_empty() => Some(match msg.proc_id.as_deref() {
+                Some(pid) if !pid.is_empty() => format!("{app}[{pid}]: {}", msg.message),
+                _ => format!("{app}: {}", msg.message),
+            }),
+            _ => None,
+        });
+    normalize_syslog(
+        &SyslogParseInput {
+            message: &msg.message,
+            content: content.as_deref(),
+            hostname: msg.hostname.as_deref(),
+            app_name: msg.app_name.as_deref(),
+        },
+        device_vendor,
+    )
 }
 
-/// Parses an RFC 5424, RFC 3164, or fallback raw syslog message.
-pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let (priority, facility, severity, rest) = parse_syslog_pri(trimmed);
-
-    if let Some(parsed) = parse_rfc5424(trimmed, rest, priority, facility, severity) {
-        return Some(parsed);
-    }
-
-    if let Some(parsed) = parse_rfc3164(trimmed, rest, priority, facility, severity) {
-        return Some(parsed);
-    }
-
-    Some(ParsedSyslogMessage {
-        raw: trimmed.to_string(),
-        message: strip_bom(rest.trim()).to_string(),
-        priority,
-        facility,
-        severity,
-        version: None,
-        timestamp: None,
-        hostname: None,
-        app_name: None,
-        proc_id: None,
-        msg_id: None,
-        structured_data: HashMap::new(),
-    })
+/// What a syslog line posted to `/syslog/v1/logs` says, and the network device of the project it
+/// names (`SyslogIngestService.readVendorMessage`).
+#[derive(Debug, Clone)]
+struct SyslogReading {
+    normalized: NormalizedSyslogMessage,
+    device: Option<SyslogDeviceAttribution>,
 }
 
-fn strip_bom(s: &str) -> &str {
-    s.strip_prefix('\u{feff}').unwrap_or(s)
-}
+impl SyslogReading {
+    /// A line read with no device to go by.
+    #[cfg(test)]
+    fn without_device(msg: &ParsedSyslogMessage) -> Self {
+        Self::with_device(msg, normalize_parsed_syslog(msg, None), None)
+    }
 
-/// The priority as Node's PRIORITY (`/^<(\d{1,3})>/`) reads it: one to three
-/// digits and nothing else, so any value up to 999, with the facility
-/// `priority / 8` and the severity `priority % 8`.
-fn parse_syslog_pri(s: &str) -> (Option<u16>, Option<u16>, Option<u16>, &str) {
-    let digits = s.strip_prefix('<').map_or(0, |after| {
-        after.bytes().take_while(u8::is_ascii_digit).count()
-    });
-    let closed = s.as_bytes().get(digits + 1) == Some(&b'>');
-    match s
-        .get(1..=digits)
-        .filter(|_| (1..=3).contains(&digits) && closed)
-    {
-        Some(text) => {
-            let pri = text
-                .bytes()
-                .fold(0_u16, |pri, digit| pri * 10 + u16::from(digit - b'0'));
-            (Some(pri), Some(pri / 8), Some(pri % 8), &s[digits + 2..])
+    /// A line read, once the device it names is known. A format with no mark of its own is read
+    /// again with the device's maker. And this endpoint is also where servers send their syslog:
+    /// a server writes the same sshd and kernel lines an access point does, so such a line is a
+    /// network event only on the log of a network device. From any other host it keeps its
+    /// fields and the event's name, without the domain that would list a server's failed logins
+    /// among what happened on the network. A line in a network vendor's own format can only have
+    /// come from network equipment, and is an event wherever it came from.
+    fn with_device(
+        msg: &ParsedSyslogMessage,
+        mut normalized: NormalizedSyslogMessage,
+        device: Option<SyslogDeviceAttribution>,
+    ) -> Self {
+        match &device {
+            Some(found)
+                if normalized.parser_id.is_none() && !found.device.vendor_text.is_empty() =>
+            {
+                normalized = normalize_parsed_syslog(msg, Some(found.device.vendor_text.as_str()));
+            }
+            None if normalized.parser_id == Some(SyslogParserId::Linux) => {
+                normalized
+                    .attributes
+                    .remove(NetworkEventAttribute::Domain.key());
+            }
+            _ => {}
         }
-        None => (None, None, None, s),
+        Self { normalized, device }
     }
 }
 
-fn parse_rfc5424(
-    raw: &str,
-    rest: &str,
-    priority: Option<u16>,
-    facility: Option<u16>,
-    severity: Option<u16>,
-) -> Option<ParsedSyslogMessage> {
-    let mut parts = Vec::with_capacity(7);
-    let mut cursor = rest.trim_start();
-    for _ in 0..6 {
-        let ws = cursor.find(char::is_whitespace)?;
-        parts.push(&cursor[..ws]);
-        cursor = cursor[ws..].trim_start();
-    }
-    parts.push(cursor);
-
-    let ver_str = parts[0];
-    if ver_str.is_empty()
-        || ver_str.len() > 3
-        || ver_str.starts_with('0')
-        || !ver_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let version = ver_str.parse::<u16>().ok()?;
-    let ts_tok = parts[1];
-    let timestamp = if ts_tok == "-" || ts_tok.eq_ignore_ascii_case("NILVALUE") {
-        None
-    } else {
-        DateTime::parse_from_rfc3339(ts_tok)
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc))
-    };
-    let opt_nil = |t: &str| {
-        if t.is_empty() || t == "-" {
+/// A line read with the device of the project it names, found by what it says: a relay posts for
+/// many devices from one address. Nothing here may fail a message: a lookup that errors leaves it
+/// without a device.
+async fn read_syslog_message(
+    pool: Option<&PgPool>,
+    project_id: Option<Uuid>,
+    msg: &ParsedSyslogMessage,
+) -> SyslogReading {
+    let normalized = normalize_parsed_syslog(msg, None);
+    let device = match (pool, project_id) {
+        (Some(pool), Some(project_id)) => find_syslog_device_in_project(
+            pool,
+            project_id,
+            &normalized.identity,
+            normalized.header_hostname.as_deref(),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "syslog ingest could not match a message to a network device");
             None
-        } else {
-            Some(t.to_string())
-        }
+        }),
+        _ => None,
     };
-
-    let (structured_data, msg) = parse_rfc5424_sd_and_msg(parts[6]);
-    Some(ParsedSyslogMessage {
-        raw: raw.to_string(),
-        message: strip_bom(msg).to_string(),
-        priority,
-        facility,
-        severity,
-        version: Some(version),
-        timestamp,
-        hostname: opt_nil(parts[2]),
-        app_name: opt_nil(parts[3]),
-        proc_id: opt_nil(parts[4]),
-        msg_id: opt_nil(parts[5]),
-        structured_data,
-    })
+    SyslogReading::with_device(msg, normalized, device)
 }
 
-/// The structured data and the message after it. Well-formed elements are
-/// read as Node's strict reader reads them (`\"`, `\\` and `\]` escapes,
-/// unquoted values, one element after another).
-/// Malformed ones are not: Node drops an element that is never closed, and
-/// recovers a malformed closed one by bracket depth, keeping only its
-/// `name=value` parameters and dropping it when it has none; this keeps
-/// what it read of either. Node's recovery is not ported.
-fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, String>>, &str) {
-    let trimmed = input.trim_start();
-    if let Some(after_dash) = trimmed.strip_prefix('-') {
-        return (HashMap::new(), after_dash.trim_start());
-    }
-    if !trimmed.starts_with('[') {
-        return (HashMap::new(), trimmed);
-    }
-
-    let mut sd_map: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let bytes = trimmed.as_bytes();
-    // At an element's `[` each time round.
-    let mut i = 0usize;
-
-    loop {
-        i += 1;
-        let id_start = i;
-        while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
-            i += 1;
-        }
-        let sd_id = trimmed[id_start..i].to_string();
-        let mut params = HashMap::new();
-
-        while i < bytes.len() && bytes[i] != b']' {
-            while i < bytes.len() && bytes[i] == b' ' {
-                i += 1;
-            }
-            if i >= bytes.len() || bytes[i] == b']' {
-                break;
-            }
-            let key_start = i;
-            while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b']' && bytes[i] != b' ' {
-                i += 1;
-            }
-            let key = trimmed[key_start..i].to_string();
-            if i < bytes.len() && bytes[i] == b'=' {
-                i += 1;
-                if i < bytes.len() && bytes[i] == b'"' {
-                    i += 1;
-                    let mut val = String::new();
-                    // `i` stays on a character boundary: it moves past whole
-                    // characters, or past a backslash and the ASCII it escapes.
-                    while let Some(ch) = trimmed[i..].chars().next() {
-                        if ch == '\\' {
-                            if let Some(&escaped @ (b'"' | b'\\' | b']')) = bytes.get(i + 1) {
-                                val.push(char::from(escaped));
-                                i += 2;
-                                continue;
-                            }
-                        }
-                        i += ch.len_utf8();
-                        if ch == '"' {
-                            break;
-                        }
-                        val.push(ch);
-                    }
-                    if !key.is_empty() {
-                        params.insert(key, val);
-                    }
-                } else {
-                    let val_start = i;
-                    while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
-                        i += 1;
-                    }
-                    if !key.is_empty() {
-                        params.insert(key, trimmed[val_start..i].to_string());
-                    }
-                }
-            }
-        }
-        if i < bytes.len() && bytes[i] == b']' {
-            i += 1;
-        }
-        if !sd_id.is_empty() {
-            sd_map.insert(sd_id, params);
-        }
-        let next_non_ws = trimmed[i..].trim_start();
-        if !next_non_ws.starts_with('[') {
-            return (sd_map, next_non_ws);
-        }
-        i = trimmed.len() - next_non_ws.len();
+/// The severity a syslog line is stored with: its priority's, else what its vendor's format
+/// says (a CEF severity, RouterOS's topics), as Node's syslog ingest took it.
+fn effective_syslog_severity(
+    msg: &ParsedSyslogMessage,
+    normalized: &NormalizedSyslogMessage,
+) -> Option<u16> {
+    if msg.priority.is_none() {
+        normalized.severity.map(u16::from).or(msg.severity)
+    } else {
+        msg.severity
     }
 }
 
-fn parse_rfc3164(
-    raw: &str,
-    rest: &str,
-    priority: Option<u16>,
-    facility: Option<u16>,
+/// Which device a syslog line that is a network event is about, when nothing matched it to a
+/// device: the name the message gives itself, else its header's host name.
+fn syslog_event_device(normalized: &NormalizedSyslogMessage) -> Option<String> {
+    normalized
+        .identity
+        .hostname
+        .clone()
+        .or_else(|| normalized.header_hostname.clone())
+}
+
+/// What a syslog message is stored with under Node's keys (`SyslogAttribute`), whichever way
+/// it arrived: the line as received, what its header says, its priority, its severity and
+/// facility by code and by name, and its structured data, as written and parameter by
+/// parameter. `severity` is the severity the log says it has.
+pub fn syslog_message_attributes(
+    msg: &ParsedSyslogMessage,
     severity: Option<u16>,
-) -> Option<ParsedSyslogMessage> {
-    let trimmed = rest.trim_start();
-    // Expect "Mon DD HH:MM:SS ..." (min 15 chars)
-    if trimmed.len() < 16 {
-        return None;
-    }
-    let month_str = &trimmed[..3];
-    let month = match month_str {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
+) -> Map<String, Value> {
+    let mut attributes = Map::new();
+    let mut put = |key: String, value: String| {
+        attributes.insert(key, Value::String(value));
     };
-    let after_mon = trimmed[3..].trim_start();
-    let day_end = after_mon.find(char::is_whitespace)?;
-    let day = after_mon[..day_end].parse::<u32>().ok()?;
-    let after_day = after_mon[day_end..].trim_start();
-    let time_end = after_day.find(char::is_whitespace)?;
-    let time_tok = &after_day[..time_end];
-    if time_tok.len() != 8 || time_tok.as_bytes()[2] != b':' || time_tok.as_bytes()[5] != b':' {
-        return None;
+    if !msg.raw.is_empty() {
+        put("syslog.raw".to_string(), msg.raw.clone());
     }
-    let year = Utc::now().year();
-    let stamp_str = format!("{year:04}-{month:02}-{day:02} {time_tok}");
-    let timestamp = NaiveDateTime::parse_from_str(&stamp_str, "%Y-%m-%d %H:%M:%S")
-        .ok()
-        .map(|ndt| Utc.from_utc_datetime(&ndt));
-
-    let after_time = after_day[time_end..].trim_start();
-    let (host_or_tag, remainder) = match after_time.find(char::is_whitespace) {
-        Some(idx) => (&after_time[..idx], after_time[idx..].trim_start()),
-        None => (after_time, ""),
-    };
-
-    if host_or_tag.starts_with("CEF:") {
-        return Some(ParsedSyslogMessage {
-            raw: raw.to_string(),
-            message: after_time.to_string(),
-            priority,
-            facility,
-            severity,
-            version: None,
-            timestamp,
-            hostname: None,
-            app_name: None,
-            proc_id: None,
-            msg_id: None,
-            structured_data: HashMap::new(),
-        });
+    for (key, value) in [
+        ("syslog.hostname", &msg.hostname),
+        ("syslog.appName", &msg.app_name),
+        ("syslog.processId", &msg.proc_id),
+        ("syslog.messageId", &msg.msg_id),
+    ] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            put(key.to_string(), value.to_string());
+        }
     }
-
-    if let Some(tag_no_colon) = host_or_tag.strip_suffix(':') {
-        let (app_name, proc_id) = split_syslog_tag(tag_no_colon);
-        return Some(ParsedSyslogMessage {
-            raw: raw.to_string(),
-            message: strip_bom(remainder).to_string(),
-            priority,
-            facility,
-            severity,
-            version: None,
-            timestamp,
-            hostname: None,
-            app_name: Some(app_name),
-            proc_id,
-            msg_id: None,
-            structured_data: HashMap::new(),
-        });
+    if let Some(version) = msg.version {
+        put("syslog.version".to_string(), version.to_string());
     }
-
-    let hostname = Some(host_or_tag.to_string());
-    if remainder.starts_with("CEF:") {
-        return Some(ParsedSyslogMessage {
-            raw: raw.to_string(),
-            message: remainder.to_string(),
-            priority,
-            facility,
-            severity,
-            version: None,
-            timestamp,
-            hostname,
-            app_name: None,
-            proc_id: None,
-            msg_id: None,
-            structured_data: HashMap::new(),
-        });
+    if let Some(priority) = msg.priority {
+        put("syslog.priority".to_string(), priority.to_string());
     }
-
-    let (app_name, proc_id, msg) =
-        if let Some((first, after_first)) = remainder.split_once(char::is_whitespace) {
-            if let Some(tag_no_colon) = first.strip_suffix(':') {
-                let (app, pid) = split_syslog_tag(tag_no_colon);
-                (Some(app), pid, after_first.trim_start())
-            } else if !first.contains('=') {
-                if let Some(colon_idx) = first.find(':') {
-                    let (app, pid) = split_syslog_tag(&first[..colon_idx]);
-                    let after_colon = &remainder[colon_idx + 1..];
-                    (Some(app), pid, after_colon.trim_start())
-                } else {
-                    let (app, pid) = split_syslog_tag(first);
-                    (Some(app), pid, after_first.trim_start())
-                }
-            } else {
-                (None, None, remainder)
-            }
-        } else if let Some(tag_no_colon) = remainder.strip_suffix(':') {
-            let (app, pid) = split_syslog_tag(tag_no_colon);
-            (Some(app), pid, "")
-        } else {
-            (None, None, remainder)
-        };
-
-    Some(ParsedSyslogMessage {
-        raw: raw.to_string(),
-        message: strip_bom(msg).to_string(),
-        priority,
-        facility,
-        severity,
-        version: None,
-        timestamp,
-        hostname,
-        app_name,
-        proc_id,
-        msg_id: None,
-        structured_data: HashMap::new(),
-    })
-}
-
-fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
-    if let Some(open) = tag.find('[') {
-        if let Some(close) = tag[open + 1..].find(']') {
-            let app = tag[..open].trim().to_string();
-            let pid = tag[open + 1..open + 1 + close].trim();
-            return (
-                app,
-                if pid.is_empty() {
-                    None
-                } else {
-                    Some(pid.to_string())
-                },
+    if let Some(severity) = severity {
+        put("syslog.severity.code".to_string(), severity.to_string());
+        put(
+            "syslog.severity.name".to_string(),
+            syslog_severity_label(severity).to_string(),
+        );
+    }
+    if let Some(facility) = msg.facility {
+        put("syslog.facility.code".to_string(), facility.to_string());
+        put(
+            "syslog.facility.name".to_string(),
+            syslog_facility_label(facility).to_string(),
+        );
+    }
+    if let Some(raw) = msg
+        .structured_data_raw
+        .as_deref()
+        .filter(|raw| !raw.is_empty())
+    {
+        put("syslog.structured.raw".to_string(), raw.to_string());
+    }
+    for (sd_id, params) in &msg.structured_data {
+        for (name, value) in params {
+            put(
+                syslog_structured_data_attribute_key(sd_id, name),
+                value.clone(),
             );
         }
     }
-    (tag.trim().to_string(), None)
+    attributes
+}
+
+/// The service a syslog line posted to `/syslog/v1/logs` is stored under, as Node's
+/// `resolveServiceName` named it: the `x-oneuptime-service-name` header, else the program that
+/// wrote it, else its host, else `Syslog`.
+fn syslog_service_name(service_header: Option<&str>, msg: &ParsedSyslogMessage) -> String {
+    let trimmed = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    service_header
+        .map(str::to_string)
+        .or_else(|| trimmed(&msg.app_name))
+        .or_else(|| trimmed(&msg.hostname))
+        .unwrap_or_else(|| "Syslog".to_string())
 }
 
 fn syslog_to_otlp_record(
     msg: &ParsedSyslogMessage,
+    reading: &SyslogReading,
+    service_header: Option<&str>,
     now_ns: u64,
 ) -> (String, String, OtlpLogRecord) {
     let time_ns = msg.timestamp.map(datetime_to_unix_nano).unwrap_or(now_ns);
-    let (sev_text, sev_num) = syslog_severity_to_otel(msg.severity);
-    let mut attrs: Vec<KeyValue> = Vec::new();
-    if let Some(f) = msg.facility {
-        attrs.push(kv_str("syslog.facility", f.to_string()));
+    let normalized = &reading.normalized;
+    let severity = effective_syslog_severity(msg, normalized);
+    let (sev_text, sev_num) = syslog_severity_to_otel(severity);
+
+    // What the message says goes in first (its vendor's fields, `cef.*`, the event), then the
+    // network device it names, and what ingest read of the header over both.
+    let mut attributes = normalized.attributes.clone();
+    if let Some(found) = &reading.device {
+        // The attributes that put a log on its network device's pages.
+        attributes.insert(
+            "networkDevice.id".to_string(),
+            Value::String(found.device.id.to_string()),
+        );
+        attributes.insert(
+            "syslog.matchedBy".to_string(),
+            Value::String(found.matched_by.as_str().to_string()),
+        );
+        if !found.device.name.is_empty() {
+            attributes.insert(
+                "networkDevice.name".to_string(),
+                Value::String(found.device.name.clone()),
+            );
+        }
     }
-    if let Some(s) = msg.severity {
-        attrs.push(kv_str("syslog.severity", s.to_string()));
-    }
+    // Node's keys, with the severity the line's priority gives, as its `buildAttributes` did.
+    attributes.extend(syslog_message_attributes(msg, msg.severity));
     if let Some(ref h) = msg.hostname {
-        attrs.push(kv_str("host.name", h));
+        attributes.insert("host.name".to_string(), Value::String(h.clone()));
     }
-    if let Some(ref a) = msg.app_name {
-        attrs.push(kv_str("syslog.app_name", a));
+    // Which device an event is about, in words: its name here, else the name it gives itself.
+    // Only on what already is a network event: a server's sshd line carries an event's name
+    // without being one (see `SyslogReading::with_device`), and must stay that way.
+    if network_event_name(&attributes).is_some() {
+        let event_device = reading
+            .device
+            .as_ref()
+            .map(|found| found.device.name.clone())
+            .filter(|name| !name.is_empty())
+            .or_else(|| syslog_event_device(normalized));
+        mark_network_event(&mut attributes, event_device.as_deref());
     }
-    if let Some(ref p) = msg.proc_id {
-        attrs.push(kv_str("syslog.proc_id", p));
-    }
-    if let Some(ref m) = msg.msg_id {
-        attrs.push(kv_str("syslog.msg_id", m));
-    }
-    for (sd_id, params) in &msg.structured_data {
-        for (k, v) in params {
-            attrs.push(kv_str(format!("syslog.sd.{sd_id}.{k}"), v));
-        }
-    }
+    let attrs: Vec<KeyValue> = attributes
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            Value::String(text) => Some(kv_str(key, text)),
+            _ => None,
+        })
+        .collect();
 
-    // Parse CEF (`CEF:0|vendor|product|version|sigId|name|severity|ext`) & LEEF (`LEEF:1.0|...`)
-    let mut final_sev_num = i32::from(sev_num);
-    let mut final_sev_text = sev_text;
-    if let Some(cef_pos) = msg.message.find("CEF:") {
-        let cef = &msg.message[cef_pos + 4..];
-        let parts: Vec<&str> = cef.splitn(8, '|').collect();
-        if parts.len() >= 7 {
-            attrs.push(kv_str("cef.version", parts[0]));
-            attrs.push(kv_str("cef.device_vendor", parts[1]));
-            attrs.push(kv_str("cef.device_product", parts[2]));
-            attrs.push(kv_str("cef.device_version", parts[3]));
-            attrs.push(kv_str("cef.signature_id", parts[4]));
-            attrs.push(kv_str("cef.name", parts[5]));
-            attrs.push(kv_str("cef.severity", parts[6]));
-            if let Ok(cef_sev) = parts[6].trim().parse::<u8>() {
-                final_sev_num = match cef_sev {
-                    9..=10 => 21,
-                    7..=8 => 17,
-                    4..=6 => 13,
-                    _ => 9,
-                };
-                final_sev_text = canonical_severity_text_for_number(final_sev_num);
-            }
-            if let Some(ext) = parts.get(7) {
-                for tok in ext.split_whitespace() {
-                    if let Some((k, v)) = tok.split_once('=') {
-                        if !k.is_empty() {
-                            attrs.push(kv_str(format!("cef.ext.{k}"), v));
-                        }
-                    }
-                }
-            }
-        }
-    } else if let Some(leef_pos) = msg.message.find("LEEF:") {
-        let leef = &msg.message[leef_pos + 5..];
-        let parts: Vec<&str> = leef.splitn(6, '|').collect();
-        if parts.len() >= 5 {
-            attrs.push(kv_str("leef.version", parts[0]));
-            attrs.push(kv_str("leef.vendor", parts[1]));
-            attrs.push(kv_str("leef.product", parts[2]));
-            attrs.push(kv_str("leef.product_version", parts[3]));
-            attrs.push(kv_str("leef.event_id", parts[4]));
-            if let Some(ext) = parts.get(5) {
-                for tok in ext.split(['\t', ' ']).filter(|t| !t.is_empty()) {
-                    if let Some((k, v)) = tok.split_once('=') {
-                        if !k.is_empty() {
-                            attrs.push(kv_str(format!("leef.ext.{k}"), v));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let svc = msg.app_name.clone().unwrap_or_default();
+    let svc = syslog_service_name(service_header, msg);
     let host = msg.hostname.clone().unwrap_or_default();
     (
         svc,
@@ -984,8 +966,8 @@ fn syslog_to_otlp_record(
         OtlpLogRecord {
             time_unix_nano: time_ns,
             observed_time_unix_nano: now_ns,
-            severity_number: final_sev_num,
-            severity_text: final_sev_text.to_string(),
+            severity_number: i32::from(sev_num),
+            severity_text: sev_text.to_string(),
             body: Some(AnyValue::String(msg.message.clone())),
             attributes: attrs,
             dropped_attributes_count: 0,
@@ -1000,46 +982,27 @@ fn syslog_to_otlp_record(
 /// Converts a `ParsedSyslogMessage` to a canonical 26-column ClickHouse `LogItemV3` JSON row
 /// via `ou_monitor::probe_flow_syslog::syslog_message_to_log_item_v3_row` (`#14428`).
 pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
-    let time = msg.timestamp.unwrap_or_else(Utc::now);
+    let now = Utc::now();
+    let time = msg.timestamp.unwrap_or(now);
+    let normalized = normalize_parsed_syslog(msg, None);
     let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
-    let severity = u8::try_from(msg.severity.unwrap_or(6)).unwrap_or(6);
-    let mut attrs = Map::new();
-    if let Some(p) = msg.priority {
-        attrs.insert("syslog.priority".to_string(), Value::String(p.to_string()));
-    }
-    if let Some(v) = msg.version {
-        attrs.insert("syslog.version".to_string(), Value::String(v.to_string()));
-    }
+    let severity =
+        u8::try_from(effective_syslog_severity(msg, &normalized).unwrap_or(6)).unwrap_or(6);
+    // What the message says goes in first, and what ingest read of the header over it, under
+    // Node's keys, with the severity the log is stored with.
+    let mut attrs = normalized.attributes.clone();
+    attrs.extend(syslog_message_attributes(msg, Some(u16::from(severity))));
     if let Some(ref h) = msg.hostname {
         if !h.is_empty() {
-            attrs.insert("syslog.hostname".to_string(), Value::String(h.clone()));
             attrs.insert("host.name".to_string(), Value::String(h.clone()));
         }
     }
     if let Some(ref app) = msg.app_name {
         if !app.is_empty() {
-            attrs.insert("syslog.app_name".to_string(), Value::String(app.clone()));
             attrs.insert("service.name".to_string(), Value::String(app.clone()));
         }
     }
-    if let Some(ref proc_id) = msg.proc_id {
-        if !proc_id.is_empty() {
-            attrs.insert("syslog.proc_id".to_string(), Value::String(proc_id.clone()));
-        }
-    }
-    if let Some(ref msg_id) = msg.msg_id {
-        if !msg_id.is_empty() {
-            attrs.insert("syslog.msg_id".to_string(), Value::String(msg_id.clone()));
-        }
-    }
-    for (sd_id, params) in &msg.structured_data {
-        for (k, v) in params {
-            attrs.insert(format!("syslog.sd.{sd_id}.{k}"), Value::String(v.clone()));
-        }
-    }
-    if !msg.raw.is_empty() {
-        attrs.insert("syslog.raw".to_string(), Value::String(msg.raw.clone()));
-    }
+    mark_network_event(&mut attrs, syslog_event_device(&normalized).as_deref());
 
     let parsed_uuid = Uuid::parse_str(project_id.trim()).ok();
     let mut row = syslog_message_to_log_item_v3_row(
@@ -1051,6 +1014,7 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
         severity,
         attrs,
         time,
+        now,
         DEFAULT_SYSLOG_RETENTION_DAYS,
     );
     // Preserve non-UUID synthetic project IDs used in unit tests verbatim.
@@ -1065,14 +1029,19 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     row
 }
 
+/// The log severity a syslog severity is stored as (`mapSeverity`): Node's
+/// `SYSLOG_TO_OTEL_SEVERITY` for 0 to 7 ([`map_syslog_severity`]), and Unspecified (0) for a
+/// line that says none.
 fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
-    match sev {
-        Some(0 | 1) => ("Fatal", 21),
-        Some(2 | 3) => ("Error", 17),
-        Some(4) => ("Warning", 13),
-        Some(5 | 6) => ("Information", 9),
-        Some(7) => ("Debug", 5),
-        _ => ("Information", 9),
+    match sev
+        .and_then(|code| u8::try_from(code).ok())
+        .filter(|code| *code <= 7)
+    {
+        Some(code) => {
+            let (_, text, number) = map_syslog_severity(code);
+            (text, u8::try_from(number).unwrap_or(0))
+        }
+        None => ("Unspecified", 0),
     }
 }
 
@@ -1099,6 +1068,7 @@ async fn syslog_http_ingest(
     let now_ns = datetime_to_unix_nano(Utc::now());
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
     let mut total = 0usize;
+    let mut parsed_lines: Vec<ParsedSyslogMessage> = Vec::new();
 
     // Accept either JSON array/object carrying syslog lines or raw newline-delimited syslog lines
     if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(text.trim()) {
@@ -1114,19 +1084,21 @@ async fn syslog_http_ingest(
                 })
                 .unwrap_or_else(|| item.to_string());
             if let Some(parsed) = parse_syslog_message(&line) {
-                let (svc, host, rec) = syslog_to_otlp_record(&parsed, now_ns);
-                grouped.entry((svc, host)).or_default().push(rec);
-                total += 1;
+                parsed_lines.push(parsed);
             }
         }
     } else {
-        for line in text.lines() {
-            if let Some(parsed) = parse_syslog_message(line) {
-                let (svc, host, rec) = syslog_to_otlp_record(&parsed, now_ns);
-                grouped.entry((svc, host)).or_default().push(rec);
-                total += 1;
-            }
-        }
+        parsed_lines.extend(text.lines().filter_map(parse_syslog_message));
+    }
+
+    // Each line with the network device of the project it names, if the project has it.
+    let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
+    for parsed in &parsed_lines {
+        let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
+        let (svc, host, rec) =
+            syslog_to_otlp_record(parsed, &reading, service_name_header(&headers), now_ns);
+        grouped.entry((svc, host)).or_default().push(rec);
+        total += 1;
     }
 
     let resource_logs: Vec<ResourceLogs> = grouped
@@ -1159,7 +1131,15 @@ async fn syslog_http_ingest(
 
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused(TelemetryIngestSurface::Syslog),
+        )
+        .await?;
     }
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
@@ -1932,6 +1912,29 @@ impl std::fmt::Debug for MqttBroker {
 /// Whether Node's key guard refuses `policy` over MQTT
 /// (`TelemetryIngestionKeyGuard.getRefusal`): a key that is off or expired,
 /// and a browser or mobile key, which MQTT is not a surface of.
+/// A client counted in `oneuptime.telemetry.mqtt.active_connections` from its accepted CONNECT
+/// until its connection ends, as Node counted it (aedes' `clientReady` and `clientDisconnect`).
+#[derive(Debug, Default)]
+struct ReadyClient(bool);
+
+impl ReadyClient {
+    /// The client's CONNECT was accepted, if `auth` says so: counted once.
+    fn note(&mut self, auth: &Option<MqttSessionAuth>) {
+        if auth.is_some() && !self.0 {
+            self.0 = true;
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        }
+    }
+}
+
+impl Drop for ReadyClient {
+    fn drop(&mut self) {
+        if self.0 {
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
+        }
+    }
+}
+
 fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
     !policy.enabled || policy.expired || policy.key_type != KeyType::Server
 }
@@ -2100,6 +2103,17 @@ impl MqttBroker {
         if !self.revalidate_session(auth).await.unwrap_or(false) {
             return false;
         }
+        // Each publish is a request taken in, as Node counted it
+        // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
+        let started = Instant::now();
+        let counted = |outcome: &str| {
+            telemetry_ingest::record_request(
+                IngestRoute::new("metrics", TelemetryIngestSurface::Mqtt.as_slug()),
+                outcome,
+                started.elapsed().as_secs_f64() * 1000.0,
+                payload.len() as u64,
+            );
+        };
 
         let (project_id, source_id, allowed_scope) = match auth {
             MqttSessionAuth::ServerKey {
@@ -2127,6 +2141,7 @@ impl MqttBroker {
                 || parts[2] != device
             {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
+                counted("rejected");
                 return true;
             }
             Some(fleet)
@@ -2136,6 +2151,8 @@ impl MqttBroker {
 
         let otlp_req = mqtt_payload_to_otlp_metrics(topic, payload, stored_fleet, Utc::now());
         if otlp_req.resource_metrics.is_empty() {
+            // Nothing to read in it: dropped, as MQTT has no NACK.
+            counted("rejected");
             return true;
         }
         let taken = ingest_otlp_metrics_raw(
@@ -2146,9 +2163,11 @@ impl MqttBroker {
             None,
             &otlp_req,
             false,
+            payload.len() as u64,
         )
         .await
         .is_ok();
+        counted(if taken { "accepted" } else { "error" });
         // A publish taken with a key is a use of the key, as Node stamps it
         // (`TelemetryIngestionKeyLastUsed.stamp`), without holding the publish.
         if let (true, MqttSessionAuth::ServerKey { key_id, .. }) = (taken, auth) {
@@ -2317,6 +2336,7 @@ impl MqttBroker {
         let mut suppress_will = false;
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
+        let mut ready = ReadyClient::default();
 
         'session: loop {
             // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
@@ -2351,6 +2371,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             stream.write_all(&out.encode()).await?;
                         }
@@ -2402,6 +2423,7 @@ impl MqttBroker {
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
         let mut buf = Vec::new();
+        let mut ready = ReadyClient::default();
 
         'ws: loop {
             let next_msg = if keep_alive_secs > 0 {
@@ -2435,6 +2457,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             let _ = ws.send(WsMessage::Binary(out.encode().into())).await;
                         }
@@ -2521,6 +2544,11 @@ pub const PUBSUB_UNSUPPORTED_ENCODING_MESSAGE: &str =
 /// Node's answer to a push that failed: Pub/Sub pushes it again.
 pub const PUBSUB_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this push. Pub/Sub pushes it again.";
+/// Node's refusal of a delivery larger than Firehose may send (`STREAM_TOO_LARGE_MESSAGE`).
+pub const FIREHOSE_TOO_LARGE_MESSAGE: &str = "This delivery is larger than OneUptime takes: 4 MiB as sent and 32 MiB decompressed. Set the Firehose stream's buffer size to 1 MiB and its content encoding to GZIP, as the OneUptime template does.";
+/// Node's refusal of a push larger than Pub/Sub may send (`PUBSUB_TOO_LARGE_MESSAGE`).
+pub const PUBSUB_TOO_LARGE_MESSAGE: &str =
+    "A push is at most 1 MiB: a Cloud Logging entry is far smaller.";
 
 /// A Pub/Sub push answer, in Node's exact envelope (`sendPubSubResponse`):
 /// `Cache-Control: no-store, no-transform` and `{ "error": ... }`.
@@ -2614,7 +2642,7 @@ fn read_gcp_subscription_project(subscription: Option<&str>) -> String {
 async fn firehose_metrics_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_firehose(state, headers, body, true).await
 }
@@ -2622,15 +2650,18 @@ async fn firehose_metrics_ingest(
 async fn firehose_logs_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_firehose(state, headers, body, false).await
 }
 
+/// One Firehose delivery (`AwsFirehoseIngestService.ingest`): its sender, its rate and its
+/// project's backlog are decided from its headers before a byte of its body is read, and the body
+/// is then read no further than a delivery may be.
 async fn handle_firehose(
     state: TelemetryState,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
     is_metrics: bool,
 ) -> Response {
     let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id")
@@ -2676,7 +2707,7 @@ async fn handle_firehose(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return firehose_response(
             StatusCode::FORBIDDEN,
             &hdr_request_id,
@@ -2800,6 +2831,29 @@ async fn handle_firehose(
         );
     }
 
+    // 7. Its body, as sent (`readCloudStreamBody`): at most 4 MiB, a declared length past it
+    // refused before a byte is read, and a body that grows past it at the chunk that does.
+    let body = match read_body_within(&headers, body, FIREHOSE_MAX_WIRE_BYTES).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return firehose_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &hdr_request_id,
+                Some(FIREHOSE_TOO_LARGE_MESSAGE),
+            );
+        }
+        // Node's answer to a delivery that failed: Firehose sends it again.
+        Err(BodyReadRefusal::Broken) => {
+            return firehose_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &hdr_request_id,
+                Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+            );
+        }
+    };
     let decoded_wire = match decode_http_body(
         &headers,
         &body,
@@ -2815,7 +2869,7 @@ async fn handle_firehose(
             return firehose_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &hdr_request_id,
-                Some("Firehose delivery exceeds 4 MiB wire or 32 MiB decoded ceiling."),
+                Some(FIREHOSE_TOO_LARGE_MESSAGE),
             );
         }
         Err(err) => {
@@ -3075,6 +3129,7 @@ async fn handle_firehose(
             (!service_name.is_empty()).then_some(service_name.as_str()),
             &req,
             false,
+            total_decoded as u64,
         )
         .await
         {
@@ -3100,6 +3155,7 @@ async fn handle_firehose(
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name.as_str()),
             &req,
+            total_decoded as u64,
         )
         .await
         {
@@ -3153,10 +3209,13 @@ struct PubSubMessage {
     attributes: HashMap<String, String>,
 }
 
+/// One Pub/Sub push (`GcpPubSubIngestService.ingest`): its sender, its rate and its project's
+/// backlog are decided from its headers before a byte of its body is read, and the body is then
+/// read no further than a push may be.
 async fn gcp_pubsub_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if state.shedding.is_ingestion_disabled() {
         return pubsub_no_content();
@@ -3230,7 +3289,7 @@ async fn gcp_pubsub_ingest(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
     }
 
@@ -3331,15 +3390,21 @@ async fn gcp_pubsub_ingest(
         return pubsub_answer(StatusCode::BAD_REQUEST, PUBSUB_UNSUPPORTED_ENCODING_MESSAGE);
     }
 
-    if body.len() > PUBSUB_MAX_WIRE_BYTES {
-        state
-            .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
-        return pubsub_answer(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Pub/Sub push exceeds 1 MiB wire limit.",
-        );
-    }
+    // 10. Its body, as sent (`readCloudStreamBody`): at most 1 MiB, a declared length past it
+    // refused before a byte is read, and a body that grows past it at the chunk that does.
+    let body = match read_body_within(&headers, body, PUBSUB_MAX_WIRE_BYTES).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, PUBSUB_TOO_LARGE_MESSAGE);
+        }
+        // Node's answer to a push that failed: Pub/Sub pushes it again.
+        Err(BodyReadRefusal::Broken) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+        }
+    };
 
     let envelope: PubSubEnvelope = match serde_json::from_slice(&body) {
         Ok(e) => e,
@@ -3523,6 +3588,7 @@ async fn gcp_pubsub_ingest(
         &conn.connection_id,
         (!service_name.is_empty()).then_some(service_name.as_str()),
         &req,
+        decoded_data.len() as u64,
     )
     .await
     .is_err()
@@ -3618,8 +3684,29 @@ impl AzureEventHubsProcessor {
         Ok(self.process_records(project_id, raw_events).await?)
     }
 
-    /// Processes a batch of raw Event Hubs event payloads for `project_id`.
+    /// Processes a batch of raw Event Hubs event payloads for `project_id`, counted as one
+    /// request taken in, as Node counted each delivery (`AzureEventHubsIngestService.deliver`).
     pub async fn process_records(
+        &self,
+        project_id: &str,
+        raw_events: &[&[u8]],
+    ) -> Result<AzureEventHubsBatchSummary, WireCodecError> {
+        let started = Instant::now();
+        let processed = self.process_records_uncounted(project_id, raw_events).await;
+        telemetry_ingest::record_request(
+            IngestRoute::new("logs", "azure-event-hubs"),
+            if processed.is_ok() {
+                "accepted"
+            } else {
+                "error"
+            },
+            started.elapsed().as_secs_f64() * 1000.0,
+            raw_events.iter().map(|event| event.len() as u64).sum(),
+        );
+        processed
+    }
+
+    async fn process_records_uncounted(
         &self,
         project_id: &str,
         raw_events: &[&[u8]],
@@ -3885,7 +3972,15 @@ async fn vercel_log_drain_ingest(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
+        )
+        .await?;
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
@@ -4013,6 +4108,7 @@ async fn pyroscope_ingest(
         &headers,
         &otlp_profiles,
         raw_profile.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
     )
     .await?;
 
@@ -4070,6 +4166,7 @@ async fn pyroscope_push_ingest(
                 &headers,
                 &otlp_req,
                 raw_profile.len() as u64,
+                OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
             )
             .await?;
         }
@@ -4348,6 +4445,8 @@ async fn change_event_service(
 #[derive(Debug, Deserialize, Default)]
 struct SecurityEventQuery {
     format: Option<String>,
+    /// The connection the alerts belong to (`PUSHED_CONNECTION_QUERY_PARAM`).
+    connection: Option<String>,
 }
 
 async fn security_events_ingest(
@@ -4374,12 +4473,13 @@ async fn security_events_ingest(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    check_ingestion_budget(
-        &state,
+    let counted = count_batch(
+        budget_gate(&state),
         &policy.project_id,
         &policy.id,
-        BudgetSignal::Logs,
+        BudgetSignal::SecurityEvents,
         decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::SecurityEvents),
     )
     .await?;
     let explicit_format_raw = query
@@ -4412,6 +4512,28 @@ async fn security_events_ingest(
     let items = extract_security_events_from_body(&val)
         .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
+    // Alerts a product sends through its connection are kept as its poll would keep them, and
+    // open its cases (`PushedConnectionAlerts`): a connection that is none of the project's that
+    // receives alerts is refused, with what to do.
+    let connection_id = requested_connection_id(query.connection.as_deref(), &headers);
+    if !connection_id.is_empty() {
+        if let (Some(pushed), Ok(project)) = (
+            state.pushed_alerts.clone(),
+            Uuid::parse_str(&policy.project_id),
+        ) {
+            let charge = counted.and_then(|counted| counted.charge);
+            return receive_pushed_alerts(
+                &state,
+                pushed.as_ref(),
+                (project, connection_id),
+                &items,
+                explicit_format,
+                charge,
+            )
+            .await;
+        }
+    }
+
     let now_ms = Utc::now().timestamp_millis();
     let rows: Vec<Value> = items
         .into_iter()
@@ -4428,9 +4550,82 @@ async fn security_events_ingest(
         })
         .collect();
 
-    write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
+    let written = write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await;
+    // Counted at the rows it stored, as Security Events usage is; a batch that
+    // could not be stored, and is sent again, counts nothing.
+    if let (Some(gate), Some(charge)) = (
+        budget_gate(&state),
+        counted.and_then(|counted| counted.charge),
+    ) {
+        let stored_bytes = if written.is_ok() {
+            rows.iter().map(estimate_row_bytes).sum::<u64>()
+        } else {
+            0
+        };
+        gate.settle_charge(&charge, stored_bytes).await;
+    }
+    written?;
+
+    // The rules that run in real time judge them once they can be read.
+    if let (Some(pool), Ok(project)) = (&state.pg_pool, Uuid::parse_str(&policy.project_id)) {
+        ou_security_rules::real_time::screen(pool, project, &rows).await;
+    }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+}
+
+/// Hands a request's alerts to the project's connection `connection_id` names, and counts what it
+/// stored toward the project's budget: nothing when the connection is refused or the alerts could
+/// not be stored, which the sender sends again.
+async fn receive_pushed_alerts(
+    state: &TelemetryState,
+    pushed: &dyn PushedConnectionAlerts,
+    (project, connection_id): (Uuid, &str),
+    items: &[Value],
+    explicit_format: Option<SecurityEventFormat>,
+    charge: Option<BudgetCharge>,
+) -> Result<Response, Response> {
+    let connection = match pushed.find_connection(project, connection_id).await {
+        Ok(connection) => connection,
+        Err(refusal) => {
+            settle_pushed(state, charge.as_ref(), 0).await;
+            return Err(match refusal {
+                PushedConnectionRefusal::Refused(message) => {
+                    json_refusal(StatusCode::BAD_REQUEST, message)
+                }
+                PushedConnectionRefusal::Unavailable(message) => {
+                    json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, message, 5)
+                }
+            });
+        }
+    };
+    let format = explicit_format.or(connection.format);
+    match pushed.receive(project, &connection, items, format).await {
+        Ok(stored) => {
+            let stored_bytes = stored.rows.iter().map(estimate_row_bytes).sum::<u64>();
+            settle_pushed(state, charge.as_ref(), stored_bytes).await;
+            Ok((
+                StatusCode::OK,
+                Json(json!({ "ingested": stored.rows.len() })),
+            )
+                .into_response())
+        }
+        Err(message) => {
+            settle_pushed(state, charge.as_ref(), 0).await;
+            Err(json_refusal_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                message,
+                5,
+            ))
+        }
+    }
+}
+
+/// Settles a pushed batch's budget charge at the bytes it stored.
+async fn settle_pushed(state: &TelemetryState, charge: Option<&BudgetCharge>, stored_bytes: u64) {
+    if let (Some(gate), Some(charge)) = (budget_gate(state), charge) {
+        gate.settle_charge(charge, stored_bytes).await;
+    }
 }
 
 async fn openlineage_ingest(
@@ -4735,6 +4930,7 @@ async fn kubernetes_cost_ingest(
             None,
             &metrics_req,
             true,
+            0,
         )
         .await
         .map_err(map_wire_codec_error)?;
@@ -4743,201 +4939,14 @@ async fn kubernetes_cost_ingest(
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
-async fn product_analytics_events_ingest(
-    State(state): State<TelemetryState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    if state.shedding.is_ingestion_disabled() {
-        return Ok(ingestion_disabled_ok_response());
-    }
-    let token = read_oneuptime_token(&headers);
-    let origin = header_str(&headers, "origin");
-    let policy = authenticate_http(
-        state.key_store.as_ref(),
-        &headers,
-        token.as_deref(),
-        TelemetryIngestSurface::SessionReplay,
-    )
-    .await?;
-
-    if body.len() > PRODUCT_ANALYTICS_MAX_BATCH_BYTES {
-        return Ok((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({
-                "reason": "payload-too-large",
-                "message": format!(
-                    "A product analytics batch may not exceed {PRODUCT_ANALYTICS_MAX_BATCH_BYTES} bytes."
-                ),
-            })),
-        )
-            .into_response());
-    }
-
-    // Read as the session replay routes read them, refused in Node's words
-    // with the product analytics answer's own `{ reason, message }`.
-    let (app_id, recorder_kind) = match crate::session_replay::read_replay_headers(&headers) {
-        Ok(read) => read,
-        Err((reason, message)) => {
-            return Ok((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "reason": reason, "message": message })),
-            )
-                .into_response())
-        }
-    };
-
-    let parsed: Value = serde_json::from_slice(&body).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "reason": "not-an-object",
-                "message": "The product analytics batch could not be read."
-            })),
-        )
-            .into_response()
-    })?;
-    let Some(obj) = parsed.as_object() else {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "reason": "not-an-object",
-                "message": "The product analytics batch could not be read."
-            })),
-        )
-            .into_response());
-    };
-
-    let app_policy = if let Some(ref store) = state.analytics_app_store {
-        match store.resolve(&policy.project_id, app_id).await {
-            AnalyticsAppResolution::Allowed(app) => Some(app),
-            AnalyticsAppResolution::Disabled(reason) => {
-                return Ok(product_analytics_204(reason));
-            }
-            AnalyticsAppResolution::Unavailable(_) => {
-                return Ok((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "reason": "policy-unavailable" })),
-                )
-                    .into_response());
-            }
-        }
-    } else {
-        state
-            .analytics_apps
-            .read()
-            .get(&app_id.to_ascii_lowercase())
-            .cloned()
-    };
-    if let Some(app) = app_policy {
-        if !app.enabled {
-            return Ok(product_analytics_204("disabled"));
-        }
-        if !app.allowed_origins.is_empty() {
-            if let Some(req_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) {
-                if !app
-                    .allowed_origins
-                    .iter()
-                    .any(|o| o.eq_ignore_ascii_case(req_origin) || o == "*")
-                {
-                    return Ok((
-                        StatusCode::FORBIDDEN,
-                        Json(json!({ "reason": "origin-refused" })),
-                    )
-                        .into_response());
-                }
-            }
-        }
-        let consent = obj
-            .get("consentState")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if app.require_consent && consent != "Granted" && consent != "NotRequired" {
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(json!({ "reason": "consent-required" })),
-            )
-                .into_response());
-        }
-    }
-
-    let batch_id = obj
-        .get("batchId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let dedup_key = if !batch_id.is_empty() {
-        let key = format!("{}:{batch_id}", policy.project_id);
-        match state
-            .claim_dedup(DedupNamespace::ProductAnalytics, &key)
-            .await
-        {
-            DedupClaimOutcome::Claimed => Some(key),
-            DedupClaimOutcome::Duplicate => {
-                return Ok(
-                    (StatusCode::ACCEPTED, Json(json!({ "reason": "duplicate" }))).into_response(),
-                );
-            }
-            DedupClaimOutcome::Unavailable => {
-                return Ok((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "reason": "dedup-unavailable" })),
-                )
-                    .into_response());
-            }
-        }
-    } else {
-        None
-    };
-
-    let _ = recorder_kind;
-    let now = Utc::now();
-    let (rows, metrics_req) = build_product_analytics_rows(&policy.project_id, app_id, obj, now);
-
-    if let Err(resp) = write_rows_http(
-        state.ingest_buffer.as_ref(),
-        "RumProductAnalyticsEventV1",
-        &rows,
-    )
-    .await
-    {
-        if let Some(ref key) = dedup_key {
-            state
-                .release_dedup(DedupNamespace::ProductAnalytics, key)
-                .await;
-        }
-        return Err(resp);
-    }
-    if !metrics_req.resource_metrics.is_empty() {
-        let _ = ingest_otlp_metrics_raw(
-            state.ingest_buffer.as_ref(),
-            state.otlp_service.as_deref(),
-            &policy.project_id,
-            &policy.id,
-            None,
-            &metrics_req,
-            false,
-        )
-        .await;
-    }
-
-    Ok((StatusCode::ACCEPTED, Json(json!({ "reason": "accepted" }))).into_response())
-}
-
-fn product_analytics_204(reason: &'static str) -> Response {
-    let mut resp = StatusCode::NO_CONTENT.into_response();
-    resp.headers_mut().insert(
-        "x-oneuptime-replay-reason",
-        HeaderValue::from_static(reason),
-    );
-    resp
-}
-
+/// A Fivetran delivery (`verifyFivetranDelivery`): its body is read only to check the signature
+/// over it, of a delivery whose URL names a key that is there and that carries a signature - one
+/// that names no key, or carries none, is refused with its body unread.
 async fn fivetran_webhook_ingest(
     State(state): State<TelemetryState>,
     Path(ingestion_key_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
         return Ok(ingestion_disabled_ok_response());
@@ -4965,7 +4974,18 @@ async fn fivetran_webhook_ingest(
     let Some(sig) = header_str(&headers, "x-fivetran-signature-256") else {
         return Err(refuse());
     };
-    if key.secret_key.is_empty() || !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
+    if key.secret_key.is_empty() {
+        return Err(refuse());
+    }
+    // Read as a large route's body is (`LARGE_REQUEST_BODY_LIMIT`), now that it names a key.
+    let body = match read_body_within(&headers, body, LARGE_BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            return Err(request_body_too_large_response(LARGE_BODY_LIMIT));
+        }
+        Err(BodyReadRefusal::Broken) => return Err(StatusCode::BAD_REQUEST.into_response()),
+    };
+    if !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
         return Err(refuse());
     }
     // Signed with the key: it is then checked as every ingest route's is.
@@ -5186,7 +5206,7 @@ async fn dsyms_upload(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ct = header_str(&headers, "content-type").unwrap_or("");
     let upload = if ct.to_ascii_lowercase().contains("multipart/form-data") {
-        let mp = parse_multipart_form(ct, &decoded, MAX_DSYM_FILES_PER_REQUEST)
+        let mp = parse_multipart_form(ct, &decoded, state.upload_max_files_per_request)
             .map_err(map_wire_codec_error)?;
         // Text fields alone hold no symbol files: Node reads them as a body without any.
         if mp.files.is_empty() {
@@ -5279,103 +5299,8 @@ async fn android_agent_log_sessions(
 }
 
 // ============================================================================
-// 7. Internal Telemetry Writer & Metrics Endpoints
+// 7. Internal Metrics Endpoints
 // ============================================================================
-
-async fn telemetry_writer_insert(
-    State(state): State<TelemetryState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    if state.shedding.is_writer_forwarding_enabled() {
-        return Err(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "This pod forwards telemetry inserts and does not accept /telemetry-writer/insert.",
-        ));
-    }
-
-    let estimated_bytes = body.len() as u64;
-    let Some(_guard) = state.shedding.try_acquire_writer(estimated_bytes) else {
-        return Err(json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Telemetry writer is at its inflight capacity; retry with backoff.",
-        ));
-    };
-
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-
-    let ct = header_str(&headers, "content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ct.contains("ndjson") {
-        let text = String::from_utf8_lossy(&decoded);
-        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-        let Some(meta_line) = lines.next() else {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "Empty NDJSON telemetry writer body.",
-            ));
-        };
-        let meta: Value = serde_json::from_str(meta_line)
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid NDJSON metadata line."))?;
-        let table = meta
-            .get("tableName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if table.is_empty() {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "tableName is required in NDJSON header.",
-            ));
-        }
-        let mut rows = Vec::new();
-        for line in lines {
-            let v: Value = serde_json::from_str(line)
-                .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Malformed NDJSON row."))?;
-            rows.push(v);
-        }
-        write_rows_http(state.ingest_buffer.as_ref(), table, &rows).await?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({ "tableName": table, "insertedRows": rows.len() })),
-        )
-            .into_response());
-    }
-
-    let payload: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON writer insert body."))?;
-    let table = payload
-        .get("tableName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let Some(rows) = payload.get("rows").and_then(Value::as_array) else {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "rows array is required.",
-        ));
-    };
-    if table.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "tableName is required.",
-        ));
-    }
-
-    write_rows_http(state.ingest_buffer.as_ref(), table, rows).await?;
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "tableName": table, "insertedRows": rows.len() })),
-    )
-        .into_response())
-}
-
-async fn telemetry_writer_shed_rate(State(state): State<TelemetryState>) -> Response {
-    let shed_count = state.shedding.writer_shed_count();
-    (StatusCode::OK, Json(json!({ "shedCount": shed_count }))).into_response()
-}
 
 async fn metrics_queue_size(State(state): State<TelemetryState>) -> Response {
     match state.job_enqueuer.backlog_size().await {
@@ -5424,6 +5349,313 @@ fn flatten_string_map(obj: &Map<String, Value>) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn otlp_attribute(record: &OtlpLogRecord, key: &str) -> Option<String> {
+        record
+            .attributes
+            .iter()
+            .find(|kv| kv.key == key)
+            .and_then(|kv| match &kv.value {
+                AnyValue::String(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    fn row_attribute(row: &Value, key: &str) -> Option<String> {
+        row["attributes"]
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// The keys Node's `SyslogAttribute` names, and those this server wrote in their place.
+    const NODE_SYSLOG_KEYS: [&str; 13] = [
+        "syslog.raw",
+        "syslog.hostname",
+        "syslog.appName",
+        "syslog.processId",
+        "syslog.messageId",
+        "syslog.version",
+        "syslog.priority",
+        "syslog.severity.code",
+        "syslog.severity.name",
+        "syslog.facility.code",
+        "syslog.facility.name",
+        "syslog.structured.raw",
+        "syslog.structured.exampleSDID_32473.iut",
+    ];
+    const KEYS_NODE_NEVER_WROTE: [&str; 7] = [
+        "syslog.app_name",
+        "syslog.proc_id",
+        "syslog.msg_id",
+        "syslog.facility",
+        "syslog.severity",
+        "syslog.sd.exampleSDID@32473.iut",
+        "syslog.sd.exampleSDID_32473.iut",
+    ];
+    const RFC5424_LINE: &str = r#"<165>1 2026-12-11T22:14:15.003Z mymachine.example.com evntslog 1234 ID47 [exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"] An application event"#;
+
+    #[test]
+    fn a_syslog_line_is_stored_under_node_keys_on_both_syslog_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message(RFC5424_LINE).ok_or("the line is read")?;
+        assert_eq!(
+            msg.structured_data_raw.as_deref(),
+            Some(
+                r#"[exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"]"#
+            )
+        );
+        let row = syslog_to_log_row("project-1", &msg);
+        let (service, _, record) =
+            syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, 1);
+        let expected = [
+            ("syslog.raw", RFC5424_LINE),
+            ("syslog.hostname", "mymachine.example.com"),
+            ("syslog.appName", "evntslog"),
+            ("syslog.processId", "1234"),
+            ("syslog.messageId", "ID47"),
+            ("syslog.version", "1"),
+            ("syslog.priority", "165"),
+            ("syslog.severity.code", "5"),
+            ("syslog.severity.name", "notice"),
+            ("syslog.facility.code", "20"),
+            ("syslog.facility.name", "local4"),
+            (
+                "syslog.structured.raw",
+                r#"[exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"]"#,
+            ),
+            ("syslog.structured.exampleSDID_32473.iut", "3"),
+            (
+                "syslog.structured.exampleSDID_32473.eventSource",
+                "Application",
+            ),
+            ("syslog.structured.examplePriority_32473.class", "high"),
+        ];
+        for (key, value) in expected {
+            assert_eq!(
+                row_attribute(&row, key).as_deref(),
+                Some(value),
+                "row {key}"
+            );
+            assert_eq!(
+                otlp_attribute(&record, key).as_deref(),
+                Some(value),
+                "OTLP {key}"
+            );
+        }
+        for key in NODE_SYSLOG_KEYS {
+            assert!(row_attribute(&row, key).is_some(), "row {key}");
+        }
+        for key in KEYS_NODE_NEVER_WROTE {
+            assert_eq!(row_attribute(&row, key), None, "row {key}");
+            assert_eq!(otlp_attribute(&record, key), None, "OTLP {key}");
+        }
+        // Notice is stored as Node stores it: Information, 10.
+        assert_eq!(record.severity_number, 10);
+        assert_eq!(record.severity_text, "Information");
+        assert_eq!(row["severityNumber"], 10);
+        assert_eq!(row["severityText"], "Information");
+        // With no service header, the program names the service.
+        assert_eq!(service, "evntslog");
+        Ok(())
+    }
+
+    #[test]
+    fn a_posted_syslog_line_takes_its_service_as_node_named_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let named = parse_syslog_message(RFC5424_LINE).ok_or("the line is read")?;
+        let reading = SyslogReading::without_device(&named);
+        let (service, _, _) = syslog_to_otlp_record(&named, &reading, Some("billing"), 1);
+        assert_eq!(service, "billing");
+        let host_only =
+            parse_syslog_message("<13>1 2026-12-11T22:14:15Z edge-router - - - link up")
+                .ok_or("the line is read")?;
+        let reading = SyslogReading::without_device(&host_only);
+        assert_eq!(
+            syslog_to_otlp_record(&host_only, &reading, None, 1).0,
+            "edge-router"
+        );
+        let bare = parse_syslog_message("just words").ok_or("the line is read")?;
+        let reading = SyslogReading::without_device(&bare);
+        let (service, _, record) = syslog_to_otlp_record(&bare, &reading, None, 1);
+        assert_eq!(service, "Syslog");
+        // A line with no priority says no severity: Unspecified, as Node stored it.
+        assert_eq!(
+            (record.severity_number, record.severity_text.as_str()),
+            (0, "Unspecified")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn each_syslog_severity_and_facility_has_node_name_and_log_severity() {
+        let stored: Vec<(&str, &str, i32)> = (0..=7).map(map_syslog_severity).collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("emergency", "Fatal", 21),
+                ("alert", "Error", 19),
+                ("critical", "Error", 18),
+                ("error", "Error", 17),
+                ("warning", "Warning", 13),
+                ("notice", "Information", 10),
+                ("informational", "Information", 9),
+                ("debug", "Debug", 5),
+            ]
+        );
+        // Each is the level word its keyword is (`SYSLOG_TO_OTEL_SEVERITY`).
+        for (code, keyword) in [
+            "EMERG", "ALERT", "CRIT", "ERR", "WARNING", "NOTICE", "INFO", "DEBUG",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (_, text, number) = map_syslog_severity(u8::try_from(code).unwrap_or(7));
+            assert_eq!(log_severity_number_from_text(keyword), number, "{keyword}");
+            assert_eq!(
+                canonical_severity_text_for_number(number),
+                text,
+                "{keyword}"
+            );
+        }
+        assert_eq!(syslog_facility_label(4), "security");
+        assert_eq!(syslog_facility_label(13), "log_audit");
+        assert_eq!(syslog_facility_label(23), "local7");
+        assert_eq!(syslog_facility_label(24), "unknown");
+        assert_eq!(syslog_severity_label(8), "unknown");
+        // Past 7 a severity names nothing, and is stored as no log severity (`mapSyslogSeverity`).
+        assert_eq!(map_syslog_severity(8), ("unknown", "Unspecified", 0));
+        assert_eq!(map_syslog_severity(u8::MAX), ("unknown", "Unspecified", 0));
+        assert_eq!(
+            syslog_structured_data_attribute_key("origin@32473", "software version"),
+            "syslog.structured.origin_32473.software_version"
+        );
+        assert_eq!(
+            syslog_structured_data_attribute_key("x", "\u{1F600}"),
+            "syslog.structured.x.__"
+        );
+    }
+
+    #[test]
+    fn a_cisco_line_is_the_interface_down_it_says_on_both_syslog_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message(
+            "<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+        ).ok_or("the line is read")?;
+        let row = syslog_to_log_row("project-1", &msg);
+        let (_, _, record) =
+            syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, 1);
+        for (key, value) in [
+            ("event.domain", "network"),
+            ("event.name", "interface.down"),
+            ("event.kind", "problem"),
+            ("event.category", "interface"),
+            ("network.interface.name", "GigabitEthernet0/1"),
+            ("event.device", "core-sw-1"),
+            ("syslog.parser", "cisco"),
+            ("syslog.vendor", "Cisco"),
+            ("cisco.mnemonic", "UPDOWN"),
+        ] {
+            assert_eq!(
+                row_attribute(&row, key).as_deref(),
+                Some(value),
+                "row {key}"
+            );
+            assert_eq!(
+                otlp_attribute(&record, key).as_deref(),
+                Some(value),
+                "otlp {key}"
+            );
+        }
+        // What ingest read of the header stays its own.
+        assert_eq!(
+            row_attribute(&row, "syslog.hostname").as_deref(),
+            Some("core-sw-1")
+        );
+        assert_eq!(
+            otlp_attribute(&record, "host.name").as_deref(),
+            Some("core-sw-1")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_sshd_line_names_who_failed_to_sign_in_and_from_where(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message(
+            "<38>1 2026-12-11T22:00:00Z gw-1 sshd 4321 - - Failed password for invalid user admin from 192.0.2.10 port 51234 ssh2",
+        ).ok_or("the line is read")?;
+        let row = syslog_to_log_row("project-1", &msg);
+        for (key, value) in [
+            ("event.name", "auth.login_failed"),
+            ("user.name", "admin"),
+            ("client.address", "192.0.2.10"),
+            ("network.protocol.name", "ssh"),
+            ("event.device", "gw-1"),
+            ("syslog.parser", "linux"),
+        ] {
+            assert_eq!(row_attribute(&row, key).as_deref(), Some(value), "{key}");
+        }
+        assert_eq!(row_attribute(&row, "syslog.vendor"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cef_severity_counts_only_for_a_line_without_a_priority(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bare = parse_syslog_message("CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4")
+            .ok_or("the line is read")?;
+        let (_, _, record) =
+            syslog_to_otlp_record(&bare, &SyslogReading::without_device(&bare), None, 1);
+        // CEF 8 is an error (syslog 3).
+        assert_eq!(record.severity_number, 17);
+        assert_eq!(
+            otlp_attribute(&record, "cef.vendor").as_deref(),
+            Some("Acme")
+        );
+        assert_eq!(
+            otlp_attribute(&record, "cef.src").as_deref(),
+            Some("1.2.3.4")
+        );
+        assert_eq!(
+            otlp_attribute(&record, "syslog.parser").as_deref(),
+            Some("cef")
+        );
+        assert_eq!(otlp_attribute(&record, "event.domain"), None);
+        let row = syslog_to_log_row("project-1", &bare);
+        assert_eq!(
+            row_attribute(&row, "syslog.severity.code").as_deref(),
+            Some("3")
+        );
+
+        // The priority says informational: the line's own CEF severity does not change it.
+        let with_priority = parse_syslog_message("<134>1 2026-12-11T22:00:00Z fw1 auth - - - CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4").ok_or("the line is read")?;
+        let (_, _, record) = syslog_to_otlp_record(
+            &with_priority,
+            &SyslogReading::without_device(&with_priority),
+            None,
+            1,
+        );
+        assert_eq!(record.severity_number, 9);
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_no_parser_knows_is_stored_as_it_came() -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message("<14>Dec 11 22:00:01 app-1 billing: invoice 42 sent")
+            .ok_or("the line is read")?;
+        let row = syslog_to_log_row("project-1", &msg);
+        let keys: Vec<&String> = row["attributes"]
+            .as_object()
+            .map(|attributes| attributes.keys().collect())
+            .unwrap_or_default();
+        assert!(
+            keys.iter()
+                .all(|key| !key.starts_with("event.") && *key != "syslog.parser"),
+            "{keys:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn mqtt_auth_secrets_are_redacted_in_debug() {

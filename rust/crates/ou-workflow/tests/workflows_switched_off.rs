@@ -414,6 +414,7 @@ async fn start(starting_value: &str) -> Fallible<Option<Server>> {
         huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(16)),
         member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
         auth_resolver: None,
+        cluster_key_authorization: None,
     }
     .with_server_products(products)
     .with_auth_resolver(resolver);
@@ -498,7 +499,8 @@ async fn the_workflow_routes_are_refused_while_workflows_is_switched_off() -> Te
     assert_eq!(answers[0], scheduled);
     assert_eq!(answers[1], scheduled);
     assert_eq!(answers[2], scheduled);
-    assert_eq!(answers[3]["tableName"], json!("Incident"), "{}", answers[3]);
+    // The record list: the project has no incident to list (RunRecordSearch's answer).
+    assert_eq!(answers[3], json!({ "records": [] }));
     assert!(
         answers[4]["oauthAccessTokenExpiresAt"].is_string(),
         "{}",

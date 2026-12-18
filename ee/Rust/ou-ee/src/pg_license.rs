@@ -52,7 +52,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row as _};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -278,6 +278,49 @@ pub struct LicenseSyncUpdate {
 /// Default OneUptime Enterprise license server origin.
 pub const DEFAULT_ENTERPRISE_LICENSE_SERVER_URL: &str = "https://oneuptime.com";
 
+/// Whether plain http may carry the license key (`IsDevelopment || IsTest`): only where
+/// `ENVIRONMENT` says this is a development or a test installation.
+fn allows_insecure_license_server(env: &EnvSource) -> bool {
+    matches!(env.get("ENVIRONMENT"), Some("development" | "test"))
+}
+
+/// Whether `value` is an address the license key may be sent to (`resolveEnterpriseLicenseServerUrl`):
+/// an https URL, or an http one where `allow_insecure`, that parses as a URL.
+fn is_usable_license_server_address(value: &str, allow_insecure: bool) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let is_https = lower.starts_with("https://");
+    let is_http = lower.starts_with("http://");
+    (is_https || (is_http && allow_insecure)) && url::Url::parse(value).is_ok()
+}
+
+/// The license server a self-hosted Enterprise install activates against and reports its seats to
+/// (`resolveEnterpriseLicenseServerUrl`): `ENTERPRISE_LICENSE_SERVER_URL`, trimmed and without its
+/// trailing slashes. The license key travels in these requests, so plain http is taken only in a
+/// development or test environment; anything else unusable - empty, unparseable, another scheme,
+/// or http in production - is the default, rather than the key sent in the clear.
+pub fn resolve_enterprise_license_server_url(env: &EnvSource) -> String {
+    let value = env
+        .get("ENTERPRISE_LICENSE_SERVER_URL")
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/');
+    if value.is_empty()
+        || !is_usable_license_server_address(value, allows_insecure_license_server(env))
+    {
+        return DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string();
+    }
+    value.to_string()
+}
+
+/// An address `name` gives in place of one made from the license server's, held to what the
+/// license server's address is held to: one plain http would carry the key to outside a
+/// development or test environment, or one that does not parse, is not taken.
+fn license_endpoint_override(env: &EnvSource, name: &str) -> Option<String> {
+    env.get_non_empty(name).filter(|value| {
+        is_usable_license_server_address(value, allows_insecure_license_server(env))
+    })
+}
+
 struct PgLicenseEnvConfig {
     token_file_path: Option<String>,
     env_token: Option<String>,
@@ -426,10 +469,8 @@ impl PgLicenseStore {
         cfg.configured_marketplace = env
             .get_non_empty("ENTERPRISE_MARKETPLACE")
             .and_then(|v| parse_configured_marketplace(&v));
-        cfg.license_server_url = env
-            .get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
-            .map(|u| u.trim_end_matches('/').to_string());
-        cfg.validation_url = env.get_non_empty("ENTERPRISE_LICENSE_VALIDATION_URL");
+        cfg.license_server_url = Some(resolve_enterprise_license_server_url(env));
+        cfg.validation_url = license_endpoint_override(env, "ENTERPRISE_LICENSE_VALIDATION_URL");
         cfg.host = env.get_non_empty("HOST");
         cfg.app_version = env.get_non_empty("APP_VERSION");
         if let Some(ref host) = cfg.host {
@@ -1435,189 +1476,349 @@ impl PgLicenseStore {
         Ok(res.rows_affected() > 0)
     }
 
-    /// Delivers a customer license email (`EnterpriseLicenseReady.hbs` or `EnterpriseLicenseRenewed.hbs`)
-    /// to every contact with a freshly created access link, records `EnterpriseLicenseActivity`
-    /// from the real delivery result, and returns `(delivery_status, recipients)`.
+    /// The license email (a new license, or one a master admin sends again from the Admin
+    /// Dashboard) or its renewal (Node's `LicenseCustomerEmails.sendLicenseEmail`): to the
+    /// license's contacts, each with a link of their own to the license page, and for a renewal
+    /// to the master admins of its installations too. A `dedup_key` makes it an automatic email,
+    /// claimed once; whoever claimed it first sends it.
     pub async fn send_license_email_now(
         &self,
         license: &PgEnterpriseLicense,
         is_renewal: bool,
+        dedup_key: Option<&str>,
         mailer: Option<&dyn BillingMailer>,
         public_url: &str,
         now: DateTime<Utc>,
-    ) -> Result<(&'static str, Vec<String>), sqlx::Error> {
-        let contacts = license.contacts();
-        let activity_type = if is_renewal {
-            ACTIVITY_RENEWAL_EMAIL
+    ) -> Result<LicenseEmailOutcome, sqlx::Error> {
+        let master_admins = if is_renewal {
+            master_admin_emails_of(&self.list_instances(license.id).await?)
         } else {
-            ACTIVITY_LICENSE_EMAIL
+            Vec::new()
         };
-        if contacts.is_empty() {
-            self.record_activity_detailed(
-                license.id,
+        let recipients = license_email_recipients(&license.contacts(), &master_admins, None);
+        let vars = license_email_vars(license);
+        let (activity_type, subject, template) = if is_renewal {
+            (
+                ACTIVITY_RENEWAL_EMAIL,
+                format!(
+                    "Your OneUptime Enterprise license for {} is renewed until {}",
+                    license_company_name(license),
+                    format_license_email_date(license.expires_at)
+                ),
+                "EnterpriseLicenseRenewed.hbs",
+            )
+        } else {
+            (
+                ACTIVITY_LICENSE_EMAIL,
+                format!(
+                    "Your OneUptime Enterprise license for {} is ready",
+                    license_company_name(license)
+                ),
+                "EnterpriseLicenseReady.hbs",
+            )
+        };
+        Box::pin(self.send_claimed_license_email(
+            license,
+            &PreparedLicenseEmail {
                 activity_type,
-                None,
-                Some(DELIVERY_NO_RECIPIENTS),
-                Some(license.expires_at),
-                None,
-                None,
-                Some(&contacts),
-                None,
-            )
-            .await?;
-            return Ok((DELIVERY_NO_RECIPIENTS, contacts));
-        }
-
-        let Some(mailer) = mailer else {
-            self.record_activity_detailed(
-                license.id,
-                activity_type,
-                None,
-                Some(DELIVERY_FAILED),
-                Some(license.expires_at),
-                None,
-                None,
-                Some(&contacts),
-                None,
-            )
-            .await?;
-            return Ok((DELIVERY_FAILED, contacts));
-        };
-
-        let template = if is_renewal {
-            "EnterpriseLicenseRenewed.hbs"
-        } else {
-            "EnterpriseLicenseReady.hbs"
-        };
-        let subject = if is_renewal {
-            format!(
-                "Your OneUptime Enterprise license for {} has been renewed",
-                license.company_name
-            )
-        } else {
-            format!(
-                "Your OneUptime Enterprise license for {} is ready",
-                license.company_name
-            )
-        };
-        let base = public_url.trim_end_matches('/');
-        let masked_key = mask_license_key(&license.license_key);
-        let mut succeeded = 0usize;
-        for contact in &contacts {
-            let (token, _) = self.create_access_link(license.id, contact, now).await?;
-            let page_url = format!("{base}/accounts/enterprise-license/{token}");
-            let mut vars = serde_json::Map::new();
-            vars.insert(
-                "companyName".to_string(),
-                serde_json::json!(license.company_name),
-            );
-            vars.insert("licenseKey".to_string(), serde_json::json!(masked_key));
-            vars.insert(
-                "expiresAt".to_string(),
-                serde_json::json!(license.expires_at.format("%Y-%m-%d").to_string()),
-            );
-            vars.insert("licensePageUrl".to_string(), serde_json::json!(page_url));
-            vars.insert("homeUrl".to_string(), serde_json::json!(base));
-            vars.insert(
-                "recipientReason".to_string(),
-                serde_json::json!("You are receiving this email because you are a contact for this OneUptime Enterprise license."),
-            );
-            if mailer
-                .send_template(contact, &subject, template, vars, None)
-                .await
-                .is_ok()
-            {
-                succeeded += 1;
-            }
-        }
-        let delivery = classify_delivery_status(succeeded, contacts.len());
-        self.record_activity_detailed(
-            license.id,
-            activity_type,
-            None,
-            Some(delivery),
-            Some(license.expires_at),
-            None,
-            None,
-            Some(&contacts),
-            None,
-        )
-        .await?;
-        Ok((delivery, contacts))
+                reminder_stage: None,
+                dedup_key: dedup_key.map(str::to_string),
+                subject,
+                template,
+                vars,
+            },
+            &recipients,
+            mailer,
+            public_url,
+            now,
+        ))
+        .await
     }
 
-    /// Processes all `"EnterpriseLicense"` rows with `"isLicenseEmailPending" = true`
-    /// using the configured mailer on this store.
+    /// Claims an email (an `"EnterpriseLicenseActivity"` row; with a dedup key, once), sends each
+    /// recipient theirs - a contact with a fresh link to the license page - and records how
+    /// many the mail service took (Node's `LicenseCustomerEmails.sendClaimed`).
+    async fn send_claimed_license_email(
+        &self,
+        license: &PgEnterpriseLicense,
+        email: &PreparedLicenseEmail,
+        recipients: &[LicenseRecipient],
+        mailer: Option<&dyn BillingMailer>,
+        public_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LicenseEmailOutcome, sqlx::Error> {
+        let addresses: Vec<String> = recipients.iter().map(|r| r.email.clone()).collect();
+        let claimed: Option<Uuid> = sqlx::query_scalar(
+            r#"INSERT INTO "EnterpriseLicenseActivity"
+               (_id, version, "enterpriseLicenseId", "activityType", "reminderStage",
+                "dedupKey", recipients, "licenseExpiresAt", "deliveryStatus")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT ("enterpriseLicenseId", "dedupKey") DO NOTHING
+               RETURNING _id"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(license.id)
+        .bind(email.activity_type)
+        .bind(email.reminder_stage.as_deref())
+        .bind(email.dedup_key.as_deref())
+        .bind(serde_json::json!(addresses))
+        .bind(license.expires_at)
+        .bind(if addresses.is_empty() {
+            DELIVERY_NO_RECIPIENTS
+        } else {
+            DELIVERY_SENDING
+        })
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(activity_id) = claimed else {
+            return Ok(LicenseEmailOutcome {
+                claimed: false,
+                delivery: DELIVERY_SENT,
+                recipients: addresses,
+            });
+        };
+
+        let base = public_url.trim_end_matches('/');
+        let request_link_url = format!("{base}/accounts/enterprise-license");
+        let mut sent = 0usize;
+        for recipient in recipients {
+            let mut vars = email.vars.clone();
+            vars.insert(
+                "requestLinkUrl".to_string(),
+                serde_json::json!(request_link_url),
+            );
+            if recipient.role == LicenseRecipientRole::Contact {
+                let (token, _) = self
+                    .create_access_link(license.id, &recipient.email, now)
+                    .await?;
+                vars.insert(
+                    "licensePageUrl".to_string(),
+                    serde_json::json!(format!("{request_link_url}/{token}")),
+                );
+            }
+            vars.insert(
+                "recipientReason".to_string(),
+                serde_json::json!(recipient.role.reason()),
+            );
+            let Some(mailer) = mailer else {
+                continue;
+            };
+            match mailer
+                .send_template(&recipient.email, &email.subject, email.template, vars, None)
+                .await
+            {
+                Ok(()) => sent += 1,
+                Err(err) => {
+                    let message = format!("Enterprise license server: the mail service did not take the {} email for license {}: {err}", email.activity_type, license.id);
+                    tracing::error!("{message}");
+                }
+            }
+        }
+        let delivery = classify_delivery_status(sent, recipients.len());
+        // How it went; a status that cannot be written stays Sending, and what was sent was sent.
+        let _ = sqlx::query(
+            r#"UPDATE "EnterpriseLicenseActivity" SET "deliveryStatus" = $2, "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(activity_id)
+        .bind(delivery)
+        .execute(&self.pool)
+        .await;
+        Ok(LicenseEmailOutcome {
+            claimed: true,
+            delivery,
+            recipients: addresses,
+        })
+    }
+
+    /// `EnterpriseLicense:SendCustomerLicenseEmails` with the configured mailer (Node's
+    /// `CustomerLicenseEmailRun.run`): only on OneUptime Cloud, where licenses are issued.
     pub async fn process_pending_customer_emails(
         &self,
         now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<CustomerLicenseEmailRun, sqlx::Error> {
+        if !self.is_billing_enabled() {
+            return Ok(CustomerLicenseEmailRun::default());
+        }
         let (mailer, public_url) = self.configured_mailer_and_url();
         self.process_pending_customer_emails_with_mailer(mailer.as_deref(), &public_url, now)
             .await
     }
 
-    /// Processes all `"EnterpriseLicense"` rows with `"isLicenseEmailPending" = true`,
-    /// delivering real emails via `mailer` and clearing `"isLicenseEmailPending"` ONLY after
-    /// delivery succeeded (or when there were no contacts).
+    /// Tells each license's customer about it as soon as there is news (Node's
+    /// `CustomerLicenseEmailRun`): a license waiting for its license email is sent it once it
+    /// has a contact; a license whose expiry moved on by more than a day is a renewal, and its
+    /// contacts and its installations' master admins are told; a license the job has not seen
+    /// starts from the expiry it has. An email the mail service took for nobody is tried again
+    /// a quarter of an hour later, up to four times, then the job stops waiting for it.
     pub async fn process_pending_customer_emails_with_mailer(
         &self,
         mailer: Option<&dyn BillingMailer>,
         public_url: &str,
         now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<CustomerLicenseEmailRun, sqlx::Error> {
         let rows: Vec<EnterpriseLicenseRow> = sqlx::query_as(
             r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
                       "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
                       "currentUserCount", "userCountUpdatedAt", "userCountSource",
                       "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
                FROM "EnterpriseLicense"
-               WHERE "isLicenseEmailPending" = true AND "deletedAt" IS NULL"#,
+               WHERE "deletedAt" IS NULL
+                 AND ("isLicenseEmailPending" = true
+                      OR "customerNotifiedExpiresAt" IS NULL
+                      OR "expiresAt" > $1)
+               ORDER BY "createdAt" ASC, _id ASC"#,
         )
+        .bind(now - ChronoDuration::days(2))
         .fetch_all(&self.pool)
         .await?;
+        let pending: HashSet<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "EnterpriseLicense"
+               WHERE "deletedAt" IS NULL AND "isLicenseEmailPending" = true"#,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect();
 
-        let mut processed = 0u64;
+        let mut run = CustomerLicenseEmailRun::default();
         for row in rows {
             let license = row_to_license(row);
-            let is_renewal = license.customer_notified_expires_at.is_some();
-            let (delivery, _) = self
-                .send_license_email_now(&license, is_renewal, mailer, public_url, now)
-                .await?;
-            if delivery != DELIVERY_FAILED {
-                sqlx::query(
-                    r#"UPDATE "EnterpriseLicense"
-                       SET "isLicenseEmailPending" = false,
-                           "customerNotifiedExpiresAt" = $2,
-                           "updatedAt" = NOW()
-                       WHERE _id = $1"#,
-                )
-                .bind(license.id)
-                .bind(license.expires_at)
-                .execute(&self.pool)
-                .await?;
-                processed += 1;
+            match Box::pin(self.customer_license_email_for(
+                &license,
+                pending.contains(&license.id),
+                mailer,
+                public_url,
+                now,
+            ))
+            .await
+            {
+                Ok((_, Some(delivery))) if is_delivered(delivery) => run.sent += 1,
+                Ok((_, Some(_))) => run.undelivered += 1,
+                Ok((CustomerLicenseEmailAction::WaitForContacts, None)) => run.waiting += 1,
+                Ok((CustomerLicenseEmailAction::StartFromExpiry, None))
+                | Ok((CustomerLicenseEmailAction::MoveToExpiry, None)) => run.started += 1,
+                Ok(_) => {}
+                Err(err) => {
+                    let message = format!("Enterprise license server: could not email the customer of license {}: {err}", license.id);
+                    tracing::error!("{message}");
+                    run.failed += 1;
+                }
             }
         }
-        Ok(processed)
+        Ok(run)
     }
 
-    /// Processes expiry reminders using Node's 7-stage `ExpiryReminderSchedule` with dedup keys
-    /// and the configured mailer on this store.
-    pub async fn process_expiry_reminders(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+    async fn customer_license_email_for(
+        &self,
+        license: &PgEnterpriseLicense,
+        is_pending: bool,
+        mailer: Option<&dyn BillingMailer>,
+        public_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(CustomerLicenseEmailAction, Option<&'static str>), sqlx::Error> {
+        let action = decide_customer_license_email(
+            is_pending,
+            license.customer_notified_expires_at,
+            license.expires_at,
+            license.contacts().len(),
+        );
+        match action {
+            CustomerLicenseEmailAction::SendLicenseEmail
+            | CustomerLicenseEmailAction::SendRenewalEmail => {
+                let is_renewal = action == CustomerLicenseEmailAction::SendRenewalEmail;
+                let dedup_key =
+                    customer_license_email_dedup_key(is_renewal, license.expires_at, now);
+                let outcome = Box::pin(self.send_license_email_now(
+                    license,
+                    is_renewal,
+                    Some(&dedup_key),
+                    mailer,
+                    public_url,
+                    now,
+                ))
+                .await?;
+                // Another worker has it this quarter hour.
+                if !outcome.claimed {
+                    return Ok((action, None));
+                }
+                if outcome.delivery == DELIVERY_FAILED {
+                    let activity_type = if is_renewal {
+                        ACTIVITY_RENEWAL_EMAIL
+                    } else {
+                        ACTIVITY_LICENSE_EMAIL
+                    };
+                    let failed: i64 = sqlx::query_scalar(
+                        r#"SELECT COUNT(*) FROM "EnterpriseLicenseActivity"
+                           WHERE "enterpriseLicenseId" = $1 AND "activityType" = $2
+                             AND "licenseExpiresAt" = $3 AND "deliveryStatus" = $4
+                             AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(license.id)
+                    .bind(activity_type)
+                    .bind(license.expires_at)
+                    .bind(DELIVERY_FAILED)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    // Tried again next quarter hour, a few times.
+                    if failed < MAX_LICENSE_EMAIL_ATTEMPTS {
+                        return Ok((action, Some(outcome.delivery)));
+                    }
+                    let message = format!("Enterprise license server: the {activity_type} email of license {} failed {failed} times; it is not tried again until a master admin sends it.", license.id);
+                    tracing::warn!("{message}");
+                }
+                self.mark_customer_told(license).await?;
+                Ok((action, Some(outcome.delivery)))
+            }
+            CustomerLicenseEmailAction::StartFromExpiry
+            | CustomerLicenseEmailAction::MoveToExpiry => {
+                self.mark_customer_told(license).await?;
+                Ok((action, None))
+            }
+            CustomerLicenseEmailAction::WaitForContacts | CustomerLicenseEmailAction::Nothing => {
+                Ok((action, None))
+            }
+        }
+    }
+
+    /// The customer knows the license's expiry, and its email is not waited for.
+    async fn mark_customer_told(&self, license: &PgEnterpriseLicense) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicense"
+               SET "isLicenseEmailPending" = false, "customerNotifiedExpiresAt" = $2
+               WHERE _id = $1"#,
+        )
+        .bind(license.id)
+        .bind(license.expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// `EnterpriseLicense:SendLicenseNotificationEmails` with the configured mailer: only on
+    /// OneUptime Cloud, where licenses are issued.
+    pub async fn process_expiry_reminders(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<LicenseNotificationRun, sqlx::Error> {
+        if !self.is_billing_enabled() {
+            return Ok(LicenseNotificationRun::default());
+        }
         let (mailer, public_url) = self.configured_mailer_and_url();
         self.process_expiry_reminders_with_mailer(mailer.as_deref(), &public_url, now)
             .await
     }
 
-    /// Processes expiry reminders using `mailer` and `public_url`, claiming each
-    /// `(stage, expiresAt)` dedup key once and recording real delivery outcomes.
+    /// The reminders each license's customer gets, once a day (Node's
+    /// `SendLicenseNotificationEmails`): while its installations together have more users than
+    /// it allows, at most once a week; and its expiry reminders, each once for each expiry date.
+    /// To its contacts, the master admins its installations report, and OneUptime's own copy.
     pub async fn process_expiry_reminders_with_mailer(
         &self,
         mailer: Option<&dyn BillingMailer>,
         public_url: &str,
         now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<LicenseNotificationRun, sqlx::Error> {
         let cfg_row: Option<(Option<i32>, Option<String>)> = sqlx::query_as(
             r#"SELECT "enterpriseLicenseExpiryReminderDays", "enterpriseLicenseNotificationEmail"
                FROM "GlobalConfig"
@@ -1630,12 +1831,10 @@ impl PgLicenseStore {
         let reminder_days = cfg_row
             .as_ref()
             .and_then(|(days, _)| *days)
+            .filter(|days| *days > 0)
             .map(i64::from)
             .unwrap_or(DEFAULT_EXPIRY_REMINDER_DAYS);
-        let notification_copy = cfg_row
-            .and_then(|(_, copy)| copy)
-            .map(|e| e.trim().to_ascii_lowercase())
-            .filter(|e| !e.is_empty() && is_valid_email(e));
+        let one_uptime_copy = cfg_row.and_then(|(_, copy)| copy);
 
         let rows: Vec<EnterpriseLicenseRow> = sqlx::query_as(
             r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
@@ -1643,146 +1842,538 @@ impl PgLicenseStore {
                       "currentUserCount", "userCountUpdatedAt", "userCountSource",
                       "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
                FROM "EnterpriseLicense"
-               WHERE "deletedAt" IS NULL"#,
+               WHERE "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, _id ASC"#,
         )
         .fetch_all(&self.pool)
         .await?;
 
-        let base = public_url.trim_end_matches('/');
-        let mut processed = 0u64;
+        let mut run = LicenseNotificationRun::default();
         for row in rows {
             let license = row_to_license(row);
-            let Some((stage, _due_at)) = get_due_reminder(license.expires_at, reminder_days, now)
-            else {
-                continue;
-            };
-            let dedup_key = reminder_dedup_key(stage, license.expires_at);
-            let already_sent: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "EnterpriseLicenseActivity"
-                       WHERE "enterpriseLicenseId" = $1
-                         AND "dedupKey" = $2
-                         AND "deletedAt" IS NULL
-                         AND "deliveryStatus" IN ('Sent', 'PartlySent', 'NoRecipients')
-                   )"#,
-            )
-            .bind(license.id)
-            .bind(&dedup_key)
-            .fetch_one(&self.pool)
-            .await?;
-            if already_sent {
-                continue;
-            }
-
-            let contacts = license.contacts();
-            let instances = self.list_instances(license.id).await?;
-            let mut all_recipients: Vec<(String, bool)> =
-                contacts.iter().map(|c| (c.clone(), true)).collect();
-            for inst in &instances {
-                for admin in &inst.master_admin_emails {
-                    let norm = admin.trim().to_ascii_lowercase();
-                    if !norm.is_empty()
-                        && is_valid_email(&norm)
-                        && !all_recipients.iter().any(|(r, _)| r == &norm)
-                    {
-                        all_recipients.push((norm, false));
-                    }
-                }
-            }
-            if let Some(ref copy) = notification_copy {
-                if !all_recipients.iter().any(|(r, _)| r == copy) {
-                    all_recipients.push((copy.clone(), false));
-                }
-            }
-            let recipient_emails: Vec<String> =
-                all_recipients.iter().map(|(e, _)| e.clone()).collect();
-            if recipient_emails.is_empty() {
-                self.record_activity_detailed(
-                    license.id,
-                    ACTIVITY_EXPIRY_REMINDER,
-                    None,
-                    Some(DELIVERY_NO_RECIPIENTS),
-                    Some(license.expires_at),
-                    Some(stage.as_str()),
-                    Some(&dedup_key),
-                    Some(&recipient_emails),
-                    None,
-                )
-                .await?;
-                continue;
-            }
-
-            let delivery = if let Some(mailer) = mailer {
-                let subject = format!(
-                    "OneUptime Enterprise license reminder for {} ({})",
-                    license.company_name,
-                    stage.as_str()
-                );
-                let masked_key = mask_license_key(&license.license_key);
-                let mut ok = 0usize;
-                for (recipient, is_contact) in &all_recipients {
-                    let mut vars = serde_json::Map::new();
-                    vars.insert(
-                        "companyName".to_string(),
-                        serde_json::json!(license.company_name),
-                    );
-                    vars.insert("licenseKey".to_string(), serde_json::json!(masked_key));
-                    vars.insert(
-                        "expiresAt".to_string(),
-                        serde_json::json!(license.expires_at.format("%Y-%m-%d").to_string()),
-                    );
-                    vars.insert(
-                        "expiryStatus".to_string(),
-                        serde_json::json!(stage.as_str()),
-                    );
-                    vars.insert("homeUrl".to_string(), serde_json::json!(base));
-                    if *is_contact {
-                        let (token, _) =
-                            self.create_access_link(license.id, recipient, now).await?;
-                        vars.insert(
-                            "licensePageUrl".to_string(),
-                            serde_json::json!(format!(
-                                "{base}/accounts/enterprise-license/{token}"
-                            )),
-                        );
-                    }
-                    if mailer
-                        .send_template(
-                            recipient,
-                            &subject,
-                            "EnterpriseLicenseExpiryReminder.hbs",
-                            vars,
-                            None,
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        ok += 1;
-                    }
-                }
-                classify_delivery_status(ok, all_recipients.len())
-            } else {
-                DELIVERY_FAILED
-            };
-
-            let stored_dedup_key = (delivery != DELIVERY_FAILED).then_some(dedup_key.as_str());
-            self.record_activity_detailed(
-                license.id,
-                ACTIVITY_EXPIRY_REMINDER,
-                None,
-                Some(delivery),
-                Some(license.expires_at),
-                Some(stage.as_str()),
-                stored_dedup_key,
-                Some(&recipient_emails),
-                None,
-            )
-            .await?;
-            if delivery != DELIVERY_FAILED {
-                processed += 1;
+            if let Err(err) = Box::pin(self.license_notifications_for(
+                &license,
+                reminder_days,
+                one_uptime_copy.as_deref(),
+                mailer,
+                public_url,
+                now,
+                &mut run,
+            ))
+            .await
+            {
+                let message = format!("EnterpriseLicense:SendLicenseNotificationEmails: Error while processing license of {}: {err}", license.company_name);
+                tracing::error!("{message}");
+                run.failed += 1;
             }
         }
-        Ok(processed)
+        Ok(run)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn license_notifications_for(
+        &self,
+        license: &PgEnterpriseLicense,
+        reminder_days: i64,
+        one_uptime_copy: Option<&str>,
+        mailer: Option<&dyn BillingMailer>,
+        public_url: &str,
+        now: DateTime<Utc>,
+        run: &mut LicenseNotificationRun,
+    ) -> Result<(), sqlx::Error> {
+        let instances = self.list_instances(license.id).await?;
+        let master_admins = master_admin_emails_of(&instances);
+        let recipients =
+            license_email_recipients(&license.contacts(), &master_admins, one_uptime_copy);
+
+        // The user limit, at most once a week while the license is over it.
+        let usage_records = instances_to_usage_records(&instances);
+        let (effective, _) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+            instances: &usage_records,
+            stored_user_count: license.current_user_count,
+            stored_user_count_updated_at: license.user_count_updated_at,
+            stored_user_count_source: LicenseUserCountSource::parse(
+                license.user_count_source.as_deref(),
+            ),
+            legacy_user_count: license.legacy_user_count,
+            legacy_user_count_updated_at: license.legacy_user_count_updated_at,
+            now,
+        });
+        let user_count = effective.unwrap_or(0);
+        if let Some(limit) = license.user_limit.filter(|limit| *limit > 0) {
+            if user_count > limit {
+                let last_sent: Option<DateTime<Utc>> = sqlx::query_scalar(
+                    r#"SELECT MAX("createdAt") FROM "EnterpriseLicenseActivity"
+                       WHERE "enterpriseLicenseId" = $1 AND "activityType" = $2
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(license.id)
+                .bind(ACTIVITY_USER_LIMIT_EMAIL)
+                .fetch_one(&self.pool)
+                .await?;
+                let is_due = last_sent.is_none_or(|at| {
+                    now.signed_duration_since(at).num_milliseconds() >= USER_LIMIT_EMAIL_INTERVAL_MS
+                });
+                if is_due {
+                    let mut vars = license_email_vars(license);
+                    vars.insert(
+                        "userLimit".to_string(),
+                        serde_json::json!(limit.to_string()),
+                    );
+                    vars.insert(
+                        "currentUserCount".to_string(),
+                        serde_json::json!(user_count.to_string()),
+                    );
+                    vars.insert(
+                        "usersOverLimit".to_string(),
+                        serde_json::json!(user_count.saturating_sub(limit).to_string()),
+                    );
+                    vars.insert(
+                        "instanceCount".to_string(),
+                        serde_json::json!(instances.len().to_string()),
+                    );
+                    let outcome = Box::pin(self.send_claimed_license_email(
+                            license,
+                            &PreparedLicenseEmail {
+                                activity_type: ACTIVITY_USER_LIMIT_EMAIL,
+                                reminder_stage: None,
+                                dedup_key: Some(user_limit_dedup_key(now)),
+                                subject: format!(
+                                    "[Action Required] OneUptime Enterprise license for {} is over its user limit",
+                                    license_company_name(license)
+                                ),
+                                template: "EnterpriseLicenseUserLimitBreach.hbs",
+                                vars,
+                            },
+                            &recipients,
+                            mailer,
+                            public_url,
+                            now,
+                        ))
+                        .await?;
+                    if outcome.claimed && is_delivered(outcome.delivery) {
+                        run.user_limit_emails += 1;
+                    }
+                }
+            }
+        }
+
+        // The expiry: each reminder once for its stage and the license's expiry.
+        let Some((stage, _)) = get_due_reminder(license.expires_at, reminder_days, now) else {
+            return Ok(());
+        };
+        let copy = license_expiry_reminder_copy(
+            &license_company_name(license),
+            license.expires_at,
+            now,
+            license.is_evaluation,
+        );
+        let mut vars = license_email_vars(license);
+        vars.insert(
+            "emailTitle".to_string(),
+            serde_json::json!(copy.email_title),
+        );
+        vars.insert(
+            "expiryStatus".to_string(),
+            serde_json::json!(copy.expiry_status),
+        );
+        vars.insert(
+            "expiryStatusMessage".to_string(),
+            serde_json::json!(copy.expiry_status_message),
+        );
+        let outcome = Box::pin(self.send_claimed_license_email(
+            license,
+            &PreparedLicenseEmail {
+                activity_type: ACTIVITY_EXPIRY_REMINDER,
+                reminder_stage: Some(stage.as_str().to_string()),
+                dedup_key: Some(reminder_dedup_key(stage, license.expires_at)),
+                subject: copy.subject,
+                template: "EnterpriseLicenseExpiryReminder.hbs",
+                vars,
+            },
+            &recipients,
+            mailer,
+            public_url,
+            now,
+        ))
+        .await?;
+        if outcome.claimed && is_delivered(outcome.delivery) {
+            run.expiry_reminders += 1;
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// The emails a license's customer gets (Node's `LicenseServer/CustomerAccess/
+// LicenseCustomerEmails.ts`, `CustomerLicenseEmailRun.ts` and
+// `LicenseExpiryReminderCopy.ts`, #14512)
+// ============================================================================
+
+/// An email claimed whose recipients are being sent it.
+pub const DELIVERY_SENDING: &str = "Sending";
+
+/// Whether the mail service took an email for at least one of its recipients.
+fn is_delivered(delivery: &str) -> bool {
+    matches!(delivery, DELIVERY_SENT | DELIVERY_PARTLY_SENT)
+}
+
+/// `"EnterpriseLicenseActivity"."activityType"` of the email sent while a license is over its
+/// user limit.
+pub const ACTIVITY_USER_LIMIT_EMAIL: &str = "UserLimitEmail";
+
+/// How many times an email nobody got is tried, a quarter hour apart, before the job stops
+/// waiting for it (Node's `MAX_LICENSE_EMAIL_ATTEMPTS`).
+pub const MAX_LICENSE_EMAIL_ATTEMPTS: i64 = 4;
+
+/// How long before an email nobody got is tried again: the claim's bucket (Node's
+/// `RETRY_BUCKET_IN_MS`).
+pub const LICENSE_EMAIL_RETRY_BUCKET_MS: i64 = 15 * 60 * 1000;
+
+/// A renewal moves the expiry by more than this; less is a correction (Node's
+/// `RENEWAL_THRESHOLD_IN_MS`).
+pub const LICENSE_RENEWAL_THRESHOLD_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// How long after a user limit email the next one may go: a week, less half a day, so the
+/// daily job's next email falls on the same weekday (Node's `USER_LIMIT_EMAIL_INTERVAL_IN_MS`).
+pub const USER_LIMIT_EMAIL_INTERVAL_MS: i64 = 6 * 24 * 60 * 60 * 1000 + 12 * 60 * 60 * 1000;
+
+/// How a claimed license email went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseEmailOutcome {
+    /// False when the email had been claimed before, and nothing was sent.
+    pub claimed: bool,
+    /// `Sent`, `PartlySent`, `Failed` or `NoRecipients`.
+    pub delivery: &'static str,
+    /// Who it is for.
+    pub recipients: Vec<String>,
+}
+
+/// What a run of `EnterpriseLicense:SendCustomerLicenseEmails` did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CustomerLicenseEmailRun {
+    /// License and renewal emails the mail service took for at least one recipient.
+    pub sent: u64,
+    /// License and renewal emails the mail service took for nobody: tried again a quarter hour
+    /// later, up to four times.
+    pub undelivered: u64,
+    /// New licenses waiting for a contact to send their email to.
+    pub waiting: u64,
+    /// Licenses whose expiry the job took as their customer's, with no email.
+    pub started: u64,
+    /// Licenses an error stopped: logged, and tried again by the next run.
+    pub failed: u64,
+}
+
+/// What a run of `EnterpriseLicense:SendLicenseNotificationEmails` did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LicenseNotificationRun {
+    /// User limit emails the mail service took for at least one recipient.
+    pub user_limit_emails: u64,
+    /// Expiry reminders the mail service took for at least one recipient.
+    pub expiry_reminders: u64,
+    /// Licenses an error stopped: logged, and tried again by the next run.
+    pub failed: u64,
+}
+
+struct PreparedLicenseEmail {
+    activity_type: &'static str,
+    reminder_stage: Option<String>,
+    dedup_key: Option<String>,
+    subject: String,
+    template: &'static str,
+    vars: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Why a person is sent a license's email: the last line of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseRecipientRole {
+    /// One of the license's contacts: they get the license page.
+    Contact,
+    /// A master admin of an installation that uses the license.
+    MasterAdmin,
+    /// The address OneUptime keeps its own copy at.
+    OneUptimeCopy,
+}
+
+impl LicenseRecipientRole {
+    /// The email's last line for this recipient (Node's `RECIPIENT_REASONS`).
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Contact => "You are receiving this email because you are a contact for this OneUptime Enterprise license.",
+            Self::MasterAdmin => "You are receiving this email because you are a master admin of a OneUptime installation that uses this license.",
+            Self::OneUptimeCopy => "You are receiving a copy of this email because this address gets OneUptime's Enterprise license notifications.",
+        }
+    }
+}
+
+/// One person a license's email goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseRecipient {
+    /// Their address, lowercase.
+    pub email: String,
+    /// Why they get it.
+    pub role: LicenseRecipientRole,
+}
+
+/// Everyone an email goes to, each once, in the role that gives them the most: a contact who
+/// is also a master admin is a contact (Node's `getRecipients`).
+pub fn license_email_recipients(
+    contacts: &[String],
+    master_admins: &[String],
+    one_uptime_copy: Option<&str>,
+) -> Vec<LicenseRecipient> {
+    let mut recipients: Vec<LicenseRecipient> = Vec::new();
+    let mut add = |email: &str, role: LicenseRecipientRole| {
+        let address = email.trim().to_ascii_lowercase();
+        if address.is_empty()
+            || !is_valid_email(&address)
+            || recipients.iter().any(|r| r.email == address)
+        {
+            return;
+        }
+        recipients.push(LicenseRecipient {
+            email: address,
+            role,
+        });
+    };
+    for email in contacts {
+        add(email, LicenseRecipientRole::Contact);
+    }
+    for email in master_admins {
+        add(email, LicenseRecipientRole::MasterAdmin);
+    }
+    if let Some(copy) = one_uptime_copy {
+        add(copy, LicenseRecipientRole::OneUptimeCopy);
+    }
+    recipients
+}
+
+/// The master admins of a license's installations, as they last reported (Node's
+/// `getMasterAdminEmailsOf`).
+pub fn master_admin_emails_of(instances: &[PgLicenseInstance]) -> Vec<String> {
+    let mut emails: Vec<String> = Vec::new();
+    for instance in instances {
+        for email in &instance.master_admin_emails {
+            let address = email.trim().to_ascii_lowercase();
+            if !address.is_empty() && is_valid_email(&address) && !emails.contains(&address) {
+                emails.push(address);
+            }
+        }
+    }
+    emails
+}
+
+fn license_company_name(license: &PgEnterpriseLicense) -> String {
+    let name = license.company_name.trim();
+    if name.is_empty() {
+        "your company".to_string()
+    } else {
+        license.company_name.clone()
+    }
+}
+
+/// A date as a license email writes it: `Nov 5, 2025` (Node's `getDateAsFormattedString` with
+/// `onlyShowDate`, on a server in UTC).
+pub fn format_license_email_date(at: DateTime<Utc>) -> String {
+    at.format("%b %-d, %Y").to_string()
+}
+
+/// What every license email says about the license (Node's `getLicenseVars`): never the key,
+/// only its masked form.
+pub fn license_email_vars(
+    license: &PgEnterpriseLicense,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut vars = serde_json::Map::new();
+    vars.insert(
+        "companyName".to_string(),
+        serde_json::json!(license_company_name(license)),
+    );
+    vars.insert(
+        "licenseKey".to_string(),
+        serde_json::json!(mask_license_key(&license.license_key)),
+    );
+    vars.insert(
+        "expiresAt".to_string(),
+        serde_json::json!(format_license_email_date(license.expires_at)),
+    );
+    vars.insert(
+        "licenseType".to_string(),
+        serde_json::json!(if license.is_evaluation {
+            "Evaluation"
+        } else {
+            "Production"
+        }),
+    );
+    vars.insert(
+        "userLimit".to_string(),
+        serde_json::json!(match license.user_limit.filter(|limit| *limit > 0) {
+            Some(limit) => format!("{limit} users"),
+            None => "No limit".to_string(),
+        }),
+    );
+    vars.insert(
+        "linkValidDays".to_string(),
+        serde_json::json!(LICENSE_PAGE_LINK_VALID_FOR_DAYS.to_string()),
+    );
+    vars
+}
+
+/// What a license needs now (Node's `CustomerLicenseEmailAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomerLicenseEmailAction {
+    /// A new license, with a contact: its license email.
+    SendLicenseEmail,
+    /// A new license with no contact yet: it waits.
+    WaitForContacts,
+    /// Its expiry moved on by more than a day: a renewal.
+    SendRenewalEmail,
+    /// A license the job has not seen: it starts from the expiry it has, telling nobody.
+    StartFromExpiry,
+    /// Its expiry moved earlier, or by less than a day: taken as it is, without an email.
+    MoveToExpiry,
+    /// Nothing.
+    Nothing,
+}
+
+/// Node's `decideCustomerLicenseEmail`.
+pub fn decide_customer_license_email(
+    is_license_email_pending: bool,
+    customer_notified_expires_at: Option<DateTime<Utc>>,
+    expires_at: DateTime<Utc>,
+    contact_count: usize,
+) -> CustomerLicenseEmailAction {
+    if is_license_email_pending {
+        return if contact_count > 0 {
+            CustomerLicenseEmailAction::SendLicenseEmail
+        } else {
+            CustomerLicenseEmailAction::WaitForContacts
+        };
+    }
+    let Some(told) = customer_notified_expires_at else {
+        return CustomerLicenseEmailAction::StartFromExpiry;
+    };
+    let moved = expires_at.timestamp_millis() - told.timestamp_millis();
+    if moved > LICENSE_RENEWAL_THRESHOLD_MS {
+        CustomerLicenseEmailAction::SendRenewalEmail
+    } else if moved != 0 {
+        CustomerLicenseEmailAction::MoveToExpiry
+    } else {
+        CustomerLicenseEmailAction::Nothing
+    }
+}
+
+/// The key a license or renewal email is claimed with: what it is, for which expiry, and the
+/// quarter hour it is sent in (Node's `getCustomerLicenseEmailDedupKey`).
+pub fn customer_license_email_dedup_key(
+    is_renewal: bool,
+    expires_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> String {
+    let bucket = now
+        .timestamp_millis()
+        .div_euclid(LICENSE_EMAIL_RETRY_BUCKET_MS);
+    format!(
+        "{}:{}:{bucket}",
+        if is_renewal {
+            "RenewalEmail"
+        } else {
+            "LicenseEmail"
+        },
+        expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    )
+}
+
+/// One key per day since the epoch: the user limit email, once a day at most (Node's
+/// `getUserLimitDedupKey`).
+pub fn user_limit_dedup_key(now: DateTime<Utc>) -> String {
+    format!(
+        "UserLimit:{}",
+        now.timestamp_millis().div_euclid(24 * 60 * 60 * 1000)
+    )
+}
+
+/// What the expiry reminder says about where a license stands (Node's
+/// `LicenseExpiryReminderCopy`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseExpiryReminderCopy {
+    /// The email's subject.
+    pub subject: String,
+    /// Its title.
+    pub email_title: String,
+    /// The status line.
+    pub expiry_status: String,
+    /// What happens, and when.
+    pub expiry_status_message: String,
+}
+
+/// The last OneUptime release where single sign-on stops with the license (Node's
+/// `LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE`).
+pub const LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE: &str = "14.0.10";
+
+/// Node's `getLicenseExpiryReminderCopy`: it says what actually happens - the instances keep
+/// running; at the end of the grace period SCIM and audit logging stop and enterprise
+/// configuration becomes read-only.
+pub fn license_expiry_reminder_copy(
+    company_name: &str,
+    expires_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    is_evaluation: bool,
+) -> LicenseExpiryReminderCopy {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let days_until_expiry = (expires_at.timestamp_millis() - now.timestamp_millis()) / DAY_MS;
+    let is_expired = expires_at <= now;
+    let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
+    let grace_ends_on = format_license_email_date(grace_ends_at);
+    let grace_period = format!("{GRACE_PERIOD_DAYS}-day grace period");
+    let older_releases =
+        format!("On OneUptime {LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE} and earlier");
+    let days = |n: i64| format!("{n} day{}", if n == 1 { "" } else { "s" });
+
+    if is_expired {
+        let days_ago = days_until_expiry.abs();
+        let days_ago_text = if days_ago == 0 {
+            "today".to_string()
+        } else {
+            format!("{} ago", days(days_ago))
+        };
+        let in_grace = now <= grace_ends_at;
+        return LicenseExpiryReminderCopy {
+            subject: format!(
+                "[Action Required] OneUptime Enterprise license for {company_name} has expired"
+            ),
+            email_title: "Your OneUptime Enterprise license has expired".to_string(),
+            expiry_status: format!("Expired {days_ago_text}"),
+            expiry_status_message: if in_grace {
+                format!("Your OneUptime Enterprise license expired {days_ago_text}. Your self-hosted OneUptime instances keep running, and every enterprise feature stays on until its {grace_period} ends on {grace_ends_on}. Please renew it before then: when the grace period ends, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only until a renewed license is activated. {older_releases}, single sign-on (SSO) stops then too. Here are the details:")
+            } else {
+                format!("Your OneUptime Enterprise license expired {days_ago_text}, and its {grace_period} ended on {grace_ends_on}. Your self-hosted OneUptime instances keep running, but SCIM provisioning and audit logging have stopped and enterprise configuration is read-only. {older_releases}, single sign-on (SSO) has stopped too. Please renew the license: everything resumes as soon as the renewed license is activated. Here are the details:")
+            },
+        };
+    }
+
+    let days_left_text = if days_until_expiry == 0 {
+        "today".to_string()
+    } else {
+        format!("in {}", days(days_until_expiry))
+    };
+    if is_evaluation {
+        return LicenseExpiryReminderCopy {
+            subject: format!(
+                "[Reminder] OneUptime Enterprise evaluation for {company_name} ends {days_left_text}"
+            ),
+            email_title: format!("Your OneUptime Enterprise evaluation ends {days_left_text}"),
+            expiry_status: format!("Evaluation ends {days_left_text}"),
+            expiry_status_message: format!("Your OneUptime Enterprise evaluation license expires {days_left_text}. To keep using the Enterprise features, talk to us about a license before then: reply to this email or write to sales@oneuptime.com. Your self-hosted OneUptime instances keep running either way, but without a license, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only when the {grace_period} after the expiry ends, on {grace_ends_on}. Here are the details:"),
+        };
+    }
+    LicenseExpiryReminderCopy {
+        subject: format!(
+            "[Reminder] OneUptime Enterprise license for {company_name} expires {days_left_text}"
+        ),
+        email_title: format!("Your OneUptime Enterprise license expires {days_left_text}"),
+        expiry_status: format!("Expires {days_left_text}"),
+        expiry_status_message: format!("Your OneUptime Enterprise license expires {days_left_text}. Please renew it before then. Your self-hosted OneUptime instances keep running either way, but without a renewal, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only when the {grace_period} after the expiry ends, on {grace_ends_on}. {older_releases}, single sign-on (SSO) stops then too. Here are the details:"),
     }
 }
 
@@ -3000,11 +3591,13 @@ async fn pg_send_license_email(
     };
     let now = Utc::now();
     let (mailer, public_url) = state.store.configured_mailer_and_url();
-    let (delivery_status, recipients) = state
+    // Sent again by a master admin: no key, so it goes whatever was sent before.
+    let outcome = state
         .store
-        .send_license_email_now(&rec, false, mailer.as_deref(), &public_url, now)
+        .send_license_email_now(&rec, false, None, mailer.as_deref(), &public_url, now)
         .await
         .map_err(pg_error_response)?;
+    let (delivery_status, recipients) = (outcome.delivery, outcome.recipients);
     if delivery_status != DELIVERY_FAILED {
         sqlx::query(
             r#"UPDATE "EnterpriseLicense"
@@ -3463,14 +4056,15 @@ pub fn resolve_report_user_count_url(env: &EnvSource) -> Option<String> {
         if matches!(lower.as_str(), "none" | "off" | "disabled") {
             return None;
         }
+    }
+    if let Some(explicit) =
+        license_endpoint_override(env, "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL")
+    {
         return Some(explicit);
     }
-    let base = env
-        .get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
-        .unwrap_or_else(|| DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string());
     Some(format!(
         "{}/api/enterprise-license/report-user-count",
-        base.trim_end_matches('/')
+        resolve_enterprise_license_server_url(env)
     ))
 }
 
@@ -3691,6 +4285,109 @@ mod tests {
                 "off"
             )])),
             None
+        );
+    }
+
+    /// The license key travels to the license server, so plain http is taken for its address only
+    /// in a development or test environment, as Node's `resolveEnterpriseLicenseServerUrl` took
+    /// it: in production an http address - or another scheme, or one that does not parse - is
+    /// set aside for the default, and so is an http address given for the validation or the
+    /// seat report alone.
+    #[tokio::test]
+    async fn the_license_key_goes_to_an_https_server_outside_development_and_test() {
+        const SERVER: &str = "ENTERPRISE_LICENSE_SERVER_URL";
+        let server = |pairs: &[(&str, &str)]| {
+            resolve_enterprise_license_server_url(&EnvSource::from_pairs(pairs.iter().copied()))
+        };
+        assert_eq!(server(&[]), DEFAULT_ENTERPRISE_LICENSE_SERVER_URL);
+        assert_eq!(
+            server(&[(SERVER, " / ")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        assert_eq!(
+            server(&[(SERVER, " https://lic.example.com// ")]),
+            "https://lic.example.com"
+        );
+        assert_eq!(
+            server(&[(SERVER, "http://lic.example.com")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        assert_eq!(
+            server(&[
+                (SERVER, "HTTP://lic.example.com"),
+                ("ENVIRONMENT", "production")
+            ]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        for environment in ["development", "test"] {
+            assert_eq!(
+                server(&[
+                    (SERVER, "http://lic.example.com/"),
+                    ("ENVIRONMENT", environment)
+                ]),
+                "http://lic.example.com"
+            );
+        }
+        assert_eq!(
+            server(&[(SERVER, "ftp://lic.example.com")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+        assert_eq!(
+            server(&[(SERVER, "https://lic example.com")]),
+            DEFAULT_ENTERPRISE_LICENSE_SERVER_URL
+        );
+
+        // The seat report goes where the server is, unless an https address is given for it.
+        let report = |pairs: &[(&str, &str)]| {
+            resolve_report_user_count_url(&EnvSource::from_pairs(pairs.iter().copied()))
+        };
+        assert_eq!(
+            report(&[(SERVER, "http://lic.example.com")]).as_deref(),
+            Some("https://oneuptime.com/api/enterprise-license/report-user-count")
+        );
+        assert_eq!(
+            report(&[(
+                "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                "http://seats.example.com/report"
+            )])
+            .as_deref(),
+            Some("https://oneuptime.com/api/enterprise-license/report-user-count")
+        );
+        assert_eq!(
+            report(&[
+                (
+                    "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                    "http://seats.example.com/report"
+                ),
+                ("ENVIRONMENT", "test"),
+            ])
+            .as_deref(),
+            Some("http://seats.example.com/report")
+        );
+
+        // So does the validation.
+        let validation = |pairs: &[(&str, &str)]| {
+            let store = PgLicenseStore::new(
+                sqlx::postgres::PgPoolOptions::new()
+                    .connect_lazy_with(sqlx::postgres::PgConnectOptions::new()),
+            );
+            store.configure_from_env(&EnvSource::from_pairs(pairs.iter().copied()));
+            store.validation_url()
+        };
+        assert_eq!(
+            validation(&[(SERVER, "http://lic.example.com")]),
+            "https://oneuptime.com/api/enterprise-license/validate"
+        );
+        assert_eq!(
+            validation(&[(
+                "ENTERPRISE_LICENSE_VALIDATION_URL",
+                "http://lic.example.com/validate"
+            )]),
+            "https://oneuptime.com/api/enterprise-license/validate"
+        );
+        assert_eq!(
+            validation(&[(SERVER, "https://lic.example.com/")]),
+            "https://lic.example.com/api/enterprise-license/validate"
         );
     }
 

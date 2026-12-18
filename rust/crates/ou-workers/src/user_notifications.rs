@@ -16,28 +16,34 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value};
-use ou_http_kit::ssrf::SsrfPolicy;
+use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
+use ou_db_pg::enterprise_features::{
+    custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
+use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_personal_webhook_payload,
     record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
     CustomChannelConfig, CustomChannelNotificationInput, CustomChannelPerson,
     CustomChannelReference, MqttChannelConfig, PersonalWebhookRecord,
-    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
+    CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
+    DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
+use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    send_signed_webhook, ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
-    TelegramClient, WhatsAppClient,
+    send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPlatform,
+    ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient, WhatsAppClient,
 };
 use ou_notifications::push_support::{
     build_expo_push_client, deactivate_gone_push_device, enqueue_pending_expo_push_receipts,
-    load_or_create_vapid_keys_with_pool, send_push_to_device, DevicePushMessage,
-    PendingExpoPushReceipt, DEFAULT_VAPID_SUBJECT,
+    load_or_create_vapid_keys_with_pool, push_failure_reason, send_push_to_device,
+    DevicePushMessage, PendingExpoPushReceipt, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::router::alt_callbacks::{
     alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
@@ -48,7 +54,10 @@ use ou_notifications::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
 };
-use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use ou_notifications::slack::{
+    build_slack_blocks, slack_failure_reason, SlackBlockInput, SlackClient,
+};
+use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, is_high_risk_phone_number,
@@ -56,9 +65,11 @@ use ou_notifications::telephony_config::{
     ServerTelephonyConfig,
 };
 use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+    build_call_and_sms_gateway_payload, telephony_failure_reason, AlternativeTelephonyDispatcher,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyError,
+    TelephonyProviderKind, TwilioClient, TwimlStep,
 };
+use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -188,6 +199,10 @@ pub const EVENT_PROBE_OWNER_ADDED: &str =
 pub const EVENT_AI_AGENT_OWNER_ADDED: &str =
     "Send notification when I am added as a owner to the AI agent";
 pub const EVENT_SLO_OWNER_ADDED: &str = "Send notification when I am added as a owner to the SLO";
+/// Exact `UserNotificationSetting.eventType` string for SLO status change owner notifications
+/// (`NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION`).
+pub const EVENT_SLO_OWNER_STATUS_CHANGE: &str =
+    "Send SLO status change notification when I am the owner of the SLO";
 pub const EVENT_DATA_ASSET_OWNER_ADDED: &str =
     "Send notification when I am added as an owner of a table";
 pub const EVENT_DATA_PIPELINE_OWNER_ADDED: &str =
@@ -393,6 +408,9 @@ pub struct NotificationAbout {
     pub user_on_call_log_timeline_id: Option<Uuid>,
     /// Optional explicit `ProjectCallSMSConfig` row ID (e.g. status page custom SMS config).
     pub project_call_sms_config_id: Option<Uuid>,
+    /// The security case a notice is about, which the person's webhook is told
+    /// (`securityCaseId`).
+    pub security_case_id: Option<Uuid>,
 }
 
 impl NotificationAbout {
@@ -512,6 +530,24 @@ pub async fn record_timeline_send_result(
     new_status: &str,
     status_message: &str,
 ) -> Result<bool, sqlx::Error> {
+    Ok(
+        record_timeline_send_result_from(pool, timeline_id, new_status, status_message)
+            .await?
+            .is_some(),
+    )
+}
+
+/// [`record_timeline_send_result`], saying the status it moved the notification from when it
+/// wrote it (`Sending`, or `Error` of the stuck check's verdict), and none when it did not.
+///
+/// Nothing is counted here: each sender counts what it sends for OneUptime Health > Delivery
+/// as it sends it (`ou_delivery_ledger`), as the Node release's senders did.
+pub async fn record_timeline_send_result_from(
+    pool: &PgPool,
+    timeline_id: Uuid,
+    new_status: &str,
+    status_message: &str,
+) -> Result<Option<String>, sqlx::Error> {
     let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
     for _ in 0..3 {
         let row: Option<(String, Option<String>, i32)> = sqlx::query_as(
@@ -524,13 +560,13 @@ pub async fn record_timeline_send_result(
         .await?;
 
         let Some((current_status, current_msg, version)) = row else {
-            return Ok(false);
+            return Ok(None);
         };
         let can_update = current_status == "Sending"
             || (current_status == "Error"
                 && current_msg.as_deref() == Some(STUCK_NOTIFICATION_STATUS_MESSAGE));
         if !can_update {
-            return Ok(false);
+            return Ok(None);
         }
 
         let updated = sqlx::query(
@@ -553,10 +589,20 @@ pub async fn record_timeline_send_result(
         .await?;
 
         if updated.rows_affected() == 1 {
-            return Ok(true);
+            return Ok(Some(current_status));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Told of each notification of an on-call page (`UserOnCallLogTimeline`) whose send result a
+/// [`ChannelDispatcher`] wrote: what Node's `UserOnCallLogTimelineService` hooks did on that
+/// write - the record's feed, the step's channel list, the run's chat message - lives with the
+/// paging engine, which this crate does not reach.
+#[async_trait]
+pub trait SendResultObserver: Send + Sync + fmt::Debug {
+    /// The notification `timeline_id` was given `status`, having `status_before`.
+    async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str);
 }
 
 /// Optional hook invoked when a project's messaging balance falls below its
@@ -888,6 +934,24 @@ pub async fn deduct_project_messaging_balance(
     }
 }
 
+/// The words of a call's or an SMS's failure, `delivery` told why it failed as OneUptime
+/// Health > Delivery counts it (Twilio's code, or the HTTP status a provider answered).
+fn failed_with(delivery: &mut DeliveryDispatch, error: &TelephonyError) -> String {
+    delivery.set_failure_reason(telephony_failure_reason(error));
+    error.to_string()
+}
+
+/// The channel a direct message to a person in `workspace_type` is counted on, or `None` for
+/// a workspace the counts name no channel for.
+fn workspace_delivery_channel(workspace_type: &str) -> Option<DeliveryChannel> {
+    match workspace_type {
+        "Slack" => Some(DeliveryChannel::Slack),
+        "MicrosoftTeams" => Some(DeliveryChannel::MicrosoftTeams),
+        "Mattermost" => Some(DeliveryChannel::Mattermost),
+        _ => None,
+    }
+}
+
 /// Logged and billed multi-channel notification dispatcher over PostgreSQL and
 /// `ou-notifications` transports.
 #[derive(Clone)]
@@ -915,9 +979,13 @@ pub struct ChannelDispatcher {
     teams_client: MicrosoftTeamsClient,
     twilio_base_url: Option<String>,
     webhook_ssrf_policy: SsrfPolicy,
-    http_client: reqwest::Client,
+    /// Where the host names of the servers a message goes to are looked up (the system's
+    /// resolver), so the address checked is the address the message is sent to.
+    host_resolver: Arc<dyn HostResolver>,
     public_base_url: String,
     auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
+    send_results: Option<Arc<dyn SendResultObserver>>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 impl fmt::Debug for ChannelDispatcher {
@@ -929,6 +997,7 @@ impl fmt::Debug for ChannelDispatcher {
             .field("costs", &self.costs)
             .field("has_global_twilio", &self.global_twilio.is_some())
             .field("push_via_relay", &self.push_via_relay)
+            .field("enterprise_features", &self.enterprise_features)
             .finish_non_exhaustive()
     }
 }
@@ -946,6 +1015,7 @@ impl ChannelDispatcher {
             deps.public_base_url(),
         )
         .with_cache(Arc::clone(&deps.cache))
+        .with_enterprise_features(Arc::clone(&deps.enterprise_features))
     }
 
     /// Constructs a [`ChannelDispatcher`] from explicit pool, optional mail service,
@@ -957,7 +1027,7 @@ impl ChannelDispatcher {
         billing_enabled: bool,
         public_base_url: impl Into<String>,
     ) -> Self {
-        let encryption_secret = env.encryption_secret().unwrap_or_default();
+        let encryption_secret = env.encryption_secret_or_default();
         let previous_encryption_secret = env.previous_encryption_secret();
         let costs = MessagingCostConfig::from_env(env);
         let global_twilio = match (
@@ -988,11 +1058,6 @@ impl ChannelDispatcher {
         let vapid_subject = env
             .get_non_empty("VAPID_SUBJECT")
             .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
-        let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_default();
         let webhook_ssrf_policy = ssrf_policy_from_webhook_env(
             env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
                 .as_deref(),
@@ -1027,10 +1092,144 @@ impl ChannelDispatcher {
             teams_client: MicrosoftTeamsClient::new(teams_cloud, true),
             twilio_base_url: None,
             webhook_ssrf_policy,
-            http_client,
+            host_resolver: Arc::new(SystemResolver),
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             auto_recharge_handler: None,
+            send_results: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
         }
+    }
+
+    /// Asks `features` which Enterprise features work now: custom channels are sent to only
+    /// while they are active. Without it, none is, as on the Community Edition.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
+    /// Whether anything may reach a custom channel now (Node's `CustomChannelEdition.isActive`):
+    /// an Enterprise feature, active while the license includes it.
+    pub fn custom_channels_are_active(&self) -> bool {
+        custom_channels_are_active(self.enterprise_features.as_ref())
+    }
+
+    /// Sends an on-call page to a custom channel, as [`Self::send_webhook`] sends it - while
+    /// custom channels are active. While they are not, nothing is sent and nothing is logged as
+    /// a webhook: the page's notification says why ([`CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE`]) and
+    /// is counted as not sent, never as failed (Node's
+    /// `CustomNotificationChannelDeliveryService.send`).
+    pub async fn send_custom_channel_page(
+        &self,
+        webhook_url: &str,
+        secret: Option<&str>,
+        event_type: Option<&str>,
+        payload: &Value,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        if !self.custom_channels_are_active() {
+            // Not sent, for OneUptime Health > Delivery too (`recordNotSent`): it never reaches
+            // the sender that counts the rest.
+            let mut delivery = self.start_delivery(DeliveryChannel::CustomChannel, about);
+            self.record_not_sent(
+                &mut delivery,
+                about.user_on_call_log_timeline_id,
+                CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
+            )
+            .await;
+            delivery.end_as_sent(false);
+            return ChannelDeliveryOutcome {
+                sent: false,
+                log_status: "Error".to_string(),
+                status_message: CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE.to_string(),
+                provider_id: None,
+                cost_cents: 0,
+            };
+        }
+        self.send_webhook_on(
+            DeliveryChannel::CustomChannel,
+            webhook_url,
+            secret,
+            event_type,
+            payload,
+            about,
+        )
+        .await
+    }
+
+    /// Tells `observer` of each send result this dispatcher writes on an on-call page's
+    /// notification.
+    #[must_use]
+    pub fn with_send_result_observer(mut self, observer: Arc<dyn SendResultObserver>) -> Self {
+        self.send_results = Some(observer);
+        self
+    }
+
+    /// Writes the send result of the on-call page's notification `timeline_id`
+    /// ([`record_timeline_send_result`]), and tells the observer when it was written.
+    async fn record_send_result(
+        &self,
+        timeline_id: Uuid,
+        status: &str,
+        status_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        self.write_send_result(timeline_id, status, status_message)
+            .await
+    }
+
+    /// A notification deliberately not sent - its project blocked or not found, the channel
+    /// turned off, too little balance - which OneUptime Health counts as not sent, never as
+    /// failed (the Node release's `markNotSent`): the server did not fail it. Its on-call
+    /// page's notification, when it has one, says why.
+    async fn record_not_sent(
+        &self,
+        delivery: &mut DeliveryDispatch,
+        timeline_id: Option<Uuid>,
+        status_message: &str,
+    ) {
+        delivery.mark_not_sent();
+        if let Some(timeline_id) = timeline_id {
+            if let Err(err) = self
+                .write_send_result(timeline_id, "Error", status_message)
+                .await
+            {
+                tracing::error!(
+                    error = %err,
+                    timeline_id = %timeline_id,
+                    "Could not record why a page's notification was not sent."
+                );
+            }
+        }
+    }
+
+    /// What OneUptime Health > Delivery is told of one message about `about` on `channel`
+    /// (`startDispatch`): an on-call page's notification when it has one, for its project.
+    fn start_delivery(
+        &self,
+        channel: DeliveryChannel,
+        about: &NotificationAbout,
+    ) -> DeliveryDispatch {
+        DeliveryDispatch::start(channel)
+            .on_call_page(about.user_on_call_log_timeline_id.is_some())
+            .for_project(about.project_id)
+    }
+
+    /// Writes the send result and tells the observer.
+    async fn write_send_result(
+        &self,
+        timeline_id: Uuid,
+        status: &str,
+        status_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let before =
+            record_timeline_send_result_from(&self.pool, timeline_id, status, status_message)
+                .await?;
+        if let (Some(observer), Some(before)) = (&self.send_results, &before) {
+            observer
+                .send_result_written(timeline_id, status, before)
+                .await;
+        }
+        Ok(before.is_some())
     }
 
     /// Attaches a cache backend (used for Expo push receipt queueing in Valkey).
@@ -1097,6 +1296,33 @@ impl ChannelDispatcher {
         self
     }
 
+    /// Looks the host names of the servers a message goes to up with `resolver` (a test's own,
+    /// where the system's resolver knows nothing of its names).
+    #[must_use]
+    pub fn with_host_resolver(mut self, resolver: Arc<dyn HostResolver>) -> Self {
+        self.host_resolver = resolver;
+        self
+    }
+
+    /// A client for the server at `base`, pinned to the addresses its host name resolved to once
+    /// they passed the SSRF policy (Node's `SafeWebhookRequest`): every request of a send goes to
+    /// the address checked, so a host name that later resolves elsewhere changes nothing. `Err`
+    /// says why the address is refused.
+    async fn pinned_client_for(&self, base: &str) -> Result<reqwest::Client, String> {
+        let ips = resolve_url_ips_with(self.host_resolver.as_ref(), base).await?;
+        let checked = self
+            .webhook_ssrf_policy
+            .validate_url_and_ips(base, &ips)
+            .map_err(|error| error.to_string())?;
+        let mut builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30));
+        if let Some(url::Host::Domain(domain)) = checked.host() {
+            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
+        }
+        builder.build().map_err(|error| error.to_string())
+    }
+
     /// Overrides the SSRF policy applied to webhooks and alternative telephony providers.
     #[must_use]
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
@@ -1122,13 +1348,13 @@ impl ChannelDispatcher {
             .ok()
             .flatten()
             .unwrap_or_else(|| "http".to_string());
-        let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
-        let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
-        let secret = self.decrypt_secret(secret_raw);
+        // The address, the secrets and the certificates are kept encrypted at rest.
+        let read = |column: &str| self.decrypt_secret(row.try_get(column).ok().flatten());
+        let webhook_url = read("webhookUrl");
+        let secret = read("secret");
         let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
         let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
-            let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
-            broker_url
+            read("mqttBrokerUrl")
                 .filter(|u| !u.trim().is_empty())
                 .map(|broker_url| {
                     let topic_template = row
@@ -1154,26 +1380,17 @@ impl ChannelDispatcher {
                         .flatten()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
-                    let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
-                    let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
-                    let password = self.decrypt_secret(password_raw);
-                    let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
-                    let client_cert_pem: Option<String> =
-                        row.try_get("mqttClientCertPem").ok().flatten();
-                    let client_key_raw: Option<String> =
-                        row.try_get("mqttClientKeyPem").ok().flatten();
-                    let client_key_pem = self.decrypt_secret(client_key_raw);
                     MqttChannelConfig {
                         broker_url,
                         topic_template,
                         qos,
                         retain,
                         client_id_prefix,
-                        username,
-                        password,
-                        ca_cert_pem,
-                        client_cert_pem,
-                        client_key_pem,
+                        username: row.try_get("mqttUsername").ok().flatten(),
+                        password: read("mqttPassword"),
+                        ca_cert_pem: read("mqttCaCertPem"),
+                        client_cert_pem: read("mqttClientCertPem"),
+                        client_key_pem: read("mqttClientKeyPem"),
                     }
                 })
         } else {
@@ -1200,23 +1417,16 @@ impl ChannelDispatcher {
         &self.public_base_url
     }
 
-    /// Decrypts a SaltedAES encrypted secret column, returning plaintext unchanged.
+    /// A value a column keeps encrypted at rest, as its readers see it: decrypted, or as it is
+    /// where it was stored before its column was kept encrypted. `None` when it is blank, or
+    /// cannot be read with this server's secrets.
     pub fn decrypt_secret(&self, value: Option<String>) -> Option<String> {
-        let raw = value?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !self.encryption_secret.is_empty() {
-            decrypt_with_rotation(
-                trimmed,
-                &self.encryption_secret,
-                self.previous_encryption_secret.as_deref(),
-            )
-            .ok()
-        } else {
-            Some(trimmed.to_string())
-        }
+        read_stored_value(
+            value?.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
     }
 
     /// Sends an email via `MailService` (which writes `EmailLog` and calls
@@ -1243,8 +1453,20 @@ impl ChannelDispatcher {
     ) -> ChannelDeliveryOutcome {
         let Some(mail) = &self.mail_service else {
             let msg = "Mail service is not configured.".to_string();
+            // Failed before any mail service was asked (`recordFailedBeforeSend`).
+            ou_delivery_ledger::count_failed_before_send(
+                DeliveryChannel::Email,
+                if email_server.is_some() {
+                    DeliveryConfig::Project
+                } else {
+                    DeliveryConfig::Server
+                },
+                about.user_on_call_log_timeline_id.is_some(),
+                about.project_id.map(|id| id.to_string()),
+                None,
+            );
             if let Some(tid) = about.user_on_call_log_timeline_id {
-                let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                let _ = self.record_send_result(tid, "Error", &msg).await;
             }
             return ChannelDeliveryOutcome {
                 sent: false,
@@ -1272,6 +1494,8 @@ impl ChannelDispatcher {
             about: about.to_email_about(),
             ..EmailSendOptions::default()
         };
+        // The mail service writes the page's notification itself, and counts the email for
+        // OneUptime Health > Delivery as it sends it.
         match mail.send(&outgoing, &options).await {
             Ok(()) => ChannelDeliveryOutcome {
                 sent: true,
@@ -1283,7 +1507,7 @@ impl ChannelDispatcher {
             Err(err) => {
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.write_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -1508,6 +1732,22 @@ impl ChannelDispatcher {
         sms_text: &str,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        let mut delivery = self.start_delivery(DeliveryChannel::Sms, about);
+        let outcome = self
+            .send_sms_measured(to_number, sms_text, about, &mut delivery)
+            .await;
+        delivery.end_as_sent(outcome.sent);
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_sms_measured(
+        &self,
+        to_number: &str,
+        sms_text: &str,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
+    ) -> ChannelDeliveryOutcome {
         let project_cfg = match about.project_id {
             Some(pid) => self
                 .load_project_call_sms_config(pid, about.project_call_sms_config_id, false)
@@ -1517,6 +1757,8 @@ impl ChannelDispatcher {
             None => None,
         };
         let has_custom_provider = project_cfg.is_some();
+        // A project's own provider account, or the server's (`setProvider`).
+        delivery.set_on_project_settings(has_custom_provider);
         let segments = sms_segment_count(sms_text);
         let cost_per_seg =
             if is_high_risk_phone_number(to_number) && self.costs.sms_high_risk_cents > 0 {
@@ -1561,9 +1803,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -1588,9 +1829,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -1616,9 +1856,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Low Balance".to_string(),
@@ -1633,7 +1872,7 @@ impl ChannelDispatcher {
                         MAX_STATUS_MSG_LEN,
                     );
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1700,7 +1939,11 @@ impl ChannelDispatcher {
             .await
             .ok();
 
-        let twilio_cb = self.twilio_sms_status_callback_url(log_id, &callback_token);
+        // The address the provider reports how it ended on says whose account it went out on
+        // (`withProviderConfig`), for OneUptime Health > Delivery.
+        let twilio_cb = self
+            .twilio_sms_status_callback_url(log_id, &callback_token)
+            .map(|url| with_provider_config(&url, has_custom_provider));
 
         // Dispatch via project provider, or unified server telephony config (alt / gateway / GlobalConfig Twilio / env Twilio).
         let dispatch_res: Result<String, String> = if let Some((ref cfg, ref sms_from)) =
@@ -1715,7 +1958,8 @@ impl ChannelDispatcher {
                             &lid.to_string(),
                             &callback_token,
                             false,
-                        );
+                        )
+                        .map(|url| with_provider_config(&url, true));
                     }
                 }
                 self.alternative_dispatcher
@@ -1725,7 +1969,7 @@ impl ChannelDispatcher {
                         r.external_id
                             .unwrap_or_else(|| format!("http-{}", r.status_code))
                     })
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else if let (Some(sid), Some(tok), Some(from)) = (
                 cfg.twilio_account_sid.as_ref(),
                 cfg.twilio_auth_token.as_ref(),
@@ -1740,7 +1984,7 @@ impl ChannelDispatcher {
                 client
                     .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else {
                 Err("Project SMS provider configuration is incomplete.".to_string())
             }
@@ -1764,7 +2008,7 @@ impl ChannelDispatcher {
                         r.external_id
                             .unwrap_or_else(|| format!("http-{}", r.status_code))
                     })
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else if let Some((url, secret)) = sc.gateway_config() {
                 let gw = CallAndSmsGatewayClient::new(url, secret);
                 let gw_cb = self.gateway_status_callback_url("sms", log_id, &callback_token);
@@ -1784,6 +2028,10 @@ impl ChannelDispatcher {
                     status_callback_url: gw_cb,
                 });
                 let out = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+                if !out.delivered {
+                    // The gateway's HTTP status (`of(Http, errorCode)`).
+                    delivery.set_failure_reason(out.status_code.and_then(reason::of_http_status));
+                }
                 if out.delivered {
                     Ok(format!("gateway-http-{}", out.status_code.unwrap_or(200)))
                 } else {
@@ -1798,7 +2046,7 @@ impl ChannelDispatcher {
                 client
                     .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
                 let client = TwilioClient::new(
                     sid.clone(),
@@ -1809,7 +2057,7 @@ impl ChannelDispatcher {
                 client
                     .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else {
                 Err("SMS provider is not configured.".to_string())
             }
@@ -1823,7 +2071,7 @@ impl ChannelDispatcher {
             client
                 .send_sms(to_number, sms_text, twilio_cb.as_deref())
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| failed_with(delivery, &e))
         } else {
             Err("SMS provider is not configured.".to_string())
         };
@@ -1872,7 +2120,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -1917,7 +2165,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -2062,6 +2310,33 @@ impl ChannelDispatcher {
         voice: Option<&str>,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        let mut delivery = self.start_delivery(DeliveryChannel::Call, about);
+        let outcome = self
+            .make_call_measured(
+                to_number,
+                plain_message,
+                steps,
+                language,
+                voice,
+                about,
+                &mut delivery,
+            )
+            .await;
+        delivery.end_as_sent(outcome.sent);
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn make_call_measured(
+        &self,
+        to_number: &str,
+        plain_message: &str,
+        steps: &[TwimlStep],
+        language: &str,
+        voice: Option<&str>,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
+    ) -> ChannelDeliveryOutcome {
         let project_cfg = match about.project_id {
             Some(pid) => self
                 .load_project_call_sms_config(pid, about.project_call_sms_config_id, true)
@@ -2071,6 +2346,8 @@ impl ChannelDispatcher {
             None => None,
         };
         let has_custom_provider = project_cfg.is_some();
+        // A project's own provider account, or the server's (`setProvider`).
+        delivery.set_on_project_settings(has_custom_provider);
         let cost_cents = if is_high_risk_phone_number(to_number)
             && self.costs.call_high_risk_cents_per_min > 0
         {
@@ -2107,9 +2384,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -2125,9 +2401,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -2153,9 +2428,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Low Balance".to_string(),
@@ -2170,7 +2444,7 @@ impl ChannelDispatcher {
                         MAX_STATUS_MSG_LEN,
                     );
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2238,7 +2512,11 @@ impl ChannelDispatcher {
             .await
             .ok();
 
-        let twilio_cb = self.twilio_call_status_callback_url(call_log_id, &callback_token);
+        // The address the provider reports how it ended on says whose account it went out on
+        // (`withProviderConfig`), for OneUptime Health > Delivery.
+        let twilio_cb = self
+            .twilio_call_status_callback_url(call_log_id, &callback_token)
+            .map(|url| with_provider_config(&url, has_custom_provider));
         let twilio_amd = self.twilio_call_amd_callback_url(call_log_id, &callback_token, about);
 
         let dispatch_res: Result<String, String> = if let Some((ref cfg, _)) = project_cfg {
@@ -2252,7 +2530,8 @@ impl ChannelDispatcher {
                             &lid_str,
                             &callback_token,
                             true,
-                        );
+                        )
+                        .map(|url| with_provider_config(&url, true));
                     }
                     if alt_cfg.kind == TelephonyProviderKind::Plivo && alt_cfg.answer_url.is_none()
                     {
@@ -2272,7 +2551,7 @@ impl ChannelDispatcher {
                         r.external_id
                             .unwrap_or_else(|| format!("http-{}", r.status_code))
                     })
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else if let (Some(sid), Some(tok), Some(from)) = (
                 cfg.twilio_account_sid.as_ref(),
                 cfg.twilio_auth_token.as_ref(),
@@ -2295,7 +2574,7 @@ impl ChannelDispatcher {
                         twilio_amd.as_deref(),
                     )
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else {
                 Err("Project call provider configuration is incomplete.".to_string())
             }
@@ -2330,7 +2609,7 @@ impl ChannelDispatcher {
                         r.external_id
                             .unwrap_or_else(|| format!("http-{}", r.status_code))
                     })
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else if let Some((url, secret)) = sc.gateway_config() {
                 let gw = CallAndSmsGatewayClient::new(url, secret);
                 let gw_cb = self.gateway_status_callback_url("call", call_log_id, &callback_token);
@@ -2350,6 +2629,10 @@ impl ChannelDispatcher {
                     status_callback_url: gw_cb,
                 });
                 let out = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
+                if !out.delivered {
+                    // The gateway's HTTP status (`of(Http, errorCode)`).
+                    delivery.set_failure_reason(out.status_code.and_then(reason::of_http_status));
+                }
                 if out.delivered {
                     Ok(format!("gateway-http-{}", out.status_code.unwrap_or(200)))
                 } else {
@@ -2373,7 +2656,7 @@ impl ChannelDispatcher {
                         twilio_amd.as_deref(),
                     )
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else if let Some((ref sid, ref tok, ref primary, _)) = self.global_twilio {
                 let client = TwilioClient::new(
                     sid.clone(),
@@ -2391,7 +2674,7 @@ impl ChannelDispatcher {
                         twilio_amd.as_deref(),
                     )
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| failed_with(delivery, &e))
             } else {
                 Err("Voice call provider is not configured.".to_string())
             }
@@ -2412,7 +2695,7 @@ impl ChannelDispatcher {
                     twilio_amd.as_deref(),
                 )
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| failed_with(delivery, &e))
         } else {
             Err("Voice call provider is not configured.".to_string())
         };
@@ -2461,7 +2744,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -2506,7 +2789,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -2649,6 +2932,23 @@ impl ChannelDispatcher {
         device_name: Option<&str>,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        let mut delivery = self.start_delivery(DeliveryChannel::Push, about);
+        let outcome = self
+            .send_push_measured(target, device_type, device_name, about, &mut delivery)
+            .await;
+        delivery.end_as_sent(outcome.sent);
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_push_measured(
+        &self,
+        target: ExpoPushTarget,
+        device_type: Option<&str>,
+        device_name: Option<&str>,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
+    ) -> ChannelDeliveryOutcome {
         let title = target.title.clone();
         let body = target.body.clone();
         let device_token = target.to.clone();
@@ -2684,6 +2984,7 @@ impl ChannelDispatcher {
         )
         .await;
 
+        delivery.set_failure_reason(push_failure_reason(&dispatch));
         if dispatch.device_gone {
             let _ = deactivate_gone_push_device(&self.pool, &device_token, None).await;
         }
@@ -2776,7 +3077,9 @@ impl ChannelDispatcher {
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = record_timeline_send_result(&self.pool, tid, tl_status, &status_message).await;
+            let _ = self
+                .record_send_result(tid, tl_status, &status_message)
+                .await;
         }
 
         ChannelDeliveryOutcome {
@@ -2802,6 +3105,37 @@ impl ChannelDispatcher {
         vars: &HashMap<String, String>,
         rendered_preview: &str,
         about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        let mut delivery = self.start_delivery(DeliveryChannel::WhatsApp, about);
+        let outcome = self
+            .send_whatsapp_measured(
+                to_number,
+                template_name,
+                language,
+                body_template,
+                var_order,
+                vars,
+                rendered_preview,
+                about,
+                &mut delivery,
+            )
+            .await;
+        delivery.end_as_sent(outcome.sent);
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_whatsapp_measured(
+        &self,
+        to_number: &str,
+        template_name: &str,
+        language: &str,
+        body_template: &str,
+        var_order: &[String],
+        vars: &HashMap<String, String>,
+        rendered_preview: &str,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let cost_cents = self.costs.whatsapp_default_cents;
         let should_charge = self.billing_enabled && cost_cents > 0;
@@ -2835,9 +3169,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -2860,9 +3193,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -2886,9 +3218,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Low Balance".to_string(),
@@ -2900,7 +3231,7 @@ impl ChannelDispatcher {
                 Err(err) => {
                     let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2946,7 +3277,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2973,7 +3304,7 @@ impl ChannelDispatcher {
                     )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 return ChannelDeliveryOutcome {
                     sent: false,
@@ -3048,7 +3379,7 @@ impl ChannelDispatcher {
                 )
                 .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -3059,6 +3390,7 @@ impl ChannelDispatcher {
                 }
             }
             Err(err) => {
+                delivery.set_failure_reason(whatsapp_failure_reason(&err));
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                 let _ = record_server_sending_outcome(
                     &self.pool,
@@ -3086,7 +3418,7 @@ impl ChannelDispatcher {
                     }
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -3170,6 +3502,23 @@ impl ChannelDispatcher {
         parse_mode: Option<&str>,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        let mut delivery = self.start_delivery(DeliveryChannel::Telegram, about);
+        let outcome = self
+            .send_telegram_measured(chat_id, message_text, parse_mode, about, &mut delivery)
+            .await;
+        delivery.end_as_sent(outcome.sent);
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_telegram_measured(
+        &self,
+        chat_id: &str,
+        message_text: &str,
+        parse_mode: Option<&str>,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
+    ) -> ChannelDeliveryOutcome {
         let cost_cents = self.costs.telegram_default_cents;
         let should_charge = self.billing_enabled && cost_cents > 0;
 
@@ -3202,9 +3551,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -3227,9 +3575,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Error".to_string(),
@@ -3253,9 +3600,8 @@ impl ChannelDispatcher {
                             about,
                         )
                         .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
-                    }
+                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
+                        .await;
                     return ChannelDeliveryOutcome {
                         sent: false,
                         log_status: "Low Balance".to_string(),
@@ -3267,7 +3613,7 @@ impl ChannelDispatcher {
                 Err(err) => {
                     let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3310,7 +3656,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3337,7 +3683,7 @@ impl ChannelDispatcher {
                     )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 return ChannelDeliveryOutcome {
                     sent: false,
@@ -3382,7 +3728,7 @@ impl ChannelDispatcher {
                 )
                 .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -3393,6 +3739,7 @@ impl ChannelDispatcher {
                 }
             }
             Err(err) => {
+                delivery.set_failure_reason(telegram_failure_reason(&err));
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                 let _ = record_server_sending_outcome(
                     &self.pool,
@@ -3417,7 +3764,7 @@ impl ChannelDispatcher {
                     )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -3501,6 +3848,53 @@ impl ChannelDispatcher {
         payload: &Value,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        self.send_webhook_on(
+            DeliveryChannel::Webhook,
+            webhook_url,
+            secret,
+            event_type,
+            payload,
+            about,
+        )
+        .await
+    }
+
+    /// [`Self::send_webhook`], counted for OneUptime Health > Delivery on `channel`: a
+    /// person's webhook (`Webhook`, on its own endpoint, as the Node release's `WebhookService`
+    /// counted it), or a custom channel's (`CustomChannel`, the server's own).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_webhook_on(
+        &self,
+        channel: DeliveryChannel,
+        webhook_url: &str,
+        secret: Option<&str>,
+        event_type: Option<&str>,
+        payload: &Value,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        let config = if channel == DeliveryChannel::Webhook {
+            DeliveryConfig::Project
+        } else {
+            DeliveryConfig::Server
+        };
+        let mut delivery = self.start_delivery(channel, about).on_settings(config);
+        let outcome = self
+            .send_webhook_measured(webhook_url, secret, event_type, payload, about)
+            .await;
+        delivery.end_as_sent(outcome.sent);
+        outcome
+    }
+
+    /// [`Self::send_webhook_on`]'s send: what it says of the endpoint's answer is its status
+    /// alone, which the Node release's `WebhookService` counted no reason for.
+    async fn send_webhook_measured(
+        &self,
+        webhook_url: &str,
+        secret: Option<&str>,
+        event_type: Option<&str>,
+        payload: &Value,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
         let req_body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
         let resolved_ips = resolve_url_ips(webhook_url).await;
         let res = match resolved_ips {
@@ -3518,6 +3912,16 @@ impl ChannelDispatcher {
             Err(err) => Err(err),
         };
 
+        // The log is read by everyone who reads the project's notification logs, and a webhook's
+        // address is its credential: the log keeps its scheme and host alone, and an error that
+        // quotes it says no more.
+        let logged_url = mask_webhook_address(webhook_url);
+        let logged_error = |error: &str| {
+            clip_text(
+                &mask_webhook_address_in(error, webhook_url),
+                MAX_STATUS_MSG_LEN,
+            )
+        };
         let (sent, log_status, status_code, resp_body, attempts, status_message) = match res {
             Ok(delivery) => {
                 let attempts_i32 = i32::try_from(delivery.attempts.max(1)).unwrap_or(1);
@@ -3544,18 +3948,11 @@ impl ChannelDispatcher {
                         delivery.status_code.map(i32::from),
                         None::<String>,
                         attempts_i32,
-                        clip_text(&err_msg, MAX_STATUS_MSG_LEN),
+                        logged_error(&err_msg),
                     )
                 }
             }
-            Err(err) => (
-                false,
-                "Error",
-                None,
-                None,
-                1,
-                clip_text(&err, MAX_STATUS_MSG_LEN),
-            ),
+            Err(err) => (false, "Error", None, None, 1, logged_error(&err)),
         };
 
         if let Some(project_id) = about.project_id {
@@ -3579,7 +3976,7 @@ impl ChannelDispatcher {
             )
             .bind(Uuid::new_v4())
             .bind(project_id)
-            .bind(clip_text(webhook_url, 500))
+            .bind(clip_text(&logged_url, 500))
             .bind(&req_body)
             .bind(status_code)
             .bind(resp_body.as_deref())
@@ -3603,7 +4000,9 @@ impl ChannelDispatcher {
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = record_timeline_send_result(&self.pool, tid, tl_status, &status_message).await;
+            let _ = self
+                .record_send_result(tid, tl_status, &status_message)
+                .await;
         }
 
         ChannelDeliveryOutcome {
@@ -3625,6 +4024,37 @@ impl ChannelDispatcher {
         title: &str,
         markdown_message: &str,
         about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        // A workspace the counts have no channel for is not counted (`getDeliveryChannel`).
+        let channel = workspace_delivery_channel(workspace_type);
+        let mut delivery = self
+            .start_delivery(channel.unwrap_or(DeliveryChannel::Slack), about)
+            .on_settings(DeliveryConfig::Project);
+        let outcome = self
+            .send_workspace_dm_measured(
+                workspace_type,
+                target_channel_or_user,
+                title,
+                markdown_message,
+                about,
+                &mut delivery,
+            )
+            .await;
+        if channel.is_some() {
+            delivery.end_as_sent(outcome.sent);
+        }
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_workspace_dm_measured(
+        &self,
+        workspace_type: &str,
+        target_channel_or_user: &str,
+        title: &str,
+        markdown_message: &str,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let Some(project_id) = about.project_id else {
             let msg = "Project ID is required for workspace messages.".to_string();
@@ -3674,7 +4104,10 @@ impl ChannelDispatcher {
                                     format!("Slack message sent ({}).", res.ts),
                                 )
                             })
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| {
+                                delivery.set_failure_reason(slack_failure_reason(&e));
+                                e.to_string()
+                            })
                     }
                     None => Err("Slack workspace token is not configured.".to_string()),
                 }
@@ -3872,84 +4305,43 @@ impl ChannelDispatcher {
                         match (access_token, server_url) {
                             (Some(token), Some(base_url)) => {
                                 let base = base_url.trim_end_matches('/');
-                                let ips_res = resolve_url_ips(base).await;
-                                let ssrf_ok = match ips_res {
-                                    Ok(ips) => self
-                                        .webhook_ssrf_policy
-                                        .validate_url_and_ips(base, &ips)
-                                        .map_err(|e| e.to_string()),
-                                    Err(err) => Err(err),
-                                };
-                                if let Err(err) = ssrf_ok {
-                                    Err(format!("Mattermost server URL refused: {err}"))
-                                } else {
-                                    // Resolve botUserId via `/api/v4/users/me` if not stored.
-                                    if bot_user_id.is_none() {
-                                        if let Ok(resp) = self
-                                            .http_client
-                                            .get(format!("{base}/api/v4/users/me"))
-                                            .bearer_auth(&token)
-                                            .send()
-                                            .await
-                                        {
-                                            if resp.status().is_success() {
-                                                if let Ok(me) = resp.json::<Value>().await {
-                                                    bot_user_id = me
-                                                        .get("id")
-                                                        .and_then(Value::as_str)
-                                                        .map(str::to_owned);
+                                // The server's address is checked once, and every request of
+                                // the send goes to the address checked.
+                                match self.pinned_client_for(base).await {
+                                    Err(err) => {
+                                        Err(format!("Mattermost server URL refused: {err}"))
+                                    }
+                                    Ok(http_client) => {
+                                        // Resolve botUserId via `/api/v4/users/me` if not stored.
+                                        if bot_user_id.is_none() {
+                                            if let Ok(resp) = http_client
+                                                .get(format!("{base}/api/v4/users/me"))
+                                                .bearer_auth(&token)
+                                                .send()
+                                                .await
+                                            {
+                                                if resp.status().is_success() {
+                                                    if let Ok(me) = resp.json::<Value>().await {
+                                                        bot_user_id = me
+                                                            .get("id")
+                                                            .and_then(Value::as_str)
+                                                            .map(str::to_owned);
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
 
-                                    // Open a direct message channel `[botUserId, targetUserId]`
-                                    // via `POST /api/v4/channels/direct` (#14450 Finding 3).
-                                    let channel_id_res: Result<String, String> = if let Some(
-                                        ref bot_uid,
-                                    ) = bot_user_id
-                                    {
-                                        match self
-                                            .http_client
-                                            .post(format!("{base}/api/v4/channels/direct"))
-                                            .bearer_auth(&token)
-                                            .json(&json!([bot_uid, target_channel_or_user]))
-                                            .send()
-                                            .await
+                                        // Open a direct message channel `[botUserId, targetUserId]`
+                                        // via `POST /api/v4/channels/direct` (#14450 Finding 3).
+                                        let channel_id_res: Result<String, String> = if let Some(
+                                            ref bot_uid,
+                                        ) =
+                                            bot_user_id
                                         {
-                                            Ok(resp) if resp.status().is_success() => {
-                                                let body: Value =
-                                                    resp.json().await.unwrap_or_else(|_| json!({}));
-                                                body.get("id")
-                                                        .and_then(Value::as_str)
-                                                        .filter(|s| !s.is_empty())
-                                                        .map(str::to_owned)
-                                                        .ok_or_else(|| {
-                                                            "Mattermost direct channel response missing id."
-                                                                .to_string()
-                                                        })
-                                            }
-                                            Ok(resp) => Err(format!(
-                                                "Mattermost direct channel API returned HTTP {}",
-                                                resp.status()
-                                            )),
-                                            Err(err) => Err(err.to_string()),
-                                        }
-                                    } else {
-                                        Ok(target_channel_or_user.to_owned())
-                                    };
-
-                                    match channel_id_res {
-                                        Ok(channel_id) => {
-                                            let post_url = format!("{base}/api/v4/posts");
-                                            match self
-                                                .http_client
-                                                .post(&post_url)
+                                            match http_client
+                                                .post(format!("{base}/api/v4/channels/direct"))
                                                 .bearer_auth(&token)
-                                                .json(&json!({
-                                                    "channel_id": channel_id,
-                                                    "message": markdown_message,
-                                                }))
+                                                .json(&json!([bot_uid, target_channel_or_user]))
                                                 .send()
                                                 .await
                                             {
@@ -3958,23 +4350,61 @@ impl ChannelDispatcher {
                                                         .json()
                                                         .await
                                                         .unwrap_or_else(|_| json!({}));
-                                                    let pid = body
-                                                        .get("id")
+                                                    body.get("id")
                                                         .and_then(Value::as_str)
-                                                        .map(str::to_owned);
-                                                    Ok((
-                                                        pid,
-                                                        "Mattermost message sent.".to_string(),
-                                                    ))
+                                                        .filter(|s| !s.is_empty())
+                                                        .map(str::to_owned)
+                                                        .ok_or_else(|| {
+                                                            "Mattermost direct channel response missing id."
+                                                                .to_string()
+                                                        })
                                                 }
                                                 Ok(resp) => Err(format!(
-                                                    "Mattermost API returned HTTP {}",
-                                                    resp.status()
-                                                )),
+                                                "Mattermost direct channel API returned HTTP {}",
+                                                resp.status()
+                                            )),
                                                 Err(err) => Err(err.to_string()),
                                             }
+                                        } else {
+                                            Ok(target_channel_or_user.to_owned())
+                                        };
+
+                                        match channel_id_res {
+                                            Ok(channel_id) => {
+                                                let post_url = format!("{base}/api/v4/posts");
+                                                match http_client
+                                                    .post(&post_url)
+                                                    .bearer_auth(&token)
+                                                    .json(&json!({
+                                                        "channel_id": channel_id,
+                                                        "message": markdown_message,
+                                                    }))
+                                                    .send()
+                                                    .await
+                                                {
+                                                    Ok(resp) if resp.status().is_success() => {
+                                                        let body: Value = resp
+                                                            .json()
+                                                            .await
+                                                            .unwrap_or_else(|_| json!({}));
+                                                        let pid = body
+                                                            .get("id")
+                                                            .and_then(Value::as_str)
+                                                            .map(str::to_owned);
+                                                        Ok((
+                                                            pid,
+                                                            "Mattermost message sent.".to_string(),
+                                                        ))
+                                                    }
+                                                    Ok(resp) => Err(format!(
+                                                        "Mattermost API returned HTTP {}",
+                                                        resp.status()
+                                                    )),
+                                                    Err(err) => Err(err.to_string()),
+                                                }
+                                            }
+                                            Err(err) => Err(err),
                                         }
-                                        Err(err) => Err(err),
                                     }
                                 }
                             }
@@ -4039,7 +4469,9 @@ impl ChannelDispatcher {
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = record_timeline_send_result(&self.pool, tid, tl_status, &status_message).await;
+            let _ = self
+                .record_send_result(tid, tl_status, &status_message)
+                .await;
         }
 
         ChannelDeliveryOutcome {
@@ -4272,6 +4704,27 @@ impl UserNotificationService {
         req: &SendUserNotificationRequest,
         attachments: &[EmailFileAttachment],
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, attachments, false)
+            .await
+    }
+
+    /// [`Self::send_user_notification`], sent at once: its emails are never held back for a
+    /// rollup, nor counted towards one (Node's `forceImmediate`) - for a message that is urgent
+    /// although its event type can be rolled up, such as a critical security case's, or a
+    /// deadline's.
+    pub async fn send_user_notification_at_once(
+        &self,
+        req: &SendUserNotificationRequest,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, &[], true).await
+    }
+
+    async fn send_user_notification_as(
+        &self,
+        req: &SendUserNotificationRequest,
+        attachments: &[EmailFileAttachment],
+        at_once: bool,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
         let pool = self.dispatcher.pool();
         let row = sqlx::query(
             r#"SELECT s."alertByEmail", s."alertBySMS", s."alertByCall", s."alertByPush",
@@ -4348,7 +4801,8 @@ impl UserNotificationService {
                     .entry("notificationPreferencesUrl".to_string())
                     .or_insert_with(|| Value::String(prefs_url.clone()));
 
-                if attachments.is_empty()
+                if !at_once
+                    && attachments.is_empty()
                     && record_or_defer_owner_email(
                         pool,
                         req.project_id,
@@ -4645,7 +5099,7 @@ impl UserNotificationService {
             let rule_id_str = about
                 .on_call_duty_policy_escalation_rule_id
                 .map(|id| id.to_string());
-            let payload = build_personal_webhook_payload(
+            let mut payload = build_personal_webhook_payload(
                 &req.event_type,
                 Utc::now(),
                 &req.project_id.to_string(),
@@ -4656,7 +5110,23 @@ impl UserNotificationService {
                 Some(&req.email_envelope.subject),
                 Some(&req.sms_message),
             );
-            for (url, raw_secret) in webhooks {
+            if let (Some(case_id), Some(fields)) = (about.security_case_id, payload.as_object_mut())
+            {
+                fields.insert(
+                    "securityCaseId".to_string(),
+                    Value::String(case_id.to_string()),
+                );
+            }
+            for (stored_url, raw_secret) in webhooks {
+                // The address is kept encrypted at rest, as the secret is.
+                let Some(url) = self.dispatcher.decrypt_secret(Some(stored_url)) else {
+                    tracing::error!(
+                        user_id = %req.user_id,
+                        project_id = %req.project_id,
+                        "A webhook notification method was not sent to: its address cannot be read with this server's ENCRYPTION_SECRET."
+                    );
+                    continue;
+                };
                 let secret = self.dispatcher.decrypt_secret(raw_secret);
                 let out = self
                     .dispatcher
@@ -4674,10 +5144,13 @@ impl UserNotificationService {
 
         // 9. Custom Notification Channels (server-scoped, HTTP + MQTT, v1 payload, deliveryHealth;
         //    NEVER writes the channel's private URL into project-visible WebhookLog — #14456 F1/F2)
+        //    Nothing while custom channels are not active (Node's `getChannelsThatAreOn`,
+        //    which reads none then).
         if allow_non_chat
             && setting
                 .try_get::<bool, _>("alertByCustomChannel")
                 .unwrap_or(false)
+            && self.dispatcher.custom_channels_are_active()
         {
             let rows = match sqlx::query(
                 r#"SELECT "_id", "name", "webhookUrl", "secret", "transport", "deliveryHealth",
@@ -4763,6 +5236,10 @@ impl UserNotificationService {
                         None,
                     )
                     .await;
+                    // A custom channel is the server's own (`CustomNotificationChannelDeliveryService`).
+                    DeliveryDispatch::start(DeliveryChannel::CustomChannel)
+                        .for_project(Some(req.project_id))
+                        .end_as_sent(delivery.delivered);
                     record_custom_channel_health(
                         pool,
                         cid,
@@ -4963,6 +5440,18 @@ fn derive_push_entity_data(
     req: &SendUserNotificationRequest,
     about: &NotificationAbout,
 ) -> BTreeMap<String, String> {
+    // A push written as Node's `PushNotificationUtil` wrote it carries its own data
+    // (`crate::owner_words::PUSH_DATA_VAR`), sent as it is.
+    if let Some(Value::Object(own)) = req
+        .email_envelope
+        .vars
+        .get(crate::owner_words::PUSH_DATA_VAR)
+    {
+        return own
+            .iter()
+            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .collect();
+    }
     let mut data = BTreeMap::new();
     data.insert("projectId".to_owned(), req.project_id.to_string());
     if let (Some(et), Some(eid)) = (
@@ -5011,6 +5500,14 @@ fn derive_push_entity_data(
 
 /// Resolves DNS IPs for a webhook URL ahead of SSRF validation.
 pub async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
+    resolve_url_ips_with(&SystemResolver, raw_url).await
+}
+
+/// [`resolve_url_ips`], looking the host name up with `resolver`.
+pub async fn resolve_url_ips_with(
+    resolver: &dyn HostResolver,
+    raw_url: &str,
+) -> Result<Vec<IpAddr>, String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("invalid webhook URL: {e}"))?;
     let host = parsed
         .host_str()
@@ -5022,14 +5519,14 @@ pub async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
     if let Ok(ip) = bare.parse::<IpAddr>() {
         return Ok(vec![ip]);
     }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((bare, port))
+    let addrs = resolver
+        .resolve(bare)
         .await
         .map_err(|e| format!("failed to resolve webhook host '{bare}': {e}"))?;
     let mut ips = Vec::new();
-    for addr in addrs {
-        if !ips.contains(&addr.ip()) {
-            ips.push(addr.ip());
+    for ip in addrs {
+        if !ips.contains(&ip) {
+            ips.push(ip);
         }
     }
     if ips.is_empty() {

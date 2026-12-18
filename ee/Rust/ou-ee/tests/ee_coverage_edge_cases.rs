@@ -29,9 +29,11 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
-    classify_marketplace_license, run_self_hosted_usage_job, CloudMarketplaceState,
-    SelfHostedMarketplaceConfig, SelfHostedReportOutcome, SelfHostedUsageState,
-    SelfHostedUsageStore, SelfHostedUsageTransport, SELF_HOSTED_USAGE_LOCK_KEY,
+    classify_marketplace_license, hour_start_of, run_self_hosted_usage_job, CloudMarketplaceKind,
+    CloudMarketplaceState, ObservedHour, SelfHostedMarketplaceConfig, SelfHostedMarketplaceSetup,
+    SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageRunResult, SelfHostedUsageState,
+    SelfHostedUsageStore, SelfHostedUsageTransport, StoredSelfHostedBilling,
+    AWS_SELF_HOSTED_PRODUCT_CODES, SELF_HOSTED_USAGE_LOCK_KEY,
 };
 use ou_ee::scim::{
     build_scim_api_router, build_scim_identity_router, ScimApiState, ScimConnectionConfig,
@@ -62,9 +64,9 @@ impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
         ou_ee::marketplace::ResolvedMarketplacePurchase,
         ou_ee::marketplace::MarketplaceTokenRefusal,
     > {
-        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
-            external_subscription_id: token.to_string(),
-        })
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase::new(
+            token.to_string(),
+        ))
     }
 }
 
@@ -227,27 +229,64 @@ struct MemStore(RwLock<SelfHostedUsageState>);
 
 #[async_trait]
 impl SelfHostedUsageStore for MemStore {
-    async fn load(&self) -> Result<SelfHostedUsageState, String> {
-        Ok(self.0.read().clone())
+    async fn load(&self) -> Result<Option<StoredSelfHostedBilling>, String> {
+        Ok(Some(StoredSelfHostedBilling {
+            state: Some(self.0.read().clone()),
+            instance_id: None,
+        }))
     }
     async fn save(&self, state: &SelfHostedUsageState) -> Result<(), String> {
         *self.0.write() = state.clone();
         Ok(())
     }
+    async fn count_users(&self) -> Result<u64, String> {
+        Ok(5)
+    }
 }
 
 #[derive(Debug)]
-struct FixedTransport(SelfHostedReportOutcome);
+struct FixedTransport(SelfHostedUsageOutcome);
 
 #[async_trait]
 impl SelfHostedUsageTransport for FixedTransport {
-    async fn report_usage(
-        &self,
-        _hour: chrono::DateTime<Utc>,
-        _user_count: u64,
-    ) -> SelfHostedReportOutcome {
-        self.0
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        CloudMarketplaceKind::Aws
     }
+    fn max_report_age(&self) -> ChronoDuration {
+        ChronoDuration::hours(5)
+    }
+    fn accepts_zero_quantity(&self) -> bool {
+        true
+    }
+    async fn report(&self, _report: &SelfHostedUsageReport) -> SelfHostedUsageOutcome {
+        self.0.clone()
+    }
+}
+
+/// A state whose watched hour has ended: the next run reports it.
+fn with_an_hour_to_report() -> MemStore {
+    MemStore(RwLock::new(SelfHostedUsageState {
+        observed_hour: Some(ObservedHour {
+            start: hour_start_of(Utc::now()) - ChronoDuration::hours(1),
+            max_users: 5,
+        }),
+        ..SelfHostedUsageState::empty(CloudMarketplaceKind::Aws)
+    }))
+}
+
+async fn run_with(
+    lock: &LocalCacheBackend,
+    store: &MemStore,
+    outcome: SelfHostedUsageOutcome,
+) -> Result<SelfHostedUsageRunResult, Box<dyn std::error::Error>> {
+    let transport: Arc<dyn SelfHostedUsageTransport> = Arc::new(FixedTransport(outcome));
+    let reporter = |_: &SelfHostedMarketplaceConfig| Arc::clone(&transport);
+    let setup = SelfHostedMarketplaceSetup::Configured(SelfHostedMarketplaceConfig::Aws {
+        product_code: AWS_SELF_HOSTED_PRODUCT_CODES[0].to_string(),
+        region: "us-east-1".to_string(),
+        web_identity_token_file: "/var/run/secrets/token".to_string(),
+    });
+    Ok(run_self_hosted_usage_job(&setup, false, &reporter, lock, store, Utc::now()).await?)
 }
 
 #[tokio::test]
@@ -645,41 +684,41 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         .acquire(SELF_HOSTED_USAGE_LOCK_KEY, Duration::from_secs(60))
         .await?;
     assert!(held.is_some());
-    let mem = MemStore(RwLock::new(SelfHostedUsageState::default()));
-    assert!(
-        !run_self_hosted_usage_job(
-            &lock,
-            &mem,
-            &FixedTransport(SelfHostedReportOutcome::Accepted),
-            5,
-            Utc::now()
-        )
-        .await?
-    );
+    // While another run holds the lock, nothing is reported.
+    let mem = with_an_hour_to_report();
+    let skipped = run_with(
+        &lock,
+        &mem,
+        SelfHostedUsageOutcome::Accepted {
+            report_id: "r".to_string(),
+        },
+    )
+    .await?;
+    assert!(matches!(skipped, SelfHostedUsageRunResult::Skipped(_)));
+    assert_eq!(skipped.reports_sent(), 0);
     if let Some(l) = held {
         let _ = lock.release(&l).await;
     }
-    assert!(
-        run_self_hosted_usage_job(
-            &lock,
-            &mem,
-            &FixedTransport(SelfHostedReportOutcome::Refused),
-            5,
-            Utc::now()
-        )
-        .await?
-    );
-    let mem_tr = MemStore(RwLock::new(SelfHostedUsageState::default()));
-    assert!(
-        !run_self_hosted_usage_job(
-            &lock,
-            &mem_tr,
-            &FixedTransport(SelfHostedReportOutcome::TransientError),
-            5,
-            Utc::now()
-        )
-        .await?
-    );
+    // A refusal changes the license; an outage does not.
+    let refused = run_with(
+        &lock,
+        &mem,
+        SelfHostedUsageOutcome::NotEntitled {
+            detail: "not subscribed".to_string(),
+        },
+    )
+    .await?;
+    assert!(refused.license_changed());
+    let retried = run_with(
+        &lock,
+        &with_an_hour_to_report(),
+        SelfHostedUsageOutcome::Retry {
+            detail: "busy".to_string(),
+        },
+    )
+    .await?;
+    assert!(!retried.license_changed());
+    assert_eq!(retried.reports_sent(), 1);
 
     // 2. Cloud marketplace remaining routes: GCP GET 400 + POST 303 + events 200, Azure 200, Vercel GET/PATCH/DELETE installation & resources + unconfigured 404
     let cm = Arc::new(CloudMarketplaceState {

@@ -4,6 +4,7 @@
 use crate::live_clients::{
     meraki_region_spec, normalize_device_management_provider, WORKER_QUEUE_NAME,
 };
+use crate::openstack_notices::NoticeAddress;
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -11,7 +12,7 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 use rand::RngCore;
@@ -1324,7 +1325,6 @@ pub fn keep_cloud_added_metric_for(
 // ============================================================================
 
 const MERAKI_VALID_INTERVALS: &[i64] = &[5, 10, 15, 30, 60];
-const MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT: i64 = 25;
 const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
     "username",
     "password",
@@ -1469,6 +1469,11 @@ pub fn validate_outbound_http_url(
     if is_forbidden_hostname(host) {
         return Err(DbError::BadData(format!(
             "{label} cannot target an internal or loopback address."
+        )));
+    }
+    if !allow_private && is_private_hostname(host) {
+        return Err(DbError::BadData(format!(
+            "{label} cannot target an internal or private network host."
         )));
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -3471,55 +3476,7 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
     }
 }
 
-// ---------- 10. HostCredentialProfileHooks ----------
-
-struct HostCredentialProfileHooks;
-
-const HOST_CRED_SECRET_FLAGS: &[(&str, &str)] = &[
-    ("password", "isPasswordSet"),
-    ("sshPrivateKey", "isSshPrivateKeySet"),
-    ("sshPassphrase", "isSshPassphraseSet"),
-    ("snmpCommunity", "isSnmpCommunitySet"),
-    ("snmpV3AuthKey", "isSnmpV3AuthKeySet"),
-    ("snmpV3PrivKey", "isSnmpV3PrivKeySet"),
-];
-
-struct HostCredUpdateCarry {
-    credentials_changed: bool,
-    updated_flags: Vec<(Uuid, [bool; 6])>,
-}
-
-fn validate_host_cred_protocol(protocol: &str) -> Result<&'static str, DbError> {
-    match protocol.trim().to_ascii_lowercase().as_str() {
-        "ssh" => Ok("SSH"),
-        "winrm" => Ok("WinRM"),
-        "snmp" => Ok("SNMP"),
-        "redfish" => Ok("Redfish"),
-        _ => Err(DbError::BadData(
-            "protocol must be SSH, WinRM, SNMP, or Redfish.".to_string(),
-        )),
-    }
-}
-
-fn default_host_cred_auth_method(protocol: &str) -> &'static str {
-    match protocol {
-        "SSH" => "SshKey",
-        "WinRM" => "Password",
-        "SNMP" => "SnmpV2c",
-        "Redfish" => "Password",
-        _ => "Password",
-    }
-}
-
-fn next_secret_flag(incoming: Option<&Value>, saved_flag: bool) -> bool {
-    match incoming {
-        None => saved_flag,
-        Some(Value::Null) => false,
-        Some(Value::String(s)) if s.trim().is_empty() => saved_flag,
-        Some(Value::String(_)) => true,
-        Some(_) => saved_flag,
-    }
-}
+// ---------- 10. HostCredentialProfile flags ----------
 
 /// One-off repair backfilling all six `is*Set` columns on existing `HostCredentialProfile` rows (`#14467` Finding 4).
 pub async fn repair_host_credential_profile_flags(pool: &PgPool) -> Result<u64, DbError> {
@@ -3546,503 +3503,6 @@ pub async fn repair_host_credential_profile_flags(pool: &PgPool) -> Result<u64, 
     .await
     .map_err(|e| DbError::Database(format!("Could not repair HostCredentialProfile flags: {e}")))?;
     Ok(res.rows_affected())
-}
-
-#[async_trait]
-impl ModelHooks for HostCredentialProfileHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let name = row_str(&create_by.data, "name").to_string();
-        if name.is_empty() {
-            return Err(DbError::BadData(
-                "Credential profile name is required.".to_string(),
-            ));
-        }
-        create_by.data.insert("name".to_string(), json!(name));
-
-        let protocol = validate_host_cred_protocol(row_str(&create_by.data, "protocol"))?;
-        create_by
-            .data
-            .insert("protocol".to_string(), json!(protocol));
-        if row_str(&create_by.data, "authMethod").is_empty() {
-            create_by.data.insert(
-                "authMethod".to_string(),
-                json!(default_host_cred_auth_method(protocol)),
-            );
-        }
-        for trim_col in ["username", "winRmDomain"] {
-            if let Some(s) = create_by.data.get(trim_col).and_then(Value::as_str) {
-                let t = s.trim();
-                if t.is_empty() {
-                    create_by.data.insert(trim_col.to_string(), Value::Null);
-                } else {
-                    create_by.data.insert(trim_col.to_string(), json!(t));
-                }
-            }
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        for &(secret_col, flag_col) in HOST_CRED_SECRET_FLAGS {
-            let is_set = on_create
-                .create_by
-                .data
-                .get(secret_col)
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            on_create
-                .create_by
-                .data
-                .insert(flag_col.to_string(), json!(is_set));
-        }
-        on_create
-            .create_by
-            .data
-            .insert("credentialsUpdatedAt".to_string(), json!(now_iso));
-        Ok(())
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if let Some(n) = update_by.data.get("name").and_then(Value::as_str) {
-            let t = n.trim();
-            if t.is_empty() {
-                return Err(DbError::BadData(
-                    "Credential profile name is required.".to_string(),
-                ));
-            }
-            update_by.data.insert("name".to_string(), json!(t));
-        }
-        for trim_col in ["username", "winRmDomain"] {
-            if let Some(s) = update_by.data.get(trim_col).and_then(Value::as_str) {
-                let t = s.trim();
-                update_by.data.insert(
-                    trim_col.to_string(),
-                    if t.is_empty() { Value::Null } else { json!(t) },
-                );
-            }
-        }
-        if update_by.data.contains_key("protocol") {
-            let p = validate_host_cred_protocol(row_str(&update_by.data, "protocol"))?;
-            update_by.data.insert("protocol".to_string(), json!(p));
-        }
-
-        let cred_cols_touched = update_by.data.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "name" | "description" | "updatedAt" | "lastModifiedAt" | "lastModifiedByUserId"
-            )
-        });
-        if !cred_cols_touched {
-            return Ok(OnUpdate::new(update_by));
-        }
-
-        let select: Map<String, Value> = HOST_CRED_SECRET_FLAGS
-            .iter()
-            .map(|(_, flag_col)| ((*flag_col).to_string(), Value::Bool(true)))
-            .chain(std::iter::once(("_id".to_string(), Value::Bool(true))))
-            .collect();
-        let rows = ctx
-            .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?;
-
-        let mut updated_flags = Vec::new();
-        for row in &rows {
-            let Some(id) = extract_uuid_value(row.get("_id")) else {
-                continue;
-            };
-            let mut flags = [false; 6];
-            for (idx, &(secret_col, flag_col)) in HOST_CRED_SECRET_FLAGS.iter().enumerate() {
-                let saved = row.get(flag_col).and_then(Value::as_bool).unwrap_or(false);
-                flags[idx] = next_secret_flag(update_by.data.get(secret_col), saved);
-            }
-            updated_flags.push((id, flags));
-        }
-
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(HostCredUpdateCarry {
-                credentials_changed: true,
-                updated_flags,
-            }),
-        ))
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_update.carry_forward.take::<HostCredUpdateCarry>() else {
-            return Ok(());
-        };
-        if !carry.credentials_changed {
-            return Ok(());
-        }
-        let now = Utc::now();
-        if let Some(pool) = ctx.service.primary_pool() {
-            for (id, flags) in carry.updated_flags {
-                let _ = sqlx::query(
-                    r#"UPDATE "HostCredentialProfile"
-                       SET "isPasswordSet" = $2,
-                           "isSshPrivateKeySet" = $3,
-                           "isSshPassphraseSet" = $4,
-                           "isSnmpCommunitySet" = $5,
-                           "isSnmpV3AuthKeySet" = $6,
-                           "isSnmpV3PrivKeySet" = $7,
-                           "credentialsUpdatedAt" = $8
-                       WHERE "_id" = $1"#,
-                )
-                .bind(id)
-                .bind(flags[0])
-                .bind(flags[1])
-                .bind(flags[2])
-                .bind(flags[3])
-                .bind(flags[4])
-                .bind(flags[5])
-                .bind(now)
-                .execute(pool)
-                .await;
-
-                // Resume Probe-collected hosts stuck in AuthFailed.
-                let _ = sqlx::query(
-                    r#"UPDATE "Host"
-                       SET "collectionStatus" = 'Pending',
-                           "nextCollectionAt" = $2,
-                           "collectionSettingsVersion" = COALESCE("collectionSettingsVersion", 0) + 1
-                       WHERE "hostCredentialProfileId" = $1
-                         AND "collectionMethod" = 'Probe'
-                         AND "collectionStatus" = 'AuthFailed'
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .bind(now)
-                .execute(pool)
-                .await;
-            }
-        }
-        Ok(())
-    }
-
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        let select: Map<String, Value> = ["_id", "name"]
-            .iter()
-            .map(|c| ((*c).to_string(), Value::Bool(true)))
-            .collect();
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-            .await?;
-        if let Some(pool) = ctx.service.primary_pool() {
-            for row in &rows {
-                let Some(id) = extract_uuid_value(row.get("_id")) else {
-                    continue;
-                };
-                let label = row_str(row, "name");
-                let label = if label.is_empty() {
-                    "This credential profile"
-                } else {
-                    label
-                };
-                let count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "Host"
-                       WHERE "hostCredentialProfileId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0);
-                if count > 0 {
-                    let noun = if count == 1 { "host" } else { "hosts" };
-                    return Err(DbError::BadData(format!(
-                        "{label} is still used by {count} {noun}. Reassign or switch those {noun} before deleting this credential profile."
-                    )));
-                }
-            }
-        }
-        Ok(OnDelete::new(delete_by))
-    }
-}
-
-// ---------- 11. ExternalMcpServerHooks ----------
-
-struct ExternalMcpServerHooks;
-
-fn apply_mcp_auth_rules(
-    data: &mut Map<String, Value>,
-    existing: Option<&Map<String, Value>>,
-) -> Result<(), DbError> {
-    let url_raw = data
-        .get("url")
-        .and_then(Value::as_str)
-        .or_else(|| existing.and_then(|e| e.get("url").and_then(Value::as_str)))
-        .unwrap_or("");
-    let valid_url = validate_outbound_http_url(url_raw, "External MCP server URL", true)?;
-    if data.contains_key("url") || existing.is_none() {
-        data.insert("url".to_string(), json!(valid_url));
-    }
-
-    if let Some(t) = data.get("toolCallTimeoutInSeconds").and_then(Value::as_i64) {
-        if !(5..=300).contains(&t) {
-            return Err(DbError::BadData(
-                "toolCallTimeoutInSeconds must be between 5 and 300 seconds.".to_string(),
-            ));
-        }
-    }
-
-    let auth_type = data
-        .get("authType")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            existing
-                .and_then(|e| e.get("authType").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("None")
-        .to_string();
-
-    if !matches!(
-        auth_type.as_str(),
-        "None" | "Bearer" | "CustomHeaders" | "OAuth"
-    ) {
-        return Err(DbError::BadData(
-            "authType must be None, Bearer, CustomHeaders, or OAuth.".to_string(),
-        ));
-    }
-    data.insert("authType".to_string(), json!(auth_type));
-
-    let effective_str = |key: &str| -> String {
-        data.get(key)
-            .and_then(Value::as_str)
-            .or_else(|| existing.and_then(|e| e.get(key).and_then(Value::as_str)))
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string()
-    };
-
-    // Preserve _oneuptimeRunnerProxy header if present while clearing stale sign-in columns.
-    let runner_proxy = data
-        .get("headers")
-        .and_then(Value::as_object)
-        .and_then(|h| h.get("_oneuptimeRunnerProxy"))
-        .or_else(|| {
-            existing
-                .and_then(|e| e.get("headers").and_then(Value::as_object))
-                .and_then(|h| h.get("_oneuptimeRunnerProxy"))
-        })
-        .cloned();
-
-    match auth_type.as_str() {
-        "None" => {
-            data.insert("bearerToken".to_string(), Value::Null);
-            for k in [
-                "oauthTokenUrl",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthScope",
-                "oauthAudience",
-            ] {
-                data.insert(k.to_string(), Value::Null);
-            }
-            if let Some(proxy) = runner_proxy {
-                let mut h = Map::new();
-                h.insert("_oneuptimeRunnerProxy".to_string(), proxy);
-                data.insert("headers".to_string(), Value::Object(h));
-            } else {
-                data.insert("headers".to_string(), Value::Null);
-            }
-        }
-        "Bearer" => {
-            if effective_str("bearerToken").is_empty() {
-                return Err(DbError::BadData(
-                    "bearerToken is required when authType is Bearer.".to_string(),
-                ));
-            }
-            for k in [
-                "oauthTokenUrl",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthScope",
-                "oauthAudience",
-            ] {
-                data.insert(k.to_string(), Value::Null);
-            }
-            if let Some(proxy) = runner_proxy {
-                let mut h = Map::new();
-                h.insert("_oneuptimeRunnerProxy".to_string(), proxy);
-                data.insert("headers".to_string(), Value::Object(h));
-            } else {
-                data.insert("headers".to_string(), Value::Null);
-            }
-        }
-        "CustomHeaders" => {
-            data.insert("bearerToken".to_string(), Value::Null);
-            for k in [
-                "oauthTokenUrl",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthScope",
-                "oauthAudience",
-            ] {
-                data.insert(k.to_string(), Value::Null);
-            }
-            let headers_obj = data
-                .get("headers")
-                .and_then(Value::as_object)
-                .cloned()
-                .or_else(|| {
-                    existing.and_then(|e| e.get("headers").and_then(Value::as_object).cloned())
-                })
-                .unwrap_or_default();
-            let trimmed: Map<String, Value> = headers_obj
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    let kt = k.trim().to_string();
-                    if kt.is_empty() {
-                        return None;
-                    }
-                    Some((kt, v))
-                })
-                .collect();
-            let non_proxy_count = trimmed
-                .keys()
-                .filter(|k| k.as_str() != "_oneuptimeRunnerProxy")
-                .count();
-            if non_proxy_count == 0 {
-                return Err(DbError::BadData(
-                    "At least one header is required when authType is CustomHeaders.".to_string(),
-                ));
-            }
-            data.insert("headers".to_string(), Value::Object(trimmed));
-        }
-        "OAuth" => {
-            let token_url = effective_str("oauthTokenUrl");
-            validate_outbound_http_url(&token_url, "oauthTokenUrl", true)?;
-            if effective_str("oauthClientId").is_empty()
-                || effective_str("oauthClientSecret").is_empty()
-            {
-                return Err(DbError::BadData(
-                    "oauthClientId and oauthClientSecret are required when authType is OAuth."
-                        .to_string(),
-                ));
-            }
-            data.insert("bearerToken".to_string(), Value::Null);
-            if let Some(proxy) = runner_proxy {
-                let mut h = Map::new();
-                h.insert("_oneuptimeRunnerProxy".to_string(), proxy);
-                data.insert("headers".to_string(), Value::Object(h));
-            } else {
-                data.insert("headers".to_string(), Value::Null);
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ExternalMcpServerHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if let (Some(pool), Some(pid)) = (
-            ctx.service.primary_pool(),
-            extract_uuid_value(create_by.data.get("projectId")),
-        ) {
-            let count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)::bigint FROM "ExternalMcpServer"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if count >= MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT {
-                return Err(DbError::BadData(format!(
-                    "A project can have at most {MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT} external MCP servers."
-                )));
-            }
-        }
-        apply_mcp_auth_rules(&mut create_by.data, None)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        // Drop empty strings on secret columns so untouched edit forms preserve stored secrets.
-        for secret_col in ["bearerToken", "oauthClientSecret"] {
-            if let Some(Value::String(s)) = update_by.data.get(secret_col) {
-                if s.trim().is_empty() {
-                    update_by.data.remove(secret_col);
-                }
-            }
-        }
-        if let Some(Value::Object(h)) = update_by.data.get("headers") {
-            if h.is_empty() {
-                update_by.data.remove("headers");
-            }
-        }
-
-        let touches_conn = [
-            "url",
-            "authType",
-            "bearerToken",
-            "headers",
-            "oauthTokenUrl",
-            "oauthClientId",
-            "oauthClientSecret",
-            "oauthScope",
-            "oauthAudience",
-            "toolCallTimeoutInSeconds",
-        ]
-        .iter()
-        .any(|c| update_by.data.contains_key(*c));
-        if !touches_conn {
-            return Ok(OnUpdate::new(update_by));
-        }
-
-        let select: Map<String, Value> =
-            std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
-        let rows = ctx
-            .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?;
-        if let Some(existing_id) = rows.first().and_then(|r| extract_uuid_value(r.get("_id"))) {
-            let full_existing = ctx
-                .service
-                .find_one_by_id(ctx.table, existing_id, None, &InteractionProps::root())
-                .await?;
-            let existing = full_existing.as_ref().unwrap_or(&rows[0]);
-            apply_mcp_auth_rules(&mut update_by.data, Some(existing))?;
-        }
-        Ok(OnUpdate::new(update_by))
-    }
 }
 
 // ---------- 12. ProjectSMTPConfigHooks ----------
@@ -4572,17 +4032,15 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
             ));
         }
 
-        let email = row_str(&create_by.data, "email").to_string();
-        let webhook = row_str(&create_by.data, "webhookUrl").to_string();
-        let status_page_id = extract_uuid_value(create_by.data.get("statusPageId"));
-        let recipients = usize::from(!email.is_empty())
-            + usize::from(!webhook.is_empty())
-            + usize::from(status_page_id.is_some());
-        if recipients != 1 {
+        if NoticeAddress::of_record(&create_by.data)
+            .channel()
+            .is_none()
+        {
             return Err(DbError::BadData(
                 "Choose exactly one recipient: email, webhookUrl, or statusPageId.".to_string(),
             ));
         }
+        let webhook = row_str(&create_by.data, "webhookUrl").to_string();
         if !webhook.is_empty() {
             let valid = validate_outbound_http_url(&webhook, "webhookUrl", true)?;
             create_by
@@ -4590,57 +4048,36 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
                 .insert("webhookUrl".to_string(), json!(valid));
         }
 
-        if let (Some(pool), Some(pid), Some(cid)) = (
-            ctx.service.primary_pool(),
-            extract_uuid_value(create_by.data.get("projectId")),
-            extract_uuid_value(create_by.data.get("openStackCloudId")),
-        ) {
-            let dup: i64 = if !email.is_empty() {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND LOWER("email") = LOWER($4)
-                         AND "deletedAt" IS NULL"#,
+        // The project's other notices, read through the service: a webhook's address is kept
+        // encrypted at rest, so no query can look for it.
+        let told: Map<String, Value> = ["projectId", "openStackCloudId", "openStackProjectId"]
+            .into_iter()
+            .filter_map(|column| Some((column.to_string(), create_by.data.get(column)?.clone())))
+            .collect();
+        if told.len() == 3 {
+            let select = ["email", "webhookUrl", "statusPageId"]
+                .map(|column| (column.to_string(), Value::Bool(true)))
+                .into_iter()
+                .collect();
+            let notices = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    told,
+                    Some(&select),
+                    None,
+                    0,
+                    1000,
+                    &InteractionProps::root(),
+                    false,
                 )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(&email)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else if !webhook.is_empty() {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND "webhookUrl" = $4
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(&webhook)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else if let Some(spid) = status_page_id {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND "statusPageId" = $4
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(spid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else {
-                0
-            };
-            if dup > 0 {
+                .await?;
+            let recipient = NoticeAddress::of_record(&create_by.data).recipient();
+            if notices
+                .rows
+                .iter()
+                .any(|notice| NoticeAddress::of_record(notice).recipient() == recipient)
+            {
                 return Err(DbError::BadData(
                     "This project already tells that recipient.".to_string(),
                 ));
@@ -4713,177 +4150,9 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
     }
 }
 
-// ---------- 15. XcpNgConnectionHooks ----------
-
-struct XcpNgConnectionHooks;
-
-struct XcpNgUpdateCarry {
-    token_changed_ids: Vec<(Uuid, bool)>,
-    password_changed: Option<bool>,
-    openmetrics_changed: Option<bool>,
-}
-
-#[async_trait]
-impl ModelHooks for XcpNgConnectionHooks {
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        let has_token = on_create
-            .create_by
-            .data
-            .get("apiToken")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        let has_password = on_create
-            .create_by
-            .data
-            .get("password")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        let has_om = on_create
-            .create_by
-            .data
-            .get("openMetricsSecret")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        on_create
-            .create_by
-            .data
-            .insert("isApiTokenSet".to_string(), json!(has_token));
-        on_create
-            .create_by
-            .data
-            .insert("isPasswordSet".to_string(), json!(has_password));
-        on_create
-            .create_by
-            .data
-            .insert("isOpenMetricsSecretSet".to_string(), json!(has_om));
-        on_create.create_by.data.insert(
-            "credentialsUpdatedAt".to_string(),
-            json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
-        );
-        Ok(())
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        let touches_token = update_by.data.contains_key("apiToken");
-        let touches_pw = update_by.data.contains_key("password");
-        let touches_om = update_by.data.contains_key("openMetricsSecret");
-        if !touches_token && !touches_pw && !touches_om {
-            return Ok(OnUpdate::new(update_by));
-        }
-
-        let select: Map<String, Value> =
-            std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
-        let rows = ctx
-            .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?;
-        let token_set_opt = match update_by.data.get("apiToken") {
-            Some(Value::Null) => Some(false),
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(true),
-            _ => None,
-        };
-        let password_changed = match update_by.data.get("password") {
-            Some(Value::Null) => Some(false),
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(true),
-            _ => None,
-        };
-        let openmetrics_changed = match update_by.data.get("openMetricsSecret") {
-            Some(Value::Null) => Some(false),
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(true),
-            _ => None,
-        };
-
-        let token_changed_ids: Vec<(Uuid, bool)> = if let Some(is_set) = token_set_opt {
-            rows.iter()
-                .filter_map(|r| extract_uuid_value(r.get("_id")).map(|id| (id, is_set)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(XcpNgUpdateCarry {
-                token_changed_ids,
-                password_changed,
-                openmetrics_changed,
-            }),
-        ))
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_update.carry_forward.take::<XcpNgUpdateCarry>() else {
-            return Ok(());
-        };
-        let now = Utc::now();
-        if let Some(pool) = ctx.service.primary_pool() {
-            for (id, is_set) in carry.token_changed_ids {
-                // Token rotated or cleared: clear stale expiry & warning timestamp immediately!
-                let _ = sqlx::query(
-                    r#"UPDATE "XcpNgConnection"
-                       SET "isApiTokenSet" = $2,
-                           "apiTokenExpiresAt" = NULL,
-                           "apiTokenExpiryWarnedAt" = NULL,
-                           "credentialsUpdatedAt" = $3,
-                           "collectionSettingsVersion" = COALESCE("collectionSettingsVersion", 0) + 1
-                       WHERE "_id" = $1"#,
-                )
-                .bind(id)
-                .bind(is_set)
-                .bind(now)
-                .execute(pool)
-                .await;
-            }
-            if let Some(pw_set) = carry.password_changed {
-                for &id in updated_ids {
-                    let _ = sqlx::query(
-                        r#"UPDATE "XcpNgConnection"
-                           SET "isPasswordSet" = $2,
-                               "credentialsUpdatedAt" = $3
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(id)
-                    .bind(pw_set)
-                    .bind(now)
-                    .execute(pool)
-                    .await;
-                }
-            }
-            if let Some(om_set) = carry.openmetrics_changed {
-                for &id in updated_ids {
-                    let _ = sqlx::query(
-                        r#"UPDATE "XcpNgConnection"
-                           SET "isOpenMetricsSecretSet" = $2,
-                               "credentialsUpdatedAt" = $3
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(id)
-                    .bind(om_set)
-                    .bind(now)
-                    .execute(pool)
-                    .await;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Registers all 15 connection, secret-merging, credential, and notice model hooks
-/// (`#14467` Findings 3, 4, 6, 7) into `registry`.
+/// Registers the 13 connection, secret-merging, credential, and notice model hooks
+/// (`#14467` Findings 3, 4, 6, 7) into `registry`. An XCP-ng connection's and a host credential
+/// profile's are with the other connections a probe collects (`crate::infra_hooks`).
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
 /// `crate::cloud_parity::register_connection_and_credential_hooks(registry)?;`
@@ -4914,11 +4183,6 @@ pub fn register_connection_and_credential_hooks(
     registry.register_additional("AuditLogExport", Arc::new(AuditLogExportHooks))?;
     registry.register_additional("VideoCallConnection", Arc::new(VideoCallConnectionHooks))?;
     registry.register_additional("ProjectCallSMSConfig", Arc::new(ProjectCallSMSConfigHooks))?;
-    registry.register_additional(
-        "HostCredentialProfile",
-        Arc::new(HostCredentialProfileHooks),
-    )?;
-    registry.register_additional("ExternalMcpServer", Arc::new(ExternalMcpServerHooks))?;
     registry.register_additional("ProjectSMTPConfig", Arc::new(ProjectSMTPConfigHooks))?;
     registry.register_additional(
         "CustomNotificationChannel",
@@ -4928,7 +4192,6 @@ pub fn register_connection_and_credential_hooks(
         "OpenStackProjectNotice",
         Arc::new(OpenStackProjectNoticeHooks),
     )?;
-    registry.register_additional("XcpNgConnection", Arc::new(XcpNgConnectionHooks))?;
     Ok(())
 }
 

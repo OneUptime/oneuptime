@@ -8,7 +8,8 @@
 //! - [`LiveNotificationDispatcher`] on `MailService`, `PgTwilioAccounts`,
 //!   Expo Push, Slack, Microsoft Teams, Telegram, WhatsApp, webhooks and
 //!   SSRF-guarded holiday calendar feeds,
-//! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL,
+//! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL (the "Generate with AI"
+//!   postmortems and notes of incidents, episodes, alerts and scheduled maintenance),
 //! - [`PgTranscriptProvider`] on `"IncidentVideoCall"` + `"VideoCallConnection"`,
 //! - [`ServerProducts`] enforcing Admin Dashboard > Settings > Products switches,
 //! - the datastores' shared cache (Valkey in HA mode) for the calendar feeds'
@@ -21,23 +22,53 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::InteractionProps;
+use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
+use ou_domain_incidents::incidents_api::{
+    read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest,
+};
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
+use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
-    DomainError, IncidentsDomainState, IncidentsSharedParts, SystemClock,
+    DomainError, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, OnCallStore,
+    SystemClock,
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_mcp::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
+use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
+use serde_json::Value;
 
 use crate::features::{Context, WiredParts};
 use crate::keys;
+
+/// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with: the
+/// projects' Twilio configs and the server's own (`GLOBAL_TWILIO_`, else the saved one), their
+/// auth tokens read with the installation's encryption secret. The on-call keypad and the SMS
+/// and call status callbacks are checked against them.
+pub(crate) fn twilio_accounts(context: &Context<'_>) -> Arc<PgTwilioAccounts> {
+    Arc::new(PgTwilioAccounts::new(
+        context.datastores.postgres.clone(),
+        keys::encryption_secret(context.env),
+        context.env.previous_encryption_secret(),
+        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names)),
+    ))
+}
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -52,24 +83,53 @@ pub fn router(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     ai_service: Arc<AiService>,
-) -> Result<(Router, WiredParts), DomainError> {
+) -> Result<(Router, WiredParts, Arc<dyn McpAiOutcomes>), DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.previous_encryption_secret();
-    let server_twilio =
-        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names));
-    let twilio_accounts = Arc::new(PgTwilioAccounts::new(
-        pool.clone(),
-        secret.clone(),
-        previous.clone(),
-        server_twilio,
-    ));
+    let twilio_accounts = twilio_accounts(context);
     let mail = Arc::new(crate::mail::mail_service(
         context.config,
         context.env,
         context.database,
         Some(context.datastores.cache_backend()),
     ));
+    // Which Enterprise features work now: a page or a notification reaches a custom channel only
+    // while custom channels are active.
+    let enterprise_features = crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    );
+    // How a save of a schedule's layers and a write of a user override tell the people they
+    // put on call at once, through their notification settings, as the workers' hand-off does,
+    // and put them in the Slack user groups and Microsoft Teams tags that follow the schedule.
+    let schedule_change_teller = Arc::new(
+        ScheduleChangeTeller::new(
+            pool.clone(),
+            UserNotificationService::new(
+                ChannelDispatcher::new(
+                    pool.clone(),
+                    Some(Arc::clone(&mail)),
+                    context.env,
+                    crate::billing_enabled(context.env),
+                    context.config.base_url(),
+                )
+                .with_cache(context.datastores.cache_backend())
+                .with_enterprise_features(Arc::clone(&enterprise_features)),
+            ),
+            Semaphore::from_backend(context.datastores.cache.as_deref()),
+            PolicyChannels {
+                service: context.database.service(),
+                workspaces: Arc::new(context.database.workspace_messaging()),
+                dashboard_url: DashboardUrl::from_env(context.env),
+            },
+        )
+        .with_user_groups(Arc::new(crate::platform::workspace_user_groups(context))),
+    );
+    context
+        .database
+        .set_schedule_change_teller(Arc::clone(&schedule_change_teller));
     let mut dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail),
@@ -80,7 +140,8 @@ pub fn router(
     .with_billing_enabled(crate::billing_enabled(context.env))
     .with_public_base_url(context.config.base_url())
     .with_signing_key(context.signing_key.active_key())
-    .with_env(context.env.clone());
+    .with_env(context.env.clone())
+    .with_enterprise_features(Arc::clone(&enterprise_features));
     if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -88,10 +149,53 @@ pub fn router(
             Some(token),
         ));
     }
-    let ai_drafts = Arc::new(LiveAiDraftProvider::from_ai_service(
-        ai_service,
+    let transcripts_of_calls = crate::call_transcripts::call_transcripts(
+        &pool,
+        &context.database.service(),
+        context.env,
+        Arc::clone(&ai_service),
+        Arc::new(context.database.workspace_messaging()),
+    );
+    // What the pages these routes send tell beyond their own rows: the record's feed, each
+    // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
+    let run_messages = RunMessageConfig {
+        encryption_secret: secret.clone(),
+        previous_encryption_secret: previous.clone(),
+        ..RunMessageConfig::default()
+    };
+    let paging_feed = PagingFeed::new(
         pool.clone(),
-    ));
+        context.database.service(),
+        DashboardUrl::from_env(context.env),
+    )
+    .with_run_messages(run_messages.clone());
+    // The person a page reaches joins the channels of the record it pages for.
+    let dispatcher = Arc::new(
+        dispatcher
+            .with_paging_feed(paging_feed.clone())
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+    );
+    // Readiness counts a custom channel only while custom channels are active.
+    let oncall_store = Arc::new(
+        PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
+            .with_paging_feed(paging_feed)
+            .with_enterprise_features(enterprise_features),
+    );
+    // A provider's report of a page it could not deliver may leave an on-call level nobody
+    // can be reached at: its run moves on at once.
+    context
+        .database
+        .set_undelivered_levels(Arc::new(UndeliveredLevels::new(
+            pool.clone(),
+            context.datastores.cache_backend(),
+            Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
+            Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+            run_messages,
+        )));
+    let ai_drafts = Arc::new(
+        LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
+            .with_encryption_secret(secret.clone()),
+    );
     let transcripts = Arc::new(PgTranscriptProvider::new(
         pool.clone(),
         secret.clone(),
@@ -99,11 +203,11 @@ pub fn router(
     ));
     let state = IncidentsDomainState::new(
         auth,
-        Arc::new(PgIncidentsStore::new(pool.clone())),
-        Arc::new(PgOnCallStore::new(pool, secret.clone(), previous)),
+        Arc::new(PgIncidentsStore::new(pool)),
+        oncall_store,
         ai_drafts,
         transcripts,
-        Arc::new(dispatcher),
+        dispatcher,
         secret,
         Arc::new(SystemClock),
         IncidentsSharedParts {
@@ -115,6 +219,7 @@ pub fn router(
     state.set_token_signing_key(context.signing_key.active_key())?;
     state.set_twilio_accounts(twilio_accounts);
     state.set_public_base_url(&context.config.base_url());
+    state.set_schedule_change_teller(schedule_change_teller);
     let mut warnings = Vec::new();
     let server_products =
         ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
@@ -122,6 +227,14 @@ pub fn router(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     state.set_server_products(server_products);
+    // What a record's page offers is asked of the checks the app's own writes run.
+    state.set_record_service(context.database.service());
+    // A key pressed on another provider's call is answered as one pressed on Twilio's.
+    context
+        .database
+        .keypad_answers()
+        .fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&state))));
+    state.set_call_transcripts(transcripts_of_calls);
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(context.env),
         issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(context.env),
@@ -130,8 +243,56 @@ pub fn router(
         cache: Some(context.datastores.cache_backend()),
     });
     let wiring = state.wiring();
+    // The MCP server's get_ai_outcomes reads AI Results through the readers of its routes.
+    let ai_outcomes: Arc<dyn McpAiOutcomes> = Arc::new(DomainAiOutcomes(Arc::clone(&state)));
     Ok((
         Router::new().nest("/api", ou_domain_incidents::build_router(state)),
         wiring,
+        ai_outcomes,
     ))
+}
+
+/// AI Results as the MCP server's `get_ai_outcomes` reads them: through the readers of the
+/// incidents domain's own AI Results routes (`read_ai_outcomes`, `read_ai_outcome_records`), as
+/// the tool's caller - an API key too, as Node's tool read them.
+#[derive(Debug, Clone)]
+pub struct DomainAiOutcomes(pub Arc<IncidentsDomainState>);
+
+/// What a refused or failed read of AI Results tells the tool: the route's status and words.
+fn ai_outcomes_read_error(error: DomainError) -> AiOutcomesReadError {
+    AiOutcomesReadError {
+        status: error.status_code().as_u16(),
+        message: error.to_string(),
+    }
+}
+
+#[async_trait]
+impl McpAiOutcomes for DomainAiOutcomes {
+    async fn outcomes(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+    ) -> Result<Value, AiOutcomesReadError> {
+        read_ai_outcomes(&self.0, props, project_id)
+            .await
+            .map_err(ai_outcomes_read_error)
+    }
+
+    async fn records(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+        ask: &AiOutcomeRecordsAsk,
+    ) -> Result<Value, AiOutcomesReadError> {
+        let request = AiOutcomeRecordsRequest {
+            part: ask.part.clone(),
+            outcome: ask.outcome.clone(),
+            window_end: None,
+            skip: ask.skip,
+            page_size: ask.page_size,
+        };
+        read_ai_outcome_records(&self.0, props, project_id, &request)
+            .await
+            .map_err(ai_outcomes_read_error)
+    }
 }

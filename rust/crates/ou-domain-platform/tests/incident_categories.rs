@@ -62,6 +62,7 @@ async fn categories_filter_standalone_advisories_and_keep_subscriber_choices_on_
         let overview = send(&router, Method::GET, &format!("/api/status-page/overview/{page_id}"), &[], None).await?;
         assert_eq!(overview.status, StatusCode::OK);
         assert_eq!(overview.json()?["activeIncidents"].as_array().map(Vec::len), Some(2));
+        assert_eq!(overview.json()?["timelineIncidents"].as_array().map(Vec::len), Some(2));
         assert!(!String::from_utf8_lossy(&overview.body).contains("Private label wording"));
         let other = send(&router, Method::GET, &format!("/api/status-page/incidents/{other_page}?category={category}"), &[], None).await?;
         assert_eq!(other.status, StatusCode::BAD_REQUEST);

@@ -16,9 +16,10 @@ use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
 use md5::Md5;
+use ou_delivery_ledger::reason::ReasonSource;
 use ou_http_kit::{
-    is_forbidden_hostname, sign_oneuptime_webhook, trusting_only, trusting_process_roots,
-    verify_sha256_signature, PinnedDnsResolver, SsrfPolicy,
+    sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
+    PinnedDnsResolver, SsrfPolicy,
 };
 use ou_markdown::{
     fit_text_to_length, fit_texts_to_budget, utf16_len, MAX_CALL_AND_SMS_GATEWAY_MESSAGE_LENGTH,
@@ -104,6 +105,36 @@ pub enum TelephonyError {
     /// Transport / network error.
     #[error("telephony transport error: {0}")]
     Transport(String),
+}
+
+/// Why a call or an SMS failed, as OneUptime Health > Delivery counts it
+/// (`NotificationDeliveryReason.fromError`, Twilio's source): Twilio's error code from its
+/// answer, else the HTTP status the provider answered. `None` when it says neither, as for a
+/// provider that was never reached.
+pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
+    let TelephonyError::Provider {
+        provider,
+        status_code,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    if provider == "Twilio" {
+        let code = serde_json::from_str::<Value>(message)
+            .ok()
+            .and_then(|answer| match answer.get("code")? {
+                Value::Number(code) => code.as_i64().map(|code| code.to_string()),
+                Value::String(code) => Some(code.clone()),
+                _ => None,
+            });
+        if let Some(reason) =
+            code.and_then(|code| ou_delivery_ledger::reason::of(ReasonSource::Twilio, &code))
+        {
+            return Some(reason);
+        }
+    }
+    ou_delivery_ledger::reason::of_http_status(*status_code)
 }
 
 /// A request that could not be built — a URL or header value that cannot be sent —
@@ -1781,6 +1812,12 @@ fn twilio_http_client(ca_bundle: Option<&OsStr>) -> Result<Client, String> {
         .cloned()
 }
 
+/// The client the server's own Twilio account is asked about on, as its sends go out
+/// (`TwilioHttpClient.create()`): with the file `TWILIO_CA_BUNDLE` names, when it names one.
+pub(crate) fn server_twilio_http_client() -> Result<Client, String> {
+    twilio_http_client(std::env::var_os(TWILIO_CA_BUNDLE).as_deref())
+}
+
 /// The contents of the file at `path`, read once per path, as Node's
 /// TwilioHttpClient keeps them; a file that could not be read is tried again.
 fn ca_bundle_contents(path: &OsStr) -> Result<Arc<[u8]>, String> {
@@ -1807,7 +1844,7 @@ fn read_as_node_does(path: &Path) -> Result<Vec<u8>, String> {
 /// An error of the file system as Node says it: `CODE: what libuv says,
 /// syscall 'path'`, an error Node has no name for being said by its number,
 /// as libuv says it.
-fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
+pub(crate) fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
     let said = node_errno_words(error).map_or_else(
         || {
             let number = error.raw_os_error().unwrap_or_default();
@@ -1819,6 +1856,12 @@ fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> Strin
         Some(path) => format!("{said}, {syscall} '{}'", path.display()),
         None => format!("{said}, {syscall}"),
     }
+}
+
+/// Node's code for the errno of `error` (`ENOENT`, `ECONNREFUSED`), when Node
+/// names it.
+pub(crate) fn node_error_code(error: &io::Error) -> Option<&'static str> {
+    node_errno_words(error).map(|(code, _)| code)
 }
 
 /// Node's code for the errno of `error`, and what libuv says of it, when
@@ -3083,12 +3126,11 @@ async fn build_pinned_telephony_client_with_tls(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
-    if is_forbidden_hostname(bare_host) && !host_allowlisted {
-        return Err(TelephonyError::Validation(format!(
-            "telephony provider URL blocked by SSRF policy: forbidden host '{bare_host}'"
-        )));
-    }
+    policy.validate_hostname(bare_host).map_err(|e| {
+        TelephonyError::Validation(format!(
+            "telephony provider URL blocked by SSRF policy: {e}"
+        ))
+    })?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![ip]

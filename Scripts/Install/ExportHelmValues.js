@@ -132,8 +132,6 @@ const SECRETS_READ_FROM_FILES = [
   "CLICKHOUSE_PASSWORD",
   "VALKEY_PASSWORD",
   "VALKEY_SENTINEL_PASSWORD",
-  "VALKEY_QUEUE_PASSWORD",
-  "VALKEY_QUEUE_SENTINEL_PASSWORD",
   "GLOBAL_EMAIL_SMTP_PASSWORD",
   "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
   "GLOBAL_EMAIL_SENDGRID_API_KEY",
@@ -455,26 +453,6 @@ const SETTINGS = {
   DOCTOR_SCHEDULE: {
     reason:
       "how often npm start has npm run doctor check this server and report to OneUptime Health: on Kubernetes, the chart's doctor CronJob checks the cluster, as doctor.schedule says",
-  },
-  APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
-  INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
-  GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
-    path: "probes.one.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  GLOBAL_PROBE_2_NODE_MAX_HEAP_MB: { reason: PROBE_TWO },
-  GLOBAL_RUNNER_NODE_MAX_HEAP_MB: {
-    path: "globalRunner.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  WORKER_NODE_MAX_HEAP_MB: { path: "worker.nodeMaxHeapMb", as: asInteger },
-  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
-    path: "criticalWorker.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
-    path: "telemetryWriter.nodeMaxHeapMb",
-    as: asInteger,
   },
   GLOBAL_PROBE_1_MEMORY_LIMIT: {
     reason:
@@ -831,10 +809,6 @@ const SETTINGS = {
   GLOBAL_PROBE_2_ONEUPTIME_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY: { reason: PROBE_TWO },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: {
-    reason: PROBE_TWO,
-  },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SHM_SIZE: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: {
     reason: PROBE_TWO,
@@ -1321,6 +1295,15 @@ const SETTINGS = {
   },
   GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID: {
     path: "cloudMarketplace.googleCloud.providerId",
+  },
+  GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY: {
+    path: "cloudMarketplace.googleCloud.serviceAccountKey",
+  },
+  GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME: {
+    path: "cloudMarketplace.googleCloud.serviceName",
+  },
+  GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC: {
+    path: "cloudMarketplace.googleCloud.usageMetric",
   },
   GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL: {
     path: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",

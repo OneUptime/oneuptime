@@ -6,8 +6,9 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, check_project_signal_shed_429, ingestion_disabled_ok_response,
-    shed_refusal_with_message, stamp_key_use, IngestSignal, TelemetryIngestSurface, TelemetryState,
+    authenticate_http, check_project_signal_shed_429, check_telemetry_token,
+    ingestion_disabled_ok_response, shed_refusal_with_message, stamp_key_use, IngestSignal,
+    TelemetryIngestSurface, TelemetryState,
 };
 use crate::compatible_decoders::{
     datadog_tags_to_key_values, decode_datadog_series_proto, decode_datadog_sketches_proto,
@@ -16,9 +17,9 @@ use crate::compatible_decoders::{
     translate_sentry_feedback, translate_sentry_log_item, DecodedSentryPayload,
 };
 use crate::otlp_bridge::{
-    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
+    budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
     ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json,
-    service_name_header, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
+    service_name_header, OverBudget, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
@@ -26,12 +27,15 @@ use crate::wire::{
     ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::BudgetSignal;
 use ou_telemetry::correlation::extract_resource_entity_keys;
 use ou_telemetry::exception::{
@@ -108,17 +112,163 @@ pub fn router(state: TelemetryState) -> Router {
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
         .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            key_before_body,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
             state.key_store,
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            compatible_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// What each compatible route's requests are counted under in the telemetry ingestion metrics,
+/// as Node mounted `ingestMetricsMiddleware(signal, surface)` on each: none for a route that
+/// only checks its caller's key (Datadog's validate, intake, metadata and stats, Splunk's
+/// health).
+fn compatible_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != Method::POST && method != Method::PUT {
+        return None;
+    }
+    let splunk = IngestRoute::new("logs", S::SplunkHec.as_slug());
+    let datadog_logs = IngestRoute::new("logs", S::Datadog.as_slug());
+    let datadog_metrics = IngestRoute::new("metrics", S::Datadog.as_slug());
+    let datadog_traces = IngestRoute::new("traces", S::Datadog.as_slug());
+    let sentry = IngestRoute::new("traces", S::Sentry.as_slug());
+    route_ending(
+        path,
+        &[
+            (
+                "/prometheus/api/v1/write",
+                IngestRoute::new("metrics", S::PrometheusRemoteWrite.as_slug()),
+            ),
+            (
+                "/loki/api/v1/push",
+                IngestRoute::new("logs", S::Loki.as_slug()),
+            ),
+            ("/services/collector", splunk),
+            ("/services/collector/event", splunk),
+            ("/services/collector/event/1.0", splunk),
+            ("/services/collector/raw", splunk),
+            ("/api/v2/logs", datadog_logs),
+            ("/datadog/api/v1/series", datadog_metrics),
+            ("/datadog/api/v2/series", datadog_metrics),
+            ("/datadog/api/beta/sketches", datadog_metrics),
+            ("/datadog/api/v1/check_run", datadog_metrics),
+            ("/datadog/api/v0.2/traces", datadog_traces),
+            ("/datadog/v0.3/traces", datadog_traces),
+            ("/datadog/v0.4/traces", datadog_traces),
+            ("/datadog/v0.5/traces", datadog_traces),
+            ("/sentry/api/{sentryProjectId}/envelope", sentry),
+            ("/sentry/api/{sentryProjectId}/envelope/", sentry),
+            ("/sentry/api/{sentryProjectId}/store", sentry),
+            ("/sentry/api/{sentryProjectId}/store/", sentry),
+        ],
+    )
 }
 
 // ============================================================================
 // 0. The ingestion key, where another tool's client puts it
 //    (CompatibleIngestCredential.ts)
 // ============================================================================
+
+/// Where a compatible route that reads a body takes its caller's key from, as its handler reads
+/// it: one of OneUptime's headers or the route's schemes ([`compatible_key`]), or a Sentry SDK's
+/// `X-Sentry-Auth` or `?sentry_key=` ([`extract_sentry_key`]).
+#[derive(Debug, Clone, Copy)]
+enum BodyRouteKey {
+    Schemes(&'static [KeyScheme]),
+    Sentry,
+}
+
+/// The key a compatible route that reads a body takes, and the surface it writes to, by the
+/// route's path (with or without `/telemetry`, and a trailing slash): what its handler hands
+/// [`authenticate_http`]. `None` for a route that reads no body.
+fn body_route(path: &str) -> Option<(BodyRouteKey, TelemetryIngestSurface)> {
+    use BodyRouteKey::{Schemes, Sentry};
+    use TelemetryIngestSurface as S;
+    let path = path.strip_prefix("/telemetry").unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    Some(match path {
+        "/prometheus/api/v1/write" => (Schemes(PROMETHEUS_KEY_SCHEMES), S::PrometheusRemoteWrite),
+        "/loki/api/v1/push" => (Schemes(LOKI_KEY_SCHEMES), S::Loki),
+        "/services/collector"
+        | "/services/collector/event"
+        | "/services/collector/event/1.0"
+        | "/services/collector/raw" => (Schemes(SPLUNK_KEY_SCHEMES), S::SplunkHec),
+        "/datadog/api/v2/logs"
+        | "/api/v2/logs"
+        | "/datadog/api/v1/series"
+        | "/datadog/api/v2/series"
+        | "/datadog/api/beta/sketches"
+        | "/datadog/api/v1/check_run"
+        | "/datadog/api/v0.2/traces" => (Schemes(DATADOG_KEY_SCHEMES), S::Datadog),
+        "/datadog/v0.3/traces" | "/datadog/v0.4/traces" | "/datadog/v0.5/traces" => {
+            (Schemes(DATADOG_TRACER_KEY_SCHEMES), S::Datadog)
+        }
+        _ => {
+            let mut parts = path.strip_prefix("/sentry/api/")?.split('/');
+            let (project, kind) = (parts.next()?, parts.next()?);
+            if project.is_empty() || parts.next().is_some() || !matches!(kind, "envelope" | "store")
+            {
+                return None;
+            }
+            (Sentry, S::Sentry)
+        }
+    })
+}
+
+/// A compatible route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`, #10222): the key its handler reads is checked here first -
+/// missing or unknown, switched off, expired, of a type that may not write there - and refused in
+/// the guard's own words, before a byte of the body is read, so a request without a key holds no
+/// memory however large a body it sends. A key accepted goes on to the handler, which reads the
+/// body and checks the key again, counting it against the key's requests a minute. `/api/v2/logs`
+/// at the root is Datadog's only with `DD-API-KEY`, and a 404 otherwise, as its handler answers.
+async fn key_before_body(
+    State(state): State<TelemetryState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let takes_body = matches!(*request.method(), Method::POST | Method::PUT);
+    let route = takes_body
+        .then(|| body_route(request.uri().path()))
+        .flatten();
+    let Some((key, surface)) = route.filter(|_| !state.shedding.is_ingestion_disabled()) else {
+        return next.run(request).await;
+    };
+    let headers = request.headers();
+    if request.uri().path().trim_end_matches('/') == "/api/v2/logs"
+        && header_str(headers, "dd-api-key")
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let token = match key {
+        BodyRouteKey::Schemes(schemes) => Some(compatible_key(headers, schemes)),
+        // A query the handler cannot read it refuses before it reads the body.
+        BodyRouteKey::Sentry => Query::<SentryQuery>::try_from_uri(request.uri())
+            .ok()
+            .map(|Query(query)| extract_sentry_key(headers, &query)),
+    };
+    let Some(token) = token else {
+        return next.run(request).await;
+    };
+    let checked =
+        check_telemetry_token(state.key_store.as_ref(), headers, token.as_deref(), surface).await;
+    match checked {
+        Ok(_) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
 
 /// Where a compatible client puts its ingestion key (Node's
 /// `CompatibleCredentialScheme`); each route tries the ones its clients use,
@@ -308,15 +458,16 @@ async fn prometheus_remote_write(
 
     // Prometheus retries a 503 with Retry-After, so the refusal is that, in
     // text, as Node's remote-write route answers it (not 429).
-    if let Some((retry, message)) = state
+    if let Some(shed) = state
         .shedding
-        .check_shed_for(&policy.project_id, IngestSignal::Metrics)
+        .check_shed_refusal(&policy.project_id, IngestSignal::Metrics)
     {
-        let retry = retry.max(1);
+        shed.count();
+        let retry = shed.retry_after_seconds.max(1);
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            message,
+            shed.message,
         )
             .into_response();
         resp.headers_mut()
@@ -353,10 +504,15 @@ async fn prometheus_remote_write(
             &headers,
             &write.request,
             proto_bytes.len() as u64,
+            OverBudget::Refused(TelemetryIngestSurface::PrometheusRemoteWrite),
         )
         .await
         {
-            if err_resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            // Over its budget: a used-up day is final, a rate is tried again.
+            if matches!(
+                err_resp.status(),
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
+            ) {
                 return Err(err_resp);
             }
             let mut resp = (
@@ -502,7 +658,15 @@ async fn loki_push(
             .into_response()
     })?;
 
-    ingest_otlp_logs(&state, &policy, &headers, &otlp_req, decoded.len() as u64).await?;
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        &otlp_req,
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::Loki),
+    )
+    .await?;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -1106,15 +1270,19 @@ async fn splunk_hec_events(
     }
     let policy = authenticate_splunk(&state, &headers).await?;
 
-    if let (Some((r_logs, _)), Some((r_metrics, _))) = (
+    // Refused when every signal it may carry is shed, counted under the first.
+    if let (Some(logs), Some(metrics)) = (
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Logs),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Logs),
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Metrics),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Metrics),
     ) {
-        return Ok(splunk_shed_response(r_logs.max(r_metrics)));
+        logs.count();
+        return Ok(splunk_shed_response(
+            logs.retry_after_seconds.max(metrics.retry_after_seconds),
+        ));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -1321,12 +1489,17 @@ async fn splunk_hec_events(
                 schema_url: String::new(),
             }],
         };
-        if let Err(err) =
-            ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await
+        if ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await
+        .is_err()
         {
-            if err.status() == StatusCode::TOO_MANY_REQUESTS {
-                return Err(err);
-            }
             return Ok(splunk_shed_response(5));
         }
     }
@@ -1345,12 +1518,17 @@ async fn splunk_hec_events(
                 schema_url: String::new(),
             }],
         };
-        if let Err(err) =
-            ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await
+        if ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await
+        .is_err()
         {
-            if err.status() == StatusCode::TOO_MANY_REQUESTS {
-                return Err(err);
-            }
             return Ok(splunk_shed_response(5));
         }
     }
@@ -1440,11 +1618,12 @@ async fn splunk_hec_raw(
         return Ok(ingestion_disabled_ok_response());
     }
     let policy = authenticate_splunk(&state, &headers).await?;
-    if let Some((retry, _)) = state
+    if let Some(shed) = state
         .shedding
-        .check_shed_for(&policy.project_id, IngestSignal::Logs)
+        .check_shed_refusal(&policy.project_id, IngestSignal::Logs)
     {
-        return Ok(splunk_shed_response(retry));
+        shed.count();
+        return Ok(splunk_shed_response(shed.retry_after_seconds));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -1522,12 +1701,17 @@ async fn splunk_hec_raw(
                 schema_url: String::new(),
             }],
         };
-        if let Err(err) =
-            ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await
+        if ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await
+        .is_err()
         {
-            if err.status() == StatusCode::TOO_MANY_REQUESTS {
-                return Err(err);
-            }
             return Ok(splunk_shed_response(5));
         }
     }
@@ -1726,7 +1910,15 @@ async fn datadog_logs(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
@@ -1753,7 +1945,15 @@ async fn datadog_series_v1(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let req = datadog_series_to_otlp(&decoded, DatadogSeriesVersion::V1, false)?;
     if !req.resource_metrics.is_empty() {
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
@@ -1784,7 +1984,15 @@ async fn datadog_series_v2(
         .contains("protobuf");
     let req = datadog_series_to_otlp(&decoded, DatadogSeriesVersion::V2, is_proto)?;
     if !req.resource_metrics.is_empty() {
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response())
@@ -2137,7 +2345,15 @@ async fn datadog_sketches(
     };
 
     if !req.resource_metrics.is_empty() {
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
     Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
 }
@@ -2225,7 +2441,15 @@ async fn datadog_check_run(
                 schema_url: String::new(),
             }],
         };
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
@@ -2369,6 +2593,7 @@ async fn handle_datadog_traces(
             &headers,
             &otlp_traces,
             decoded.len() as u64,
+            OverBudget::Dropped,
         )
         .await?;
     }
@@ -2515,10 +2740,26 @@ async fn write_sentry_decoded(
 
     if otlp_handles_pg_exceptions || state.pg_pool.is_none() {
         if !decoded.traces.resource_spans.is_empty() {
-            ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
+            ingest_otlp_traces(
+                state,
+                policy,
+                headers,
+                &decoded.traces,
+                payload_bytes,
+                OverBudget::Dropped,
+            )
+            .await?;
         }
         if !decoded.logs.resource_logs.is_empty() {
-            ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
+            ingest_otlp_logs(
+                state,
+                policy,
+                headers,
+                &decoded.logs,
+                payload_bytes,
+                OverBudget::Dropped,
+            )
+            .await?;
         }
         return Ok(());
     }
@@ -2566,16 +2807,26 @@ async fn write_sentry_decoded(
         let exc_payloads = resolve_exception_items_in_pg(pool, &mut exc_pairs, &[]).await;
 
         if state.otlp_service.is_some() {
-            ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
-        } else {
-            check_ingestion_budget(
+            ingest_otlp_traces(
                 state,
-                &policy.project_id,
-                &policy.id,
-                BudgetSignal::Traces,
+                policy,
+                headers,
+                &decoded.traces,
                 payload_bytes,
+                OverBudget::Dropped,
             )
             .await?;
+        } else if count_batch(
+            budget_gate(state),
+            &policy.project_id,
+            &policy.id,
+            BudgetSignal::Traces,
+            payload_bytes,
+            OverBudget::Dropped,
+        )
+        .await?
+        .is_some()
+        {
             let exc_json: Vec<Value> = exc_pairs
                 .into_iter()
                 .filter_map(|(row, _)| serde_json::to_value(&row).ok())
@@ -2638,16 +2889,26 @@ async fn write_sentry_decoded(
             resolve_exception_items_in_pg(pool, &mut exc_pairs, &exc_stored_only).await;
 
         if state.otlp_service.is_some() {
-            ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
-        } else {
-            check_ingestion_budget(
+            ingest_otlp_logs(
                 state,
-                &policy.project_id,
-                &policy.id,
-                BudgetSignal::Logs,
+                policy,
+                headers,
+                &decoded.logs,
                 payload_bytes,
+                OverBudget::Dropped,
             )
             .await?;
+        } else if count_batch(
+            budget_gate(state),
+            &policy.project_id,
+            &policy.id,
+            BudgetSignal::Logs,
+            payload_bytes,
+            OverBudget::Dropped,
+        )
+        .await?
+        .is_some()
+        {
             let exc_json: Vec<Value> = exc_pairs
                 .into_iter()
                 .filter_map(|(row, _)| serde_json::to_value(&row).ok())
@@ -2692,10 +2953,11 @@ async fn sentry_envelope(
     )
     .await?;
 
-    if let (Some((r_traces, msg_traces)), Some(_), Some(_)) = (
+    // Refused when every signal it may carry is shed, counted under the first.
+    if let (Some(traces), Some(_), Some(_)) = (
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Traces),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Traces),
         state
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Logs),
@@ -2703,7 +2965,11 @@ async fn sentry_envelope(
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Profiles),
     ) {
-        return Err(shed_refusal_with_message(r_traces, msg_traces));
+        traces.count();
+        return Err(shed_refusal_with_message(
+            traces.retry_after_seconds,
+            traces.message,
+        ));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -2731,15 +2997,20 @@ async fn sentry_store(
         TelemetryIngestSurface::Sentry,
     )
     .await?;
-    if let (Some((r_traces, msg_traces)), Some(_)) = (
+    // Refused when every signal it may carry is shed, counted under the first.
+    if let (Some(traces), Some(_)) = (
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Traces),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Traces),
         state
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Logs),
     ) {
-        return Err(shed_refusal_with_message(r_traces, msg_traces));
+        traces.count();
+        return Err(shed_refusal_with_message(
+            traces.retry_after_seconds,
+            traces.message,
+        ));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;

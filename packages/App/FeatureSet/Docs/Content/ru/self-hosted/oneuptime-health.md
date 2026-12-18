@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey не отвечает
 
-Valkey хранит очереди фоновых заданий и обновления в реальном времени. Пока он не отвечает, фоновые задания и обновления в реальном времени останавливаются. Если очереди работают на отдельном Valkey (`VALKEY_QUEUE_HOST` или `valkey.queue.enabled` в значениях Helm), находка называет его **Valkey очередей**, и тогда останавливаются также приём телеметрии и обновления от зондов. Обычные причины: его контейнер или под остановился, ему не хватило памяти или пароль, с которым подключается OneUptime, не совпадает с паролем Valkey.
+Valkey хранит кэш OneUptime, счётчики ограничений частоты и блокировки и передаёт обновления в реальном времени. Пока он не отвечает, обновления в реальном времени останавливаются, как и всё, чему нужен счётчик или блокировка. Обычные причины: его контейнер или под остановился, ему не хватило памяти или пароль, с которым подключается OneUptime, не совпадает с паролем Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Последняя команда отвечает `PONG`, если Valkey работает. Выполните `npm start`, чтобы снова запустить его. С собственным Valkey проверьте, что `VALKEY_HOST` и `VALKEY_QUEUE_HOST` в `config.env` указывают на него и что сервер может до него достучаться.
+Последняя команда отвечает `PONG`, если Valkey работает. Выполните `npm start`, чтобы снова запустить его. Если Valkey у вас свой, проверьте, что `VALKEY_HOST` в `config.env` указывает на него и что сервер может до него достучаться.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Под `my-oneuptime-valkey-queue-0` есть только с `valkey.queue.enabled`. `OOMKilled` в `kubectl describe pod`: увеличьте `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` для Valkey очередей), затем выполните `helm upgrade`.
+`OOMKilled` в `kubectl describe pod`: увеличьте `valkey.master.resources.limits.memory`, затем выполните `helm upgrade`.
 :::
 
 ## Состояние PostgreSQL
@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Если OneUptime нужно больше подключений, задайте в `config.env` значение `DATABASE_MAX_OPEN_CONNECTIONS` больше 20 (значения по умолчанию) так, чтобы пулы всех контейнеров укладывались в `max_connections` PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Затем выполните `npm start`.
+Если OneUptime нужно больше подключений, задайте в `config.env` значение `DATABASE_MAX_OPEN_CONNECTIONS` больше 50 (значения по умолчанию) так, чтобы пулы всех контейнеров укладывались в `max_connections` PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Затем выполните `npm start`.
 @tab Kubernetes
 Посмотрите, какие поды занимают подключения, в каком они состоянии и какие запросы выполняются дольше всего:
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### Настройки сессии PostgreSQL
 
-При подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
+Если заданы `DATABASE_LOCK_TIMEOUT_MS` и `DATABASE_DISABLE_JIT`, при подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Увеличьте `valkey.master.resources.limits.memory` (`maxmemory` Valkey — его доля) или задайте `valkey.maxmemory`. Чтобы держать очереди отдельно от кеша, задайте `valkey.queue.enabled: true`. Затем выполните `helm upgrade`.
+Увеличьте `valkey.master.resources.limits.memory` (`maxmemory` Valkey — его доля) или задайте `valkey.maxmemory`. Затем выполните `helm upgrade`.
 :::
 
 ### Вытеснение ключей Valkey
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey перезапустился
 
-Valkey, в котором хранятся очереди OneUptime, перезапустился за последние сутки: его контейнер или под перезапустили, принудительно завершили из-за памяти или перенесли на другой узел, либо перезагрузился его сервер. По умолчанию Valkey ничего не хранит на диске, поэтому возвращается пустым, и каждое задание, которое в нём ждало, теряется: ещё не отправленные уведомления, например письма, SMS и звонки по только что открытому инциденту, запуски рабочих процессов, повторные попытки, ждущие своей очереди, и ещё не обработанные результаты мониторов и телеметрия. Запланированные задания не теряются: каждый сервер OneUptime снова добавляет их, когда Valkey возвращается.
+Valkey перезапустился за последние сутки: его контейнер или под был перезапущен, остановлен из-за памяти или перенесён на другой узел, либо его сервер был перезагружен. По умолчанию Valkey ничего не хранит на диске, поэтому возвращается пустым. Ни одно задание из очередей не теряется: очереди OneUptime находятся в PostgreSQL. Кэши, счётчики ограничений частоты и блокировки, которые хранил Valkey, OneUptime создаёт заново по ходу работы, поэтому остаётся выяснить, почему он перезапустился.
 
-Находка в течение суток сообщает, когда Valkey перезапустился. Если Valkey ведёт файл AOF, она сообщает, что задания в очереди сохранились. Если Valkey теряет то, что в нём было, пока OneUptime работает, OneUptime также записывает, в каких очередях были задания и сколько, и их называют находка о потерянной телеметрии и карточка «Простои и потерянная телеметрия».
-
-Когда у очередей собственный Valkey (`VALKEY_QUEUE_HOST` или `valkey.queue.enabled` в Kubernetes), каждый Valkey проверяется под своей находкой: `valkey-restarted` для основного Valkey и `valkey-restarted-queue` для Valkey очередей. Основной Valkey тогда не хранит заданий в очередях, поэтому, если он вернулся пустым, его находка сообщает, что потеряно вместо них: push-уведомления, доставку которых OneUptime ещё не проверил, блокировки, которые не дают двум серверам одновременно делать одну и ту же работу, счётчики, например неверных двухфакторных кодов, и кэши. OneUptime создаёт их заново по ходу работы, поэтому исправление — выяснить, почему он перезапустился. Valkey очередей сохраняет свои задания, только если ведёт собственный файл AOF, как описано ниже.
-
-У сохранения заданий есть цена: Valkey записывает каждое изменение на диск, в файл AOF, который синхронизируется каждую секунду, а это занимает место на диске и немного увеличивает задержку на медленном диске. В Kubernetes его лимит памяти также задаётся ниже, чтобы оставалось место для перезаписи файла.
+Valkey может сохранять свои данные после перезапуска, но у этого есть цена: он записывает каждое изменение на диск, в файл, в который данные только добавляются и который синхронизируется каждую секунду. Это занимает место на диске и добавляет небольшую задержку на медленном диске. В Kubernetes его лимит памяти также задаётся ниже, чтобы оставить место для перезаписи файла.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Чтобы задания в очереди сохранялись при перезапуске, задайте `VALKEY_APPEND_ONLY=yes` в `config.env`, затем выполните `npm start`. Чтобы включить это, Valkey перезапускается один раз, и этот перезапуск не сохраняет то, что в нём было.
-
-Для собственного Valkey очередей (`VALKEY_QUEUE_HOST`) вместо этого задайте `appendonly yes` в его конфигурации: `VALKEY_APPEND_ONLY` действует только на Valkey, который запускает Docker Compose.
+Чтобы сохранять данные Valkey после перезапуска, задайте `VALKEY_APPEND_ONLY=yes` в `config.env`, затем выполните `npm start`. Для включения Valkey один раз перезапускается, и при этом перезапуске его данные не сохраняются.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Чтобы задания в очереди сохранялись при перезапуске, запустите очереди на собственном Valkey, который хранит их на диске (`valkey.queue.enabled: true`), или задайте `valkey.master.persistence.enabled: true` на быстром диске, затем выполните `helm upgrade`. Kubernetes не позволяет обновлению добавить том в StatefulSet Valkey, поэтому перед этим удалите StatefulSet, оставив его под работающим: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Valkey очередей (`valkey.queue.enabled`) ведёт файл AOF, если только `valkey.queue.master.persistence.enabled` не равно `false`: задайте `true` и выполните `helm upgrade`, сначала удалив его StatefulSet тем же способом (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Для собственного Valkey очередей (`externalValkey.queue`) задайте `appendonly yes` в его конфигурации.
+Чтобы сохранять данные Valkey после перезапуска, задайте `valkey.master.persistence.enabled: true` на быстром диске, затем выполните `helm upgrade`. Kubernetes не позволяет обновлению добавить том в StatefulSet Valkey, поэтому перед этим удалите StatefulSet, оставив его под работающим: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Состояние ClickHouse
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Телеметрия отклоняется
 
-OneUptime отклоняет телеметрию, с которой не успевает справиться, и просит отправителей повторить попытку позже. Он отклоняет телеметрию всех проектов, пока его Valkey очередей использует больше `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` своей памяти, и телеметрию одного вида одного проекта, пока её ждут больше `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` пакетов. Мониторы в любом случае продолжают проверять.
+OneUptime отклоняет телеметрию, с которой не успевает справиться, и просит отправителей повторить попытку позже. Он отклоняет телеметрию всех проектов, пока Valkey использует больше `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` своей памяти, и телеметрию одного вида одного проекта, пока её ждут больше `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` пакетов. Мониторы в любом случае продолжают проверять.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Для всех проектов: увеличьте `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` для отдельного Valkey очередей), затем выясните, почему в очереди так много: воркеры отстают или ClickHouse отклоняет то, что они сохраняют. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема** или увеличьте `telemetry.projectQueueLimit`. Затем выполните `helm upgrade`.
+Для всех проектов: увеличьте `valkey.master.resources.limits.memory`, затем выясните, почему в очереди так много: воркеры отстают или ClickHouse отклоняет то, что они сохраняют. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема** или увеличьте `telemetry.projectQueueLimit`. Затем выполните `helm upgrade`.
 :::
 
 ### Часы расходятся

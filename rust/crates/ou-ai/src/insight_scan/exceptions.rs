@@ -1,0 +1,786 @@
+//! New and rising exceptions (Node's `NewExceptionDetector` and `ExceptionSpikeDetector`).
+
+use std::collections::{BTreeSet, HashMap};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_ch::{ChParamType, QuerySettings, Statement};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use super::exception_text::{
+    build_exception_failure_mode_key, build_exception_label, build_exception_spike_detail,
+    build_new_exception_detail, read_own_code, sanitize_exception_message, ExceptionOwnCodeReading,
+    ExceptionSpikeDetail, NewExceptionDetail, EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
+};
+use super::{
+    clickhouse_time, service_name_of, to_fixed, DetectorContext, InsightCandidate, InsightDetector,
+    EXCEPTION_SPIKE, NEW_EXCEPTION, SEVERITY_HIGH, SEVERITY_MEDIUM,
+};
+
+/// The error classes that never file an insight: a user's error and an expected denial are
+/// not defects of the code (`NON_ACTIONABLE_ERROR_CLASSES`).
+pub const NON_ACTIONABLE_ERROR_CLASSES: [&str; 2] = ["user-error", "expected-denial"];
+
+/// Only exceptions first seen this recently are new.
+pub const NEW_EXCEPTION_LOOKBACK_HOURS: i64 = 24;
+/// A group must have been raised this often to count.
+pub const NEW_EXCEPTION_MIN_OCCURRENCE_COUNT: i64 = 3;
+/// A new failure mode this loud is High.
+pub const NEW_EXCEPTION_HIGH_SEVERITY_OCCURRENCE_COUNT: i64 = 50;
+/// How many exception groups one scan reads.
+pub const NEW_EXCEPTION_GROUP_SCAN_LIMIT: i64 = 100;
+/// How many new failure modes one scan files.
+pub const NEW_EXCEPTION_CANDIDATE_LIMIT: usize = 25;
+
+/// The spike window.
+pub const EXCEPTION_SPIKE_RECENT_WINDOW_HOURS: i64 = 1;
+/// The baseline before it.
+pub const EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS: i64 = 24;
+/// The fewest occurrences in the spike window that count.
+pub const EXCEPTION_SPIKE_MIN_RECENT_COUNT: u64 = 10;
+/// Recent against usual that counts as a spike.
+pub const EXCEPTION_SPIKE_MIN_MULTIPLIER: f64 = 5.0;
+/// A spike this steep is High.
+pub const EXCEPTION_SPIKE_HIGH_SEVERITY_MULTIPLIER: f64 = 10.0;
+/// How many exceptions one scan checks.
+pub const EXCEPTION_SPIKE_CANDIDATE_LIMIT: i64 = 25;
+
+/// The most exceptions merged into one whose occurrences count with it
+/// (`MAX_MERGED_FINGERPRINTS_PER_EXCEPTION`).
+pub const MAX_MERGED_FINGERPRINTS_PER_EXCEPTION: i64 = 100;
+
+/// One `TelemetryException` group as the detectors read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExceptionGroupRow {
+    /// `_id`.
+    pub id: Uuid,
+    /// `message`.
+    pub message: Option<String>,
+    /// `exceptionType`.
+    pub exception_type: Option<String>,
+    /// `fingerprint`: what its occurrences carry.
+    pub fingerprint: Option<String>,
+    /// `occuranceCount` (sic).
+    pub occurrence_count: i64,
+    /// `firstSeenAt`.
+    pub first_seen_at: Option<DateTime<Utc>>,
+    /// `primaryEntityId`: the service (or host, cluster ...) it was raised in.
+    pub primary_entity_id: Option<Uuid>,
+}
+
+fn exception_group_of_row(row: &sqlx::postgres::PgRow) -> Result<ExceptionGroupRow, sqlx::Error> {
+    Ok(ExceptionGroupRow {
+        id: row.try_get("_id")?,
+        message: row.try_get("message")?,
+        exception_type: row.try_get("exceptionType")?,
+        fingerprint: row.try_get("fingerprint")?,
+        occurrence_count: i64::from(
+            row.try_get::<Option<i32>, _>("occuranceCount")?
+                .unwrap_or(0),
+        ),
+        first_seen_at: row.try_get("firstSeenAt")?,
+        primary_entity_id: row.try_get("primaryEntityId")?,
+    })
+}
+
+fn non_actionable_error_classes() -> Vec<String> {
+    NON_ACTIONABLE_ERROR_CLASSES
+        .iter()
+        .map(|class| (*class).to_string())
+        .collect()
+}
+
+/// Whether a new failure mode is filed, and how urgent it is.
+pub fn evaluate_new_exception(occurrence_count: i64) -> Option<&'static str> {
+    if occurrence_count < NEW_EXCEPTION_MIN_OCCURRENCE_COUNT {
+        return None;
+    }
+    Some(
+        if occurrence_count >= NEW_EXCEPTION_HIGH_SEVERITY_OCCURRENCE_COUNT {
+            SEVERITY_HIGH
+        } else {
+            SEVERITY_MEDIUM
+        },
+    )
+}
+
+/// One failure mode: the groups sharing a service, a type and a normalized message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewExceptionFailureMode {
+    /// Its identity.
+    pub failure_mode_key: String,
+    /// Its loudest group: what the insight links to and is named by.
+    pub representative: ExceptionGroupRow,
+    /// Every group's occurrences, summed.
+    pub total_occurrence_count: i64,
+    /// How many groups it has.
+    pub group_count: usize,
+    /// Its earliest group's first occurrence.
+    pub first_seen_at: Option<DateTime<Utc>>,
+    /// The representative's message, sanitized.
+    pub safe_message: String,
+}
+
+fn is_better_representative(candidate: &ExceptionGroupRow, current: &ExceptionGroupRow) -> bool {
+    if candidate.occurrence_count != current.occurrence_count {
+        return candidate.occurrence_count > current.occurrence_count;
+    }
+    if let (Some(candidate_at), Some(current_at)) = (candidate.first_seen_at, current.first_seen_at)
+    {
+        if candidate_at != current_at {
+            return candidate_at < current_at;
+        }
+    }
+    candidate.id.to_string() < current.id.to_string()
+}
+
+/// The groups rolled up into failure modes, loudest first (Node's `bucketIntoFailureModes`).
+pub fn bucket_into_failure_modes(groups: &[ExceptionGroupRow]) -> Vec<NewExceptionFailureMode> {
+    let mut order: Vec<String> = Vec::new();
+    let mut buckets: HashMap<String, NewExceptionFailureMode> = HashMap::new();
+
+    for group in groups {
+        let entity = group.primary_entity_id.map(|id| id.to_string());
+        let key = build_exception_failure_mode_key(
+            entity.as_deref(),
+            group.exception_type.as_deref(),
+            group.message.as_deref(),
+        );
+        match buckets.get_mut(&key) {
+            None => {
+                order.push(key.clone());
+                buckets.insert(
+                    key.clone(),
+                    NewExceptionFailureMode {
+                        failure_mode_key: key,
+                        representative: group.clone(),
+                        total_occurrence_count: group.occurrence_count,
+                        group_count: 1,
+                        first_seen_at: group.first_seen_at,
+                        safe_message: sanitize_exception_message(
+                            group.message.as_deref().unwrap_or_default(),
+                        ),
+                    },
+                );
+            }
+            Some(existing) => {
+                existing.total_occurrence_count += group.occurrence_count;
+                existing.group_count += 1;
+                if let Some(first_seen) = group.first_seen_at {
+                    if existing.first_seen_at.is_none_or(|at| first_seen < at) {
+                        existing.first_seen_at = Some(first_seen);
+                    }
+                }
+                if is_better_representative(group, &existing.representative) {
+                    existing.representative = group.clone();
+                    existing.safe_message =
+                        sanitize_exception_message(group.message.as_deref().unwrap_or_default());
+                }
+            }
+        }
+    }
+
+    let mut modes: Vec<NewExceptionFailureMode> = order
+        .into_iter()
+        .filter_map(|key| buckets.remove(&key))
+        .collect();
+    modes.sort_by(|a, b| {
+        b.total_occurrence_count
+            .cmp(&a.total_occurrence_count)
+            .then_with(|| a.failure_mode_key.cmp(&b.failure_mode_key))
+    });
+    modes
+}
+
+/// Where in their own code the given exceptions were raised: one read of their stack
+/// traces (Node's `ExceptionOwnCode.readMany`). A failed read files them without it.
+async fn read_own_code_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    exception_ids: &[Uuid],
+) -> HashMap<Uuid, ExceptionOwnCodeReading> {
+    let mut readings = HashMap::new();
+    if exception_ids.is_empty() {
+        return readings;
+    }
+    let rows = sqlx::query(
+        r#"SELECT "_id", "stackTrace" FROM "TelemetryException"
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(exception_ids)
+    .fetch_all(pool)
+    .await;
+    match rows {
+        Ok(rows) => {
+            for row in rows {
+                let (Ok(id), Ok(stack_trace)) = (
+                    row.try_get::<Uuid, _>("_id"),
+                    row.try_get::<Option<String>, _>("stackTrace"),
+                ) else {
+                    continue;
+                };
+                readings.insert(id, read_own_code(stack_trace.as_deref()));
+            }
+        }
+        Err(error) => tracing::debug!(
+            project_id = %project_id,
+            error = %error,
+            "AI Insights: could not read the stack traces of exception findings; filing them without where their code is"
+        ),
+    }
+    readings
+}
+
+/// The evidence of an exception finding (`evidence.exception`).
+fn exception_evidence(
+    mut fields: Map<String, Value>,
+    service: Option<(&str, Uuid)>,
+    own_code: Option<&ExceptionOwnCodeReading>,
+) -> Value {
+    if let Some((_, service_id)) = service {
+        fields.insert("serviceId".to_string(), json!(service_id.to_string()));
+    }
+    if let Some(reading) = own_code {
+        fields.insert(
+            "stackFrameCount".to_string(),
+            json!(reading.stack_frame_count),
+        );
+        fields.insert("ownCodeFrames".to_string(), json!(reading.own_code_frames));
+    }
+    json!({ "exception": Value::Object(fields) })
+}
+
+fn iso(at: Option<DateTime<Utc>>) -> Option<String> {
+    at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// A brand-new failure mode that is already recurring (Node's `NewExceptionDetector`).
+/// Postgres only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewExceptionDetector;
+
+#[async_trait]
+impl InsightDetector for NewExceptionDetector {
+    fn insight_type(&self) -> &'static str {
+        NEW_EXCEPTION
+    }
+
+    async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
+        let first_seen_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_LOOKBACK_HOURS);
+        let rows = sqlx::query(
+            r#"SELECT "_id", "message", "exceptionType", "fingerprint", "occuranceCount",
+                      "firstSeenAt", "primaryEntityId"
+               FROM "TelemetryException"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "firstSeenAt" >= $2
+                 AND "isResolved" = FALSE
+                 AND "isArchived" = FALSE
+                 AND NOT ("errorClass" = ANY($3))
+                 AND "occuranceCount" >= $4
+               ORDER BY "occuranceCount" DESC, "firstSeenAt" ASC
+               LIMIT $5"#,
+        )
+        .bind(ctx.project_id)
+        .bind(first_seen_since)
+        .bind(non_actionable_error_classes())
+        .bind(i32::try_from(NEW_EXCEPTION_MIN_OCCURRENCE_COUNT).unwrap_or(i32::MAX))
+        .bind(NEW_EXCEPTION_GROUP_SCAN_LIMIT)
+        .fetch_all(ctx.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let groups = rows
+            .iter()
+            .map(exception_group_of_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+
+        let qualifying: Vec<NewExceptionFailureMode> = bucket_into_failure_modes(&groups)
+            .into_iter()
+            .filter(|mode| evaluate_new_exception(mode.total_occurrence_count).is_some())
+            .collect();
+        if qualifying.len() > NEW_EXCEPTION_CANDIDATE_LIMIT {
+            tracing::debug!(
+                project_id = %ctx.project_id,
+                left = qualifying.len() - NEW_EXCEPTION_CANDIDATE_LIMIT,
+                "AI Insights: NewException capped; the rest come back on later scans"
+            );
+        }
+        let emitted: Vec<NewExceptionFailureMode> = qualifying
+            .into_iter()
+            .take(NEW_EXCEPTION_CANDIDATE_LIMIT)
+            .collect();
+
+        let ids: Vec<Uuid> = emitted.iter().map(|mode| mode.representative.id).collect();
+        let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
+        let mut service_names: HashMap<Uuid, Option<String>> = HashMap::new();
+
+        let mut candidates = Vec::with_capacity(emitted.len());
+        for mode in emitted {
+            let Some(severity) = evaluate_new_exception(mode.total_occurrence_count) else {
+                continue;
+            };
+            let service = match mode.representative.primary_entity_id {
+                Some(entity_id) => {
+                    let name = match service_names.get(&entity_id) {
+                        Some(known) => known.clone(),
+                        None => {
+                            let name = service_name_of(ctx.pool, entity_id).await;
+                            service_names.insert(entity_id, name.clone());
+                            name
+                        }
+                    };
+                    name.map(|name| (name, entity_id))
+                }
+                None => None,
+            };
+            let service_name = service.as_ref().map(|(name, _)| name.as_str());
+            let label = build_exception_label(
+                mode.representative.exception_type.as_deref(),
+                Some(&mode.safe_message),
+                EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
+            );
+            let code = own_code.get(&mode.representative.id);
+
+            let mut fields = Map::new();
+            fields.insert("exceptionMessage".to_string(), json!(mode.safe_message));
+            if let Some(kind) = &mode.representative.exception_type {
+                fields.insert("exceptionType".to_string(), json!(kind));
+            }
+            fields.insert(
+                "totalOccurrenceCount".to_string(),
+                json!(mode.total_occurrence_count),
+            );
+            fields.insert(
+                "distinctExceptionGroupCount".to_string(),
+                json!(mode.group_count),
+            );
+            if let Some(first_seen) = iso(mode.first_seen_at) {
+                fields.insert("firstSeenAt".to_string(), json!(first_seen));
+            }
+
+            candidates.push(InsightCandidate {
+                insight_type: NEW_EXCEPTION,
+                fingerprint: format!("new-exception:{}", mode.failure_mode_key),
+                title: format!(
+                    "New exception: {label}{}",
+                    service_name
+                        .map(|name| format!(" in {name}"))
+                        .unwrap_or_default()
+                ),
+                detail_markdown: build_new_exception_detail(&NewExceptionDetail {
+                    label: &label,
+                    message: &mode.safe_message,
+                    service_name,
+                    first_seen_at: mode.first_seen_at,
+                    lookback_hours: NEW_EXCEPTION_LOOKBACK_HOURS,
+                    total_occurrence_count: mode.total_occurrence_count,
+                    group_count: mode.group_count,
+                    own_code: code,
+                }),
+                severity,
+                evidence: exception_evidence(
+                    fields,
+                    service.as_ref().map(|(name, id)| (name.as_str(), *id)),
+                    code,
+                ),
+                service_name: service.as_ref().map(|(name, _)| name.clone()),
+                telemetry_service_id: service.as_ref().map(|(_, id)| *id),
+                telemetry_exception_id: Some(mode.representative.id),
+                trace_id: None,
+                metric_name: None,
+            });
+        }
+        Ok(candidates)
+    }
+}
+
+/// Whether an exception's last hour is a spike against its usual rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExceptionSpikeDecision {
+    /// Recent at least [`EXCEPTION_SPIKE_MIN_RECENT_COUNT`] and at least
+    /// [`EXCEPTION_SPIKE_MIN_MULTIPLIER`] times usual.
+    pub is_spike: bool,
+    /// Recent against `max(usual, 1)` an hour.
+    pub multiplier: f64,
+    /// `High` from [`EXCEPTION_SPIKE_HIGH_SEVERITY_MULTIPLIER`].
+    pub severity: &'static str,
+    /// The baseline window's count an hour.
+    pub baseline_hourly_average: f64,
+    /// None in the whole baseline, then a burst.
+    pub is_dormant_awakening: bool,
+}
+
+/// Node's `ExceptionSpikeDetector.evaluateSpike`, at the baseline thresholds.
+pub fn evaluate_exception_spike(
+    recent_count: u64,
+    prior_window_count: u64,
+) -> ExceptionSpikeDecision {
+    let baseline_hourly_average =
+        prior_window_count as f64 / EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS as f64;
+    let multiplier = recent_count as f64 / baseline_hourly_average.max(1.0);
+    ExceptionSpikeDecision {
+        is_spike: recent_count >= EXCEPTION_SPIKE_MIN_RECENT_COUNT
+            && multiplier >= EXCEPTION_SPIKE_MIN_MULTIPLIER,
+        multiplier,
+        severity: if multiplier >= EXCEPTION_SPIKE_HIGH_SEVERITY_MULTIPLIER {
+            SEVERITY_HIGH
+        } else {
+            SEVERITY_MEDIUM
+        },
+        baseline_hourly_average,
+        is_dormant_awakening: prior_window_count == 0
+            && recent_count >= EXCEPTION_SPIKE_MIN_RECENT_COUNT,
+    }
+}
+
+/// Each exception's group fingerprints: its own, then those of the exceptions merged into
+/// it, the most recently seen first (Node's `TelemetryExceptionService.getGroupFingerprints`).
+/// A failed read counts each by its own.
+pub(crate) async fn group_fingerprints(
+    pool: &PgPool,
+    project_id: Uuid,
+    exceptions: &[(Uuid, String)],
+) -> HashMap<Uuid, Vec<String>> {
+    let mut groups: HashMap<Uuid, Vec<String>> = exceptions
+        .iter()
+        .map(|(id, fingerprint)| (*id, vec![fingerprint.clone()]))
+        .collect();
+    if exceptions.is_empty() {
+        return groups;
+    }
+    let ids: Vec<Uuid> = exceptions.iter().map(|(id, _)| *id).collect();
+    let rows = sqlx::query(
+        r#"SELECT "survivorId", "fingerprint"
+           FROM (
+             SELECT "mergedIntoTelemetryExceptionId" AS "survivorId", "fingerprint", "lastSeenAt",
+                    ROW_NUMBER() OVER (
+                      PARTITION BY "mergedIntoTelemetryExceptionId"
+                      ORDER BY "lastSeenAt" DESC NULLS LAST, "fingerprint" ASC
+                    ) AS "rank"
+             FROM "TelemetryException"
+             WHERE "projectId" = $1
+               AND "mergedIntoTelemetryExceptionId" = ANY($2)
+               AND "deletedAt" IS NULL
+           ) AS "merged"
+           WHERE "rank" <= $3
+           ORDER BY "lastSeenAt" DESC NULLS LAST, "fingerprint" ASC"#,
+    )
+    .bind(project_id)
+    .bind(&ids)
+    .bind(MAX_MERGED_FINGERPRINTS_PER_EXCEPTION)
+    .fetch_all(pool)
+    .await;
+    match rows {
+        Ok(rows) => {
+            for row in rows {
+                let (Ok(survivor), Ok(Some(fingerprint))) = (
+                    row.try_get::<Uuid, _>("survivorId"),
+                    row.try_get::<Option<String>, _>("fingerprint"),
+                ) else {
+                    continue;
+                };
+                if let Some(fingerprints) = groups.get_mut(&survivor) {
+                    if !fingerprint.is_empty() && !fingerprints.contains(&fingerprint) {
+                        fingerprints.push(fingerprint);
+                    }
+                }
+            }
+        }
+        Err(error) => tracing::error!(
+            project_id = %project_id,
+            error = %error,
+            "AI Insights: could not read the exceptions merged into the spike candidates; their occurrences are read by their own fingerprints"
+        ),
+    }
+    groups
+}
+
+#[derive(Debug, Deserialize)]
+struct WindowCountsRow {
+    value: String,
+    #[serde(deserialize_with = "ou_db_ch::de_u64_from_str_or_num")]
+    recent: u64,
+    #[serde(deserialize_with = "ou_db_ch::de_u64_from_str_or_num")]
+    prior: u64,
+}
+
+/// Occurrences per fingerprint in the recent and the prior window, both ends inclusive
+/// (Node's `ExceptionInstanceService.countPerValueInWindows`).
+async fn count_occurrences_in_windows(
+    ctx: &DetectorContext<'_>,
+    fingerprints: &[String],
+    prior_start: DateTime<Utc>,
+    recent_start: DateTime<Utc>,
+) -> Result<HashMap<String, (u64, u64)>, String> {
+    let Some(clickhouse) = ctx.clickhouse else {
+        return Err("no telemetry database to count occurrences in".to_string());
+    };
+    let (prior_start, recent_start, now) = (
+        clickhouse_time(prior_start),
+        clickhouse_time(recent_start),
+        clickhouse_time(ctx.now),
+    );
+    let mut statement = Statement::new();
+    statement
+        .push_sql("SELECT fingerprint AS value, countIf(time >= ")
+        .push_param(ChParamType::DateTime64, recent_start.clone())
+        .push_sql(" AND time <= ")
+        .push_param(ChParamType::DateTime64, now.clone())
+        .push_sql(") AS recent, countIf(time >= ")
+        .push_param(ChParamType::DateTime64, prior_start.clone())
+        .push_sql(" AND time <= ")
+        .push_param(ChParamType::DateTime64, recent_start)
+        .push_sql(") AS prior FROM ExceptionItemV3 WHERE projectId = ")
+        .push_param(ChParamType::String, ctx.project_id.to_string())
+        .push_sql(" AND fingerprint IN ")
+        .push_hex_set_param(fingerprints)
+        .push_sql(" AND time >= ")
+        .push_param(ChParamType::DateTime64, prior_start)
+        .push_sql(" AND time <= ")
+        .push_param(ChParamType::DateTime64, now)
+        .push_sql(" AND retentionDate >= now() GROUP BY fingerprint");
+    let rows: Vec<WindowCountsRow> = clickhouse
+        .query_statement_rows(&statement, &QuerySettings::default())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.value, (row.recent, row.prior)))
+        .collect())
+}
+
+/// An established exception whose last hour is well above its usual rate (Node's
+/// `ExceptionSpikeDetector`). Counts its occurrences in ClickHouse.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExceptionSpikeDetector;
+
+#[async_trait]
+impl InsightDetector for ExceptionSpikeDetector {
+    fn insight_type(&self) -> &'static str {
+        EXCEPTION_SPIKE
+    }
+
+    async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
+        let recent_start = ctx.now - ChronoDuration::hours(EXCEPTION_SPIKE_RECENT_WINDOW_HOURS);
+        let prior_start =
+            recent_start - ChronoDuration::hours(EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS);
+        let established_before =
+            ctx.now - ChronoDuration::hours(EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS);
+
+        let rows = sqlx::query(
+            r#"SELECT "_id", "message", "exceptionType", "fingerprint", "occuranceCount",
+                      "firstSeenAt", "primaryEntityId"
+               FROM "TelemetryException"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "lastSeenAt" >= $2
+                 AND "firstSeenAt" < $3
+                 AND "isResolved" = FALSE
+                 AND "isArchived" = FALSE
+                 AND NOT ("errorClass" = ANY($4))
+               ORDER BY "occuranceCount" DESC
+               LIMIT $5"#,
+        )
+        .bind(ctx.project_id)
+        .bind(recent_start)
+        .bind(established_before)
+        .bind(non_actionable_error_classes())
+        .bind(EXCEPTION_SPIKE_CANDIDATE_LIMIT)
+        .fetch_all(ctx.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let exceptions: Vec<ExceptionGroupRow> = rows
+            .iter()
+            .map(exception_group_of_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+
+        let counted: Vec<(ExceptionGroupRow, String)> = exceptions
+            .into_iter()
+            .filter_map(|exception| {
+                let fingerprint = exception.fingerprint.clone().filter(|fp| !fp.is_empty())?;
+                Some((exception, fingerprint))
+            })
+            .collect();
+        if counted.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let own_fingerprints: Vec<(Uuid, String)> = counted
+            .iter()
+            .map(|(exception, fingerprint)| (exception.id, fingerprint.clone()))
+            .collect();
+        let fingerprints_by_exception =
+            group_fingerprints(ctx.pool, ctx.project_id, &own_fingerprints).await;
+        let all_fingerprints: Vec<String> = fingerprints_by_exception
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let counts =
+            count_occurrences_in_windows(ctx, &all_fingerprints, prior_start, recent_start).await?;
+
+        let mut spikes = Vec::new();
+        for (exception, own_fingerprint) in counted {
+            let fingerprints = fingerprints_by_exception
+                .get(&exception.id)
+                .cloned()
+                .unwrap_or_else(|| vec![own_fingerprint]);
+            let (mut recent, mut prior) = (0u64, 0u64);
+            for fingerprint in &fingerprints {
+                if let Some((recent_count, prior_count)) = counts.get(fingerprint) {
+                    recent += recent_count;
+                    prior += prior_count;
+                }
+            }
+            let decision = evaluate_exception_spike(recent, prior);
+            if decision.is_spike {
+                spikes.push((exception, recent, prior, decision));
+            }
+        }
+
+        let ids: Vec<Uuid> = spikes.iter().map(|(exception, ..)| exception.id).collect();
+        let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
+
+        let mut candidates = Vec::with_capacity(spikes.len());
+        for (exception, recent, prior, decision) in spikes {
+            let service = match exception.primary_entity_id {
+                Some(entity_id) => service_name_of(ctx.pool, entity_id)
+                    .await
+                    .map(|name| (name, entity_id)),
+                None => None,
+            };
+            let service_name = service.as_ref().map(|(name, _)| name.as_str());
+            let safe_message =
+                sanitize_exception_message(exception.message.as_deref().unwrap_or_default());
+            let label = build_exception_label(
+                exception.exception_type.as_deref(),
+                Some(&safe_message),
+                EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
+            );
+            let code = own_code.get(&exception.id);
+
+            let mut fields = Map::new();
+            fields.insert("exceptionMessage".to_string(), json!(safe_message));
+            if let Some(kind) = &exception.exception_type {
+                fields.insert("exceptionType".to_string(), json!(kind));
+            }
+            fields.insert("recentOccurrenceCount".to_string(), json!(recent));
+            fields.insert(
+                "baselineHourlyAverage".to_string(),
+                json!(decision.baseline_hourly_average),
+            );
+            fields.insert("spikeMultiplier".to_string(), json!(decision.multiplier));
+            fields.insert(
+                "totalOccurrenceCount".to_string(),
+                json!(exception.occurrence_count),
+            );
+            if let Some(first_seen) = iso(exception.first_seen_at) {
+                fields.insert("firstSeenAt".to_string(), json!(first_seen));
+            }
+
+            candidates.push(InsightCandidate {
+                insight_type: EXCEPTION_SPIKE,
+                fingerprint: format!("exception-spike:{}", exception.id),
+                title: format!(
+                    "Exception spike: {label} at {}x normal rate{}",
+                    to_fixed(decision.multiplier, 1),
+                    service_name
+                        .map(|name| format!(" in {name}"))
+                        .unwrap_or_default()
+                ),
+                detail_markdown: build_exception_spike_detail(&ExceptionSpikeDetail {
+                    label: &label,
+                    message: &safe_message,
+                    service_name,
+                    is_dormant_awakening: decision.is_dormant_awakening,
+                    recent_window_hours: EXCEPTION_SPIKE_RECENT_WINDOW_HOURS,
+                    recent_occurrence_count: recent,
+                    baseline_window_hours: EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS,
+                    baseline_hourly_average: decision.baseline_hourly_average,
+                    prior_window_count: prior,
+                    multiplier: decision.multiplier,
+                    first_seen_at: exception.first_seen_at,
+                    total_occurrence_count: exception.occurrence_count,
+                    own_code: code,
+                }),
+                severity: decision.severity,
+                evidence: exception_evidence(
+                    fields,
+                    service.as_ref().map(|(name, id)| (name.as_str(), *id)),
+                    code,
+                ),
+                service_name: service.as_ref().map(|(name, _)| name.clone()),
+                telemetry_service_id: service.as_ref().map(|(_, id)| *id),
+                telemetry_exception_id: Some(exception.id),
+                trace_id: None,
+                metric_name: None,
+            });
+        }
+        Ok(candidates)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(id: u128, entity: u128, message: &str, count: i64) -> ExceptionGroupRow {
+        ExceptionGroupRow {
+            id: Uuid::from_u128(id),
+            message: Some(message.to_string()),
+            exception_type: Some("TypeError".to_string()),
+            fingerprint: Some(format!("fp-{id}")),
+            occurrence_count: count,
+            first_seen_at: None,
+            primary_entity_id: Some(Uuid::from_u128(entity)),
+        }
+    }
+
+    #[test]
+    fn groups_of_one_failure_mode_are_one_finding_named_by_the_loudest() {
+        // Ids of seven digits and more fold into one message; shorter numbers do not.
+        let modes = bucket_into_failure_modes(&[
+            group(1, 9, "user 1234567 not found", 2),
+            group(2, 9, "user 7654321 not found", 7),
+            group(3, 8, "user 1111111 not found", 4),
+            group(4, 9, "user 12 not found", 1),
+        ]);
+        assert_eq!(modes.len(), 3);
+        assert_eq!(modes[0].total_occurrence_count, 9);
+        assert_eq!(modes[0].group_count, 2);
+        assert_eq!(modes[0].representative.id, Uuid::from_u128(2));
+        assert_eq!(modes[0].safe_message, "user <NUMBER> not found");
+        assert_eq!(modes[1].total_occurrence_count, 4);
+        assert_eq!(modes[2].representative.id, Uuid::from_u128(4));
+    }
+
+    #[test]
+    fn a_new_failure_mode_needs_three_occurrences_and_fifty_is_high() {
+        assert_eq!(evaluate_new_exception(2), None);
+        assert_eq!(evaluate_new_exception(3), Some(SEVERITY_MEDIUM));
+        assert_eq!(evaluate_new_exception(50), Some(SEVERITY_HIGH));
+    }
+
+    #[test]
+    fn a_spike_is_ten_occurrences_five_times_the_usual_rate() {
+        // 24 a day is 1 an hour: 9 recent is too few, 10 is a 10x spike.
+        assert!(!evaluate_exception_spike(9, 24).is_spike);
+        let spike = evaluate_exception_spike(10, 24);
+        assert!(spike.is_spike);
+        assert_eq!(spike.severity, SEVERITY_HIGH);
+        // 48 a day is 2 an hour: 10 recent is 5x, Medium.
+        let medium = evaluate_exception_spike(10, 48);
+        assert!(medium.is_spike);
+        assert_eq!(medium.severity, SEVERITY_MEDIUM);
+        assert!(!evaluate_exception_spike(10, 49).is_spike);
+        assert!(evaluate_exception_spike(12, 0).is_dormant_awakening);
+    }
+}

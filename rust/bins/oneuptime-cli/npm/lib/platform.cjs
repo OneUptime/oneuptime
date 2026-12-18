@@ -1,17 +1,24 @@
 "use strict";
 
+/*
+ * The builds a release makes, one per system and CPU. The Linux builds are
+ * static (musl, with everything they need linked in), so each starts on any
+ * Linux of its CPU: on glibc systems old and new, and on musl systems such as
+ * Alpine. release.yml's oneuptime-cli-build makes every one of them, and
+ * checks that the Linux ones need nothing from the system they run on.
+ */
 const SUPPORTED_TARGETS = [
   {
     platform: "linux",
     arch: "x64",
-    target: "x86_64-unknown-linux-gnu",
+    target: "x86_64-unknown-linux-musl",
     archiveExt: "tar.gz",
     binaryName: "oneuptime-cli",
   },
   {
     platform: "linux",
     arch: "arm64",
-    target: "aarch64-unknown-linux-gnu",
+    target: "aarch64-unknown-linux-musl",
     archiveExt: "tar.gz",
     binaryName: "oneuptime-cli",
   },
@@ -36,65 +43,21 @@ const SUPPORTED_TARGETS = [
     archiveExt: "zip",
     binaryName: "oneuptime-cli.exe",
   },
+  {
+    platform: "win32",
+    arch: "arm64",
+    target: "aarch64-pc-windows-msvc",
+    archiveExt: "zip",
+    binaryName: "oneuptime-cli.exe",
+  },
 ];
 
 const DEFAULT_RELEASE_BASE =
   "https://github.com/OneUptime/oneuptime/releases/download";
 
-/*
- * The oldest glibc the Linux builds start on. They are built on Ubuntu 24.04
- * (release.yml's oneuptime-cli-build), whose glibc 2.39 headers make C code
- * in their dependencies call __isoc23_sscanf, which glibc 2.38 brought; what
- * they use of glibc 2.39 they look up weakly. The release checks every Linux
- * binary it builds against this number, so the number stays true.
- */
-const MIN_GLIBC_VERSION = "2.38";
-
 // What the builds run on, in words, as the docs and the README say it.
-const SUPPORTED_PLATFORMS_TEXT = `Linux x64 and arm64 with glibc ${MIN_GLIBC_VERSION} or newer, macOS x64 and arm64, and Windows x64`;
-
-// Compares two dotted version numbers: negative, zero or positive.
-function compareVersions(left, right) {
-  const a = String(left).split(".").map(Number);
-  const b = String(right).split(".").map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const difference = (a[i] || 0) - (b[i] || 0);
-    if (difference !== 0) {
-      return difference;
-    }
-  }
-  return 0;
-}
-
-/*
- * The C library of this Linux: `{ family: "glibc", version }`, or
- * `{ family: "musl", version: null }` when Node runs on none (Alpine and
- * other musl systems), as Node's own report says. Null elsewhere, or when the
- * report cannot say.
- */
-function detectLibc(report) {
-  if (!report && process.platform !== "linux") {
-    return null;
-  }
-  try {
-    let header = report ? report.header : null;
-    if (!header) {
-      const excluded = process.report.excludeNetwork;
-      process.report.excludeNetwork = true;
-      try {
-        header = process.report.getReport().header;
-      } finally {
-        process.report.excludeNetwork = excluded;
-      }
-    }
-    if (header && header.glibcVersionRuntime) {
-      return { family: "glibc", version: String(header.glibcVersionRuntime) };
-    }
-    return { family: "musl", version: null };
-  } catch {
-    return null;
-  }
-}
+const SUPPORTED_PLATFORMS_TEXT =
+  "Linux x64 and arm64 (any distribution, Alpine included), macOS x64 and arm64, and Windows x64 and arm64";
 
 function unsupported(what) {
   return new Error(
@@ -102,33 +65,14 @@ function unsupported(what) {
   );
 }
 
-/*
- * The build for `platform` and `arch`, or an error naming the ones there
- * are. Given `libc` (see detectLibc), a Linux without glibc, or with one
- * older than MIN_GLIBC_VERSION, is refused too: the binary would not start.
- */
-function resolvePlatform(
-  platform = process.platform,
-  arch = process.arch,
-  libc = null,
-) {
+// The build for `platform` and `arch`, or an error naming the ones there are.
+function resolvePlatform(platform = process.platform, arch = process.arch) {
   const entry = SUPPORTED_TARGETS.find((candidate) => {
     return candidate.platform === platform && candidate.arch === arch;
   });
 
   if (!entry) {
     throw unsupported(`${platform}/${arch}`);
-  }
-
-  if (entry.platform === "linux" && libc) {
-    if (libc.family !== "glibc") {
-      throw unsupported(
-        `${platform}/${arch} without glibc (such as Alpine Linux, which uses musl)`,
-      );
-    }
-    if (compareVersions(libc.version, MIN_GLIBC_VERSION) < 0) {
-      throw unsupported(`${platform}/${arch} with glibc ${libc.version}`);
-    }
   }
 
   return entry;
@@ -158,13 +102,10 @@ function downloadUrl(version, archiveName, baseUrlOverride) {
 
 module.exports = {
   DEFAULT_RELEASE_BASE,
-  MIN_GLIBC_VERSION,
   SUPPORTED_PLATFORMS_TEXT,
   SUPPORTED_TARGETS,
   archiveFileName,
   binaryFileName,
-  compareVersions,
-  detectLibc,
   downloadUrl,
   resolvePlatform,
 };

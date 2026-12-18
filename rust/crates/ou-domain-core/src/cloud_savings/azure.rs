@@ -75,11 +75,11 @@ fn describe(target_type: &str, id: &str) -> String {
     }
 }
 
-fn is_guid(value: &str) -> bool {
+pub(crate) fn is_guid(value: &str) -> bool {
     uuid::Uuid::parse_str(value.trim()).is_ok() && value.trim().len() == 36
 }
 
-fn is_tenant(value: &str) -> bool {
+pub(crate) fn is_tenant(value: &str) -> bool {
     let value = value.trim();
     if is_guid(value) {
         return true;
@@ -107,7 +107,7 @@ fn is_resource_id(value: &str) -> bool {
 }
 
 /// Microsoft Entra refuses an expired client secret with AADSTS7000222.
-fn explain_expired_secret(error: CloudError) -> CloudError {
+pub(crate) fn explain_expired_secret(error: CloudError) -> CloudError {
     if format!("{} {}", error.body, error.message).contains("AADSTS7000222") {
         return CloudError {
             message: "The app's client secret has expired. Run the setup command again and paste what it prints.".to_string(),
@@ -118,16 +118,36 @@ fn explain_expired_secret(error: CloudError) -> CloudError {
     error
 }
 
-async fn sign_in(
+/// Signs the connection's app in to Resource Manager (Microsoft Entra ID's client credentials):
+/// a token kept until shortly before it ends. Also what a read of costs signs in with.
+pub(crate) async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     us_government: bool,
+) -> Result<String, CloudError> {
+    sign_in_for(
+        clouds,
+        settings,
+        us_government,
+        Endpoints::azure_scope(us_government),
+    )
+    .await
+}
+
+/// The same for another of the cloud's resources, by its `scope`: a data plane's - an Event Hubs
+/// namespace's own address, `https://<namespace>.servicebus.windows.net/.default` (Node's
+/// `getDataPlaneToken`), where the role the app holds decides what it may do.
+pub(crate) async fn sign_in_for(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    us_government: bool,
+    scope: &str,
 ) -> Result<String, CloudError> {
     let tenant = settings.config_text("tenantId");
     let client_id = settings.config_text("clientId");
     let secret = settings.secret_text("clientSecret");
     let key = format!(
-        "azure|{}|{tenant}|{client_id}|{us_government}",
+        "azure|{}|{tenant}|{client_id}|{us_government}|{scope}",
         settings.connection_id
     );
     if let Some(token) = clouds.kept_token(&key) {
@@ -136,13 +156,13 @@ async fn sign_in(
     let url = format!(
         "{}/{}/oauth2/v2.0/token",
         clouds.endpoints.azure_login(us_government),
-        utf8_percent_encode(&tenant, NON_ALPHANUMERIC)
+        utf8_percent_encode(&tenant, super::cloud::URI_COMPONENT)
     );
     let form = format!(
         "grant_type=client_credentials&client_id={}&client_secret={}&scope={}",
         utf8_percent_encode(&client_id, NON_ALPHANUMERIC),
         utf8_percent_encode(&secret, NON_ALPHANUMERIC),
-        utf8_percent_encode(Endpoints::azure_scope(us_government), NON_ALPHANUMERIC),
+        utf8_percent_encode(scope, NON_ALPHANUMERIC),
     );
     let response = clouds
         .http

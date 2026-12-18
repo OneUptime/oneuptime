@@ -25,6 +25,16 @@ use uuid::Uuid;
 /// inbox too. A token in the answer lets anyone take over the account.
 async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> TestResult {
     let app = App::new()?;
+    // A server that can send email: one that cannot refuses every link.
+    app.store
+        .set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
+            email_server_type: Some("Custom SMTP".to_string()),
+            smtp_host: Some("smtp.example.com".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@example.com".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..Default::default()
+        }));
     app.store
         .upsert_user(user("victim@example.com", "Victim-Password-1")?)
         .await?;
@@ -39,6 +49,8 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
                 .await?;
             assert_eq!(status, StatusCode::OK, "{route} {email}");
             assert_eq!(body, json!({}), "{route} {email}");
+            // The link is made once the answer has gone.
+            app.settled().await?;
         }
     }
     let victim = app
@@ -81,6 +93,7 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
             .await?;
         assert_eq!(status, StatusCode::OK, "{route}");
         assert_eq!(body, json!({}), "{route}");
+        app.settled().await?;
     }
     let reader = app
         .store
@@ -953,6 +966,7 @@ fn project_oidc_provider(project: &str) -> OidcProviderConfig {
         email_claim: "email".to_string(),
         default_team_ids: Vec::new(),
         disable_sign_up_with_sso: false,
+        sign_out_of_identity_provider: false,
         global_attachments: Vec::new(),
     }
 }

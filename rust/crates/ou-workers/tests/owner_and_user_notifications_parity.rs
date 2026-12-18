@@ -18,8 +18,10 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
+use ou_crypto::ENCRYPTED_VALUE_PREFIX;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -41,9 +43,9 @@ use ou_workers::user_notifications::{
     EVENT_ALERT_OWNER_ADDED, EVENT_ALERT_STATE_CHANGED, EVENT_EXCEPTION_ASSIGNED,
     EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
     EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_OWNER_ADDED,
-    EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_OWNER_ADDED,
-    EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED, EVENT_MONITOR_OWNER_ADDED,
-    EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
+    EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
+    EVENT_INCIDENT_OWNER_ADDED, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
+    EVENT_MONITOR_OWNER_ADDED, EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
     EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED,
     EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED, EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
     EVENT_STATUS_PAGE_CREATED, EVENT_STATUS_PAGE_OWNER_ADDED,
@@ -616,6 +618,7 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
         EVENT_MONITOR_OWNER_ADDED,
         EVENT_INCIDENT_STATE_CHANGED,
         EVENT_INCIDENT_NOTE_POSTED,
+        EVENT_INCIDENT_MEMBER_ADDED,
         EVENT_ALERT_STATE_CHANGED,
         EVENT_ALERT_NOTE_POSTED,
         EVENT_ALERT_OWNER_ADDED,
@@ -709,7 +712,8 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
     run_owner_job(&deps, "MonitorOwner:SendCreatedResourceEmail").await?;
     run_owner_job(&deps, "MonitorOwner:SendStatusChangeEmail").await?;
 
-    // Stalled Pending row MUST have been genuinely delivered, marked Sent + Written!
+    // The stalled Pending row MUST have been genuinely delivered and marked Sent. A monitor's
+    // status change writes no feed item (Node's `writesFeedItem: false`), so none is written.
     let stalled_after = sqlx::query(
         r#"SELECT "status", "feedStatus" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
     )
@@ -721,7 +725,7 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
         stalled_after
             .try_get::<Option<String>, _>("feedStatus")?
             .as_deref(),
-        Some("Written")
+        Some("NotWritten")
     );
     let mon_emails = transport.take_sent();
     assert!(
@@ -1361,7 +1365,8 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
         ..SsrfPolicy::default()
     })
-    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _);
+    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _)
+    .with_enterprise_features(Arc::new(EveryFeature));
 
     let ok_out = dispatcher_ok
         .send_sms(
@@ -1454,6 +1459,202 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         "server-scoped CustomNotificationChannel must deliver without projectId filter error"
     );
     assert_eq!(custom_reqs.lock().len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// #14798: webhooks and custom channels keep their addresses encrypted at rest. They are posted
+// to, and the project's log keeps an address by its scheme and host alone
+// ============================================================================
+
+#[tokio::test]
+async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_alone() -> TestResult
+{
+    const SECRET: &str = "notifications-test-secret";
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Webhooks",
+        "on-call@acme.test",
+        "Olive Oncall",
+        None,
+        None,
+    )
+    .await?;
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, "{}").await?;
+    // Nothing listens there any more: its posts are refused.
+    let gone = {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        format!("http://{}", listener.local_addr()?)
+    };
+
+    // Saved through the service, as the API saves them.
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    for (table, row) in [
+        (
+            "UserWebhook",
+            json!({
+                "projectId": project_id.to_string(),
+                "userId": user_id.to_string(),
+                "name": "Phone bridge",
+                "webhookUrl": format!("{receiver}/person/secret-path"),
+                "secret": "signing-secret",
+            }),
+        ),
+        (
+            "UserWebhook",
+            json!({
+                "projectId": project_id.to_string(),
+                "userId": user_id.to_string(),
+                "name": "Gone",
+                "webhookUrl": format!("{gone}/gone/secret-path"),
+            }),
+        ),
+        (
+            "CustomNotificationChannel",
+            json!({
+                "name": "Pager bridge",
+                "transport": "http",
+                "webhookUrl": format!("{receiver}/channel/secret-path"),
+                "secret": "channel-secret",
+                "isEnabled": true,
+            }),
+        ),
+    ] {
+        let table = find_table(table).ok_or("table")?;
+        let row = row.as_object().cloned().ok_or("row")?;
+        service.create(table, row, &root, Vec::new()).await?;
+    }
+    let stored: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "webhookUrl" FROM "UserWebhook"
+           UNION ALL SELECT "webhookUrl" FROM "CustomNotificationChannel""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(stored.len(), 3);
+    assert!(stored
+        .iter()
+        .all(|address| address.starts_with(ENCRYPTED_VALUE_PREFIX)));
+    // One a release before stored as written, which no job has encrypted yet.
+    sqlx::query(
+        r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name", "webhookUrl", "version")
+           VALUES ($1, $2, $3, 'From before', $4, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(format!("{receiver}/before/secret-path"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           ("_id", "projectId", "userId", "eventType", "alertByEmail", "alertByWebhook", "alertByCustomChannel", "version")
+           VALUES ($1, $2, $3, $4, FALSE, TRUE, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(EVENT_INCIDENT_STATE_CHANGED)
+    .execute(&pool)
+    .await?;
+
+    let mut env = EnvSource::new();
+    env.set("ENCRYPTION_SECRET", SECRET);
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        })
+        .with_enterprise_features(Arc::new(EveryFeature));
+    let summary = UserNotificationService::new(dispatcher)
+        .send_user_notification(&SendUserNotificationRequest {
+            project_id,
+            user_id,
+            event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                subject: "Incident Resolved".to_owned(),
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_owned()),
+                vars: Map::new(),
+                body: None,
+                language: None,
+            },
+            sms_message: "Incident Resolved".to_owned(),
+            call_message: "Incident Resolved".to_owned(),
+            push_title: "Incident Resolved".to_owned(),
+            push_body: "Resolved".to_owned(),
+            push_url: None,
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: None,
+            about: NotificationAbout {
+                project_id: Some(project_id),
+                user_id: Some(user_id),
+                ..NotificationAbout::default()
+            },
+        })
+        .await?;
+    assert_eq!((summary.succeeded, summary.failed), (3, 1));
+
+    let mut posted: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    posted.sort();
+    assert_eq!(
+        posted,
+        [
+            "/before/secret-path",
+            "/channel/secret-path",
+            "/person/secret-path"
+        ]
+    );
+
+    // Everyone who reads the project's notification logs reads these.
+    let logs: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "webhookUrl", "status", "statusMessage" FROM "WebhookLog"
+           WHERE "projectId" = $1 ORDER BY "status", "createdAt""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    let addresses: Vec<(&str, &str)> = logs
+        .iter()
+        .map(|(address, status, _)| (address.as_str(), status.as_str()))
+        .collect();
+    let (kept, kept_gone) = (format!("{receiver}/•••"), format!("{gone}/•••"));
+    assert_eq!(
+        addresses,
+        [
+            (kept_gone.as_str(), "Error"),
+            (kept.as_str(), "Success"),
+            (kept.as_str(), "Success")
+        ]
+    );
+    for (_, _, message) in &logs {
+        assert!(!message.contains("secret-path"), "{message}");
+    }
+
+    // An installation that never set ENCRYPTION_SECRET encrypts with Node's own key, and so
+    // reads with it.
+    let unset = EnvSource::new();
+    let dispatcher = ChannelDispatcher::new(pool, None, &unset, false, "http://localhost");
+    let address = "https://hooks.example.com/person/secret-path";
+    let stored = ou_crypto::encrypt(address, DEFAULT_ENCRYPTION_SECRET);
+    assert_eq!(
+        dispatcher.decrypt_secret(Some(stored)).as_deref(),
+        Some(address)
+    );
     Ok(())
 }
 
@@ -1669,5 +1870,242 @@ async fn episode_owners_a_page_reached_are_left_out_and_a_stopped_send_does_not_
         notified(stopped).await?,
         "a send a stopped run left does not hold the episode back"
     );
+    Ok(())
+}
+
+/// A server whose license covers every Enterprise feature.
+#[derive(Debug)]
+struct EveryFeature;
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        true
+    }
+}
+
+// ============================================================================
+// #15174: custom channels are an Enterprise feature. While it is not active - on the Community
+// Edition, or under a license that leaves it out - a notification reaches no custom channel
+// (Node's `getChannelsThatAreOn` read none), and once it is, the channel gets it
+// ============================================================================
+
+#[tokio::test]
+async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_active(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Custom channels",
+        "on-call@acme.test",
+        "Olive Oncall",
+        None,
+        None,
+    )
+    .await?;
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, "{}").await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+           ("_id", "name", "secret", "webhookUrl", "isEnabled", "version")
+           VALUES ($1, 'Company app', 'channel-secret', $2, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(format!("{receiver}/channel"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           ("_id", "projectId", "userId", "eventType", "alertByEmail", "alertByCustomChannel", "version")
+           VALUES ($1, $2, $3, $4, FALSE, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(EVENT_INCIDENT_STATE_CHANGED)
+    .execute(&pool)
+    .await?;
+    let request = SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: "Incident Resolved".to_owned(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_owned()),
+            vars: Map::new(),
+            body: None,
+            language: None,
+        },
+        sms_message: "Incident Resolved".to_owned(),
+        call_message: "Incident Resolved".to_owned(),
+        push_title: "Incident Resolved".to_owned(),
+        push_body: "Resolved".to_owned(),
+        push_url: None,
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            ..NotificationAbout::default()
+        },
+    };
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "http://localhost",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+
+    // Not active: nothing is posted to the channel, and nothing is counted of it.
+    assert!(!dispatcher.custom_channels_are_active());
+    let summary = UserNotificationService::new(dispatcher.clone())
+        .send_user_notification(&request)
+        .await?;
+    assert_eq!((summary.succeeded, summary.failed), (0, 0));
+    assert!(received.lock().is_empty(), "{:?}", received.lock());
+
+    // A license that covers custom channels: the channel gets the notification.
+    let summary =
+        UserNotificationService::new(dispatcher.with_enterprise_features(Arc::new(EveryFeature)))
+            .send_user_notification(&request)
+            .await?;
+    assert_eq!((summary.succeeded, summary.failed), (1, 0));
+    let posted: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(posted, ["/channel"]);
+    Ok(())
+}
+
+// ============================================================================
+// A Mattermost message goes to the address its server's host name was checked at (Node's
+// SafeWebhookRequest): looked up once, checked, and every request of the send pinned to it
+// ============================================================================
+
+/// Answers each host name from the test's own table, counting the lookups.
+#[derive(Debug, Default)]
+struct TableResolver {
+    answers: std::collections::HashMap<String, Vec<std::net::IpAddr>>,
+    lookups: AtomicUsize,
+}
+
+#[async_trait]
+impl ou_notifications::smtp_egress::HostResolver for TableResolver {
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.answers
+            .get(host)
+            .cloned()
+            .ok_or_else(|| format!("{host} is not a name this test knows"))
+    }
+}
+
+#[tokio::test]
+async fn a_mattermost_message_goes_to_the_address_its_server_was_checked_at() -> TestResult {
+    const SECRET: &str = "notifications-test-secret";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Chat",
+        "chat-owner@acme.test",
+        "Chat Owner",
+        None,
+        None,
+    )
+    .await?;
+    // Mattermost answers on a local port, under a host name only the test's resolver knows:
+    // the system's resolver cannot find it, so a request reaches it only at the address the
+    // check was made with.
+    let (receiver, received) =
+        start_recording_http_server(StatusCode::OK, r#"{"id":"mm-1"}"#).await?;
+    let port = receiver.rsplit(':').next().ok_or("a port")?.to_string();
+    let connection = json!({
+        "serverUrl": format!("http://chat.mattermost.test:{port}"),
+        "accessToken": "mm-bot-token",
+        "botUserId": "bot-1",
+    });
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           (_id, version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES ($1, 1, $2, 'Mattermost', 'team-1', $3, '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(connection.to_string())
+    .execute(&pool)
+    .await?;
+    let about = NotificationAbout {
+        project_id: Some(project_id),
+        user_id: Some(user_id),
+        ..NotificationAbout::default()
+    };
+    let mut env = EnvSource::new();
+    env.set("ENCRYPTION_SECRET", SECRET);
+    let local_allowed = SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+
+    // The name resolves to the server's own address, which the policy allows: the message is
+    // sent there, all of its requests at the address checked, after one lookup.
+    let resolver = Arc::new(TableResolver {
+        answers: [(
+            "chat.mattermost.test".to_string(),
+            vec![std::net::IpAddr::from([127, 0, 0, 1])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TableResolver::default()
+    });
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(local_allowed.clone())
+        .with_host_resolver(resolver.clone());
+    let sent = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert!(sent.sent, "{}", sent.status_message);
+    assert_eq!(sent.provider_id.as_deref(), Some("mm-1"));
+    let paths: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(paths, ["/api/v4/channels/direct", "/api/v4/posts"]);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+
+    // The same name resolving to an address the policy refuses: refused before anything is
+    // sent, and the bot token goes nowhere.
+    let refusing = Arc::new(TableResolver {
+        answers: [(
+            "chat.mattermost.test".to_string(),
+            vec![std::net::IpAddr::from([169, 254, 169, 254])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TableResolver::default()
+    });
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(local_allowed)
+        .with_host_resolver(refusing);
+    let refused = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert!(!refused.sent);
+    assert!(
+        refused
+            .status_message
+            .starts_with("Mattermost server URL refused:"),
+        "{}",
+        refused.status_message
+    );
+    assert_eq!(received.lock().len(), 2);
     Ok(())
 }

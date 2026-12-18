@@ -1,14 +1,23 @@
 //! `GET /metrics/probe-scheduling` (#10819, `App/API/Metrics.ts` &
-//! `Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics.ts`):
-//! unauthenticated JSON fleet scheduling metrics combining live PostgreSQL
-//! `"Probe"` & `"MonitorProbe"` scheduling state with Valkey replica snapshots.
+//! `Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics.ts`): every App replica's
+//! probe scheduling view, added up as Node adds them up. Each replica that serves probes
+//! writes its view into the `probe-scheduling-metrics` hash every ten seconds; a read
+//! adds up the views written in the last 30 seconds, a replica that stopped dropping out.
+//! Queue depths, slots and counts are summed; waits and lateness are the worst replica's.
+//!
+//! `queueDepth`, which KEDA scales the App on, is the requests waiting for a slot in the
+//! work, monitor-list and network-devices lanes, as Node's is. The live `"Probe"` and
+//! `"MonitorProbe"` counts, the checks due now among them (`overdueMonitorProbes`), are
+//! added beside Node's fields.
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ou_cache::CacheBackend;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
+use std::collections::HashMap;
 
 use crate::AdminState;
 
@@ -50,7 +59,7 @@ pub struct ProbeSchedulingFleetView {
     pub fleet_wide: bool,
     /// Measurement window in seconds (60).
     pub window_seconds: u64,
-    /// Combined work-lane queue depth (Valkey replicas + overdue enabled `MonitorProbe` rows).
+    /// Requests waiting for a slot in the work, monitor-list and network-devices lanes.
     pub queue_depth: u64,
     /// Currently running probe work requests.
     pub running: u64,
@@ -88,15 +97,15 @@ pub struct ProbeSchedulingFleetView {
     pub network_devices_refusals_per_minute: u64,
     /// Isolated `/probe/network-device/list` lane reconnects per minute.
     pub network_devices_reconnects_asked_per_minute: u64,
-    /// Monitors pinged/handed out in the last minute.
+    /// Monitors handed out per minute.
     pub monitors_handed_out_per_minute: u64,
-    /// Median dispatch lag in seconds for overdue enabled monitor-probes.
+    /// Median dispatch lag in seconds (the worst replica's).
     pub dispatch_lag_p50_seconds: f64,
-    /// P95 dispatch lag in seconds for overdue enabled monitor-probes.
+    /// P95 dispatch lag in seconds (the worst replica's).
     pub dispatch_lag_p95_seconds: f64,
-    /// Max dispatch lag in seconds for overdue enabled monitor-probes.
+    /// Max dispatch lag in seconds (the worst replica's).
     pub dispatch_lag_max_seconds: f64,
-    /// Monitors handed out at least one full interval late (or probes with `checksLateSince`).
+    /// Monitors handed out at least one full interval late, per minute.
     pub monitors_late_by_an_interval_per_minute: u64,
     /// Test monitor runs handed out per minute.
     pub monitor_tests_handed_out_per_minute: u64,
@@ -165,22 +174,12 @@ fn round2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
 }
 
-fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let rank = ((sorted.len() as f64) * p).ceil().max(1.0) as usize;
-    let idx = rank.saturating_sub(1).min(sorted.len() - 1);
-    round2(sorted[idx])
-}
-
 async fn apply_postgres_metrics(pool: &PgPool, view: &mut ProbeSchedulingFleetView) {
     if let Ok(Some(row)) = sqlx::query(
         r#"
         SELECT
             COUNT(*) AS total_probes,
-            COUNT(*) FILTER (WHERE LOWER(COALESCE("connectionStatus", '')) = 'connected') AS connected_probes,
-            COUNT(*) FILTER (WHERE "checksLateSince" IS NOT NULL) AS late_probes
+            COUNT(*) FILTER (WHERE LOWER(COALESCE("connectionStatus", '')) = 'connected') AS connected_probes
         FROM "Probe"
         WHERE "deletedAt" IS NULL
         "#,
@@ -193,19 +192,13 @@ async fn apply_postgres_metrics(pool: &PgPool, view: &mut ProbeSchedulingFleetVi
         view.probes_connected =
             u64::try_from(row.try_get::<i64, _>("connected_probes").unwrap_or(0).max(0))
                 .unwrap_or(0);
-        let late_probes =
-            u64::try_from(row.try_get::<i64, _>("late_probes").unwrap_or(0).max(0)).unwrap_or(0);
-        view.monitors_late_by_an_interval_per_minute = view
-            .monitors_late_by_an_interval_per_minute
-            .saturating_add(late_probes);
     }
 
     if let Ok(Some(row)) = sqlx::query(
         r#"
         SELECT
             COUNT(*) FILTER (WHERE "isEnabled" = true) AS enabled_cnt,
-            COUNT(*) FILTER (WHERE "isEnabled" = true AND "nextPingAt" IS NOT NULL AND "nextPingAt" <= NOW()) AS overdue_cnt,
-            COUNT(*) FILTER (WHERE "isEnabled" = true AND "lastPingAt" >= NOW() - INTERVAL '1 minute') AS recent_pings_cnt
+            COUNT(*) FILTER (WHERE "isEnabled" = true AND "nextPingAt" IS NOT NULL AND "nextPingAt" <= NOW()) AS overdue_cnt
         FROM "MonitorProbe"
         WHERE "deletedAt" IS NULL
         "#,
@@ -217,139 +210,257 @@ async fn apply_postgres_metrics(pool: &PgPool, view: &mut ProbeSchedulingFleetVi
             u64::try_from(row.try_get::<i64, _>("enabled_cnt").unwrap_or(0).max(0)).unwrap_or(0);
         let overdue =
             u64::try_from(row.try_get::<i64, _>("overdue_cnt").unwrap_or(0).max(0)).unwrap_or(0);
-        let recent_pings =
-            u64::try_from(row.try_get::<i64, _>("recent_pings_cnt").unwrap_or(0).max(0))
-                .unwrap_or(0);
         view.monitor_probes_enabled = enabled;
         view.overdue_monitor_probes = overdue;
-        view.queue_depth = view.queue_depth.saturating_add(overdue);
-        view.monitors_handed_out_per_minute = view
-            .monitors_handed_out_per_minute
-            .saturating_add(recent_pings);
-    }
-
-    if let Ok(lags) = sqlx::query_scalar::<_, f64>(
-        r#"
-        SELECT EXTRACT(EPOCH FROM (NOW() - "nextPingAt"))::double precision AS lag_secs
-        FROM "MonitorProbe"
-        WHERE "deletedAt" IS NULL
-          AND "isEnabled" = true
-          AND "nextPingAt" IS NOT NULL
-          AND "nextPingAt" <= NOW()
-        ORDER BY lag_secs ASC
-        LIMIT 2000
-        "#,
-    )
-    .fetch_all(pool)
-    .await
-    {
-        if !lags.is_empty() {
-            let mut clean: Vec<f64> = lags
-                .into_iter()
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .collect();
-            clean.sort_by(|a, b| a.total_cmp(b));
-            if let Some(&max_lag) = clean.last() {
-                view.dispatch_lag_p50_seconds = view
-                    .dispatch_lag_p50_seconds
-                    .max(percentile_sorted(&clean, 0.50));
-                view.dispatch_lag_p95_seconds = view
-                    .dispatch_lag_p95_seconds
-                    .max(percentile_sorted(&clean, 0.95));
-                view.dispatch_lag_max_seconds = view.dispatch_lag_max_seconds.max(round2(max_lag));
-            }
-        }
     }
 }
 
-fn merge_valkey_replica_json(view: &mut ProbeSchedulingFleetView, raw: &str) {
-    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-        return;
-    };
-    let replicas_val = match parsed {
-        Value::Array(arr) => arr,
-        Value::Object(ref map) => {
-            if let Some(Value::Array(arr)) = map.get("replicas") {
-                arr.clone()
-            } else {
-                map.values().cloned().collect()
-            }
-        }
-        _ => return,
-    };
+/// A replica's view of one lane: what it holds and what it refused.
+#[derive(Debug, Clone, Copy, Default)]
+struct LaneView {
+    running: f64,
+    waiting: f64,
+    slots: f64,
+    slot_wait_p95_ms: f64,
+    slot_wait_max_ms: f64,
+    refused: f64,
+    reconnects_asked: f64,
+}
 
-    let mut count = 0u64;
-    for entry in replicas_val {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let u64_f = |k: &str| obj.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let f64_f = |k: &str| obj.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+fn number(value: Option<&Value>) -> f64 {
+    value
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0)
+}
 
-        let rv = ProbeSchedulingReplicaView {
-            queue_depth: u64_f("queueDepth"),
-            running: u64_f("running"),
-            slots: u64_f("slots"),
-            slot_wait_p95_ms: round2(f64_f("slotWaitP95Ms")),
-            refused_last_minute: u64_f("refusedLastMinute"),
-            reconnects_asked_last_minute: u64_f("reconnectsAskedLastMinute"),
-            monitor_test_queue_depth: u64_f("monitorTestQueueDepth"),
-            monitors_handed_out_last_minute: u64_f("monitorsHandedOutLastMinute"),
-            dispatch_lag_p95_seconds: round2(f64_f("dispatchLagP95Seconds")),
-        };
-        view.queue_depth = view.queue_depth.saturating_add(rv.queue_depth);
-        view.running = view.running.saturating_add(rv.running);
-        view.slots = view.slots.saturating_add(rv.slots);
-        view.slot_wait_p95_ms = view.slot_wait_p95_ms.max(rv.slot_wait_p95_ms);
-        view.slot_wait_max_ms = view.slot_wait_max_ms.max(round2(f64_f("slotWaitMaxMs")));
-        view.refusals_per_minute = view
-            .refusals_per_minute
-            .saturating_add(rv.refused_last_minute);
-        view.reconnects_asked_per_minute = view
-            .reconnects_asked_per_minute
-            .saturating_add(rv.reconnects_asked_last_minute);
-        view.monitor_test_queue_depth = view
-            .monitor_test_queue_depth
-            .saturating_add(rv.monitor_test_queue_depth);
-        view.monitors_handed_out_per_minute = view
-            .monitors_handed_out_per_minute
-            .saturating_add(rv.monitors_handed_out_last_minute);
-        view.dispatch_lag_p95_seconds = view
+fn lane_view(view: &Value, lane: &str) -> LaneView {
+    let Some(lane) = view.get("lanes").and_then(|lanes| lanes.get(lane)) else {
+        return LaneView::default();
+    };
+    LaneView {
+        running: number(lane.get("running")),
+        waiting: number(lane.get("waiting")),
+        slots: number(lane.get("maxConcurrentRequests")),
+        slot_wait_p95_ms: number(lane.pointer("/slotWaitMs/p95")),
+        slot_wait_max_ms: number(lane.pointer("/slotWaitMs/max")),
+        refused: number(lane.get("refused")),
+        reconnects_asked: number(lane.get("reconnectsAsked")),
+    }
+}
+
+fn whole(value: f64) -> u64 {
+    if value.is_finite() && value > 0.0 {
+        value.round() as u64
+    } else {
+        0
+    }
+}
+
+/// Adds up the replicas' views as Node does (`aggregateProbeScheduling`): counts summed,
+/// per minute whatever the window, waits and lateness the worst replica's.
+pub fn aggregate_probe_scheduling(views: &[Value], fleet_wide: bool) -> ProbeSchedulingFleetView {
+    let window_seconds = views
+        .first()
+        .and_then(|view| view.get("windowSeconds"))
+        .and_then(Value::as_u64)
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(60);
+    let per_minute = 60.0 / window_seconds.max(1) as f64;
+    let mut out = ProbeSchedulingFleetView {
+        replicas_reporting: views.len() as u64,
+        fleet_wide,
+        window_seconds,
+        ..ProbeSchedulingFleetView::default()
+    };
+    let mut refusals = 0.0;
+    let mut reconnects = 0.0;
+    let mut test_refusals = 0.0;
+    let mut test_reconnects = 0.0;
+    let mut list_refusals = 0.0;
+    let mut list_reconnects = 0.0;
+    let mut device_refusals = 0.0;
+    let mut device_reconnects = 0.0;
+    let mut handed_out = 0.0;
+    let mut late_by_an_interval = 0.0;
+    let mut tests_handed_out = 0.0;
+    for view in views {
+        let work = lane_view(view, "work");
+        let list = lane_view(view, "monitor-list");
+        let devices = lane_view(view, "network-devices");
+        let tests = lane_view(view, "monitor-tests");
+        let queue_depth = work.waiting + list.waiting + devices.waiting;
+        let running = work.running + list.running + devices.running;
+        let slot_wait_p95 = work
+            .slot_wait_p95_ms
+            .max(list.slot_wait_p95_ms)
+            .max(devices.slot_wait_p95_ms);
+        let slot_wait_max = work
+            .slot_wait_max_ms
+            .max(list.slot_wait_max_ms)
+            .max(devices.slot_wait_max_ms);
+        let refused = work.refused + list.refused + devices.refused + tests.refused;
+        let asked_to_reconnect = work.reconnects_asked
+            + list.reconnects_asked
+            + devices.reconnects_asked
+            + tests.reconnects_asked;
+        let monitors_handed_out = number(view.get("monitorsHandedOut"));
+        out.queue_depth += whole(queue_depth);
+        out.running += whole(running);
+        out.slots += whole(work.slots);
+        out.slot_wait_p95_ms = out.slot_wait_p95_ms.max(slot_wait_p95);
+        out.slot_wait_max_ms = out.slot_wait_max_ms.max(slot_wait_max);
+        refusals += refused * per_minute;
+        reconnects += asked_to_reconnect * per_minute;
+        out.monitor_test_queue_depth += whole(tests.waiting);
+        out.monitor_test_slots += whole(tests.slots);
+        test_refusals += tests.refused * per_minute;
+        test_reconnects += tests.reconnects_asked * per_minute;
+        out.monitor_list_queue_depth += whole(list.waiting);
+        out.monitor_list_slots += whole(list.slots);
+        list_refusals += list.refused * per_minute;
+        list_reconnects += list.reconnects_asked * per_minute;
+        out.network_devices_queue_depth += whole(devices.waiting);
+        out.network_devices_slots += whole(devices.slots);
+        device_refusals += devices.refused * per_minute;
+        device_reconnects += devices.reconnects_asked * per_minute;
+        handed_out += monitors_handed_out * per_minute;
+        out.dispatch_lag_p50_seconds = out
+            .dispatch_lag_p50_seconds
+            .max(number(view.pointer("/dispatchLagSeconds/p50")));
+        out.dispatch_lag_p95_seconds = out
             .dispatch_lag_p95_seconds
-            .max(rv.dispatch_lag_p95_seconds);
-        view.replicas.push(rv);
-        count = count.saturating_add(1);
+            .max(number(view.pointer("/dispatchLagSeconds/p95")));
+        out.dispatch_lag_max_seconds = out
+            .dispatch_lag_max_seconds
+            .max(number(view.pointer("/dispatchLagSeconds/max")));
+        late_by_an_interval += number(view.get("monitorsLateByAnInterval")) * per_minute;
+        tests_handed_out += number(view.get("monitorTestsHandedOut")) * per_minute;
+        out.monitor_test_wait_p95_seconds = out
+            .monitor_test_wait_p95_seconds
+            .max(number(view.pointer("/monitorTestWaitSeconds/p95")));
+        out.monitor_test_wait_max_seconds = out
+            .monitor_test_wait_max_seconds
+            .max(number(view.pointer("/monitorTestWaitSeconds/max")));
+        out.replicas.push(ProbeSchedulingReplicaView {
+            queue_depth: whole(queue_depth),
+            running: whole(running),
+            slots: whole(work.slots),
+            slot_wait_p95_ms: round2(slot_wait_p95),
+            refused_last_minute: whole(refused),
+            reconnects_asked_last_minute: whole(asked_to_reconnect),
+            monitor_test_queue_depth: whole(tests.waiting),
+            monitors_handed_out_last_minute: whole(monitors_handed_out),
+            dispatch_lag_p95_seconds: round2(number(view.pointer("/dispatchLagSeconds/p95"))),
+        });
     }
-    if count > 0 {
-        view.replicas_reporting = count;
+    out.slot_wait_p95_ms = round2(out.slot_wait_p95_ms);
+    out.slot_wait_max_ms = round2(out.slot_wait_max_ms);
+    out.refusals_per_minute = whole(refusals);
+    out.reconnects_asked_per_minute = whole(reconnects);
+    out.monitor_test_refusals_per_minute = whole(test_refusals);
+    out.monitor_test_reconnects_asked_per_minute = whole(test_reconnects);
+    out.monitor_list_refusals_per_minute = whole(list_refusals);
+    out.monitor_list_reconnects_asked_per_minute = whole(list_reconnects);
+    out.network_devices_refusals_per_minute = whole(device_refusals);
+    out.network_devices_reconnects_asked_per_minute = whole(device_reconnects);
+    out.monitors_handed_out_per_minute = whole(handed_out);
+    out.dispatch_lag_p50_seconds = round2(out.dispatch_lag_p50_seconds);
+    out.dispatch_lag_p95_seconds = round2(out.dispatch_lag_p95_seconds);
+    out.dispatch_lag_max_seconds = round2(out.dispatch_lag_max_seconds);
+    out.monitors_late_by_an_interval_per_minute = whole(late_by_an_interval);
+    out.monitor_tests_handed_out_per_minute = whole(tests_handed_out);
+    out.monitor_test_wait_p95_seconds = round2(out.monitor_test_wait_p95_seconds);
+    out.monitor_test_wait_max_seconds = round2(out.monitor_test_wait_max_seconds);
+    // The busiest replica first.
+    out.replicas
+        .sort_by_key(|replica| std::cmp::Reverse(replica.queue_depth));
+    out
+}
+
+/// Whether a value counts in JavaScript's sense: present, and not `null`, `false`, `0` or "".
+fn is_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
     }
 }
 
-/// Computes live [`ProbeSchedulingFleetView`] from PostgreSQL `"Probe"`/`"MonitorProbe"`
-/// and Valkey (when configured).
-pub async fn collect_probe_scheduling_metrics(state: &AdminState) -> ProbeSchedulingFleetView {
-    let mut view = ProbeSchedulingFleetView::default();
+/// A view as an App replica writes it (`isSnapshot`): anything else is dropped.
+fn is_scheduling_view(view: &Value) -> bool {
+    view.get("at").is_some_and(Value::is_number)
+        && view.get("replica").is_some_and(Value::is_string)
+        && view.get("lanes").is_some_and(Value::is_object)
+        && is_truthy(view.get("dispatchLagSeconds"))
+        && is_truthy(view.get("monitorTestWaitSeconds"))
+}
 
-    if let Some(cache) = state.cache_backend() {
-        let key = state.probe_scheduling_cache_key();
-        match cache.get(key).await {
-            Ok(Some(raw)) => {
-                view.fleet_wide = true;
-                merge_valkey_replica_json(&mut view, &raw);
+/// A view written longer ago than this is a replica's that stopped (`STALE_AFTER_MS`).
+const STALE_AFTER_MS: i64 = 30_000;
+
+/// The views of the hash at `key` written in the last 30 seconds, and the fields that
+/// held anything else, which are taken out (`readSnapshots`). `None` when the hash cannot
+/// be read. A cache that is not Valkey keeps the hash as a JSON object under `key`.
+pub(crate) async fn read_views(
+    cache: &dyn CacheBackend,
+    key: &str,
+    now_ms: i64,
+) -> Option<Vec<Value>> {
+    let entries: HashMap<String, String> = match cache.as_valkey() {
+        Some(valkey) => valkey.hash_entries(key).await.ok()?,
+        None => match cache.get(key).await.ok()? {
+            None => HashMap::new(),
+            Some(raw) => serde_json::from_str::<HashMap<String, Value>>(&raw)
+                .ok()?
+                .into_iter()
+                .map(|(field, value)| match value {
+                    Value::String(text) => (field, text),
+                    other => (field, other.to_string()),
+                })
+                .collect(),
+        },
+    };
+    let mut views = Vec::with_capacity(entries.len());
+    let mut stale = Vec::new();
+    for (field, raw) in entries {
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(view)
+                if is_scheduling_view(&view)
+                    && view
+                        .get("at")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|at| now_ms - at <= STALE_AFTER_MS) =>
+            {
+                views.push(view)
             }
-            Ok(None) => {
-                view.fleet_wide = true;
-            }
-            Err(_) => {
-                view.fleet_wide = false;
-            }
+            _ => stale.push(field),
         }
     }
+    if let (Some(valkey), false) = (cache.as_valkey(), stale.is_empty()) {
+        // Dropped at the next read if this fails.
+        let _ = valkey.hash_delete(key, &stale).await;
+    }
+    Some(views)
+}
 
+/// Computes the fleet view: every App replica's view from the hash, added up, and the live
+/// `"Probe"` and `"MonitorProbe"` counts. `fleetWide` is false when the hash cannot be read.
+pub async fn collect_probe_scheduling_metrics(state: &AdminState) -> ProbeSchedulingFleetView {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let read = match state.cache_backend() {
+        Some(cache) => read_views(cache.as_ref(), state.probe_scheduling_cache_key(), now_ms).await,
+        None => None,
+    };
+    let (views, fleet_wide) = match read {
+        Some(views) => (views, true),
+        None => (Vec::new(), false),
+    };
+    let mut view = aggregate_probe_scheduling(&views, fleet_wide);
     if let Some(pool) = state.postgres_pool() {
         apply_postgres_metrics(pool, &mut view).await;
     }
-
     view
 }
 

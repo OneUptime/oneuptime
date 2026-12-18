@@ -11,52 +11,101 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod account_writes;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
+pub mod api_key_permission;
 pub mod archivable_value_guard;
 pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod card_facts;
+pub mod cloud_account;
 pub mod cloud_cost_report;
+pub mod cloud_resource;
+pub mod code_repository;
+pub mod column_value;
+pub mod column_writers;
+pub mod created_entries;
 pub mod custom_role_sync;
 pub mod dashboard;
+pub mod dashboard_playlist;
 pub mod data_alert;
+pub mod data_pipeline_owner_rules;
 pub mod deps;
+pub mod discovered_names;
+pub mod edit_entries;
 pub mod email_rollup;
+pub mod entry_words;
+pub mod episode_members;
 pub mod feed;
+pub mod feed_posts;
 pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
+pub mod incoming_calls;
 pub mod js;
 pub mod label_and_owner_rules;
+pub mod label_deletes;
 pub mod line_items;
+pub mod linear_pattern;
+pub mod llm_costs;
 pub mod metric_type;
+pub mod monitor_owner_feeds;
 pub mod monitor_probe;
+pub mod monitor_rules;
 pub mod monitor_steps_identity;
+pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod private_user_invitations;
+pub mod project_default_row;
 pub mod recommendation;
+pub mod record_entries;
+pub mod record_follow_up;
 pub mod report_schedule;
 pub mod required_tags;
+pub mod resource_ai_access;
 pub mod resource_defaults;
+pub mod resource_feeds;
+pub mod resource_rules;
+pub mod rule_criteria;
+pub mod rule_matching;
+pub mod rule_patterns;
+pub mod rum_pages;
+pub mod rum_saved_views;
+pub mod rum_session_pin;
 pub mod runbook;
 pub mod runbook_execution;
+pub mod runbook_rule;
+pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
+pub mod saved_views;
+pub mod security_playbook;
+pub mod security_playbook_steps;
+pub mod service_ai_note;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
+pub mod slo_owners;
+pub mod state_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod status_page_lists;
+pub mod subscriber_templates;
+pub mod team_compliance;
+pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
+pub mod user_session;
 pub mod user_totp_auth;
 pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
@@ -67,12 +116,22 @@ pub mod workspace_project_auth_token;
 
 pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
+pub use private_user_invitations::{
+    InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
+    PrivateUserInvitationsRelay, PrivateUserResource,
+};
 use std::sync::Arc;
 
 /// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
 /// and base-class hooks).
 fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
     vec![
+        (
+            "CloudAccount",
+            Arc::new(cloud_account::CloudAccountHooks::new(
+                deps.dashboard_url.clone(),
+            )),
+        ),
         (
             "CloudCostLineItem",
             Arc::new(line_items::CloudCostLineItemHooks),
@@ -104,6 +163,25 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "UserSession",
+            Arc::new(user_session::UserSessionHooks::new(
+                deps.access_changes.clone(),
+            )),
+        ),
+        (
+            account_writes::USER_TABLE,
+            Arc::new(account_writes::AccountWriteHooks::new(
+                deps.cache.clone(),
+                deps.access_changes.clone(),
+            )),
+        ),
+        (
+            "ApiKeyPermission",
+            Arc::new(api_key_permission::ApiKeyPermissionHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "GlobalConfig",
@@ -145,12 +223,87 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(dashboard::DashboardHooks::new(deps.billing_enabled)),
         ),
         (
+            "DashboardPlaylist",
+            Arc::new(dashboard_playlist::DashboardPlaylistHooks),
+        ),
+        (
+            "ExceptionSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "LogSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_page()),
+        ),
+        (
+            "MetricSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "TraceSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "RumProductAnalyticsSavedView",
+            Arc::new(rum_saved_views::RumProductAnalyticsSavedViewHooks),
+        ),
+        (
+            "RumSessionPin",
+            Arc::new(rum_session_pin::RumSessionPinHooks),
+        ),
+        (
+            "TeamComplianceSetting",
+            Arc::new(team_compliance::TeamComplianceSettingHooks),
+        ),
+        (
+            "IncomingCallLogItem",
+            Arc::new(incoming_calls::IncomingCallLogItemHooks),
+        ),
+        (
+            "IncomingCallPolicyPhoneNumber",
+            Arc::new(incoming_calls::IncomingCallPolicyPhoneNumberHooks),
+        ),
+        ("LlmCostBudget", Arc::new(llm_costs::LlmCostBudgetHooks)),
+        ("LlmModelPrice", Arc::new(llm_costs::LlmModelPriceHooks)),
+        ("RunbookRule", Arc::new(runbook_rule::RunbookRuleHooks)),
+        (
+            "RunbookVariable",
+            Arc::new(runbook_variable::RunbookVariableHooks),
+        ),
+        (
+            "ServiceAINote",
+            Arc::new(service_ai_note::ServiceAiNoteHooks),
+        ),
+        (
+            "ServiceLevelObjectiveLabelRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "ServiceLevelObjectiveOwnerRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "StatusPageHeaderLink",
+            Arc::new(status_page_lists::HEADER_LINKS),
+        ),
+        (
+            "StatusPageHistoryChartBarColorRule",
+            Arc::new(status_page_lists::HISTORY_CHART_BAR_COLOR_RULES),
+        ),
+        (
+            "UserNotificationEmailRollupSetting",
+            Arc::new(email_rollup::EmailRollupSettingHooks),
+        ),
+        (
             "Form",
             Arc::new(form::FormHooks::new(deps.postgres.clone())),
         ),
         (
             "Runbook",
             Arc::new(runbook::RunbookHooks::new(deps.postgres.clone())),
+        ),
+        (
+            "CodeRepository",
+            Arc::new(code_repository::CodeRepositoryHooks),
         ),
         (
             "BackupSetting",
@@ -173,8 +326,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "TelemetrySourceMap",
-            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
+            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::with_limits(
                 deps.postgres.clone(),
+                deps.source_map_limits.max_file_size_bytes,
+                u64::try_from(deps.source_map_limits.max_maps_per_release).unwrap_or(u64::MAX),
             )),
         ),
         (
@@ -186,7 +341,16 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(workspace_project_auth_token::WorkspaceProjectAuthTokenHooks),
         ),
         ("Domain", Arc::new(resource_defaults::DomainHooks)),
-        ("Monitor", Arc::new(resource_defaults::MonitorHooks)),
+        (
+            "Monitor",
+            Arc::new(resource_defaults::MonitorHooks::new(
+                deps.postgres.clone(),
+                record_entries::RecordFeeds::new(
+                    deps.dashboard_url.clone(),
+                    Arc::new(deps.workspace_messaging.clone()),
+                ),
+            )),
+        ),
         (
             "ScheduledMaintenance",
             Arc::new(resource_defaults::ScheduledMaintenanceHooks::new(
@@ -204,7 +368,9 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ("Probe", Arc::new(resource_defaults::ProbeHooks)),
         (
             "TelemetryIngestionKey",
-            Arc::new(resource_defaults::TelemetryIngestionKeyHooks),
+            Arc::new(resource_defaults::TelemetryIngestionKeyHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "OnCallDutyPolicyScheduleLayer",
@@ -218,9 +384,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPage",
-            Arc::new(resource_defaults::StatusPageHooks::new(
-                deps.billing_enabled,
-            )),
+            Arc::new(
+                resource_defaults::StatusPageHooks::new(deps.billing_enabled)
+                    .with_free_plan_limit(deps.free_plan.status_pages),
+            ),
         ),
         (
             "StatusPageGroup",
@@ -232,26 +399,36 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPagePrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::StatusPage,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::StatusPage,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "DashboardPrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::Dashboard,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::Dashboard,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "FormPrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::Form,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::Form,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "StatusPageSubscriber",
             Arc::new(resource_defaults::StatusPageSubscriberHooks::new(
                 deps.billing_enabled,
+                deps.postgres.clone(),
             )),
         ),
         (
@@ -298,10 +475,39 @@ pub fn register_model_hooks(
     for (table, hooks) in model_hooks(deps) {
         registry.register(table, hooks)?;
     }
+    registry.register(
+        "SecurityPlaybook",
+        Arc::new(security_playbook::SecurityPlaybookHooks),
+    )?;
+    registry.register(
+        subscriber_templates::TEMPLATE_TABLE,
+        Arc::new(subscriber_templates::SubscriberTemplateHooks),
+    )?;
+    registry.register(
+        subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
+        Arc::new(subscriber_templates::SubscriberTemplateStatusPageHooks),
+    )?;
+    for kind in slo_owners::SLO_OWNER_TABLES {
+        registry.register(
+            kind.table(),
+            Arc::new(slo_owners::SloOwnerHooks::new(
+                kind,
+                deps.dashboard_url.clone(),
+            )),
+        )?;
+    }
     for (table, refusal) in email_rollup::EMAIL_ROLLUP_TABLES {
         registry.register(
             table,
             Arc::new(email_rollup::ServerWritesOnlyHooks::new(refusal)),
+        )?;
+    }
+    for table in account_writes::CONFIRMED_BY_MASTER_ADMIN_TABLES {
+        registry.register_additional(
+            table,
+            Arc::new(account_writes::ConfirmedByMasterAdminHooks::new(
+                deps.cache.clone(),
+            )),
         )?;
     }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
@@ -309,9 +515,25 @@ pub fn register_model_hooks(
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
+    registry.register_additional(
+        "Label",
+        Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
+    )?;
+    monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    resource_feeds::register_resource_feed_hooks(registry, deps)?;
+    discovered_names::register_discovered_name_hooks(registry)?;
+    resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
+    registry.register_additional(
+        "CloudResource",
+        Arc::new(cloud_resource::CloudResourceHooks),
+    )?;
+    data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
+    team_owned_rules::register_team_owned_rule_hooks(registry)?;
+    // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
+    resource_rules::register_new_resource_rule_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -325,16 +547,20 @@ mod tests {
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
         let mut tables = vec![
             // Cloud & budget hooks
+            "CloudAccount",
             "CloudCostLineItem",
             "CloudCostReport",
             "CloudCostSetting",
             "CloudCostView",
             "CloudOffHoursSchedule",
             "CloudRequiredTag",
+            "CloudResource",
             "OpenStackBudget",
             "RecommendationDismissal",
             // Core hooks
             "ApiKey",
+            "UserSession",
+            "ApiKeyPermission",
             "GlobalConfig",
             "Runner",
             "Workflow",
@@ -343,9 +569,14 @@ mod tests {
             "MonitorProbe",
             "UserTotpAuth",
             "UserWebAuthn",
+            "User",
+            "GlobalSSO",
+            "GlobalOIDC",
             "Dashboard",
+            "DashboardPlaylist",
             "Form",
             "Runbook",
+            "CodeRepository",
             "BackupSetting",
             "DataAlert",
             "MetricType",
@@ -386,10 +617,42 @@ mod tests {
             "SecurityCaseStatus",
             "SecurityCasePriority",
             "Label",
+            // Saved views
+            "ExceptionSavedView",
+            "LogSavedView",
+            "MetricSavedView",
+            "RumProductAnalyticsSavedView",
+            "TraceSavedView",
+            // Rules that fill status pages and SLOs, and what they match
+            "MonitorGroup",
+            "ServiceLevelObjectiveMonitorRule",
+            "StatusPageMonitorGroupRule",
+            "StatusPageMonitorRule",
+            // Checks on what is written
+            "IncomingCallLogItem",
+            "IncomingCallPolicyPhoneNumber",
+            "TeamComplianceSetting",
+            "LlmCostBudget",
+            "LlmModelPrice",
+            "RumSessionPin",
+            "RunbookRule",
+            "RunbookVariable",
+            "ServiceAINote",
+            "ServiceLevelObjectiveLabelRule",
+            "ServiceLevelObjectiveOwnerRule",
+            "StatusPageHeaderLink",
+            "StatusPageHistoryChartBarColorRule",
+            "UserNotificationEmailRollupSetting",
             // Notification log hooks
             "WorkspaceNotificationLog",
         ];
         tables.extend(email_rollup::EMAIL_ROLLUP_TABLES.map(|(table, _)| table));
+        tables.extend([
+            "SecurityPlaybook",
+            subscriber_templates::TEMPLATE_TABLE,
+            subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
+        ]);
+        tables.extend(slo_owners::SLO_OWNER_TABLES.map(|kind| kind.table()));
         tables.extend(notification_logs::NOTIFICATION_LOG_TABLES);
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
         tables.extend(
@@ -400,12 +663,20 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(resource_feeds::resource_feed_tables());
+        tables.extend(discovered_names::discovered_name_tables());
+        tables.extend(resource_ai_access::hooks::resource_tables());
+        tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
+        for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
+            tables.extend([kind.table, kind.owning_team_table]);
+        }
+        tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
         assert_eq!(
             register_model_hooks(&mut registry, &ModelHookDeps::default()),
-            Err(HookRegistryError::AlreadyRegistered("CloudCostLineItem"))
+            Err(HookRegistryError::AlreadyRegistered("CloudAccount"))
         );
         Ok(())
     }

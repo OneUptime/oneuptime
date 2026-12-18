@@ -26,7 +26,7 @@ use crate::probe_step_gate::{
     is_capability_declared, keep_steps_from_probes_too_old, probe_capability, ItemForProbeKind,
     WithheldStepReport,
 };
-use crate::schedule::MonitorProbeSchedules;
+use crate::schedule::{interval_in_ms, MonitorProbeSchedules};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
@@ -192,6 +192,9 @@ pub struct MonitorClaim {
     /// Synthetic failure reports for steps withheld by `ProbeStepGate` (when
     /// claimed through [`PgProbeStore::claim_monitors_for_request`]).
     pub withheld_reports: Vec<WithheldStepReport>,
+    /// Each claimed monitor's due time and interval in ms, as the claim read them, for
+    /// the dispatch lag this replica reports (`recordMonitorsHandedOut`).
+    pub handed_out: Vec<(Option<DateTime<Utc>>, Option<i64>)>,
 }
 
 /// How many monitors a probe asking for `limit` is handed (`MonitorProbeService.claimLimit`,
@@ -433,6 +436,101 @@ fn pollable_sql(statuses: &str) -> String {
         ),
     ]
     .join("\n          AND ")
+}
+
+/// How many probes one read of [`oldest_waiting_check_due_at`] or
+/// [`oldest_waiting_poll_due_at`] asks about (`PROBES_PER_LATE_CHECK_READ`,
+/// `PROBES_PER_LATE_POLL_READ`): each probe is one short index range, so a
+/// server with thousands of probes reads them in a few statements a minute.
+pub const PROBES_PER_LATE_WORK_READ: usize = 500;
+
+/// When each probe's longest-waiting check was due: the earliest next check,
+/// due by `due_at`, of the monitor probes its claim may hand out
+/// (`MonitorProbeService.getOldestWaitingCheckDueAt`, by the claim's own rule
+/// of what may be checked). `None` for a probe none of whose checks waits.
+pub async fn oldest_waiting_check_due_at(
+    pool: &PgPool,
+    probe_ids: &[Uuid],
+    due_at: DateTime<Utc>,
+) -> Result<HashMap<Uuid, Option<DateTime<Utc>>>, sqlx::Error> {
+    let statement = format!(
+        r#"SELECT pr."probeId" AS "probeId",
+             (
+               SELECT mp."nextPingAt"
+               FROM "MonitorProbe" mp
+               INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+               INNER JOIN "Project" p ON mp."projectId" = p."_id"
+               WHERE mp."probeId" = pr."probeId"
+                 AND mp."isEnabled" = true
+                 AND mp."nextPingAt" <= $2
+                 AND {}
+               ORDER BY mp."nextPingAt" ASC
+               LIMIT 1
+             ) AS "oldestDueAt"
+           FROM unnest($1::uuid[]) AS pr("probeId")"#,
+        probeable_sql("$3")
+    );
+    oldest_due_at(pool, &statement, probe_ids, due_at).await
+}
+
+/// When each probe's longest-waiting network device poll was due: the earliest
+/// next poll, due by `due_at`, of the devices it may poll
+/// (`NetworkDeviceService.getOldestWaitingPollDueAt`, by the device claim's rule).
+/// `None` for a probe none of whose polls waits.
+pub async fn oldest_waiting_poll_due_at(
+    pool: &PgPool,
+    probe_ids: &[Uuid],
+    due_at: DateTime<Utc>,
+) -> Result<HashMap<Uuid, Option<DateTime<Utc>>>, sqlx::Error> {
+    // `watched`, not `pr`: the pollable rule names the device's probe `pr`.
+    let statement = format!(
+        r#"SELECT watched."probeId" AS "probeId",
+             (
+               SELECT nd."nextPollAt"
+               FROM "NetworkDevice" nd
+               INNER JOIN "Project" p ON nd."projectId" = p."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               WHERE nd."probeId" = watched."probeId"
+                 AND nd."nextPollAt" <= $2
+                 AND {}
+               ORDER BY nd."nextPollAt" ASC
+               LIMIT 1
+             ) AS "oldestDueAt"
+           FROM unnest($1::uuid[]) AS watched("probeId")"#,
+        pollable_sql("$3")
+    );
+    oldest_due_at(pool, &statement, probe_ids, due_at).await
+}
+
+/// Runs an oldest-due read a chunk of probes at a time; every probe asked
+/// about has an answer, `None` when nothing of it waits.
+async fn oldest_due_at(
+    pool: &PgPool,
+    statement: &str,
+    probe_ids: &[Uuid],
+    due_at: DateTime<Utc>,
+) -> Result<HashMap<Uuid, Option<DateTime<Utc>>>, sqlx::Error> {
+    let mut seen = HashSet::new();
+    let probe_ids: Vec<Uuid> = probe_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut oldest = HashMap::with_capacity(probe_ids.len());
+    for chunk in probe_ids.chunks(PROBES_PER_LATE_WORK_READ) {
+        let rows: Vec<(Uuid, Option<DateTime<Utc>>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(statement.to_string()))
+                .bind(chunk)
+                .bind(due_at)
+                .bind(active_statuses())
+                .fetch_all(pool)
+                .await?;
+        oldest.extend(rows);
+    }
+    for id in probe_ids {
+        oldest.entry(id).or_insert(None);
+    }
+    Ok(oldest)
 }
 
 /// The rows a claim takes (`MonitorProbeService.getClaimableSql`).
@@ -850,6 +948,21 @@ impl PgProbeStore {
         Ok(Some(found))
     }
 
+    /// Whether a probe of this id exists (`ProbeService.hasProbeWithId`): a wrong key is
+    /// counted only for a probe there is, as an id nothing has can never be let in.
+    pub async fn has_probe_with_id(&self, probe_id: &str) -> Result<bool, ProbeStoreError> {
+        let Some(id) = parse_id(probe_id) else {
+            return Ok(false);
+        };
+        let found: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Writes the probe's heartbeat (`ProbeService.updateLastAlive`, without
     /// hooks): `lastAlive`, the version it reported, the address it wrote from.
     pub async fn record_heartbeat(
@@ -1202,6 +1315,12 @@ impl PgProbeStore {
             }
             claim.monitors.push(monitor_for_probe(&monitor));
             claim.monitor_probe_ids.push(row.id.to_string());
+            claim.handed_out.push((
+                row.due_at,
+                row.monitoring_interval
+                    .as_deref()
+                    .and_then(|interval| interval_in_ms(interval, now)),
+            ));
         }
 
         // Hydrate Network Device SNMP credentials and substitute `{{monitorSecrets.*}}`
@@ -1636,7 +1755,10 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
     ) -> Result<Vec<Value>, ProbeStoreError> {
-        self.claim_monitor_tests_inner(probe_id, limit, false).await
+        Ok(self
+            .claim_monitor_tests_inner(probe_id, limit, false)
+            .await?
+            .0)
     }
 
     /// Claims monitor tests for a probe request body, applying `NetworkDeviceHydration`,
@@ -1647,10 +1769,10 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
         request_body: &Value,
-    ) -> Result<(Vec<Value>, Vec<WithheldStepReport>), ProbeStoreError> {
+    ) -> Result<(Vec<Value>, Vec<WithheldStepReport>, Vec<DateTime<Utc>>), ProbeStoreError> {
         let hand_secret_values_to_hide =
             is_capability_declared(request_body, probe_capability::HIDE_SECRET_VALUES_IN_LOGS);
-        let tests = self
+        let (tests, asked_at) = self
             .claim_monitor_tests_inner(probe_id, limit, hand_secret_values_to_hide)
             .await?;
         let gated = keep_steps_from_probes_too_old(
@@ -1660,7 +1782,7 @@ impl PgProbeStore {
             ItemForProbeKind::MonitorTest,
             now_in_ms(),
         );
-        Ok((gated.items, gated.withheld_reports))
+        Ok((gated.items, gated.withheld_reports, asked_at))
     }
 
     async fn claim_monitor_tests_inner(
@@ -1668,9 +1790,9 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
         hand_secret_values_to_hide: bool,
-    ) -> Result<Vec<Value>, ProbeStoreError> {
+    ) -> Result<(Vec<Value>, Vec<DateTime<Utc>>), ProbeStoreError> {
         let Some(probe) = parse_id(probe_id) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let stale_before = now_in_ms() - Duration::minutes(STALE_TEST_CLAIM_TIMEOUT_IN_MINUTES);
         let claimed: Vec<Uuid> = sqlx::query_scalar(
@@ -1710,11 +1832,11 @@ impl PgProbeStore {
         .fetch_all(&self.pool)
         .await?;
         if claimed.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "monitorId", "monitorType", "monitorSteps"
+            r#"SELECT "_id", "projectId", "monitorId", "monitorType", "monitorSteps", "createdAt"
                FROM "MonitorTest"
                WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -1724,6 +1846,11 @@ impl PgProbeStore {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
+        // When each test was asked for, for how long it waited for a probe.
+        let asked_at: Vec<DateTime<Utc>> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<DateTime<Utc>, _>("createdAt").ok())
+            .collect();
         let mut tests: Vec<Value> = rows
             .iter()
             .map(monitor_test_for_probe)
@@ -1740,7 +1867,7 @@ impl PgProbeStore {
                 )
                 .await;
         }
-        Ok(tests)
+        Ok((tests, asked_at))
     }
 
     async fn hydrate_and_populate_monitor_tests(

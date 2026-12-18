@@ -568,7 +568,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "How long an ON CLUSTER statement of the migrations waits for every ClickHouse host, in seconds (distributed_ddl_task_timeout): 0 queues it and answers at once, a negative number sets no limit on the server. Unset, ClickHouse's own 180.",
     },
     {
       name: "CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ",
@@ -607,6 +609,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_HOST",
       type: SettingType.String,
+      description:
+        "A ClickHouse endpoint the server sends its reads to: dashboards, searches and the analytics API. Inserts, deletes, migrations, what acts on what it reads, and the reads of ClickHouse's own system tables still go to CLICKHOUSE_HOST. Unset, everything goes to CLICKHOUSE_HOST.",
+      helm: "externalClickhouse.readReplica.host",
     },
     {
       name: "CLICKHOUSE_READ_MAX_BYTES_TO_READ",
@@ -623,20 +628,29 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_PASSWORD.",
+      helm: "externalClickhouse.readReplica.password",
     },
     {
       name: "CLICKHOUSE_READ_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description: "The port of CLICKHOUSE_READ_HOST; unset, CLICKHOUSE_PORT.",
+      helm: "externalClickhouse.readReplica.port",
     },
     {
       name: "CLICKHOUSE_READ_USER",
       type: SettingType.String,
+      description: "CLICKHOUSE_READ_USERNAME's other name, which it wins over.",
       isSecret: true,
     },
     {
       name: "CLICKHOUSE_READ_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_USER.",
       isSecret: true,
+      helm: "externalClickhouse.readReplica.username",
     },
     {
       name: "CLICKHOUSE_SHARDING_KEY",
@@ -682,6 +696,8 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_CONNECTION_MAX_LIFETIME_MS",
       type: SettingType.Duration,
+      description:
+        "How old a PostgreSQL connection the server uses may be before it is replaced; 0 keeps it.",
       defaultValue: "600000",
       min: 0,
     },
@@ -694,50 +710,62 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_DISABLE_JIT",
       type: SettingType.Boolean,
+      description:
+        "The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. false leaves PostgreSQL its own setting.",
       defaultValue: "true",
     },
     {
       name: "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout); 0, no limit.",
       defaultValue: "60000",
       min: 0,
     },
     {
       name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. The queue's listeners and the sessions that hold a job's lock keep theirs open. 0, no limit.",
       defaultValue: "300000",
       min: 0,
     },
     {
       name: "DATABASE_IDLE_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long the server keeps a PostgreSQL connection it is not using; 0 keeps it.",
       defaultValue: "30000",
       min: 0,
     },
     {
       name: "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
       type: SettingType.Duration,
+      description:
+        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed; 0 leaves it to the operating system.",
       defaultValue: "10000",
       min: 0,
     },
     {
       name: "DATABASE_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout); 0 waits as long as it takes.",
       defaultValue: "3000",
       min: 0,
     },
     {
       name: "DATABASE_MAX_OPEN_CONNECTIONS",
       type: SettingType.Integer,
-      defaultValue: "20",
+      defaultValue: "50",
       min: 1,
     },
     {
       name: "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
       type: SettingType.Integer,
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
+      description:
+        "How many of its PostgreSQL connections a server's queue jobs hold at once, never more than DATABASE_MAX_OPEN_CONNECTIONS. Unset, what a fifth of the pool for requests and the probes' shares leave: 28 of 50. On a server that takes no ingress traffic (RECEIVES_INGRESS_TRAFFIC=false), the whole pool.",
+      min: 1,
     },
     {
       name: "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES",
@@ -751,13 +779,16 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long a schema migration that ran out of DATABASE_MIGRATION_LOCK_TIMEOUT_MS keeps being tried again before the migrations fail; 0 never tries again.",
       defaultValue: "600000",
       min: 0,
     },
     {
       name: "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "2000",
+      description:
+        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes.",
       min: 0,
     },
     {
@@ -768,27 +799,30 @@ const DatastoresSettings: SettingGroupDefinition = {
       isAnyNumberForm: true,
     },
     {
-      name: "DATABASE_QUERY_TIMEOUT_MS",
-      type: SettingType.Duration,
-      description:
-        "How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset.",
-      min: 0,
-    },
-    {
       name: "DATABASE_READ_REPLICA_HOST",
       type: SettingType.String,
+      description:
+        "A read replica of DATABASE_HOST the API reads from: counts, and the pages and records of timelines, feeds and logs, while the replica is at most a second behind and no write of the last 5 seconds could be missed. Writes, and every other read, go to DATABASE_HOST. Unset, everything goes to DATABASE_HOST. With CloudNativePG running more than one instance, the chart sets it.",
+      helm: "externalPostgres.readReplica.host",
     },
     {
       name: "DATABASE_READ_REPLICA_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_PASSWORD.",
     },
     {
       name: "DATABASE_READ_REPLICA_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The port of DATABASE_READ_REPLICA_HOST; unset, DATABASE_PORT.",
+      helm: "externalPostgres.readReplica.port",
     },
     {
       name: "DATABASE_READ_REPLICA_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_USERNAME.",
       isSecret: true,
     },
     {
@@ -797,31 +831,46 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "DATABASE_SERVER_AUTO_CREATE_BUDGET",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The databases telemetry and container discovery may add to a project on their own; databases added by hand and archived ones do not count. 0 adds none.",
+      defaultValue: "500",
+      min: 0,
     },
     {
       name: "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
       type: SettingType.String,
     },
     {
+      name: "DATABASE_SERVER_MIN_CALLS",
+      type: SettingType.String,
+    },
+    {
       name: "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
       type: SettingType.Duration,
+      description:
+        "A statement of the server slower than this is logged as a warning; 0 logs none.",
       defaultValue: "1000",
       min: 0,
     },
     {
       name: "DATABASE_STATEMENT_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "30000",
+      description:
+        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit.",
       min: 0,
     },
     {
       name: "REDIS_COMMAND_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      min: 0,
+      replacedBy: "VALKEY_COMMAND_TIMEOUT_MS",
     },
     {
       name: "REDIS_CONNECT_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      min: 1,
+      replacedBy: "VALKEY_CONNECT_TIMEOUT_MS",
     },
     {
       name: "REDIS_DB",
@@ -843,44 +892,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "REDIS_PORT",
       type: SettingType.String,
       replacedBy: "VALKEY_PORT",
-    },
-    {
-      name: "REDIS_QUEUE_DB",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_HOST",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "REDIS_QUEUE_PORT",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINELS",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINEL_NAME",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINEL_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
-    },
-    {
-      name: "REDIS_QUEUE_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
     },
     {
       name: "REDIS_SENTINELS",
@@ -935,65 +946,16 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_COMMAND_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "10000",
+      description:
+        "How long a command to Valkey may take. Unset or 0, no limit.",
       min: 0,
-      isAnyNumberForm: true,
     },
     {
       name: "VALKEY_CONNECT_TIMEOUT_MS",
       type: SettingType.Duration,
+      description: "How long a connection to Valkey may take to open.",
       defaultValue: "10000",
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
-    },
-    {
-      name: "VALKEY_QUEUE_DB",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_HOST",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "VALKEY_QUEUE_PASSWORD_FILE",
-      type: SettingType.String,
-      isSecret: false,
-    },
-    {
-      name: "VALKEY_QUEUE_PORT",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINELS",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_NAME",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
-      type: SettingType.String,
-      isSecret: false,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
-    },
-    {
-      name: "VALKEY_QUEUE_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
+      min: 1,
     },
     {
       name: "VALKEY_SENTINELS",

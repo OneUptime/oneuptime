@@ -1,11 +1,11 @@
 //! Upgrade existing subscriber preferences without rewriting or removing their records.
-use ou_db_pg::schema_migrations::product_schema_migrations;
+use ou_db_pg::rust_schema_migrations;
 use ou_db_pg::{plan_schema_migrations, run_schema_migrations, Baseline};
 use uuid::Uuid;
 
 #[test]
 fn category_migration_uses_online_expand_only_ddl() -> Result<(), Box<dyn std::error::Error>> {
-    let migration = product_schema_migrations()
+    let migration = rust_schema_migrations()
         .into_iter()
         .find(|migration| migration.name == "AddStatusPageIncidentCategories")
         .ok_or("category migration")?;
@@ -18,10 +18,9 @@ fn category_migration_uses_online_expand_only_ddl() -> Result<(), Box<dyn std::e
 #[tokio::test]
 async fn existing_subscribers_start_with_every_category_and_the_upgrade_is_repeatable(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(database) = ou_db_pg::testing::fresh_database().await? else {
+    let Some((database, pool)) = ou_db_pg::testing::fresh_baseline_pool().await? else {
         return Ok(());
     };
-    let pool = database.connect().await?;
     let project = Uuid::new_v4();
     let page = Uuid::new_v4();
     let subscriber = Uuid::new_v4();
@@ -36,7 +35,7 @@ async fn existing_subscribers_start_with_every_category_and_the_upgrade_is_repea
         .bind(page).bind(project).bind(page.to_string()).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "StatusPageSubscriber" ("_id", "projectId", "statusPageId", "subscriberEmail", "version") VALUES ($1, $2, $3, 'existing@example.com', 1)"#)
         .bind(subscriber).bind(project).bind(page).execute(&pool).await?;
-    let migrations = product_schema_migrations();
+    let migrations = rust_schema_migrations();
     assert!(
         !plan_schema_migrations(&pool, Baseline::embedded()?, &migrations)
             .await?

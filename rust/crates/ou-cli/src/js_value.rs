@@ -10,6 +10,7 @@
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Number, Value};
 use std::collections::HashMap;
 use std::fmt;
@@ -242,6 +243,43 @@ impl From<&Value> for JsValue {
     }
 }
 
+/// `String(number)`: a number as JavaScript writes it, in a template, a table cell or JSON:
+/// whole numbers without a fraction, an exponent past `1e21` and under `1e-6` with its sign
+/// (`1e+21`, `1.5e-7`), and `NaN`, `Infinity` and `-Infinity` by name.
+pub fn js_number_text(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
+    }
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    let magnitude = number.abs();
+    if !(1e-6..1e21).contains(&magnitude) {
+        let text = format!("{number:e}");
+        return match text.split_once('e') {
+            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+                format!("{mantissa}e+{exponent}")
+            }
+            _ => text,
+        };
+    }
+    format!("{number}")
+}
+
+/// A JSON number as JavaScript writes the double `JSON.parse` reads it as: `80.0` is `80`,
+/// `1.5E3` is `1500`, `1e21` is `1e+21`, and a whole number past `2^53` is rounded (#14781).
+pub fn number_text(number: &Number) -> String {
+    js_number_text(number.as_f64().unwrap_or_default())
+}
+
 impl fmt::Display for JsValue {
     /// Its JSON, as `serde_json` writes it, its keys in order: on one line, or, with `{:#}`,
     /// indented by two spaces as `JSON.stringify(value, null, 2)` indents it.
@@ -260,7 +298,11 @@ impl Serialize for JsValue {
         match self {
             Self::Null => serializer.serialize_unit(),
             Self::Bool(flag) => serializer.serialize_bool(*flag),
-            Self::Number(number) => number.serialize(serializer),
+            // `JSON.stringify` writes the number as `String(number)` does.
+            Self::Number(number) => match RawValue::from_string(number_text(number)) {
+                Ok(text) => text.serialize(serializer),
+                Err(_) => number.serialize(serializer),
+            },
             Self::String(text) => serializer.serialize_str(text),
             Self::Array(items) => {
                 let mut list = serializer.serialize_seq(Some(items.len()))?;
@@ -632,6 +674,51 @@ mod tests {
             object.iter().map(|(key, _)| key).collect::<Vec<_>>(),
             ["data", "count"]
         );
+        Ok(())
+    }
+
+    /// What Node 26 prints for each number `JSON.parse` read: `String(n)` and
+    /// `JSON.stringify(n)` write the same text for a finite number (#14781).
+    #[test]
+    fn numbers_are_written_as_javascript_writes_them() -> TestResult {
+        for (sent, written) in [
+            ("80", "80"),
+            ("80.0", "80"),
+            ("-2.50", "-2.5"),
+            ("1.5E3", "1500"),
+            ("0.1", "0.1"),
+            ("-0.0", "0"),
+            ("1e20", "100000000000000000000"),
+            ("1e21", "1e+21"),
+            ("1.25e+22", "1.25e+22"),
+            ("0.000001", "0.000001"),
+            ("1.5e-7", "1.5e-7"),
+            ("12345678901234567890", "12345678901234567000"),
+            ("-9007199254740993", "-9007199254740992"),
+        ] {
+            let JsValue::Number(number) = JsValue::parse(sent)? else {
+                return Err(format!("{sent} is not a number").into());
+            };
+            assert_eq!(number_text(&number), written, "{sent}");
+        }
+        assert_eq!(js_number_text(f64::INFINITY), "Infinity");
+        Ok(())
+    }
+
+    #[test]
+    fn json_writes_numbers_as_json_stringify_does() -> TestResult {
+        let value = JsValue::parse(r#"{"cost":80.0,"big":1e21,"rows":[1.5E3,0.1,7]}"#)?;
+        assert_eq!(
+            value.to_string(),
+            r#"{"cost":80,"big":1e+21,"rows":[1500,0.1,7]}"#
+        );
+        assert_eq!(
+            format!("{value:#}"),
+            "{\n  \"cost\": 80,\n  \"big\": 1e+21,\n  \"rows\": [\n    1500,\n    0.1,\n    7\n  ]\n}"
+        );
+        // What it writes is JSON, which reads back to the same text.
+        let written = value.to_string();
+        assert_eq!(JsValue::parse(&written)?.to_string(), written);
         Ok(())
     }
 }

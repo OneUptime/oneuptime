@@ -3,21 +3,17 @@
 //! `CloudCostReportAPI`): each report's figures, read as each reader may
 //! read them, sent on the report's own schedule and in its time zone to
 //! the people and teams it names, its addresses outside the project and
-//! its Slack channels - with the figures attached as a CSV - and shown on
-//! the Reports page before it goes out.
+//! its Slack and Microsoft Teams channels - with the figures attached as a
+//! CSV to each email - and shown on the Reports page before it goes out.
 //!
 //! - [`figures`]: the savings, commitments and unusual days a report adds.
 //! - [`content`]: what a report says, read for one reader.
 //! - [`words`]: the same in the reader's words.
 //! - [`email`]: as an email.
-//! - [`channels`]: posted in Slack.
+//! - [`channels`]: posted in Slack and Microsoft Teams.
 //! - [`sender`]: sent to everyone it goes to.
 //! - [`job`]: the job that sends the reports due.
 //! - [`routes`]: the preview and the copy a person sends themselves.
-//!
-//! A report of a cost view or of a cost group reads the view's allocation,
-//! which this server does not work out yet, and posting in a Microsoft
-//! Teams channel is not served yet: both say so where they are asked for.
 
 pub mod channels;
 pub mod content;
@@ -30,7 +26,6 @@ pub mod words;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_notifications::slack::SlackClient;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -82,7 +77,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         SEND_CLOUD_COST_REPORTS_JOB,
         Arc::new(SendCloudCostReports::new(ReportSender::from_executor_deps(
             deps,
-            SlackClient::default(),
         ))),
     );
 }

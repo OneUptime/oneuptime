@@ -29,14 +29,12 @@ highAvailability: true
 
 It installs both bundled operators and runs:
 
-- **PostgreSQL** on CloudNativePG: a primary and two hot standbys, with
-  automatic failover
+- **PostgreSQL**, which holds OneUptime's job queues too, on CloudNativePG: a
+  primary and two hot standbys, with automatic failover
   ([Operator-managed PostgreSQL](#operator-managed-high-availability));
 - **ClickHouse** on the Altinity operator: two replicas per shard and a
   three-node ClickHouse Keeper
-  ([Operator-managed ClickHouse](#operator-managed-high-availability-1));
-- **the queue Valkey**, so a restart of the cache Valkey drops no queued job
-  ([A separate queue Valkey](#a-separate-queue-valkey)).
+  ([Operator-managed ClickHouse](#operator-managed-high-availability-1)).
 
 PostgreSQL, ClickHouse and the Keeper each get a PodDisruptionBudget, so a
 node drain takes down one copy at a time. Instances and replicas you set
@@ -56,10 +54,9 @@ point OneUptime at a replicated Valkey of your own with Sentinel
 **It moves no data.** On an install whose data is in the built-in PostgreSQL
 and ClickHouse, `highAvailability: true` switches nothing: the databases stay
 where they are, and the install notes print the upgrade that starts moving
-each one (`migrateFrom: standalone`, linked above). Its queues stay in the
-cache Valkey until you set `valkey.queue.enabled: true`, which is safe on a
-running install. A new install whose name finds the volume of an earlier one
-keeps that database on its built-in StatefulSet too.
+each one (`migrateFrom: standalone`, linked above). A new install whose name
+finds the volume of an earlier one keeps that database on its built-in
+StatefulSet too.
 
 **Under `helm template`** (Argo CD, a pipe into kubectl), the chart cannot look
 at the cluster to tell a new install from one with data, so it asks for the
@@ -76,15 +73,12 @@ clickhouseOperator:
 ```
 
 Either value, once set, decides for its database, and `highAvailability` then
-only sizes it. The queue Valkey comes on there as for a new install, which is
-safe on a running one; `valkey.queue.enabled: false` keeps the queues in the
-cache Valkey. Flux installs through Helm, which looks at the cluster, so with
+only sizes it. Flux installs through Helm, which looks at the cluster, so with
 Flux the chart decides as it does for `helm upgrade`.
 
 Turning `highAvailability` off later moves nothing back: while the data is on
 the operators, the chart refuses the upgrade unless those two values are set
-`true`, and the queue Valkey stays only with `valkey.queue.enabled: true`
-(turned off, it strands what is queued in it).
+`true`.
 
 ---
 
@@ -251,7 +245,10 @@ writes while standbys are missing, on fewer copies; the default (CloudNativePG's
 When `postgresOperator.cnpg.instances > 1`, this chart automatically wires
 `DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` to `-ro` for
 runtime pods (control explicitly with `postgresOperator.cnpg.readReplica.enabled`,
-or configure `externalPostgres.readReplica` for external PostgreSQL).
+or configure `externalPostgres.readReplica` for external PostgreSQL). OneUptime
+reads the API's counts, and the pages of timelines, feeds and logs, from it while
+the replica is at most a second behind and no write of the last 5 seconds could
+be missed; everything else goes to the primary.
 
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:
@@ -436,40 +433,17 @@ externalValkey:
 The chart refuses to install with `valkey.enabled: false` and neither
 `externalValkey.host` nor `externalValkey.sentinel`, rather than leave OneUptime
 looking for a host named `redis`. Set `password` or `existingSecret`, not
-both, here and in `externalValkey.queue`; `existingSecret.passwordKey` is
-`password` when empty. For TLS, see
+both; `existingSecret.passwordKey` is `password` when empty. For TLS, see
 [TLS to a database of yours](#tls-to-a-database-of-yours).
 
 
-### A separate queue Valkey
+### What a restart of Valkey loses
 
-The queues (BullMQ) and the payloads queued jobs read - telemetry batches
-already acknowledged to their sender, session replay chunks, incoming requests
-waiting to be evaluated - live in the cache Valkey by default. That Valkey
-holds caches, sessions and rate limits that can be rebuilt, and runs without
-persistence unless you turn it on, so a restart of it also drops every queued
-job. Give the queues a Valkey of their own:
-
-```yaml
-valkey:
-  queue:
-    enabled: true   # <release>-valkey-queue, on an 8Gi volume
-```
-
-It is rendered by the same templates as the cache Valkey, takes its settings
-(image, probes, security contexts, resources) unless `valkey.queue` sets them,
-writes an append-only file (`appendfsync everysec`, at most a second of writes
-lost), never evicts, and caps its memory at 60% of its limit to leave room for
-the fork that rewrites the file. Its password is kept in the Secret
-`<release>-valkey-queue`. To use a Valkey or Redis of your own instead, with
-persistence and `maxmemory-policy noeviction`, set `externalValkey.queue`
-(`host`, `port`, `password` or `existingSecret`, `database`, or `sentinel`).
-
-Turning either on for a running install is safe: the worker pods move the jobs
-still waiting in the cache Valkey, and their payloads, over to the queue
-Valkey, and keep doing so until every pod runs with the new settings. Turning
-it off again strands what is queued in it, so let the queues drain first
-(Admin Dashboard > Health > Queues).
+Nothing that has to be kept. Valkey holds caches, rate limit counters, locks,
+live updates and other short-lived state, which OneUptime makes again as it
+goes. The jobs waiting to run are in PostgreSQL, so `valkey.queue` and
+`externalValkey.queue`, which gave the queues a Valkey of their own up to
+18.7.0, do nothing now.
 
 ---
 

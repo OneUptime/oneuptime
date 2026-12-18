@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use ou_cache::LocalCacheBackend;
+use ou_data_classifier::js::JsString;
+use ou_data_classifier::regexp::Regex as JsRegex;
+use ou_data_classifier::{find_sensitive_values, Scanner};
 use ou_telemetry::otlp_codec::{LogItemV3, MetricItemV3, ScalarEntityKeys, SpanItemV3};
 use ou_telemetry::pipelines::{
     builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
@@ -20,7 +23,14 @@ use ou_telemetry::pipelines::{
     TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
     TraceScrubRuleService, SCRUB_REDACTED_TEXT,
 };
-use ou_telemetry::pipelines::{compared_scrub_rule_key, ScrubRuleKeyMatcher};
+use ou_telemetry::pipelines::{
+    compared_scrub_rule_key, does_scrub_rule_find, does_scrub_rule_find_under_key,
+    is_sensitive_attribute_key, ScrubRuleKeyMatcher, LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH,
+};
+use ou_telemetry::scrub_built_in_patterns::{
+    does_key_name, utf16_ranges_to_bytes, BuiltInFinder, CREDIT_CARD_PATTERN_SOURCE,
+    EMAIL_PATTERN_SOURCE, PHONE_NUMBER_PATTERN_SOURCE, SSN_PATTERN_SOURCE,
+};
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use serde_json::json;
 
@@ -208,6 +218,25 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
         sort_order: 1,
     };
     assert!(is_openstack_default_drop_filter(&os_rule));
+    // Each of the three Node's OpenStackLogDefaults made, as it wrote their queries.
+    for (name, query) in [
+        ("OpenStack: DEBUG lines", "openstack.log.level = 'DEBUG'"),
+        (
+            "OpenStack: health checks",
+            "openstack.log.noise = 'health-check'",
+        ),
+        (
+            "OpenStack: routine notifications",
+            "openstack.event.importance = 'routine'",
+        ),
+    ] {
+        let rule = DropFilterRule {
+            name: name.to_string(),
+            filter_query: query.to_string(),
+            ..os_rule.clone()
+        };
+        assert!(is_openstack_default_drop_filter(&rule), "{name}");
+    }
     assert!(matches_security_log_prefilter(
         "sshd[12]: Failed password for root"
     ));
@@ -428,11 +457,16 @@ async fn fail_closed_scrubbing_all_10_patterns_3_actions_and_sidecars() -> TestR
         log.attributes.get("api_key").map(String::as_str),
         Some(SCRUB_REDACTED_TEXT)
     );
-    // Sidecars populated: SecurityAddressVaultV1, SecurityUserVaultV1, ScrubRuleValueCountV1
-    assert!(!sidecars.address_vault.is_empty());
-    assert_eq!(sidecars.address_vault[0].address, "203.0.113.7");
-    assert!(!sidecars.user_vault.is_empty());
+    // What the rules changed is counted; a Hash rule keeps nothing of what it hid, neither the
+    // address nor the user behind their tokens.
     assert!(!sidecars.value_counts.is_empty());
+    assert!(log
+        .attributes
+        .get("enduser.id")
+        .is_some_and(|token| token.starts_with("[HASHED:")));
+    let kept = format!("{sidecars:?}");
+    assert!(!kept.contains("203.0.113.7"), "{kept}");
+    assert!(!kept.contains("alice@example.com"), "{kept}");
 
     // Trace scrubbing covers name, status_message, attributes, events, links!
     let compiled_traces = TraceScrubRuleService::load_compiled(&store, "proj-1").await?;
@@ -466,7 +500,12 @@ async fn fail_closed_scrubbing_all_10_patterns_3_actions_and_sidecars() -> TestR
         span.attributes.get("password").map(String::as_str),
         Some(SCRUB_REDACTED_TEXT)
     );
-    assert!(!trace_sidecars.address_vault.is_empty());
+    assert!(span
+        .links
+        .first()
+        .and_then(|link| link["attributes"]["client.ip"].as_str())
+        .is_some_and(|token| token.starts_with("[HASHED:")));
+    assert!(!format!("{trace_sidecars:?}").contains("198.51.100.9"));
 
     // Verify canonicalize_ip, hash token non-all-digit guarantee, and mask helpers
     assert_eq!(canonicalize_ip("::ffff:192.0.2.5"), "192.0.2.5");
@@ -492,15 +531,16 @@ async fn fail_closed_scrubbing_all_10_patterns_3_actions_and_sidecars() -> TestR
     );
     assert_eq!(
         scrub_mask_value("2001:db8::1", ScrubPatternType::IpAddress),
-        "****:****:****:****"
+        "****:****:****:****:****:****:****:****"
     );
     assert_eq!(
         scrub_mask_value("94107", ScrubPatternType::PostalCode),
         "9***7"
     );
+    // First and last characters, and a star for each between them (`maskKeepingEnds`).
     assert_eq!(
         scrub_mask_value("37.77, -122.41", ScrubPatternType::Coordinates),
-        "3********1"
+        "3************1"
     );
 
     Ok(())
@@ -1242,8 +1282,9 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         || 0.0
     ));
 
-    // 3. Scrubbing edge cases: empty/invalid custom regex skipped, empty NamedKeys skipped,
-    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email
+    // 3. Scrubbing edge cases: empty custom regex skipped, empty NamedKeys skipped,
+    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email.
+    //    (A custom regex no matcher runs hides values whole: its own test below.)
     let edge_scrub = compile_scrub_rules(vec![
         ScrubRule {
             id: "empty-custom".into(),
@@ -1255,17 +1296,6 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             service_id: None,
             attribute_keys: vec![],
             sort_order: 1,
-        },
-        ScrubRule {
-            id: "invalid-custom".into(),
-            name: "does not compile".into(),
-            pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("(".into()),
-            scrub_action: ScrubActionType::Redact,
-            fields_to_scrub: ScrubFieldsTarget::Both,
-            service_id: None,
-            attribute_keys: vec![],
-            sort_order: 2,
         },
         ScrubRule {
             id: "empty-named".into(),
@@ -1316,7 +1346,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
     assert_eq!(scrub_mask_value("ab", ScrubPatternType::Custom), "***");
     assert_eq!(
         scrub_mask_value("no-at-sign", ScrubPatternType::Email),
-        "***@***"
+        "***@***.***"
     );
     assert_eq!(canonicalize_ip("not-an-ip"), "not-an-ip");
 
@@ -2084,8 +2114,12 @@ fn pipelines_complete_operator_processor_and_scrub_polish() -> TestResult {
 
     // 2. scrub_hash_token empty project_id returns [REDACTED]
     assert_eq!(scrub_hash_token("sec", "   ", "val"), SCRUB_REDACTED_TEXT);
-    // scrub_mask_value Email with trailing dot (`a@b.`) -> "***@***"
-    assert_eq!(scrub_mask_value("a@b.", ScrubPatternType::Email), "***@***");
+    // scrub_mask_value Email with trailing dot (`a@b.`): its first character and its ending, as
+    // Node's `ScrubAction.mask` leaves it.
+    assert_eq!(
+        scrub_mask_value("a@b.", ScrubPatternType::Email),
+        "a***@***."
+    );
 
     // 3. LogPipelineProcessor: remove source_key when preserve_source=false & target_key != source_key,
     //    SeverityRemapper non-matching mapping, CategoryProcessor non-matching, GrokParser invalid pattern,
@@ -3093,4 +3127,2162 @@ fn a_trace_rule_reads_what_its_scope_says_as_nodes_trace_engine_does() {
         SCRUB_REDACTED_TEXT
     );
     assert_eq!(span.links[0]["attributes"]["password"], SCRUB_REDACTED_TEXT);
+}
+
+/// A filter is read, evaluated and freed one level at a time: one nested or chained past what a
+/// person writes matches nothing, as one that cannot be read.
+#[test]
+fn a_filter_nested_too_deeply_matches_nothing() {
+    let log = make_log("a line", "ERROR", 17, &[]);
+    let term = "severityText = 'ERROR'";
+    let levels = 50_000;
+    for query in [
+        format!("{}{term}{}", "(".repeat(levels), ")".repeat(levels)),
+        format!("{}{term}", "NOT ".repeat(levels)),
+        format!("{term}{}", format!(" OR {term}").repeat(levels)),
+        format!("{term}{}", format!(" AND {term}").repeat(levels)),
+    ] {
+        assert!(!evaluate_filter(&log, &compile_filter(&query, true)));
+    }
+    for query in [
+        format!("{}{term}{}", "(".repeat(100), ")".repeat(100)),
+        format!("{}{term}", "NOT ".repeat(100)),
+        format!("{term}{}", " OR severityText = 'INFO'".repeat(500)),
+    ] {
+        assert!(
+            evaluate_filter(&log, &compile_filter(&query, false)),
+            "{}",
+            &query[..20]
+        );
+    }
+}
+
+/// Rows are kept at most as long as a retention may be set to, whatever number a row of settings
+/// holds.
+#[test]
+fn a_retention_of_any_number_of_days_makes_a_date() {
+    let now = chrono::DateTime::from_timestamp(1_797_500_000, 0).unwrap_or_default();
+    for days in [3_650, 999_999_999, i64::MAX] {
+        assert_eq!(
+            ou_telemetry::otlp_codec::format_retention_date(now, days),
+            "2036-12-14 09:33:20"
+        );
+    }
+    assert_eq!(
+        ou_telemetry::otlp_codec::format_retention_date(now, i64::MIN),
+        "2026-12-18 09:33:20"
+    );
+}
+
+/// What a rule finds in a text is what ingest scrubs of it: the readers lookup asks this of the
+/// values a saved query filters on.
+#[test]
+fn a_rule_finds_in_a_text_what_ingest_scrubs_of_it() {
+    let rule = |pattern_type: ScrubPatternType, custom_regex: Option<&str>| {
+        compile_scrub_rules(vec![ScrubRule {
+            id: "r".into(),
+            name: "r".into(),
+            pattern_type,
+            custom_regex: custom_regex.map(str::to_string),
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec!["user.email".into()],
+            sort_order: 1,
+        }])
+    };
+    let email = rule(ScrubPatternType::Email, None);
+    assert!(does_scrub_rule_find(&email[0], "alice@example.com"));
+    assert!(does_scrub_rule_find(&email[0], "to=alice%40example.com"));
+    assert!(!does_scrub_rule_find(&email[0], "alice"));
+    // An IP Address rule hides public and documentation addresses, and keeps a private one.
+    let ip = rule(ScrubPatternType::IpAddress, None);
+    assert!(does_scrub_rule_find(&ip[0], "203.0.113.7"));
+    assert!(does_scrub_rule_find(&ip[0], "2001:db8::1"));
+    assert!(!does_scrub_rule_find(&ip[0], "10.0.0.1"));
+    // A Credit Card rule hides its own pattern's sixteen digits, in groups or not, those that fail
+    // the Luhn check among them, and every card Data Security finds, an American Express number's
+    // fifteen digits too; a timestamp's thirteen digits are no card (Node's
+    // `ScrubBuiltInPatterns`).
+    let card = rule(ScrubPatternType::CreditCard, None);
+    assert!(does_scrub_rule_find(&card[0], "4111 1111 1111 1112"));
+    assert!(does_scrub_rule_find(&card[0], "4111111111111111"));
+    assert!(does_scrub_rule_find(&card[0], "4111111111111112"));
+    assert!(does_scrub_rule_find(&card[0], "card 3782 822463 10005"));
+    assert!(!does_scrub_rule_find(&card[0], "timestamp 1700000000000"));
+    let custom = rule(ScrubPatternType::Custom, Some("ord-[0-9]+"));
+    assert!(does_scrub_rule_find(&custom[0], "paid ord-1234"));
+    assert!(!does_scrub_rule_find(&custom[0], "paid"));
+    // A rule of keys finds nothing in a text: its key says what it hides.
+    for keyed in [
+        rule(ScrubPatternType::SensitiveKeys, None),
+        rule(ScrubPatternType::NamedKeys, None),
+    ] {
+        assert!(!does_scrub_rule_find(&keyed[0], "password=hunter2"));
+    }
+
+    assert!(is_sensitive_attribute_key(
+        "http.request.header.authorization"
+    ));
+    assert!(is_sensitive_attribute_key("user.API_KEY"));
+    assert!(!is_sensitive_attribute_key("user.email"));
+}
+
+/// A rule of `pattern_type` hiding with `action` what it finds in `fields`, naming `keys`.
+fn scrub_rule_of(
+    pattern_type: ScrubPatternType,
+    action: ScrubActionType,
+    fields: ScrubFieldsTarget,
+    keys: &[&str],
+) -> ScrubRule {
+    ScrubRule {
+        id: format!("r-{pattern_type:?}"),
+        name: format!("{pattern_type:?}"),
+        pattern_type,
+        custom_regex: None,
+        scrub_action: action,
+        fields_to_scrub: fields,
+        service_id: None,
+        attribute_keys: keys.iter().map(|key| (*key).to_string()).collect(),
+        sort_order: 1,
+    }
+}
+
+/// A rule of `pattern_type` hiding with Redact what it finds in `fields`, naming `keys`.
+fn redacting(
+    pattern_type: ScrubPatternType,
+    fields: ScrubFieldsTarget,
+    keys: &[&str],
+) -> ScrubRule {
+    scrub_rule_of(pattern_type, ScrubActionType::Redact, fields, keys)
+}
+
+/// A log's attribute value as a rule leaves it, "" when it has none.
+fn log_value(log: &LogItemV3, key: &str) -> String {
+    log.attributes.get(key).cloned().unwrap_or_default()
+}
+
+/// A Sensitive Attribute Keys or Named Attributes rule keeps the attribute holding the record's
+/// own session id, or an AI call's conversation id, which its column keeps (#8924), and hides
+/// every other value under such a key as before.
+#[test]
+fn a_key_targeted_rule_keeps_the_records_own_session_and_conversation_ids() {
+    let sensitive = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::SensitiveKeys,
+        ScrubFieldsTarget::Both,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log(
+        "page viewed",
+        "INFO",
+        9,
+        &[
+            ("session.id", "sess-1"),
+            ("resource.session.id", " sess-1 "),
+            ("session_id", "backend-login-session"),
+            ("http.session.id", "sess-1"),
+            ("cookie", "a=b"),
+        ],
+    );
+    log.session_id = "sess-1".to_string();
+    LogScrubRuleService::scrub_log(&mut log, &sensitive, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&log, "session.id"), "sess-1");
+    // Read as its column reads it, trimmed.
+    assert_eq!(log_value(&log, "resource.session.id"), " sess-1 ");
+    assert_eq!(log_value(&log, "session_id"), SCRUB_REDACTED_TEXT);
+    // The same id under a key it is not read from is hidden.
+    assert_eq!(log_value(&log, "http.session.id"), SCRUB_REDACTED_TEXT);
+    assert_eq!(log_value(&log, "cookie"), SCRUB_REDACTED_TEXT);
+
+    // A session.id that is not the record's own is hidden, and so is one of a record with none.
+    let mut other = make_log("page viewed", "INFO", 9, &[("session.id", "someone-else")]);
+    other.session_id = "sess-1".to_string();
+    LogScrubRuleService::scrub_log(&mut other, &sensitive, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&other, "session.id"), SCRUB_REDACTED_TEXT);
+    let mut without = make_log("page viewed", "INFO", 9, &[("session.id", "sess-1")]);
+    LogScrubRuleService::scrub_log(&mut without, &sensitive, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&without, "session.id"), SCRUB_REDACTED_TEXT);
+
+    // A Named Attributes rule that names it keeps it too, and hides the rest it names.
+    let named = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::NamedKeys,
+        ScrubFieldsTarget::Attributes,
+        &["session.id", "user.email"],
+    )]);
+    let mut named_log = make_log(
+        "page viewed",
+        "INFO",
+        9,
+        &[("session.id", "sess-1"), ("user.email", "jane@example.com")],
+    );
+    named_log.session_id = "sess-1".to_string();
+    LogScrubRuleService::scrub_log(&mut named_log, &named, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&named_log, "session.id"), "sess-1");
+    assert_eq!(log_value(&named_log, "user.email"), SCRUB_REDACTED_TEXT);
+
+    // A pattern rule reads the value as before: a correlation id is no shelter from it.
+    let custom = compile_scrub_rules(vec![ScrubRule {
+        custom_regex: Some("sess-[0-9]+".to_string()),
+        ..redacting(ScrubPatternType::Custom, ScrubFieldsTarget::Attributes, &[])
+    }]);
+    let mut custom_log = make_log("page viewed", "INFO", 9, &[("session.id", "sess-1")]);
+    custom_log.session_id = "sess-1".to_string();
+    LogScrubRuleService::scrub_log(&mut custom_log, &custom, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&custom_log, "session.id"), SCRUB_REDACTED_TEXT);
+
+    // A browser span keeps its own session id; an event's attributes are read as before.
+    let mut span = make_span(
+        "GET /",
+        "SPAN_KIND_CLIENT",
+        &[("session.id", "sess-2"), ("cookie", "a=b")],
+    );
+    span.session_id = "sess-2".to_string();
+    span.events = vec![json!({"name": "e", "attributes": {"session.id": "sess-2"}})];
+    span.links = vec![json!({"attributes": {"session.id": "sess-2"}})];
+    TraceScrubRuleService::scrub_span(&mut span, &sensitive, "sec", Utc::now(), &mut sidecars);
+    let span_value =
+        |span: &SpanItemV3, key: &str| span.attributes.get(key).cloned().unwrap_or_default();
+    assert_eq!(span_value(&span, "session.id"), "sess-2");
+    assert_eq!(span_value(&span, "cookie"), SCRUB_REDACTED_TEXT);
+    assert_eq!(
+        span.events[0]["attributes"]["session.id"],
+        json!(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(
+        span.links[0]["attributes"]["session.id"],
+        json!(SCRUB_REDACTED_TEXT)
+    );
+
+    // An AI call keeps its conversation id, which its column reads once the span is scrubbed: a
+    // conversation is no longer filed under the rule's text.
+    let mut chat = make_span(
+        "chat gpt-4o",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("langfuse.session.id", "chat-7"),
+            ("traceloop.association.properties.session_id", "chat-7"),
+            ("ai.telemetry.metadata.sessionId", "chat-8"),
+        ],
+    );
+    TraceScrubRuleService::scrub_span(&mut chat, &sensitive, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(span_value(&chat, "langfuse.session.id"), "chat-7");
+    assert_eq!(
+        span_value(&chat, "traceloop.association.properties.session_id"),
+        "chat-7"
+    );
+    // Not the conversation the column reads: hidden.
+    assert_eq!(
+        span_value(&chat, "ai.telemetry.metadata.sessionId"),
+        SCRUB_REDACTED_TEXT
+    );
+    LlmModelPriceService::enrich_span(&mut chat, &[]);
+    assert_eq!(chat.llm_conversation_id, "chat-7");
+
+    // A span that is no AI call has no conversation id: langfuse.session.id is hidden.
+    let mut plain = make_span(
+        "GET /",
+        "SPAN_KIND_SERVER",
+        &[("langfuse.session.id", "chat-7")],
+    );
+    TraceScrubRuleService::scrub_span(&mut plain, &sensitive, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span_value(&plain, "langfuse.session.id"),
+        SCRUB_REDACTED_TEXT
+    );
+}
+
+/// What a Phone Number or SSN rule hides under a key that names its type (Node's
+/// `ScrubEnginesUnderKeys.test.ts`, #11383): the pattern type, the key, the value, and what Mask
+/// leaves of it.
+const HIDDEN_UNDER_ITS_KEY: [(ScrubPatternType, &str, &str, &str); 5] = [
+    // A national number alone.
+    (
+        ScrubPatternType::PhoneNumber,
+        "user.phone",
+        "02012345678",
+        "***-***-5678",
+    ),
+    // One of nine digits.
+    (
+        ScrubPatternType::PhoneNumber,
+        "customer.mobile",
+        "612345678",
+        "***-***-5678",
+    ),
+    // A whole value of a phone's shape.
+    (
+        ScrubPatternType::PhoneNumber,
+        "phone_number",
+        "020 1234 5678",
+        "***-***-5678",
+    ),
+    // Nine digits in a row.
+    (
+        ScrubPatternType::Ssn,
+        "customer.ssn",
+        "536221234",
+        "***-**-1234",
+    ),
+    (
+        ScrubPatternType::Ssn,
+        "applicant.social_security_number",
+        "536221234",
+        "***-**-1234",
+    ),
+];
+
+/// What a Phone Number or SSN rule keeps: under a key that names nothing, or what passes no check.
+const KEPT_UNDER_A_KEY: [(ScrubPatternType, &str, &str); 11] = [
+    (ScrubPatternType::PhoneNumber, "order.id", "02012345678"),
+    (ScrubPatternType::PhoneNumber, "request.number", "612345678"),
+    (ScrubPatternType::PhoneNumber, "user.phones", "02012345678"),
+    // Eleven digits no word names: a ten-digit text its own pattern hides, as Node's did.
+    (ScrubPatternType::PhoneNumber, "duration_ns", "20123456789"),
+    (ScrubPatternType::PhoneNumber, "user.phone", "000000000"),
+    (ScrubPatternType::PhoneNumber, "user.phone", "n/a"),
+    (ScrubPatternType::Ssn, "order.id", "536221234"),
+    (ScrubPatternType::Ssn, "customer.ref", "536221234"),
+    (ScrubPatternType::Ssn, "customer.ssn", "666221234"),
+    (ScrubPatternType::Ssn, "customer.ssn", "123456789"),
+    (ScrubPatternType::Ssn, "customer.ssn", "5362212345"),
+];
+
+const SCRUB_ACTIONS: [ScrubActionType; 3] = [
+    ScrubActionType::Redact,
+    ScrubActionType::Mask,
+    ScrubActionType::Hash,
+];
+
+/// What `action` leaves of `value`, which a rule hides whole: Mask's `mask`, Hash's token of it.
+fn left_of(action: ScrubActionType, value: &str, mask: &str) -> String {
+    match action {
+        ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+        ScrubActionType::Mask => mask.to_string(),
+        ScrubActionType::Hash => scrub_hash_token("sec", "proj-1", value),
+    }
+}
+
+/// A Phone Number or SSN rule reads a log's attribute as the key holding it says, as Data Security
+/// reads it there (#11383), under each action; what no key names, or no check passes, it keeps.
+#[test]
+fn a_phone_or_ssn_rule_reads_a_logs_attribute_under_the_key_that_names_it() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        for (pattern_type, key, value, mask) in HIDDEN_UNDER_ITS_KEY {
+            let rules = compile_scrub_rules(vec![scrub_rule_of(
+                pattern_type,
+                action,
+                ScrubFieldsTarget::Both,
+                &[],
+            )]);
+            let mut log = make_log(
+                "signed up",
+                "INFO",
+                9,
+                &[(key, value), ("http.method", "POST")],
+            );
+            LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+            assert_eq!(
+                (action, key, log_value(&log, key)),
+                (action, key, left_of(action, value, mask))
+            );
+            assert_eq!(log_value(&log, "http.method"), "POST");
+            assert_eq!(log.body.as_deref(), Some("signed up"));
+        }
+        for (pattern_type, key, value) in KEPT_UNDER_A_KEY {
+            let rules = compile_scrub_rules(vec![scrub_rule_of(
+                pattern_type,
+                action,
+                ScrubFieldsTarget::Both,
+                &[],
+            )]);
+            let mut log = make_log("ok", "INFO", 9, &[(key, value)]);
+            LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+            assert_eq!(
+                (action, key, log_value(&log, key)),
+                (action, key, value.to_string())
+            );
+        }
+    }
+
+    // Typed in fullwidth digits, it is found too.
+    for (pattern_type, key, value) in [
+        (
+            ScrubPatternType::PhoneNumber,
+            "msisdn",
+            "４４７７００９００１２３",
+        ),
+        (ScrubPatternType::Ssn, "ssn", "５３６２２１２３４"),
+    ] {
+        let rules =
+            compile_scrub_rules(vec![redacting(pattern_type, ScrubFieldsTarget::Both, &[])]);
+        let mut log = make_log("ok", "INFO", 9, &[(key, value)]);
+        LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+        assert_eq!(log_value(&log, key), SCRUB_REDACTED_TEXT);
+    }
+
+    // A body is read as it is: no key names its value.
+    for (pattern_type, value) in [
+        (ScrubPatternType::PhoneNumber, "02012345678"),
+        (ScrubPatternType::Ssn, "536221234"),
+    ] {
+        let rules =
+            compile_scrub_rules(vec![redacting(pattern_type, ScrubFieldsTarget::Both, &[])]);
+        let mut log = make_log(value, "INFO", 9, &[]);
+        LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+        assert_eq!(log.body.as_deref(), Some(value));
+    }
+
+    // A rule that names attributes reads each under its own key, a dotted prefix too; a body-only
+    // rule reads no attribute.
+    let named = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::PhoneNumber,
+        ScrubFieldsTarget::Both,
+        &["user", "order.id"],
+    )]);
+    let mut log = make_log(
+        "",
+        "INFO",
+        9,
+        &[("user.phone", "02012345678"), ("order.id", "02012345678")],
+    );
+    LogScrubRuleService::scrub_log(&mut log, &named, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&log, "user.phone"), SCRUB_REDACTED_TEXT);
+    assert_eq!(log_value(&log, "order.id"), "02012345678");
+    let body_only = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::PhoneNumber,
+        ScrubFieldsTarget::Body,
+        &[],
+    )]);
+    let mut log = make_log("", "INFO", 9, &[("user.phone", "02012345678")]);
+    LogScrubRuleService::scrub_log(&mut log, &body_only, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log_value(&log, "user.phone"), "02012345678");
+}
+
+/// A list or a map stored as its JSON text under a key that names a rule's type is read as Data
+/// Security reads that text (#11383, #11500): each text and number it finds is hidden, a number as
+/// the rule's text, and the JSON stays JSON with its keys as they were.
+#[test]
+fn a_list_or_a_map_under_a_key_that_names_it_keeps_its_shape() -> TestResult {
+    let rules = compile_scrub_rules(vec![
+        redacting(ScrubPatternType::PhoneNumber, ScrubFieldsTarget::Both, &[]),
+        redacting(ScrubPatternType::Ssn, ScrubFieldsTarget::Both, &[]),
+    ]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log(
+        "",
+        "INFO",
+        9,
+        &[
+            ("user.phone", r#"["02012345678","n/a","02087654321"]"#),
+            ("customer.ssn", r#"["536221234",7]"#),
+            ("applicant.ssn", r#"{"primary":"536221234","count":2}"#),
+            ("customer.ssns", r#"{"primary":"536221234","count":2}"#),
+            (
+                "contact.phone",
+                r#"[{"system":"phone","value":2012345678}]"#,
+            ),
+            (
+                "user.phone_numbers",
+                r#"{"02012345678":"home", "work": "tel: 02087654321"}"#,
+            ),
+            ("order.ids", r#"["02012345678",536221234]"#),
+        ],
+    );
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let read = |key: &str| -> Result<serde_json::Value, serde_json::Error> {
+        serde_json::from_str(&log_value(&log, key))
+    };
+    assert_eq!(
+        read("user.phone")?,
+        json!([SCRUB_REDACTED_TEXT, "n/a", SCRUB_REDACTED_TEXT])
+    );
+    assert_eq!(read("customer.ssn")?, json!([SCRUB_REDACTED_TEXT, 7]));
+    assert_eq!(
+        read("applicant.ssn")?,
+        json!({"primary": SCRUB_REDACTED_TEXT, "count": 2})
+    );
+    // `customer.ssns` names nothing ("ssns" is no word for it): its text is read alone.
+    assert_eq!(
+        read("customer.ssns")?,
+        json!({"primary": "536221234", "count": 2})
+    );
+    assert_eq!(
+        read("contact.phone")?,
+        json!([{"system": "phone", "value": SCRUB_REDACTED_TEXT}])
+    );
+    // A key is never changed; a text with an escape keeps it.
+    assert_eq!(
+        log_value(&log, "user.phone_numbers"),
+        r#"{"02012345678":"home", "work": "tel: [REDACTED]"}"#
+    );
+    assert_eq!(log_value(&log, "order.ids"), r#"["02012345678",536221234]"#);
+    Ok(())
+}
+
+/// The trace engine reads a span's, a link's and an event's attributes under their keys, an
+/// event's under its event's name before its key, as Data Security names it (#11383); a number,
+/// a list or a map only under a key that names the rule's type (#11500). A span's name and status
+/// message are read as they are.
+#[test]
+fn a_phone_or_ssn_rule_reads_a_spans_attributes_under_the_keys_that_name_them() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        for (pattern_type, key, value, mask) in HIDDEN_UNDER_ITS_KEY {
+            let rules = compile_scrub_rules(vec![scrub_rule_of(
+                pattern_type,
+                action,
+                ScrubFieldsTarget::All,
+                &[],
+            )]);
+            let mut span = make_span("POST /signup", "SPAN_KIND_SERVER", &[(key, value)]);
+            span.events = vec![json!({"name": "verified", "attributes": {key: value}})];
+            span.links = vec![json!({"attributes": {key: value}})];
+            TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+            let left = left_of(action, value, mask);
+            assert_eq!(span.attributes.get(key), Some(&left));
+            assert_eq!(span.events[0]["attributes"], json!({key: left}));
+            assert_eq!(span.links[0]["attributes"], json!({key: left}));
+            assert_eq!(span.name.as_deref(), Some("POST /signup"));
+        }
+    }
+
+    // A number sent as one under a key that names it is hidden, as its text; elsewhere it stays.
+    let phone = compile_scrub_rules(vec![scrub_rule_of(
+        ScrubPatternType::PhoneNumber,
+        ScrubActionType::Hash,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let ssn = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::Ssn,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut span = make_span("charge", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![json!({
+        "name": "charged",
+        "attributes": {
+            "user.phone": 2012345678,
+            "duration_ns": 2012345678,
+            "customer.ssn": [536221234, "n/a"],
+            "retry.count": 536221234,
+            "customer.ref": [536221234],
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &phone, "sec", Utc::now(), &mut sidecars);
+    TraceScrubRuleService::scrub_span(&mut span, &ssn, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "user.phone": scrub_hash_token("sec", "proj-1", "2012345678"),
+            "duration_ns": 2012345678,
+            "customer.ssn": [SCRUB_REDACTED_TEXT, "n/a"],
+            "retry.count": 536221234,
+            "customer.ref": [536221234],
+        })
+    );
+
+    // An event's generic key is read under its event's name: the first event's, not the second's.
+    let rules = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::PhoneNumber,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut span = make_span("notify", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![
+        json!({"name": "phone", "attributes": {"number": "02012345678"}}),
+        json!({"name": "order", "attributes": {"number": "02012345678"}}),
+    ];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({"number": SCRUB_REDACTED_TEXT})
+    );
+    assert_eq!(
+        span.events[1]["attributes"],
+        json!({"number": "02012345678"})
+    );
+
+    // A span's name and status message: no key names them.
+    let both = compile_scrub_rules(vec![
+        redacting(ScrubPatternType::PhoneNumber, ScrubFieldsTarget::All, &[]),
+        redacting(ScrubPatternType::Ssn, ScrubFieldsTarget::All, &[]),
+    ]);
+    let mut span = make_span("02012345678", "SPAN_KIND_SERVER", &[]);
+    span.status_message = Some("536221234".to_string());
+    TraceScrubRuleService::scrub_span(&mut span, &both, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(span.name.as_deref(), Some("02012345678"));
+    assert_eq!(span.status_message.as_deref(), Some("536221234"));
+}
+
+/// The matcher the scrub rule forms ask reads a value under its key as ingest does (#11383).
+#[test]
+fn the_scrub_rule_matcher_reads_a_value_under_its_key() -> TestResult {
+    let rules = compile_scrub_rules(vec![
+        redacting(ScrubPatternType::PhoneNumber, ScrubFieldsTarget::Both, &[]),
+        redacting(ScrubPatternType::Ssn, ScrubFieldsTarget::Both, &[]),
+        redacting(
+            ScrubPatternType::SensitiveKeys,
+            ScrubFieldsTarget::Both,
+            &[],
+        ),
+    ]);
+    let [phone, ssn, keys] = rules.as_slice() else {
+        return Err("three rules".into());
+    };
+    assert!(does_scrub_rule_find_under_key(
+        phone,
+        Some("user.phone"),
+        "02012345678"
+    ));
+    assert!(!does_scrub_rule_find_under_key(
+        phone,
+        Some("order.id"),
+        "02012345678"
+    ));
+    assert!(!does_scrub_rule_find(phone, "02012345678"));
+    assert!(does_scrub_rule_find_under_key(
+        ssn,
+        Some("customer.ssn"),
+        "536221234"
+    ));
+    assert!(!does_scrub_rule_find_under_key(
+        ssn,
+        Some("customer.ssn"),
+        "666221234"
+    ));
+    // A key-targeted rule finds nothing in a value: the key tells what it hides.
+    assert!(!does_scrub_rule_find_under_key(
+        keys,
+        Some("password"),
+        "hunter2"
+    ));
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------
+// What a built-in scrub pattern hides, as Node's `ScrubBuiltInPatterns`,
+// `ScrubPostalCodeAndCoordinates`, `ScrubEnginesUnderKeys` and `ScrubEnginesBareNumbers` tests read
+// it: its own pattern's matches, in every reading of a value, and what Data Security's detectors
+// find of its type (#15139).
+// ------------------------------------------------------------------------------------------------
+
+/// A log's body as a Redact rule of `pattern_type` leaves it.
+fn redacted_body(pattern_type: ScrubPatternType, text: &str) -> String {
+    let rules = compile_scrub_rules(vec![redacting(pattern_type, ScrubFieldsTarget::Both, &[])]);
+    let mut log = make_log(text, "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(
+        &mut log,
+        &rules,
+        "sec",
+        Utc::now(),
+        &mut ScrubSidecars::default(),
+    );
+    log.body.unwrap_or_default()
+}
+
+/// What `finder` hides in `text` held under `key` - or alone - as the text writes it.
+fn hidden_by(finder: BuiltInFinder, key: Option<&str>, text: &str) -> Vec<String> {
+    let hinted = key.is_some_and(|key| does_key_name(key, finder.data_type_id()));
+    finder
+        .find(text, hinted)
+        .into_iter()
+        .map(|(start, end)| text[start..end].to_string())
+        .collect()
+}
+
+/// What a built-in pattern's own regular expression alone leaves of `text` as written, its
+/// matches redacted, as JavaScript finds them: what a rule hid before it read the detectors.
+fn own_pattern_redacted(source: &str, text: &str) -> String {
+    let Ok(pattern) = JsRegex::new(source, "g") else {
+        return format!("{source} does not compile");
+    };
+    let units = JsString::from(text);
+    pattern
+        .replace_all(units.as_js(), |_| JsString::from(SCRUB_REDACTED_TEXT))
+        .to_string()
+}
+
+/// Every match of a built-in pattern's own regular expression in `text`, as JavaScript finds it,
+/// lies inside what the finder hides there: a rule hides everything it hid before.
+fn assert_own_matches_hidden(finder: BuiltInFinder, source: &str, text: &str) {
+    let Ok(pattern) = JsRegex::new(source, "g") else {
+        assert_eq!(source, "a pattern that compiles");
+        return;
+    };
+    let units = JsString::from(text);
+    let own: Vec<(usize, usize)> = pattern
+        .find_iter(units.as_js())
+        .map(|found| (found.start, found.end))
+        .collect();
+    assert!(!own.is_empty(), "{text}: its own pattern finds nothing");
+    let hidden = finder.find(text, false);
+    for (start, end) in utf16_ranges_to_bytes(text, &own) {
+        assert!(
+            hidden.iter().any(|&(from, to)| from <= start && end <= to),
+            "{text}: {} is not hidden",
+            &text[start..end]
+        );
+    }
+}
+
+/// Every finding of the finder's type Data Security's scanner makes in `text` lies inside what
+/// the finder hides there (Node's `expectFoundHidden`): a rule hides what its coverage counts.
+fn assert_found_hidden(finder: BuiltInFinder, text: &str) {
+    let hidden = finder.find(text, false);
+    for found in find_sensitive_values(text, Scanner::built_in()) {
+        if found.data_type_id != finder.data_type_id() {
+            continue;
+        }
+        let placed = utf16_ranges_to_bytes(text, &[(found.start, found.end)]);
+        let Some(&(start, end)) = placed.first() else {
+            continue;
+        };
+        assert!(
+            hidden.iter().any(|&(from, to)| from <= start && end <= to),
+            "{text}: {} is not hidden",
+            &text[start..end]
+        );
+    }
+}
+
+#[test]
+fn an_email_rule_hides_an_address_in_every_reading_and_every_script() {
+    for (text, scrubbed) in [
+        (
+            "GET /signup?email=jane.doe%40acmecorp.io HTTP/1.1",
+            "GET /signup?email=[REDACTED] HTTP/1.1",
+        ),
+        ("u=Jane.Doe%2Bnews%40AcmeCorp.io&n=1", "u=[REDACTED]&n=1"),
+        ("to=jane%2Edoe%40acmecorp%2Eio", "to=[REDACTED]"),
+        (
+            "next=%2Fsignup%3Femail%3Djane%2540acmecorp.io",
+            "next=%2Fsignup%3Femail%3D[REDACTED]",
+        ),
+        ("to 张伟@acmecorp.io ok", "to [REDACTED] ok"),
+        ("to josé.garcía@acmecorp.io ok", "to [REDACTED] ok"),
+        ("to user@例え.jp ok", "to [REDACTED] ok"),
+        ("to почта@пример.рф ok", "to [REDACTED] ok"),
+        ("to user@пример.xn--p1ai ok", "to [REDACTED] ok"),
+        ("邮箱jane@acmecorp.io已发送", "邮箱[REDACTED]已发送"),
+        ("user jane@acmecorp.io in", "user [REDACTED] in"),
+        (
+            "mail ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ ok",
+            "mail [REDACTED] ok",
+        ),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::Email, text),
+            scrubbed,
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::Email, text);
+    }
+    // Everything its own pattern hid, as written.
+    for text in [
+        "logo@2x.png",
+        "-@http.route:/health",
+        "a@b.co and x.y+z@sub.domain.example.org",
+        "jane@acme.io-prod",
+        "jane@acme.md",
+    ] {
+        assert_own_matches_hidden(BuiltInFinder::Email, EMAIL_PATTERN_SOURCE, text);
+    }
+    // The rest of an encoded URL stays, and what is no address.
+    assert_eq!(
+        hidden_by(
+            BuiltInFinder::Email,
+            None,
+            "https://app.io/cb?to=jane%40acmecorp.io&next=%2Fhome%3Ftab%3D2"
+        ),
+        ["jane%40acmecorp.io"]
+    );
+    for text in [
+        "GET /search?q=jane%40&n=1",
+        "100%40 off",
+        "@用户 你好",
+        "邮箱 张伟@ 已发送",
+        "caf%C3%A9 at noon",
+        "no address here",
+        "",
+    ] {
+        assert!(
+            hidden_by(BuiltInFinder::Email, None, text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_credit_card_rule_hides_a_card_in_every_script_and_every_brand() {
+    for (text, scrubbed) in [
+        (
+            "カード番号：４５３２ ０１５１ １２８３ ０３６６",
+            "カード番号：[REDACTED]",
+        ),
+        ("رقم البطاقة ٤٥٣٢٠١٥١١٢٨٣٠٣٦٦", "رقم البطاقة [REDACTED]"),
+        ("شماره کارت ۴۵۳۲-۰۱۵۱-۱۲۸۳-۰۳۶۶", "شماره کارت [REDACTED]"),
+        ("कार्ड ४५३२ ०१५१ १२८३ ०३६६ अस्वीकृत", "कार्ड [REDACTED] अस्वीकृत"),
+        (
+            "card ４５３２ 0151 1283 0366 declined",
+            "card [REDACTED] declined",
+        ),
+        (
+            "卡号４５３２０１５１１２８３０３６６已拒绝",
+            "卡号[REDACTED]已拒绝",
+        ),
+        (
+            "card 3782 822463 10005 declined",
+            "card [REDACTED] declined",
+        ),
+        (
+            "card 4532 0151 1283 0366 declined",
+            "card [REDACTED] declined",
+        ),
+        ("card=4539+1488+0343+6467&n=1", "card=[REDACTED]&n=1"),
+        (
+            "カード ４５３２－０１５１－１２８３－０３６６",
+            "カード [REDACTED]",
+        ),
+        ("カード 4532－0151－1283－0366", "カード [REDACTED]"),
+        ("card 4111–1111–1111–1111 ok", "card [REDACTED] ok"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::CreditCard, text),
+            scrubbed,
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::CreditCard, text);
+    }
+    // A digit of another script beside a card is no part of it.
+    assert_eq!(
+        hidden_by(BuiltInFinder::CreditCard, None, "۴۵۳۲۰۱۵۱۱۲۸۳۰۳۶۶١ end"),
+        ["۴۵۳۲۰۱۵۱۱۲۸۳۰۳۶۶"]
+    );
+    // Everything its own pattern hid, sixteen digits that fail the Luhn check among them.
+    for text in [
+        "card 4532 0151 1283 0367",
+        "ref 1234-5678-9012-3456",
+        "n 1111222233334444",
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::CreditCard, text),
+            own_pattern_redacted(CREDIT_CARD_PATTERN_SOURCE, text),
+            "{text}"
+        );
+    }
+    for text in [
+        "order ４１１１ １１１１",
+        "timestamp 1700000000000",
+        "٤١١١١١١١١١١١١",
+        "no digits",
+        "",
+    ] {
+        assert!(
+            hidden_by(BuiltInFinder::CreditCard, None, text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+/// International numbers as people write them in each country (Node's
+/// `INTERNATIONAL_PHONE_NUMBERS`), a few of each shape.
+const INTERNATIONAL_PHONE_NUMBERS: [&str; 16] = [
+    "+44 20 7946 0958",
+    "+44 (0)20 7946 0958",
+    "+44 7911 123456",
+    "(+44) 20 7946 0958",
+    "+49 30 123456",
+    "+49-30-123456",
+    "+33 6 12 34 56 78",
+    "+91 98765 43210",
+    "+81 3-1234-5678",
+    "+61 412 345 678",
+    "+86 138 0013 8000",
+    "+7 (495) 123-45-67",
+    "+55 11 91234-5678",
+    "+353 1 234 5678",
+    "+852 2123 4567",
+    "+1-555-123-4567",
+];
+
+#[test]
+fn a_phone_number_rule_hides_what_data_security_calls_a_phone_number() {
+    for phone in INTERNATIONAL_PHONE_NUMBERS {
+        let text = format!("SMS to {phone} was not delivered");
+        let scrubbed = redacted_body(ScrubPatternType::PhoneNumber, &text);
+        assert!(
+            !scrubbed.bytes().any(|byte| byte.is_ascii_digit()),
+            "{phone}: {scrubbed}"
+        );
+        // Not one digit of it is left, and the text around it stays.
+        assert!(
+            scrubbed.starts_with("SMS to ")
+                && scrubbed.ends_with(" was not delivered")
+                && scrubbed.contains(SCRUB_REDACTED_TEXT),
+            "{phone}: {scrubbed}"
+        );
+        assert_found_hidden(BuiltInFinder::PhoneNumber, &text);
+    }
+    for (written, hidden) in [
+        ("+44 20 7946 0958", "+44 20 7946 0958"),
+        ("+44 207 946 0958", "+44 207 946 0958"),
+        ("+442079460958", "+442079460958"),
+        ("+44.20.7946.0958", "+44.20.7946.0958"),
+        ("+1.415.555.2671", "+1.415.555.2671"),
+        ("\"+33 6 12 34 56 78\"", "+33 6 12 34 56 78"),
+        ("+49 30 123456.", "+49 30 123456"),
+        ("+44 20 7946 0958abc", "+44 20 7946 0958"),
+        ("07911 123456", "07911 123456"),
+        ("415.555.2671", "415.555.2671"),
+    ] {
+        let text = format!("call {written} now");
+        assert_eq!(
+            hidden_by(BuiltInFinder::PhoneNumber, None, &text),
+            [hidden],
+            "{text}"
+        );
+    }
+    for (text, scrubbed) in [
+        (
+            "GET /callback?phone=%2B44%2020%207946%200958&step=2 HTTP/1.1",
+            "GET /callback?phone=[REDACTED]&step=2 HTTP/1.1",
+        ),
+        (
+            "GET /callback?phone=+44%2020%207946%200958 HTTP/1.1",
+            "GET /callback?phone=[REDACTED] HTTP/1.1",
+        ),
+        ("/sms?to=%28415%29%20555-2671", "/sms?to=[REDACTED]"),
+        ("رقم الهاتف +٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨", "رقم الهاتف [REDACTED]"),
+        ("電話：+８１ ３-１２３４-５６７８", "電話：[REDACTED]"),
+        ("phone +44 ２０ 7946 0958", "phone [REDACTED]"),
+        ("call +49\u{a0}30\u{a0}123456 now", "call [REDACTED] now"),
+        (
+            "電話：＋８１ ３－１２３４－５６７８ 自宅",
+            "電話：[REDACTED] 自宅",
+        ),
+        ("電話：（４１５）３２１－８７３１", "電話：[REDACTED]"),
+        ("携帯 ０７９１１\u{3000}１２３４５６", "携帯 [REDACTED]"),
+        (
+            "GET /callback?phone=%EF%BC%8B81+3%EF%BC%8D1234%EF%BC%8D5678 HTTP/1.1",
+            "GET /callback?phone=[REDACTED] HTTP/1.1",
+        ),
+        (
+            "{\"tel\":\"＋８１ ３－１２３４－５６７８\"}",
+            "{\"tel\":\"[REDACTED]\"}",
+        ),
+        (
+            "forwarded +44 20 7946 0958 to +49 30 123456 and 555-123-4567, ref 42",
+            "forwarded [REDACTED] to [REDACTED] and [REDACTED], ref 42",
+        ),
+        // The US pattern half-hid it before; the rule hides it whole.
+        ("call +44 207 946 0958 failed", "call [REDACTED] failed"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::PhoneNumber, text),
+            scrubbed,
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::PhoneNumber, text);
+    }
+    // Everything its own pattern hid, any ten digits among them.
+    for text in [
+        "call 555-123-4567 now",
+        "call (555) 123-4567 now",
+        "call +1 555 123 4567 now",
+        "call 1-555-123-4567 now",
+        "call 5551234567 now",
+        "ref 1234-567890-1234",
+    ] {
+        assert_own_matches_hidden(
+            BuiltInFinder::PhoneNumber,
+            PHONE_NUMBER_PATTERN_SOURCE,
+            text,
+        );
+    }
+    for text in ["order 0201234567", "tel 0201234567"] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::PhoneNumber, text),
+            text.replace("0201234567", SCRUB_REDACTED_TEXT),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_phone_number_rule_leaves_what_only_looks_like_one() {
+    // An order number, a timestamp or a time zone's offset, a version, an id, a decimal, a
+    // coordinate, an address: hidden by nothing more than the rule's own pattern hid before.
+    for text in [
+        "order ORD-2024-000123 failed",
+        "order 1234 5678 failed",
+        "order 123 456 789 failed",
+        "order 12-34-56-78 failed",
+        "at 2026-11-24 10:15:00 +0000 failed",
+        "at Sat Nov 24 10:15:00 +0100 2026 failed",
+        "at 2026-11-24T10:15:00+01:00 failed",
+        "at UTC +1 2026-11-24 10:15:00 failed",
+        "build v1.2.3+build.5 failed",
+        "upgrade to version +2.3.4.5 failed",
+        "semver 1.0.0-rc.1+20261124 failed",
+        "trace 4bf92f3577b34da6a3ce929d0e0e4736 failed",
+        "delta +51.507217 out of range",
+        "balance +1 000 000 000 left",
+        "at +40.6894-074.0447/ failed",
+        "at +51.507217, -0.127758 failed",
+        "peer +192.168.100.200 refused",
+        "call +0044 20 7946 0958 failed",
+        "call ++44 20 7946 0958 failed",
+        "call +44 2079 failed",
+        "call +1 2 3 4 5 6 7 8 failed",
+        "call +44 20 7946 0958 12 34 failed",
+        "call +1-800-FLOWERS failed",
+        "delta %2B51.507217 out of range",
+        "/assets/logo%2B2x.png",
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::PhoneNumber, text),
+            own_pattern_redacted(PHONE_NUMBER_PATTERN_SOURCE, text),
+            "{text}"
+        );
+        assert!(
+            BuiltInFinder::PhoneNumber
+                .find_by_detectors(text, false)
+                .is_empty(),
+            "{text}"
+        );
+    }
+    for text in ["دلتا +٥١٫٥٠٧٢١٧", "+١ ٢ ٣ ٤ ٥ ٦ ٧ ٨", "UTC +١ ٢٠٢٦-١١-٢٤"]
+    {
+        assert!(
+            hidden_by(BuiltInFinder::PhoneNumber, None, text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_national_number_is_hidden_beside_the_word_that_names_it() {
+    for (text, scrubbed) in [
+        ("tel 02012345678 ok", "tel [REDACTED] ok"),
+        ("Tel: 02012345678", "Tel: [REDACTED]"),
+        (
+            "user phone=02012345678 saved",
+            "user phone=[REDACTED] saved",
+        ),
+        ("mobile 447911123456", "mobile [REDACTED]"),
+        ("cell number: 201234567", "cell number: [REDACTED]"),
+        ("cell: 0612345678", "cell: [REDACTED]"),
+        ("fax 02012345678", "fax [REDACTED]"),
+        ("02012345678 (tel)", "[REDACTED] (tel)"),
+        ("{\"tel\":\"02012345678\"}", "{\"tel\":\"[REDACTED]\"}"),
+        (
+            "GET /x?phone%3D02012345678 HTTP/1.1",
+            "GET /x?phone%3D[REDACTED] HTTP/1.1",
+        ),
+        (
+            "GET /x?phone+number=02012345678 HTTP/1.1",
+            "GET /x?phone+number=[REDACTED] HTTP/1.1",
+        ),
+        ("%74%65%6C=02012345678", "%74%65%6C=[REDACTED]"),
+        ("tel ０２０１２３４５６７８", "tel [REDACTED]"),
+        ("tel ٠٢٠١٢٣٤٥٦٧٨", "tel [REDACTED]"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::PhoneNumber, text),
+            scrubbed,
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::PhoneNumber, text);
+    }
+    for text in [
+        "order 02012345678 ok",
+        "telemetry 02012345678 ok",
+        "hotel 02012345678 ok",
+        "callback 02012345678 ok",
+        "tel 02012345678901234 ok",
+        "tel 111111111 ok",
+        "cell: 201234567",
+        "cell 104857600",
+    ] {
+        assert!(
+            hidden_by(BuiltInFinder::PhoneNumber, None, text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_ssn_rule_hides_what_data_security_calls_a_social_security_number() {
+    for (text, scrubbed) in [
+        ("ssn 123-45-6789 on file", "ssn [REDACTED] on file"),
+        ("ssn 536.22.8731 on file", "ssn [REDACTED] on file"),
+        ("ssn 536 22 8731 on file", "ssn [REDACTED] on file"),
+        ("الرقم ١٢٣-٤٥-٦٧٨٩", "الرقم [REDACTED]"),
+        ("番号 １２３-４５-６７８９", "番号 [REDACTED]"),
+        ("ssn ١٢٣-45-6789 on file", "ssn [REDACTED] on file"),
+        ("{\"ssn\":\"536.22.8731\"}", "{\"ssn\":\"[REDACTED]\"}"),
+        ("SSN ５３６－２２－８７３１ ok", "SSN [REDACTED] ok"),
+        ("SSN 536－22－8731 ok", "SSN [REDACTED] ok"),
+        ("ssn=536+22+8731&n=1", "ssn=[REDACTED]&n=1"),
+        ("SSN 536221234 ok", "SSN [REDACTED] ok"),
+        ("ssn: 536221234", "ssn: [REDACTED]"),
+        (
+            "Social Security Number: 536221234",
+            "Social Security Number: [REDACTED]",
+        ),
+        ("536221234 (ssn)", "[REDACTED] (ssn)"),
+        (
+            "GET /apply?social+security+number=536221234 HTTP/1.1",
+            "GET /apply?social+security+number=[REDACTED] HTTP/1.1",
+        ),
+        ("SSN ５３６２２１２３４", "SSN [REDACTED]"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::Ssn, text),
+            scrubbed,
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::Ssn, text);
+    }
+    // Everything its own pattern hid, numbers no SSN can be among them.
+    for text in [
+        "ssn 000-12-3456",
+        "ssn 666-12-3456",
+        "ssn 987-65-4321",
+        "ref 123-45-6789-01",
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::Ssn, text),
+            own_pattern_redacted(SSN_PATTERN_SOURCE, text),
+            "{text}"
+        );
+    }
+    for text in [
+        "ssn 000.12.3456",
+        "ssn 666 12 3456",
+        "ref 123.45.6789.01",
+        "peer 123.45.67.89",
+        "order 123456789",
+        "ref 536221234 ok",
+        "ssns 536221234 ok",
+        "SSN 666221234",
+        "SSN 123456789",
+        "SSN 5362212345",
+        "SSN 12-536221234-7",
+    ] {
+        assert!(
+            hidden_by(BuiltInFinder::Ssn, None, text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_postal_code_and_a_coordinates_rule_hide_what_the_detectors_find() {
+    for (text, hidden) in [
+        ("shipped to SW1A 2AA today", "SW1A 2AA"),
+        ("office at K1A 0B1 ok", "K1A 0B1"),
+        ("office at K1A0B1 ok", "K1A0B1"),
+        ("shipped to zip 94107 ok", "94107"),
+        ("zip code: 94107-1234", "94107-1234"),
+        ("{\"zipcode\": \"10001\"}", "10001"),
+        ("postal 30301 ok", "30301"),
+        ("94107 zip", "94107"),
+        ("送付先 ＳＷ１Ａ ２ＡＡ", "ＳＷ１Ａ ２ＡＡ"),
+        ("GET /x?postcode=SW1A+2AA HTTP/1.1", "SW1A+2AA"),
+        ("zip ９４１０７ ok", "９４１０７"),
+    ] {
+        assert_eq!(
+            hidden_by(BuiltInFinder::PostalCode, None, text),
+            [hidden],
+            "{text}"
+        );
+    }
+    // Five digits beside no word - a port, an order - were hidden before; no longer.
+    for text in [
+        "order 94107 shipped",
+        "port 54321 open",
+        "zip 00000 ok",
+        "zip 941071 ok",
+        "unzip 94107 ok",
+        "status ok, 3 of 5 done",
+    ] {
+        assert!(
+            hidden_by(BuiltInFinder::PostalCode, None, text).is_empty(),
+            "{text}"
+        );
+        assert_eq!(redacted_body(ScrubPatternType::PostalCode, text), text);
+    }
+    for (key, value) in [
+        ("address.zip", "94107"),
+        ("shipping.postal_code", "94107-1234"),
+        ("customer.zipcode", "10001"),
+        ("billing.zip_code", "  30301  "),
+        ("postcode", "94107"),
+    ] {
+        assert_eq!(
+            hidden_by(BuiltInFinder::PostalCode, Some(key), value),
+            [value.trim()],
+            "{key}"
+        );
+    }
+    assert!(hidden_by(BuiltInFinder::PostalCode, Some("order.id"), "94107").is_empty());
+    assert!(hidden_by(BuiltInFinder::PostalCode, Some("address.zip"), "00000").is_empty());
+    assert_eq!(
+        hidden_by(BuiltInFinder::PostalCode, Some("order.id"), "SW1A 2AA"),
+        ["SW1A 2AA"]
+    );
+
+    for (text, hidden) in [
+        ("at 51.50722, -0.12750 now", "51.50722, -0.12750"),
+        ("at 51.50722,-0.12750 now", "51.50722,-0.12750"),
+        ("pin lat 51.50722 ok", "51.50722"),
+        ("pin lng -0.12750 ok", "-0.12750"),
+        ("latitude: 40.74844", "40.74844"),
+        ("{\"longitude\": -73.98566}", "-73.98566"),
+    ] {
+        assert_eq!(
+            hidden_by(BuiltInFinder::Coordinates, None, text),
+            [hidden],
+            "{text}"
+        );
+    }
+    for text in [
+        "ratio 0.12345 ok",
+        "lat 51.507 ok",
+        "at 51.507, -0.127 now",
+        "lng 190.12345 ok",
+        "at 0.00000, 0.00000 now",
+    ] {
+        assert!(
+            hidden_by(BuiltInFinder::Coordinates, None, text).is_empty(),
+            "{text}"
+        );
+    }
+    for (key, value) in [
+        ("location.lat", "51.50722"),
+        ("device.lng", "-0.12750"),
+        ("geo.latitude", "40.74844"),
+        ("gps", "40.74844"),
+    ] {
+        assert_eq!(
+            hidden_by(BuiltInFinder::Coordinates, Some(key), value),
+            [value],
+            "{key}"
+        );
+    }
+    assert!(hidden_by(BuiltInFinder::Coordinates, Some("metrics.ratio"), "0.12345").is_empty());
+}
+
+/// The engines run the Postal Code and Coordinates rules on a log's body and attributes, and a
+/// span's, an event's under its event's name, and a link's (Node's
+/// `ScrubPostalCodeAndCoordinates`), under Redact and Mask.
+#[test]
+fn the_engines_hide_a_postal_code_and_a_coordinate_where_data_security_finds_them() {
+    let mut sidecars = ScrubSidecars::default();
+    for (action, zip, latitude) in [
+        (ScrubActionType::Redact, "[REDACTED]", "[REDACTED]"),
+        (ScrubActionType::Mask, "9***7", "5******2"),
+    ] {
+        let postal = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::PostalCode,
+            action,
+            ScrubFieldsTarget::Both,
+            &[],
+        )]);
+        let mut log = make_log(
+            "parcel shipped to zip 94107; the order number for it is 94107",
+            "INFO",
+            9,
+            &[("address.zip", "94107"), ("order.id", "94107")],
+        );
+        LogScrubRuleService::scrub_log(&mut log, &postal, "sec", Utc::now(), &mut sidecars);
+        assert_eq!(
+            log.body.as_deref(),
+            Some(format!("parcel shipped to zip {zip}; the order number for it is 94107").as_str())
+        );
+        assert_eq!(log_value(&log, "address.zip"), zip);
+        assert_eq!(log_value(&log, "order.id"), "94107");
+
+        let coordinates = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::Coordinates,
+            action,
+            ScrubFieldsTarget::Both,
+            &[],
+        )]);
+        let mut log = make_log(
+            "pin at lat 51.50722",
+            "INFO",
+            9,
+            &[("location.lat", "51.50722"), ("ratio", "0.5")],
+        );
+        LogScrubRuleService::scrub_log(&mut log, &coordinates, "sec", Utc::now(), &mut sidecars);
+        assert_eq!(
+            log.body.as_deref(),
+            Some(format!("pin at lat {latitude}").as_str())
+        );
+        assert_eq!(log_value(&log, "location.lat"), latitude);
+        assert_eq!(log_value(&log, "ratio"), "0.5");
+    }
+
+    let rules = compile_scrub_rules(vec![
+        redacting(ScrubPatternType::PostalCode, ScrubFieldsTarget::All, &[]),
+        redacting(ScrubPatternType::Coordinates, ScrubFieldsTarget::All, &[]),
+    ]);
+    let mut span = make_span(
+        "GET /store",
+        "SPAN_KIND_SERVER",
+        &[("store.zip", "94107"), ("store.id", "94107")],
+    );
+    span.events = vec![json!({"name": "zip", "attributes": {"value": "94107"}})];
+    span.links = vec![json!({"attributes": {"device.lat": "51.50722"}})];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.attributes.get("store.zip").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(
+        span.attributes.get("store.id").map(String::as_str),
+        Some("94107")
+    );
+    assert_eq!(
+        span.events[0]["attributes"]["value"],
+        json!(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(
+        span.links[0]["attributes"]["device.lat"],
+        json!(SCRUB_REDACTED_TEXT)
+    );
+}
+
+/// A list or a map stored as its JSON text is read with its own words under any key (#11500): a
+/// map's key is a word right beside its value. What the detectors find is hidden in the texts and
+/// numbers that hold it, the JSON stays JSON, and a key is never changed.
+#[test]
+fn a_list_or_a_map_under_any_key_is_read_with_its_own_words() -> TestResult {
+    let rules = compile_scrub_rules(vec![
+        redacting(ScrubPatternType::PhoneNumber, ScrubFieldsTarget::Both, &[]),
+        redacting(ScrubPatternType::Ssn, ScrubFieldsTarget::Both, &[]),
+        redacting(ScrubPatternType::PostalCode, ScrubFieldsTarget::Both, &[]),
+    ]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log(
+        "",
+        "INFO",
+        9,
+        &[
+            (
+                "patient.telecom",
+                r#"[{"system":"phone","value":"02012345678"}]"#,
+            ),
+            (
+                "patient.contact",
+                r#"[{"system":"phone","value":2012345678}]"#,
+            ),
+            ("applicant", r#"{"ssn":"536221234","name":"n/a"}"#),
+            ("shipment", r#"{"zip":94107}"#),
+            ("parcel", r#"{"weight":94107}"#),
+            ("order.items", r#"["02012345678",536221234,94107]"#),
+        ],
+    );
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let read = |key: &str| -> Result<serde_json::Value, serde_json::Error> {
+        serde_json::from_str(&log_value(&log, key))
+    };
+    assert_eq!(
+        read("patient.telecom")?,
+        json!([{"system": "phone", "value": SCRUB_REDACTED_TEXT}])
+    );
+    assert_eq!(
+        read("patient.contact")?,
+        json!([{"system": "phone", "value": SCRUB_REDACTED_TEXT}])
+    );
+    assert_eq!(
+        read("applicant")?,
+        json!({"ssn": SCRUB_REDACTED_TEXT, "name": "n/a"})
+    );
+    assert_eq!(read("shipment")?, json!({"zip": SCRUB_REDACTED_TEXT}));
+    assert_eq!(log_value(&log, "parcel"), r#"{"weight":94107}"#);
+    // No word names any of them: the list stays as it was.
+    assert_eq!(
+        log_value(&log, "order.items"),
+        r#"["02012345678",536221234,94107]"#
+    );
+
+    // An event's list or map is read the same, and every rule that reads values reads its texts.
+    let email = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::Email,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut span = make_span("notify", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![json!({
+        "name": "sent",
+        "attributes": {
+            "telecom": [{"system": "phone", "value": "02012345678"}],
+            "to": ["jane@acmecorp.io", {"jane@acmecorp.io": "cc"}],
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    TraceScrubRuleService::scrub_span(&mut span, &email, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "telecom": [{"system": "phone", "value": SCRUB_REDACTED_TEXT}],
+            "to": [SCRUB_REDACTED_TEXT, {"jane@acmecorp.io": "cc"}],
+        })
+    );
+    Ok(())
+}
+
+/// A number sent as one under a key that names nothing is hidden where the type's detectors find
+/// a value in its digits alone - a card number, by its brand's range and length and its Luhn check
+/// (#11565) - and a timestamp, a count or an id that passes no check stays the number it is.
+#[test]
+fn a_number_under_a_key_that_names_nothing_is_hidden_only_where_its_digits_say_so() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        let rules = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::CreditCard,
+            action,
+            ScrubFieldsTarget::All,
+            &[],
+        )]);
+        let mut span = make_span("charge", "SPAN_KIND_SERVER", &[]);
+        span.events = vec![json!({
+            "name": "charged",
+            "attributes": {
+                "payment.ref": 4539148803436467_u64,
+                "order.id": 4539148803436468_u64,
+                "ts": 1734220800000_u64,
+            },
+        })];
+        TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+        assert_eq!(
+            span.events[0]["attributes"],
+            json!({
+                "payment.ref": left_of(action, "4539148803436467", "****-****-****-6467"),
+                "order.id": 4539148803436468_u64,
+                "ts": 1734220800000_u64,
+            }),
+            "{action:?}"
+        );
+    }
+}
+
+/// The scrub rule forms' lookup asks the same finder: what a rule takes from a saved query's value
+/// under its key, a list's or a map's words among them.
+#[test]
+fn the_scrub_rule_matcher_finds_what_the_detectors_find() -> TestResult {
+    let rules = compile_scrub_rules(vec![
+        redacting(ScrubPatternType::PhoneNumber, ScrubFieldsTarget::Both, &[]),
+        redacting(ScrubPatternType::PostalCode, ScrubFieldsTarget::Both, &[]),
+        redacting(ScrubPatternType::Coordinates, ScrubFieldsTarget::Both, &[]),
+    ]);
+    let [phone, postal, coordinates] = rules.as_slice() else {
+        return Err("three rules".into());
+    };
+    assert!(does_scrub_rule_find(phone, "tel 02012345678"));
+    assert!(does_scrub_rule_find(phone, "07911 123456"));
+    assert!(!does_scrub_rule_find(phone, "order 02012345678"));
+    assert!(does_scrub_rule_find_under_key(
+        phone,
+        Some("patient.telecom"),
+        r#"[{"system":"phone","value":"02012345678"}]"#
+    ));
+    assert!(does_scrub_rule_find(postal, "zip 94107"));
+    assert!(!does_scrub_rule_find(postal, "port 54321"));
+    assert!(does_scrub_rule_find_under_key(
+        postal,
+        Some("address.zip"),
+        "94107"
+    ));
+    assert!(does_scrub_rule_find(coordinates, "lat 51.50722"));
+    assert!(does_scrub_rule_find_under_key(
+        coordinates,
+        Some("location.lat"),
+        "51.50722"
+    ));
+    assert!(!does_scrub_rule_find_under_key(
+        coordinates,
+        Some("metrics.ratio"),
+        "0.12345"
+    ));
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------
+// An IP Address rule hides exactly what Data Security calls an IP address (Node's
+// `ScrubIpAddress`), and the rules of keys hide a number, a list or a map in an event's or a link's
+// attributes as Node's engine did (#15187).
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn an_ip_address_rule_hides_what_data_security_calls_an_ip_address() {
+    for (text, address) in [
+        ("client 8.8.8.8 sent", "8.8.8.8"),
+        ("remote_addr=81.2.69.142", "81.2.69.142"),
+        ("from 203.0.113.7", "203.0.113.7"),
+        ("via 198.51.100.23", "198.51.100.23"),
+        ("peer 192.0.2.1;", "192.0.2.1"),
+        ("client 2001:4860:4860::8888 sent", "2001:4860:4860::8888"),
+        (
+            "src=2a00:1450:4001:081b:0000:0000:0000:200e",
+            "2a00:1450:4001:081b:0000:0000:0000:200e",
+        ),
+        ("src=2A00:1450:4001:81B::200E", "2A00:1450:4001:81B::200E"),
+        ("peer 2001:db8::1 up", "2001:db8::1"),
+        ("connection from ::ffff:8.8.8.8", "::ffff:8.8.8.8"),
+        ("peer ::ffff:808:808", "::ffff:808:808"),
+        ("peer 0:0:0:0:0:ffff:808:808", "0:0:0:0:0:ffff:808:808"),
+        ("upstream 64:ff9b::192.0.2.1", "64:ff9b::192.0.2.1"),
+        ("client 2001::1 sent", "2001::1"),
+        ("peer 2A00::BEEF up", "2A00::BEEF"),
+        ("upstream 2001::8.8.8.8", "2001::8.8.8.8"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::IpAddress, text),
+            text.replace(address, SCRUB_REDACTED_TEXT),
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::IpAddress, text);
+    }
+    for (text, scrubbed) in [
+        (
+            "dial [2001:db8::1]:443 failed",
+            "dial [[REDACTED]]:443 failed",
+        ),
+        ("from ::ffff:8.8.8.8:52344", "from [REDACTED]:52344"),
+        ("from 8.8.8.8:53", "from [REDACTED]:53"),
+        ("bound to 2001:db8::1%eth0", "bound to [REDACTED]%eth0"),
+        (
+            "route 2606::1/64 via 2001::1.",
+            "route [REDACTED]/64 via [REDACTED].",
+        ),
+        ("GET http://8.8.8.8/health", "GET http://[REDACTED]/health"),
+        ("ssh user@203.0.113.9", "ssh user@[REDACTED]"),
+        (
+            "x-forwarded-for: 203.0.113.7, 10.0.0.1, 2001:db8::5",
+            "x-forwarded-for: [REDACTED], 10.0.0.1, [REDACTED]",
+        ),
+        (
+            "{\"client\":\"2001::1\",\"peer\":\"fe80::1\"}",
+            "{\"client\":\"[REDACTED]\",\"peer\":\"fe80::1\"}",
+        ),
+        ("peer ip:2a00:1450::1 ok", "peer ip:[REDACTED] ok"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::IpAddress, text),
+            scrubbed,
+            "{text}"
+        );
+    }
+    // What is no one's personal data stays: private, loopback, link-local, metadata, multicast.
+    for address in [
+        "10.0.0.12",
+        "172.16.5.4",
+        "192.168.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::1",
+        "fe80::1",
+        "fe80::1%eth0",
+        "fd00::1",
+        "fd00:ec2::254",
+        "ff02::1",
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+    ] {
+        let text = format!("peer {address} ok");
+        assert_eq!(
+            redacted_body(ScrubPatternType::IpAddress, &text),
+            text,
+            "{address}"
+        );
+    }
+    for text in [
+        "at 10:20:30 mac=00:1b:44:11:3a:b7",
+        "release 1.2.3.4.5",
+        "target=http://169.254.169.254/latest/meta-data/",
+    ] {
+        assert_eq!(redacted_body(ScrubPatternType::IpAddress, text), text);
+    }
+}
+
+/// An address is one spelling for every way it is written, for its Hash token and its mask
+/// (`ScrubIpAddress.canonicalize`, `ScrubIpAddress.mask`).
+#[test]
+fn an_address_is_one_spelling_however_it_is_written() {
+    for (written, canonical) in [
+        ("203.0.113.7", "203.0.113.7"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("::ffff:cb00:7107", "203.0.113.7"),
+        ("2001:DB8:0:0:0:0:0:1", "2001:db8::1"),
+        ("2001%3Adb8%3A%3A1", "2001:db8::1"),
+        ("１９２．０．２．１", "192.0.2.1"),
+        ("not-an-ip", "not-an-ip"),
+    ] {
+        assert_eq!(canonicalize_ip(written), canonical, "{written}");
+    }
+    assert_eq!(
+        scrub_mask_value("2001%3Adb8%3A%3A1", ScrubPatternType::IpAddress),
+        "****:****:****:****:****:****:****:****"
+    );
+    assert_eq!(
+        scrub_mask_value("::ffff:8.8.8.8", ScrubPatternType::IpAddress),
+        "***.***.***.***"
+    );
+    assert_eq!(
+        scrub_mask_value("１９２．０．２．１", ScrubPatternType::IpAddress),
+        "***.***.***.***"
+    );
+    // A Hash rule's token is that of the address written plainly.
+    let rules = compile_scrub_rules(vec![scrub_rule_of(
+        ScrubPatternType::IpAddress,
+        ScrubActionType::Hash,
+        ScrubFieldsTarget::Both,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log("GET http://[2001%3Adb8%3A%3A1]/a", "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let token = scrub_hash_token("sec", "proj-1", "2001:db8::1");
+    assert_eq!(
+        log.body.as_deref(),
+        Some(format!("GET http://[{token}]/a").as_str())
+    );
+    // Nothing of the address is kept beside its token.
+    assert!(!format!("{sidecars:?}").contains("2001:db8::1"));
+}
+
+/// A Named Attributes rule hides the whole value of an event's or a link's attribute it names, a
+/// number too, and every text and number of a list or a map, its keys kept (#11383).
+#[test]
+fn a_named_attributes_rule_hides_a_number_a_list_or_a_map_it_names() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        let rules = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::NamedKeys,
+            action,
+            ScrubFieldsTarget::All,
+            &["patient"],
+        )]);
+        let mut span = make_span("visit", "SPAN_KIND_SERVER", &[]);
+        span.events = vec![json!({
+            "name": "admitted",
+            "attributes": {
+                "patient.id": 4711,
+                "patient.contacts": [{"phone": "0201234", "rank": 1}, true],
+                "ward": 12,
+            },
+        })];
+        span.links = vec![json!({"attributes": {"patient.age": 42}})];
+        TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+        let hidden = |value: &str| match action {
+            ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+            ScrubActionType::Mask => scrub_mask_value(value, ScrubPatternType::NamedKeys),
+            ScrubActionType::Hash => scrub_hash_token("sec", "proj-1", value),
+        };
+        assert_eq!(
+            span.events[0]["attributes"],
+            json!({
+                "patient.id": hidden("4711"),
+                "patient.contacts": [{"phone": hidden("0201234"), "rank": hidden("1")}, true],
+                "ward": 12,
+            }),
+            "{action:?}"
+        );
+        assert_eq!(
+            span.links[0]["attributes"],
+            json!({"patient.age": hidden("42")}),
+            "{action:?}"
+        );
+    }
+}
+
+/// A Sensitive Attribute Keys rule hides every text of an event's or a link's attribute under a
+/// key that looks secret, a list's and a map's too, and a number there only where Data Security
+/// finds sensitive data in it (#11565): a card's digits, never an AI call's token count.
+#[test]
+fn a_sensitive_keys_rule_hides_a_number_under_a_secret_key_only_where_its_digits_say_so() {
+    let rules = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::SensitiveKeys,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut span = make_span("charge", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![json!({
+        "name": "charged",
+        "attributes": {
+            "credit_card": 4539148803436467_u64,
+            "gen_ai.usage.input_tokens": 1234,
+            "api_keys": ["sk-one", {"note": "sk-two"}],
+            "card_number_list": [4539148803436467_u64, 7],
+            "region": "eu",
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "credit_card": SCRUB_REDACTED_TEXT,
+            "gen_ai.usage.input_tokens": 1234,
+            "api_keys": [SCRUB_REDACTED_TEXT, {"note": SCRUB_REDACTED_TEXT}],
+            "card_number_list": [SCRUB_REDACTED_TEXT, 7],
+            "region": "eu",
+        })
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
+// A Sensitive Attribute Keys rule reads the keys inside a JSON text a value holds or a log body is
+// (Node's `ScrubJsonKeys`, #8993, #6513): every text under a key that looks secret is hidden, the
+// rest of the text kept as it was written (#15187).
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_sensitive_keys_rule_hides_the_secrets_inside_a_json_text_an_attribute_holds() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        let rules = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::SensitiveKeys,
+            action,
+            ScrubFieldsTarget::Both,
+            &[],
+        )]);
+        let mut log = make_log(
+            "signed in",
+            "INFO",
+            9,
+            &[
+                (
+                    "http.request.body",
+                    r#"{"user":"ada","password":"hunter2","n":1.50}"#,
+                ),
+                (
+                    "otel.attributes",
+                    r#"[{"key":"db.password","value":{"stringValue":"pw"}},{"key":"db.user","value":"u"}]"#,
+                ),
+                ("note", "password=hunter2"),
+            ],
+        );
+        LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+        let hidden = |value: &str| match action {
+            ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+            ScrubActionType::Mask => scrub_mask_value(value, ScrubPatternType::SensitiveKeys),
+            ScrubActionType::Hash => scrub_hash_token("sec", "proj-1", value),
+        };
+        assert_eq!(
+            log_value(&log, "http.request.body"),
+            format!(
+                r#"{{"user":"ada","password":{},"n":1.50}}"#,
+                json!(hidden("hunter2"))
+            ),
+            "{action:?}"
+        );
+        assert_eq!(
+            log_value(&log, "otel.attributes"),
+            format!(
+                r#"[{{"key":"db.password","value":{{"stringValue":{}}}}},{{"key":"db.user","value":"u"}}]"#,
+                json!(hidden("pw"))
+            ),
+            "{action:?}"
+        );
+        // Free text is no JSON text: a pattern rule reads it, this rule does not.
+        assert_eq!(log_value(&log, "note"), "password=hunter2");
+        assert_eq!(log.body.as_deref(), Some("signed in"));
+    }
+}
+
+#[test]
+fn a_sensitive_keys_rule_reads_a_json_body_before_any_rule_changes_it() {
+    // A rule of attributes alone still reads the keys of a structured body (#6513).
+    let rules = compile_scrub_rules(vec![
+        redacting(
+            ScrubPatternType::SensitiveKeys,
+            ScrubFieldsTarget::Attributes,
+            &[],
+        ),
+        redacting(ScrubPatternType::Email, ScrubFieldsTarget::Both, &[]),
+    ]);
+    let mut sidecars = ScrubSidecars::default();
+    let body = serde_json::json!({
+        "msg": "login for ada@acmecorp.io",
+        "credentials": {"api_key": "k-123", "retries": 3},
+        "log": r#"{"token":"t-456","level":"info"}"#,
+    })
+    .to_string();
+    let mut log = make_log(&body, "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let scrubbed: serde_json::Value =
+        serde_json::from_str(log.body.as_deref().unwrap_or_default()).unwrap_or_default();
+    assert_eq!(
+        scrubbed,
+        json!({
+            "msg": "login for [REDACTED]",
+            "credentials": {"api_key": SCRUB_REDACTED_TEXT, "retries": 3},
+            "log": r#"{"token":"[REDACTED]","level":"info"}"#,
+        })
+    );
+}
+
+#[test]
+fn a_sensitive_keys_rule_hides_the_secrets_inside_a_spans_json_texts_lists_and_maps() {
+    let rules = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::SensitiveKeys,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut span = make_span(
+        "POST /login",
+        "SPAN_KIND_SERVER",
+        &[("http.request.body", r#"{"password":"hunter2"}"#)],
+    );
+    span.events = vec![json!({
+        "name": "request",
+        "attributes": {
+            "headers": {"authorization": "Bearer x", "accept": "*/*", "count": 2},
+            "payload": r#"{"client_secret":"s","scope":"read"}"#,
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.attributes.get("http.request.body").map(String::as_str),
+        Some(r#"{"password":"[REDACTED]"}"#)
+    );
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "headers": {"authorization": SCRUB_REDACTED_TEXT, "accept": "*/*", "count": 2},
+            "payload": r#"{"client_secret":"[REDACTED]","scope":"read"}"#,
+        })
+    );
+}
+
+#[test]
+fn a_custom_pattern_with_a_look_around_hides_what_it_hid_in_node() {
+    // Saved under Node, whose matcher ran look-aheads and look-behinds: the rule still hides
+    // what it hid there, and only that.
+    assert_eq!(
+        custom_scrub(r"(?<=password=)\S+", "login password=hunter2 user=ada").as_deref(),
+        Some("login password=[REDACTED] user=ada")
+    );
+    assert_eq!(
+        custom_scrub(
+            r"(?<=token: )\w+(?= end)",
+            "token: abc123 end, token: zz9 more"
+        )
+        .as_deref(),
+        Some("token: [REDACTED] end, token: zz9 more")
+    );
+    // A negative look-behind: a key that is not a public one.
+    assert_eq!(
+        custom_scrub(r"(?<!pk_)key_[0-9]+", "key_1 pk_key_2 key_3").as_deref(),
+        Some("[REDACTED] pk_key_2 [REDACTED]")
+    );
+    // A look-behind of any length, as JavaScript's.
+    assert_eq!(
+        custom_scrub(r"(?<=secret\s*=\s*)\w+", "secret =  s3cr3t; secret=x").as_deref(),
+        Some("secret =  [REDACTED]; secret=[REDACTED]")
+    );
+    // Nothing to hide: the text stays as it was.
+    assert_eq!(
+        custom_scrub(r"(?<=password=)\S+", "no secrets here").as_deref(),
+        Some("no secrets here")
+    );
+
+    // The readers lookup asks the same matcher.
+    let rule = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(?<=password=)\S+".into()),
+        scrub_action: ScrubActionType::Mask,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    assert!(does_scrub_rule_find(&rule[0], "password=hunter2"));
+    assert!(!does_scrub_rule_find(&rule[0], "hunter2"));
+
+    // Attributes and a span's texts are read the same way.
+    let mut log = make_log(
+        "ok",
+        "INFO",
+        9,
+        &[("http.url", "/login?password=hunter2"), ("user", "ada")],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rule, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        log.attributes.get("http.url").map(String::as_str),
+        Some("/login?password=h*****2")
+    );
+    assert_eq!(log.attributes.get("user").map(String::as_str), Some("ada"));
+    let mut span = make_span("GET /login?password=hunter2", "SPAN_KIND_SERVER", &[]);
+    TraceScrubRuleService::scrub_span(&mut span, &rule, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(span.name.as_deref(), Some("GET /login?password=h*****2"));
+}
+
+#[test]
+fn a_custom_pattern_no_matcher_here_runs_hides_every_value_it_reads() {
+    // A back-reference, which Node's matcher refused too, or a pattern nothing compiles: the
+    // rule is not skipped as though it hid nothing; each value it reads is hidden whole.
+    for pattern in [r"(\w)\1", r"(?<k>\w)\k<k>", "(?<=a"] {
+        assert_eq!(
+            custom_scrub(pattern, "aa bb password=hunter2").as_deref(),
+            Some("[REDACTED]"),
+            "{pattern}"
+        );
+        assert_eq!(custom_scrub(pattern, "").as_deref(), Some(""), "{pattern}");
+    }
+    let rule = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(\w)\1".into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Attributes,
+        service_id: None,
+        attribute_keys: vec!["http.url".into()],
+        sort_order: 1,
+    }]);
+    let mut log = make_log(
+        "body is not read",
+        "INFO",
+        9,
+        &[("http.url", "/a?b=c"), ("user", "ada")],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rule, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log.body.as_deref(), Some("body is not read"));
+    assert_eq!(
+        log.attributes.get("http.url").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(log.attributes.get("user").map(String::as_str), Some("ada"));
+}
+
+#[test]
+fn a_look_around_search_that_cannot_finish_hides_the_value_whole() {
+    // Every `a` may be read two ways: past the matcher's limit, the value is hidden whole
+    // (Node's "a scrub rule scrubs the whole value"), and quickly.
+    let started = Instant::now();
+    let long = format!("keep {}!", "a".repeat(64));
+    assert_eq!(
+        custom_scrub(r"(?:a|(?=a)a)*b", &long).as_deref(),
+        Some("[REDACTED]")
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Within its limit the same pattern hides only its match.
+    assert_eq!(
+        custom_scrub(r"(?:a|(?=a)a)*b", "x aab y").as_deref(),
+        Some("x [REDACTED] y")
+    );
+
+    // A pattern that keeps running past its limit takes a batch's work no further: after
+    // LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH such searches it hides what it reads whole, unread.
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(?:a|(?=a)a)*b".into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Attributes,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let overruns = usize::try_from(LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH).unwrap_or(usize::MAX);
+    let keys: Vec<String> = (0..overruns).map(|n| format!("a{n}")).collect();
+    let mut attributes: Vec<(&str, &str)> =
+        keys.iter().map(|k| (k.as_str(), long.as_str())).collect();
+    attributes.push(("z", "x aab y"));
+    let mut log = make_log("ok", "INFO", 9, &attributes);
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    for key in &keys {
+        assert_eq!(
+            log.attributes.get(key).map(String::as_str),
+            Some(SCRUB_REDACTED_TEXT)
+        );
+    }
+    assert_eq!(
+        log.attributes.get("z").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+// ------------------------------------------------------------------------------------------------
+// A Custom Regex rule reads a value in every reading Data Security's detectors read it in, reads a
+// match as the reading it was found in reads it, and reads a list's or a map's JSON text (Node's
+// `ReadingsScrubRegExp`, `ScrubRuleCustomReadings`, #15187).
+// ------------------------------------------------------------------------------------------------
+
+/// A custom rule of `pattern` hiding with `action` what it finds in `fields`, naming `keys`.
+fn custom_rule(
+    pattern: &str,
+    action: ScrubActionType,
+    fields: ScrubFieldsTarget,
+    keys: &[&str],
+) -> Vec<ou_telemetry::pipelines::CompiledScrubRule> {
+    let mut rule = scrub_rule_of(ScrubPatternType::Custom, action, fields, keys);
+    rule.custom_regex = Some(pattern.to_string());
+    compile_scrub_rules(vec![rule])
+}
+
+/// A log's body as a custom Redact rule of `pattern` leaves it.
+fn custom_redacted_body(pattern: &str, text: &str) -> String {
+    let rules = custom_rule(
+        pattern,
+        ScrubActionType::Redact,
+        ScrubFieldsTarget::Both,
+        &[],
+    );
+    let mut log = make_log(text, "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(
+        &mut log,
+        &rules,
+        "sec",
+        Utc::now(),
+        &mut ScrubSidecars::default(),
+    );
+    log.body.unwrap_or_default()
+}
+
+#[test]
+fn a_custom_rule_reads_a_value_with_its_escapes_read_and_in_every_scripts_digits() {
+    let token = ["ghp", "Zx8Kq2Lm9Pw4Rt6Hy3Nc8Vb5Jm1Df7Gs0AeQ"].join("_");
+    let escaped = token.replace('_', "%5F");
+    // A match whose own characters are escaped is hidden whole, escapes and all.
+    assert_eq!(
+        custom_redacted_body("ghp_[A-Za-z0-9]{36}", &format!("state={escaped}&y=2")),
+        "state=[REDACTED]&y=2"
+    );
+    // One as written and one only a reading holds are both hidden, each once.
+    assert_eq!(
+        custom_redacted_body("ghp_[A-Za-z0-9]{36}", &format!("a={token} b={escaped}")),
+        "a=[REDACTED] b=[REDACTED]"
+    );
+    // A pattern with a look-behind, as Scrub It writes one, reads every reading too.
+    assert_eq!(
+        custom_redacted_body(
+            "(?<![A-Za-z0-9_])ghp_[A-Za-z0-9]{36}(?![A-Za-z0-9])",
+            &format!("state={escaped}&y=2")
+        ),
+        "state=[REDACTED]&y=2"
+    );
+    // A character escaped in UTF-8 is read as it is.
+    assert_eq!(
+        custom_redacted_body("José", "name=Jos%C3%A9&x=1"),
+        "name=[REDACTED]&x=1"
+    );
+    // An IBAN in Arabic-Indic, Persian or fullwidth digits is hidden as written.
+    let iban = r"\b[A-Z]{2}[0-9]{2}(?: ?[0-9]{4}){4} ?[0-9]{2}\b";
+    for written in [
+        "DE٨٩ ٣٧٠٤ ٠٠٤٤ ٠٥٣٢ ٠١٣٠ ٠٠",
+        "DE۸۹۳۷۰۴۰۰۴۴۰۵۳۲۰۱۳۰۰۰",
+        "DE８９ ３７０４ ００４４ ０５３２ ０１３０ ００",
+    ] {
+        assert_eq!(
+            custom_redacted_body(iban, &format!("iban {written} on file")),
+            "iban [REDACTED] on file",
+            "{written}"
+        );
+    }
+    // A text with nothing to read otherwise is read as before.
+    assert_eq!(
+        custom_redacted_body("EMP-[0-9]{6}", "C++ and a+b and EMP-004211"),
+        "C++ and a+b and [REDACTED]"
+    );
+    assert_eq!(custom_redacted_body("%40", "a%40b"), "a[REDACTED]b");
+}
+
+#[test]
+fn a_custom_rule_reads_a_value_as_a_query_string_writes_it_and_hashes_it_as_it_reads() {
+    let iban = r"\b[A-Z]{2}[0-9]{2}(?: ?[0-9]{4}){4} ?[0-9]{2}\b";
+    for written in [
+        "DE89+3704+0044+0532+0130+00",
+        "DE89%203704%200044%200532%200130%2000",
+        "DE89+3704%200044+0532%200130+00",
+    ] {
+        assert_eq!(
+            custom_redacted_body(iban, &format!("GET /pay?iban={written}&step=2")),
+            "GET /pay?iban=[REDACTED]&step=2",
+            "{written}"
+        );
+    }
+    // Found only with its "+"s read as spaces, a match is hashed and masked as it reads so.
+    let mut sidecars = ScrubSidecars::default();
+    let hash = custom_rule(iban, ScrubActionType::Hash, ScrubFieldsTarget::Both, &[]);
+    let mut log = make_log("iban=DE89+3704+0044+0532+0130+00&x=1", "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &hash, "sec", Utc::now(), &mut sidecars);
+    let token = scrub_hash_token("sec", "proj-1", "DE89 3704 0044 0532 0130 00");
+    assert_eq!(
+        log.body.as_deref(),
+        Some(format!("iban={token}&x=1").as_str())
+    );
+    // A "+" the pattern matches as written is the value's own, and stays in what is hashed.
+    let key = custom_rule(
+        "[A-Za-z0-9+/]{12}",
+        ScrubActionType::Hash,
+        ScrubFieldsTarget::Both,
+        &[],
+    );
+    let mut log = make_log("key=ab+cd/ef+gh1&x=1", "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &key, "sec", Utc::now(), &mut sidecars);
+    let token = scrub_hash_token("sec", "proj-1", "ab+cd/ef+gh1");
+    assert_eq!(
+        log.body.as_deref(),
+        Some(format!("key={token}&x=1").as_str())
+    );
+}
+
+/// A custom pattern over a list or a map reads its JSON text, which Data Security reads, as well
+/// as each text alone: a match that reaches from a key into its value hides the value, never the
+/// key (#11502). A custom rule that names an attribute reads a number there as its text.
+#[test]
+fn a_custom_rule_reads_a_lists_or_a_maps_json_text_and_a_number_it_names() {
+    let rules = custom_rule(
+        r#"cvv"?\s*[:=]\s*"?[0-9]{3,4}"#,
+        ScrubActionType::Redact,
+        ScrubFieldsTarget::Both,
+        &[],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log("", "INFO", 9, &[("payment", r#"{"cvv":"123","amount":5}"#)]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        log_value(&log, "payment"),
+        r#"{"cvv":"[REDACTED]","amount":5}"#
+    );
+
+    let named = custom_rule(
+        "[0-9]{4}",
+        ScrubActionType::Redact,
+        ScrubFieldsTarget::All,
+        &["employee"],
+    );
+    let mut span = make_span("badge", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![json!({
+        "name": "scanned",
+        "attributes": {"employee.id": 4711, "door": 4712},
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &named, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({"employee.id": SCRUB_REDACTED_TEXT, "door": 4712})
+    );
 }

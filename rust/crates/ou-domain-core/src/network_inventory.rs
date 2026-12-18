@@ -4,6 +4,8 @@
 //! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
 //! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
 
+use crate::app_platforms::app_service_activity::read_app_service_site_activity;
+use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
 use crate::cloud_parity::{
     add_cloud_added_metric, build_cloud_added_metric_from_context,
     extract_gcp_push_service_account, generate_cloud_stream_key,
@@ -12,26 +14,30 @@ use crate::cloud_parity::{
     AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
-use crate::infra_inventory::{self, HostRetry, InventoryPlatform, KubernetesView};
+use crate::infra_inventory::{self, HostRetry, InventoryPlatform};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
-use crate::network_parity::{
-    auto_import_rule_row_matches_host, discovery_import_row_to_view,
-    evaluate_naming_rules_for_candidate, has_appliance_reported_in_7d, host_log_file_name,
-    ip_matches_cidr, load_discovery_import_view, load_enabled_naming_rules,
-    matches_network_pattern, normalize_mac_address, parse_delete_empty_site_ids,
-    query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
-    rank_and_filter_usage_appliances, recompute_network_site_rollup,
-    reconcile_project_alert_policies, redact_naming_preview_items,
-    refile_appliance_traffic_in_clickhouse, run_discovery_import_job, validate_appliance_serial,
-    NamingCandidate, SavedNamingRule, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
-    MAX_NETWORK_DEVICE_NAME_LEN, NETWORK_SITE_DELETE_PERMISSIONS,
+use crate::network_controller_device_add::{
+    ask, assert_may_add, is_probe_attachable, AskRefusal, DeviceAddRequest,
+    DEVICE_ADD_PROBE_NOT_ATTACHABLE,
 };
+use crate::network_import::model::ImportSource;
+use crate::network_import::routes::{assert_can_run_rule, NetworkWork};
+use crate::network_parity::{
+    has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, matches_network_pattern,
+    parse_delete_empty_site_ids, query_host_log_session_lines_from_clickhouse,
+    query_usage_appliances_from_clickhouse, rank_and_filter_usage_appliances,
+    refile_appliance_traffic_in_clickhouse, request_network_site_rollups,
+    validate_appliance_serial, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
+    NETWORK_SITE_DELETE_PERMISSIONS,
+};
+use crate::openstack_notices::{is_notice_armed, NoticeAddress, NoticeChannel};
+use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
 use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, no_store_json, parse_json_object, parse_uuid, refused_as,
-    secret_hint, DomainError,
+    assert_reads_project_records, assert_tenant_scoped, authenticate, no_store_json,
+    parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -47,9 +53,11 @@ use ou_db_pg::table_permission::{
     NETWORK_DEVICE_DISCOVERY_SCAN, NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -522,6 +530,11 @@ pub(crate) async fn auth_project_request(
     auth_request(state, headers, qp, body, require_write, false).await
 }
 
+/// The id a path names, once [`parse_uuid`] read it.
+fn id_of_path(id: &str) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(id).map_err(|_| DomainError::BadData("Invalid ID.".to_string()))
+}
+
 /// [`auth_project_request`] for a route that acts as the person who asks:
 /// only a person of the project, never one of its API keys (Node's
 /// `assertAuthenticatedProjectMember`).
@@ -620,7 +633,7 @@ pub const ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE: &str =
 pub const DISCOVERY_IMPORT_NOT_SERVED_MESSAGE: &str =
     "Starting a discovery import is not served by this OneUptime server yet.";
 
-fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
         check_table_level_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, props, read),
@@ -628,7 +641,9 @@ fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
     )
 }
 
-fn assert_can_read_discovered_devices(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_read_discovered_devices(
+    props: &InteractionProps,
+) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
         check_table_level_permissions(&NETWORK_ENDPOINT, props, read),
@@ -636,7 +651,7 @@ fn assert_can_read_discovered_devices(props: &InteractionProps) -> Result<(), Do
     )
 }
 
-fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
         check_table_level_permissions(&NETWORK_DEVICE, props, read),
@@ -644,7 +659,7 @@ fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> 
     )
 }
 
-fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError> {
     let create = DatabaseRequestType::Create;
     refused_as(
         check_model_permissions(&NETWORK_DEVICE, props, create),
@@ -652,7 +667,7 @@ fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError
     )
 }
 
-fn assert_can_create_monitors(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_create_monitors(props: &InteractionProps) -> Result<(), DomainError> {
     let create = DatabaseRequestType::Create;
     refused_as(
         check_model_permissions(&MONITOR, props, create),
@@ -684,6 +699,143 @@ fn asks_for_monitors(payload: &Map<String, Value>) -> bool {
         .and_then(|settings| settings.get("alerting"))
         .and_then(Value::as_str)
         == Some("MonitorTemplate")
+}
+
+/// Refuses a caller who may read no record of `table_name`, as a read with the caller's props
+/// refuses them in Node (`TablePermission.checkTableLevelPermissions`).
+fn assert_can_read(table_name: &str, props: &InteractionProps) -> Result<(), DomainError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| DomainError::Internal(format!("No table {table_name} is known.")))?;
+    let permissions = ModelPermissions::for_table(table);
+    Ok(check_table_level_permissions(
+        &permissions,
+        props,
+        DatabaseRequestType::Read,
+    )?)
+}
+
+/// Refuses a caller who may not see the record `id` of `table_name`: `not_found`, as Node's
+/// read of it with the caller's props has it (`caller_sees`).
+async fn assert_can_see(
+    state: &CoreDomainState,
+    table_name: &str,
+    id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    not_found: &str,
+) -> Result<(), DomainError> {
+    if caller_sees(state, table_name, id, project_id, props).await? {
+        Ok(())
+    } else {
+        Err(DomainError::NotFound(not_found.to_string()))
+    }
+}
+
+/// Whether the caller sees the record `id` of `table_name`, as Node's read of it with the
+/// caller's props finds it: refused without permission to read the table, and not found where
+/// its labels and owners keep it from them. A store with no Postgres asks for the table alone.
+async fn caller_sees(
+    state: &CoreDomainState,
+    table_name: &str,
+    id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<bool, DomainError> {
+    assert_can_read(table_name, props)?;
+    let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(table_name)) else {
+        return Ok(true);
+    };
+    let enriched = enrich_props_for_project(pool, props, project_id).await?;
+    let config = &state.config;
+    let service = build_pg_service(
+        pool,
+        &config.encryption_secret,
+        config.previous_encryption_secret.as_deref(),
+        config.billing_enabled,
+    );
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(id));
+    query.insert("projectId".to_string(), json!(project_id));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let found = service
+        .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+        .await?;
+    Ok(!found.rows.is_empty())
+}
+
+/// The kinds of resource an AI agent runs for (`AiResourceType`), each with its table.
+const RESOURCE_AI_TABLES: &[(&str, &str)] = &[
+    ("dockerhost", "DockerHost"),
+    ("podmanhost", "PodmanHost"),
+    ("dockerswarmcluster", "DockerSwarmCluster"),
+    ("proxmoxcluster", "ProxmoxCluster"),
+    ("vmwarevcenter", "VMwareVCenter"),
+    ("cephcluster", "CephCluster"),
+    ("databaseserver", "DatabaseServer"),
+    ("host", "Host"),
+    ("awsaccount", "CloudAccount"),
+    ("azuresubscription", "CloudAccount"),
+    ("googlecloudproject", "CloudAccount"),
+    ("cloudaccount", "CloudAccount"),
+    ("openstackcloud", "OpenStackCloud"),
+    ("xcpngpool", "XcpNgPool"),
+];
+
+/// The table of a kind of resource, whichever way the kind was spelled.
+fn resource_ai_table(resource_type: &str) -> Option<&'static str> {
+    let wanted = resource_type.replace(['-', '_', ' '], "").to_lowercase();
+    RESOURCE_AI_TABLES
+        .iter()
+        .find(|(kind, _)| *kind == wanted)
+        .map(|(_, table)| *table)
+}
+
+/// Refuses a caller who may not see the resource an AI agent runs for, or may not change it
+/// when they ask for what changes it (`ResourceAiAccessAPI`).
+async fn assert_can_reach_resource(
+    state: &CoreDomainState,
+    resource_type: &str,
+    resource_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+) -> Result<(), DomainError> {
+    let table = resource_ai_table(resource_type).ok_or_else(|| {
+        DomainError::BadData("OneUptime runs no AI agent for this kind of resource.".to_string())
+    })?;
+    check_dynamic_model_permission(table, props, op)?;
+    assert_can_see(
+        state,
+        table,
+        resource_id,
+        project_id,
+        props,
+        "This resource was not found.",
+    )
+    .await
+}
+
+/// Refuses a person who may not hide discovered devices from the topology map, or show hidden
+/// ones again (`DiscoveredDevices.assertCanChangeMap`).
+fn assert_can_change_map(props: &InteractionProps, hides: bool) -> Result<(), DomainError> {
+    let table = find_table("NetworkTopologySuppression")
+        .ok_or_else(|| DomainError::Internal("No hidden devices are kept here.".to_string()))?;
+    let (op, refusal) = if hides {
+        (
+            DatabaseRequestType::Create,
+            "You may not hide devices from this project's topology map.",
+        )
+    } else {
+        (
+            DatabaseRequestType::Delete,
+            "You may not show hidden devices on this project's topology map again.",
+        )
+    };
+    refused_as(
+        check_table_level_permissions(&ModelPermissions::for_table(table), props, op),
+        refusal,
+    )
 }
 
 /// A person of the project who may connect, test and read its cloud accounts.
@@ -751,7 +903,22 @@ async fn network_device_refresh(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &NETWORK_DEVICE.names(DatabaseRequestType::Update),
+        "Refreshing a network device needs permission to edit network devices.",
+    )?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &did,
+        &project_id,
+        &props,
+        "This network device does not exist.",
+    )
+    .await?;
 
     if let (Some(pool), Ok(pid), Ok(dev_uuid)) = (
         state.store.pg_pool(),
@@ -895,7 +1062,17 @@ async fn network_device_untied_monitors(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &did,
+        &project_id,
+        &props,
+        "This network device does not exist.",
+    )
+    .await?;
+    assert_can_read("Monitor", &props)?;
     let _device = state
         .store
         .get_network_device(&project_id, &did)
@@ -918,7 +1095,17 @@ async fn network_device_watching_monitors(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &did,
+        &project_id,
+        &props,
+        "This network device does not exist.",
+    )
+    .await?;
+    assert_can_read("Monitor", &props)?;
     let _device = state
         .store
         .get_network_device(&project_id, &did)
@@ -943,7 +1130,8 @@ async fn network_device_topology(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let mut edges = Vec::new();
     for d in &devices {
@@ -964,7 +1152,8 @@ async fn network_device_latency_matrix(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
     let matrix = state.store.get_network_latency_matrix(&project_id).await?;
     Ok(Json(matrix))
 }
@@ -975,7 +1164,8 @@ async fn network_device_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let devices_up = devices.iter().filter(|d| d.status == "Up").count();
     let devices_down = devices.iter().filter(|d| d.status == "Down").count();
@@ -1018,7 +1208,8 @@ async fn network_device_overview(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
         let device_rows = sqlx::query(
@@ -1226,7 +1417,9 @@ async fn network_site_children(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let parent_id_raw = payload
         .get("siteId")
         .or_else(|| payload.get("parentSiteId"))
@@ -1517,7 +1710,9 @@ async fn network_site_map(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let mode = payload
         .get("mode")
         .and_then(Value::as_str)
@@ -1666,7 +1861,9 @@ async fn network_site_search(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let q = payload
         .get("query")
         .and_then(Value::as_str)
@@ -1801,7 +1998,8 @@ async fn network_site_maintenance_windows(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let sites = state.store.list_network_sites(&project_id).await?;
     let active: Vec<Value> = sites
         .into_iter()
@@ -1817,7 +2015,8 @@ async fn network_site_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
         let rows = sqlx::query(
@@ -1888,7 +2087,8 @@ async fn network_site_device_counts(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
         let rows: Vec<(Uuid, i64)> = sqlx::query_as(
@@ -1933,7 +2133,8 @@ async fn network_site_empty_sites(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let empty: Vec<Value> = state
         .store
         .list_empty_network_sites(&project_id)
@@ -2063,6 +2264,15 @@ async fn create_discovery_import(
         }
     }
 
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        let source = match source {
+            "scan" => ImportSource::Scan,
+            "devices" => ImportSource::Devices,
+            _ => ImportSource::DiscoveredDevices,
+        };
+        return work.start_import(source, &payload).await;
+    }
+
     let scan_id_opt = payload
         .get("scanId")
         .or_else(|| payload.get("networkDeviceDiscoveryScanId"))
@@ -2074,208 +2284,6 @@ async fn create_discovery_import(
 
     if source == "scan" && scan_id_opt.is_none() {
         return Err(DomainError::BadData("scanId is required.".to_string()));
-    }
-
-    if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let mut settings = payload
-            .get("settings")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        settings.insert("source".to_string(), json!(source));
-
-        // Resolve hosts from scan, discovered endpoints, or existing devices.
-        let mut hosts: Vec<Value> = payload
-            .get("hosts")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        let scan_uuid = scan_id_opt.as_deref().and_then(|s| Uuid::parse_str(s).ok());
-        if source == "scan" {
-            let sid_uuid =
-                scan_uuid.ok_or_else(|| DomainError::BadData("Invalid scanId.".to_string()))?;
-            let scan_row = sqlx::query(
-                r#"SELECT "probeId", "discoveredDevices"
-                   FROM "NetworkDeviceDiscoveryScan"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(sid_uuid)
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed reading scan: {e}")))?
-            .ok_or_else(|| DomainError::NotFound("Discovery scan not found.".to_string()))?;
-
-            if !settings.contains_key("probeId") {
-                if let Ok(Some(probe_id)) = scan_row.try_get::<Option<Uuid>, _>("probeId") {
-                    settings.insert("probeId".to_string(), json!(probe_id.to_string()));
-                }
-            }
-            if hosts.is_empty() {
-                let all_discovered: Vec<Value> = scan_row
-                    .try_get::<Option<Value>, _>("discoveredDevices")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
-                let requested_ips: HashSet<String> = payload
-                    .get("ipAddresses")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(|s| s.trim().to_ascii_lowercase())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                hosts = if requested_ips.is_empty() {
-                    all_discovered
-                } else {
-                    all_discovered
-                        .into_iter()
-                        .filter(|h| {
-                            h.get("ipAddress")
-                                .or_else(|| h.get("hostname"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|ip| {
-                                    requested_ips.contains(&ip.trim().to_ascii_lowercase())
-                                })
-                        })
-                        .collect()
-                };
-            }
-        } else if source == "discovered-devices" && hosts.is_empty() {
-            let endpoint_ids: Vec<Uuid> = payload
-                .get("endpointIds")
-                .or_else(|| payload.get("ids"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !endpoint_ids.is_empty() {
-                let ep_rows = sqlx::query(
-                    r#"SELECT "_id", "ipAddress", "hostname", "macAddress", "vendor", "siteId"
-                       FROM "NetworkEndpoint"
-                       WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(&endpoint_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| {
-                    DomainError::Internal(format!("Failed reading discovered devices: {e}"))
-                })?;
-                for ep in ep_rows {
-                    let ip: Option<String> = ep.try_get("ipAddress").ok().flatten();
-                    let hn: Option<String> = ep.try_get("hostname").ok().flatten();
-                    let mac: Option<String> = ep.try_get("macAddress").ok().flatten();
-                    let vendor: Option<String> = ep.try_get("vendor").ok().flatten();
-                    hosts.push(json!({
-                        "ipAddress": ip.or_else(|| hn.clone()).unwrap_or_default(),
-                        "sysName": hn,
-                        "macAddress": mac,
-                        "vendor": vendor,
-                    }));
-                }
-            }
-        } else if source == "devices" && hosts.is_empty() {
-            let device_ids: Vec<Uuid> = payload
-                .get("deviceIds")
-                .or_else(|| payload.get("networkDeviceIds"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !device_ids.is_empty() {
-                let dev_rows = sqlx::query(
-                    r#"SELECT "_id", "name", "hostname", "probeId"
-                       FROM "NetworkDevice"
-                       WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(&device_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| {
-                    DomainError::Internal(format!("Failed reading network devices: {e}"))
-                })?;
-                for d in dev_rows {
-                    let did: Uuid = d.try_get("_id").unwrap_or_else(|_| Uuid::nil());
-                    let name: String = d.try_get("name").unwrap_or_default();
-                    let hn: String = d.try_get("hostname").unwrap_or_default();
-                    let probe_id: Option<Uuid> = d.try_get("probeId").ok().flatten();
-                    hosts.push(json!({
-                        "deviceId": did.to_string(),
-                        "name": name,
-                        "ipAddress": hn,
-                        "probeId": probe_id.map(|u| u.to_string()),
-                    }));
-                }
-            }
-        }
-
-        let template_name: Option<String> = if let Some(tid) = settings
-            .get("monitorTemplateId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok())
-        {
-            sqlx::query_scalar::<_, String>(
-                r#"SELECT "templateName" FROM "MonitorTemplate"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(tid)
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed reading monitor template: {e}")))?
-        } else {
-            None
-        };
-
-        let import_id = Uuid::new_v4();
-        let actor_user_id = props
-            .user_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        let total = hosts.len();
-        sqlx::query(
-            r#"INSERT INTO "NetworkDeviceDiscoveryImport" (
-                   "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                   "settings", "hosts", "results", "progress",
-                   "monitorTemplateName", "resumeCount", "createdByUserId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES (
-                   $1, $2, $3, 'Queued',
-                   $4, $5, '{}'::jsonb, $6,
-                   $7, 0, $8,
-                   1, 'User', NOW(), NOW()
-               )"#,
-        )
-        .bind(import_id)
-        .bind(pid)
-        .bind(scan_uuid)
-        .bind(Value::Object(settings))
-        .bind(Value::Array(hosts))
-        .bind(json!({ "total": total, "processed": 0 }))
-        .bind(&template_name)
-        .bind(actor_user_id)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed creating discovery import: {e}")))?;
-
-        let view = run_discovery_import_job(pool, import_id)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed running discovery import: {e}")))?;
-        return Ok(Json(json!({ "import": view })));
     }
 
     let created = NetworkDiscoveryImportRecord {
@@ -2327,9 +2335,13 @@ async fn discovery_import_get(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let iid = parse_uuid(&import_id, "Invalid importId.")?;
+    let iid = parse_uuid(&import_id, "This import was not found.")?;
+    let shows_all = qp.get("results").is_some_and(|results| results == "all");
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.show_import(id_of_path(&iid)?, shows_all).await;
+    }
     let job = state
         .store
         .get_discovery_import(&iid)
@@ -2337,11 +2349,6 @@ async fn discovery_import_get(
         .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
     assert_can_see_import(&props, &job)?;
-    if let (Some(pool), Ok(imp_uuid)) = (state.store.pg_pool(), Uuid::parse_str(&iid)) {
-        if let Ok(Some(view)) = load_discovery_import_view(pool, imp_uuid).await {
-            return Ok(Json(json!({ "import": view })));
-        }
-    }
     Ok(Json(json!({ "import": job })))
 }
 
@@ -2351,34 +2358,12 @@ async fn discovery_import_scan_latest(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
+    let sid = parse_uuid(&scan_id, "This discovery scan was not found.")?;
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
     assert_can_see_imports(&props)?;
-    if let (Some(pool), Ok(pid), Ok(scan_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&sid),
-    ) {
-        let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                      "settings", "results", "progress", "monitorTemplateName", "error",
-                      "stopRequestedAt", "resumeCount", "retryOfImportId",
-                      "createdAt", "startedAt", "completedAt"
-               FROM "NetworkDeviceDiscoveryImport"
-               WHERE "projectId" = $1
-                 AND "networkDeviceDiscoveryScanId" = $2
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC, "_id" DESC
-               LIMIT 1"#,
-        )
-        .bind(pid)
-        .bind(scan_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading latest scan import: {e}")))?;
-        let view = row.as_ref().map(discovery_import_row_to_view);
-        return Ok(Json(json!({ "scanId": sid, "import": view })));
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.latest_import(id_of_path(&sid)?).await;
     }
     let imports = state.store.list_discovery_imports(&project_id).await?;
     let latest = imports
@@ -2399,51 +2384,14 @@ async fn discovery_import_active(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.active_imports().await;
+    }
     let can_see_scans = assert_can_see_imports(&props).is_ok();
     let can_see_list = assert_can_read_discovered_devices(&props).is_ok();
     let can_see_devices = assert_can_read_devices(&props).is_ok();
     if !can_see_scans && !can_see_list && !can_see_devices {
         assert_can_see_imports(&props)?;
-    }
-    if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                      "settings", "results", "progress", "monitorTemplateName", "error",
-                      "stopRequestedAt", "resumeCount", "retryOfImportId",
-                      "createdAt", "startedAt", "completedAt"
-               FROM "NetworkDeviceDiscoveryImport"
-               WHERE "projectId" = $1
-                 AND "status" IN ('Queued', 'Running')
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed listing active imports: {e}")))?;
-        let views: Vec<Value> = rows
-            .iter()
-            .filter(|r| {
-                let has_scan = r
-                    .try_get::<Option<Uuid>, _>("networkDeviceDiscoveryScanId")
-                    .ok()
-                    .flatten()
-                    .is_some();
-                let source = r
-                    .try_get::<Value, _>("settings")
-                    .ok()
-                    .and_then(|s| s.get("source").and_then(Value::as_str).map(str::to_string));
-                if has_scan {
-                    can_see_scans
-                } else if source.as_deref() == Some("devices") {
-                    can_see_devices
-                } else {
-                    can_see_list
-                }
-            })
-            .map(discovery_import_row_to_view)
-            .collect();
-        return Ok(Json(json!({ "imports": views })));
     }
     let active: Vec<NetworkDiscoveryImportRecord> = state
         .store
@@ -2471,8 +2419,11 @@ async fn discovery_import_stop(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let iid = parse_uuid(&import_id, "Invalid importId.")?;
+    let iid = parse_uuid(&import_id, "This import was not found.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.stop_import(id_of_path(&iid)?).await;
+    }
     assert_can_create_devices(&props)?;
     let mut job = state
         .store
@@ -2482,21 +2433,6 @@ async fn discovery_import_stop(
         .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
     job.status = "Stopped".to_string();
     state.store.upsert_discovery_import(job.clone()).await?;
-    if let (Some(pool), Ok(imp_uuid)) = (state.store.pg_pool(), Uuid::parse_str(&iid)) {
-        let _ = sqlx::query(
-            r#"UPDATE "NetworkDeviceDiscoveryImport"
-               SET "stopRequestedAt" = COALESCE("stopRequestedAt", NOW()),
-                   "completedAt" = COALESCE("completedAt", NOW()),
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(imp_uuid)
-        .execute(pool)
-        .await;
-        if let Ok(Some(view)) = load_discovery_import_view(pool, imp_uuid).await {
-            return Ok(Json(json!({ "import": view })));
-        }
-    }
     Ok(Json(json!({ "import": job })))
 }
 
@@ -2513,8 +2449,11 @@ async fn discovery_import_retry(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let iid = parse_uuid(&import_id, "Invalid importId.")?;
+    let iid = parse_uuid(&import_id, "This import was not found.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.retry_import(id_of_path(&iid)?).await;
+    }
     let earlier = state
         .store
         .get_discovery_import(&iid)
@@ -2531,103 +2470,6 @@ async fn discovery_import_retry(
         assert_can_read_devices(&props)?;
     } else {
         assert_can_create_devices(&props)?;
-    }
-    if let (Some(pool), Ok(pid), Ok(earlier_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&iid),
-    ) {
-        let earlier_row = sqlx::query(
-            r#"SELECT "networkDeviceDiscoveryScanId", "settings", "hosts",
-                      "results", "monitorTemplateName"
-               FROM "NetworkDeviceDiscoveryImport"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(earlier_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading import to retry: {e}")))?
-        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
-
-        let scan_uuid: Option<Uuid> = earlier_row
-            .try_get("networkDeviceDiscoveryScanId")
-            .ok()
-            .flatten();
-        let settings: Value = earlier_row
-            .try_get("settings")
-            .unwrap_or_else(|_| json!({}));
-        let all_hosts: Vec<Value> = earlier_row
-            .try_get::<Value, _>("hosts")
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        let results: Value = earlier_row.try_get("results").unwrap_or_else(|_| json!({}));
-        let tpl_name: Option<String> = earlier_row.try_get("monitorTemplateName").ok().flatten();
-
-        // Filter to failed hosts if recorded, otherwise retry all hosts.
-        let failed_keys: HashSet<String> = results
-            .get("items")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter(|it| it.get("status").and_then(Value::as_str) == Some("Failed"))
-                    .filter_map(|it| it.get("key").and_then(Value::as_str))
-                    .map(|k| k.trim().to_ascii_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let retry_hosts: Vec<Value> = if failed_keys.is_empty() {
-            all_hosts
-        } else {
-            all_hosts
-                .into_iter()
-                .filter(|h| {
-                    let key = h
-                        .get("ipAddress")
-                        .or_else(|| h.get("hostname"))
-                        .or_else(|| h.get("deviceId"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
-                    failed_keys.contains(&key)
-                })
-                .collect()
-        };
-
-        let new_id = Uuid::new_v4();
-        let total = retry_hosts.len();
-        sqlx::query(
-            r#"INSERT INTO "NetworkDeviceDiscoveryImport" (
-                   "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                   "settings", "hosts", "results", "progress",
-                   "monitorTemplateName", "retryOfImportId", "resumeCount",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES (
-                   $1, $2, $3, 'Queued',
-                   $4, $5, '{}'::jsonb, $6,
-                   $7, $8, 0,
-                   1, 'User', NOW(), NOW()
-               )"#,
-        )
-        .bind(new_id)
-        .bind(pid)
-        .bind(scan_uuid)
-        .bind(&settings)
-        .bind(Value::Array(retry_hosts))
-        .bind(json!({ "total": total, "processed": 0 }))
-        .bind(&tpl_name)
-        .bind(earlier_uuid)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed creating retry import: {e}")))?;
-
-        let view = run_discovery_import_job(pool, new_id)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed running retry import: {e}")))?;
-        return Ok(Json(json!({ "import": view })));
     }
     let retried = NetworkDiscoveryImportRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -2660,500 +2502,24 @@ async fn network_naming_op(
         "preview-discovered-devices" => assert_can_read_discovered_devices(&props)?,
         _ => assert_can_apply_naming_rules(&props)?,
     }
-    let can_read_rules = check_table_level_permissions(
-        &NETWORK_DEVICE_NAMING_RULE,
-        &props,
-        DatabaseRequestType::Read,
-    )
-    .is_ok();
-
-    if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rules = load_enabled_naming_rules(pool, pid)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed loading naming rules: {e}")))?;
-        let has_rules = !rules.is_empty();
-
-        // Load site names/codes and existing device names for NameTaken checks.
-        let site_rows = sqlx::query(
-            r#"SELECT "_id", "name", "code" FROM "NetworkSite"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading sites for naming: {e}")))?;
-        let mut site_info: HashMap<Uuid, (String, Option<String>)> = HashMap::new();
-        for sr in site_rows {
-            if let Ok(sid) = sr.try_get::<Uuid, _>("_id") {
-                site_info.insert(
-                    sid,
-                    (
-                        sr.try_get("name").unwrap_or_default(),
-                        sr.try_get("code").ok().flatten(),
-                    ),
-                );
-            }
+    let work = NetworkWork::of(&state, &project_id, &props).await?;
+    // A store with no Postgres holds no naming rule: nothing is named or renamed.
+    match (action, work) {
+        ("preview-scan", Some(work)) => work.preview_scan_names(&payload).await,
+        ("preview-discovered-devices", Some(work)) => work.preview_endpoint_names(&payload).await,
+        ("preview-scan" | "preview-discovered-devices", None) => {
+            Ok(Json(json!({ "hasRules": false, "items": [] })))
         }
-
-        let dev_rows = sqlx::query(
-            r#"SELECT "_id", "name", "hostname", "discoveredName", "sysName",
-                      "macAddress", "vendor", "deviceModel", "serialNumber", "siteId"
-               FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-               ORDER BY "name" ASC"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading devices for naming: {e}")))?;
-
-        let mut taken_names: HashSet<String> = dev_rows
-            .iter()
-            .filter_map(|r| r.try_get::<String, _>("name").ok())
-            .map(|n| n.to_ascii_lowercase())
-            .collect();
-
-        if action == "preview-scan" || action == "preview-discovered-devices" {
-            let mut candidates: Vec<NamingCandidate> = Vec::new();
-            if action == "preview-scan" {
-                let hosts: Vec<Value> = if let Some(arr) =
-                    payload.get("hosts").and_then(Value::as_array)
-                {
-                    arr.clone()
-                } else if let Some(sid_str) = payload.get("scanId").and_then(Value::as_str) {
-                    let sid_uuid = Uuid::parse_str(sid_str.trim())
-                        .map_err(|_| DomainError::BadData("Invalid scanId.".to_string()))?;
-                    sqlx::query_scalar::<_, Option<Value>>(
-                        r#"SELECT "discoveredDevices" FROM "NetworkDeviceDiscoveryScan"
-                           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(sid_uuid)
-                    .bind(pid)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(|e| DomainError::Internal(format!("Failed reading scan hosts: {e}")))?
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let site_override = payload
-                    .get("siteId")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s.trim()).ok());
-                for h in hosts {
-                    let ip = h
-                        .get("ipAddress")
-                        .or_else(|| h.get("hostname"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let disc = h
-                        .get("sysName")
-                        .or_else(|| h.get("discoveredName"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(&ip)
-                        .trim()
-                        .to_string();
-                    let (sname, scode) = site_override
-                        .and_then(|s| site_info.get(&s))
-                        .map(|(n, c)| (Some(n.clone()), c.clone()))
-                        .unwrap_or((None, None));
-                    candidates.push(NamingCandidate {
-                        key: ip.clone(),
-                        current_name: String::new(),
-                        discovered_name: disc,
-                        hostname: ip.clone(),
-                        ip_address: ip,
-                        mac_address: h
-                            .get("macAddress")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        vendor: h
-                            .get("vendor")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        model: h
-                            .get("deviceModel")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        serial_number: h
-                            .get("serialNumber")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        site_id: site_override,
-                        site_name: sname,
-                        site_code: scode,
-                    });
-                }
-            } else {
-                let ep_ids: Vec<Uuid> = payload
-                    .get("endpointIds")
-                    .or_else(|| payload.get("ids"))
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let ep_rows = if ep_ids.is_empty() {
-                    sqlx::query(
-                        r#"SELECT "_id", "ipAddress", "hostname", "macAddress", "vendor", "siteId"
-                           FROM "NetworkEndpoint"
-                           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                           ORDER BY "createdAt" DESC LIMIT 500"#,
-                    )
-                    .bind(pid)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| DomainError::Internal(format!("Failed reading endpoints: {e}")))?
-                } else {
-                    sqlx::query(
-                        r#"SELECT "_id", "ipAddress", "hostname", "macAddress", "vendor", "siteId"
-                           FROM "NetworkEndpoint"
-                           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(pid)
-                    .bind(&ep_ids)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| DomainError::Internal(format!("Failed reading endpoints: {e}")))?
-                };
-                for ep in ep_rows {
-                    let id: Uuid = ep.try_get("_id").unwrap_or_else(|_| Uuid::nil());
-                    let ip: String = ep
-                        .try_get::<Option<String>, _>("ipAddress")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    let hn: String = ep
-                        .try_get::<Option<String>, _>("hostname")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| ip.clone());
-                    let sid: Option<Uuid> = ep.try_get("siteId").ok().flatten();
-                    let (sname, scode) = sid
-                        .and_then(|s| site_info.get(&s))
-                        .map(|(n, c)| (Some(n.clone()), c.clone()))
-                        .unwrap_or((None, None));
-                    candidates.push(NamingCandidate {
-                        key: id.to_string(),
-                        current_name: String::new(),
-                        discovered_name: hn.clone(),
-                        hostname: hn,
-                        ip_address: ip,
-                        mac_address: ep.try_get("macAddress").ok().flatten(),
-                        vendor: ep.try_get("vendor").ok().flatten(),
-                        site_id: sid,
-                        site_name: sname,
-                        site_code: scode,
-                        ..NamingCandidate::default()
-                    });
-                }
-            }
-
-            let mut preview_taken = taken_names;
-            let mut items = Vec::with_capacity(candidates.len());
-            for cand in candidates {
-                let eval = evaluate_naming_rules_for_candidate(&rules, &cand, &preview_taken);
-                if eval.outcome == "Named" {
-                    if let Some(ref p) = eval.proposed_name {
-                        preview_taken.insert(p.to_ascii_lowercase());
-                    }
-                }
-                let mut obj = Map::new();
-                obj.insert("key".to_string(), json!(cand.key));
-                obj.insert("discoveredName".to_string(), json!(cand.discovered_name));
-                obj.insert("outcome".to_string(), json!(eval.outcome));
-                obj.insert(
-                    "name".to_string(),
-                    json!(eval
-                        .proposed_name
-                        .unwrap_or_else(|| cand.discovered_name.clone())),
-                );
-                if let Some(rid) = eval.rule_id {
-                    obj.insert("ruleId".to_string(), json!(rid));
-                }
-                if let Some(rname) = eval.rule_name {
-                    obj.insert("ruleName".to_string(), json!(rname));
-                }
-                if !eval.missing_tokens.is_empty() {
-                    obj.insert("missingTokens".to_string(), json!(eval.missing_tokens));
-                }
-                items.push(Value::Object(obj));
-            }
-            let redacted = redact_naming_preview_items(items, can_read_rules);
-            return Ok(Json(json!({
-                "hasRules": has_rules,
-                "items": redacted,
-            })));
-        }
-
-        // `plan` or `apply` over active NetworkDevice rows.
-        let filter_ids: HashSet<Uuid> = payload
-            .get("deviceIds")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut devices_checked = 0usize;
-        let mut following_count = 0usize;
-        let mut plan_items: Vec<Value> = Vec::new();
-        let mut renamed = 0usize;
-        let mut skipped = 0usize;
-
-        for dr in dev_rows {
-            let Ok(did) = dr.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            if !filter_ids.is_empty() && !filter_ids.contains(&did) {
-                continue;
-            }
-            devices_checked += 1;
-            let current_name: String = dr.try_get("name").unwrap_or_default();
-            let hostname: String = dr.try_get("hostname").unwrap_or_default();
-            let disc_name: String = dr
-                .try_get::<Option<String>, _>("discoveredName")
-                .ok()
-                .flatten()
-                .or_else(|| dr.try_get::<Option<String>, _>("sysName").ok().flatten())
-                .unwrap_or_else(|| hostname.clone());
-            let sid: Option<Uuid> = dr.try_get("siteId").ok().flatten();
-            let (sname, scode) = sid
-                .and_then(|s| site_info.get(&s))
-                .map(|(n, c)| (Some(n.clone()), c.clone()))
-                .unwrap_or((None, None));
-            let cand = NamingCandidate {
-                key: did.to_string(),
-                current_name: current_name.clone(),
-                discovered_name: disc_name,
-                hostname: hostname.clone(),
-                ip_address: hostname,
-                mac_address: dr.try_get("macAddress").ok().flatten(),
-                vendor: dr.try_get("vendor").ok().flatten(),
-                model: dr.try_get("deviceModel").ok().flatten(),
-                serial_number: dr.try_get("serialNumber").ok().flatten(),
-                site_id: sid,
-                site_name: sname,
-                site_code: scode,
-            };
-
-            let eval = evaluate_naming_rules_for_candidate(&rules, &cand, &taken_names);
-            if eval.outcome == "FollowsRules" {
-                following_count += 1;
-            }
-
-            if action == "apply" {
-                if eval.outcome == "Named" {
-                    if let Some(new_name) = eval.proposed_name.as_deref() {
-                        let updated = sqlx::query(
-                            r#"UPDATE "NetworkDevice"
-                               SET "name" = $2, "ruleAssignedName" = $2, "updatedAt" = NOW()
-                               WHERE "_id" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(did)
-                        .bind(new_name)
-                        .bind(pid)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| {
-                            DomainError::Internal(format!("Failed renaming device: {e}"))
-                        })?;
-                        if updated.rows_affected() > 0 {
-                            taken_names.remove(&current_name.to_ascii_lowercase());
-                            taken_names.insert(new_name.to_ascii_lowercase());
-                            renamed += 1;
-                        } else {
-                            skipped += 1;
-                        }
-                    } else {
-                        skipped += 1;
-                    }
-                } else {
-                    skipped += 1;
-                }
-            } else {
-                if eval.outcome == "Named" {
-                    if let Some(ref new_name) = eval.proposed_name {
-                        taken_names.remove(&current_name.to_ascii_lowercase());
-                        taken_names.insert(new_name.to_ascii_lowercase());
-                    }
-                }
-                let mut item = Map::new();
-                item.insert("deviceId".to_string(), json!(did.to_string()));
-                item.insert("currentName".to_string(), json!(current_name));
-                item.insert("proposedName".to_string(), json!(eval.proposed_name));
-                item.insert("outcome".to_string(), json!(eval.outcome));
-                if let Some(rid) = eval.rule_id {
-                    item.insert("ruleId".to_string(), json!(rid));
-                }
-                if let Some(rname) = eval.rule_name {
-                    item.insert("ruleName".to_string(), json!(rname));
-                }
-                if !eval.missing_tokens.is_empty() {
-                    item.insert("missingTokens".to_string(), json!(eval.missing_tokens));
-                }
-                plan_items.push(Value::Object(item));
-            }
-        }
-
-        if action == "apply" {
-            return Ok(Json(json!({
-                "renamed": renamed,
-                "skipped": skipped,
-            })));
-        }
-        return Ok(Json(json!({
-            "hasRules": has_rules,
-            "devicesChecked": devices_checked,
-            "items": plan_items,
-            "followingCount": following_count,
+        ("plan", Some(work)) => work.plan_names(&payload).await,
+        ("plan", None) => Ok(Json(json!({
+            "hasRules": false,
+            "devicesChecked": 0,
+            "items": [],
+            "followingCount": 0,
             "isTruncated": false,
-        })));
-    }
-
-    // In-memory store fallback using optional inline `template` rule (for unit tests without PG).
-    let devices = state.store.list_network_devices(&project_id).await?;
-    let template_opt = payload
-        .get("template")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let has_rules = template_opt.is_some();
-    let inline_rules: Vec<SavedNamingRule> = template_opt
-        .map(|tpl| {
-            let rid = payload
-                .get("ruleId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .unwrap_or_else(Uuid::nil);
-            let rname = payload
-                .get("ruleName")
-                .and_then(Value::as_str)
-                .unwrap_or("Naming Rule")
-                .to_string();
-            vec![SavedNamingRule {
-                id: rid,
-                name: rname,
-                priority: 0,
-                ip_match_target: None,
-                discovered_name_pattern: None,
-                mac_address_pattern: None,
-                vendor_pattern: None,
-                name_pattern: tpl.to_string(),
-                lookup_key: None,
-                lookup_entries: HashMap::new(),
-                site_ids: HashSet::new(),
-            }]
-        })
-        .unwrap_or_default();
-
-    let mut taken: HashSet<String> = devices
-        .iter()
-        .map(|d| d.name.to_ascii_lowercase())
-        .collect();
-
-    if matches!(action, "preview-scan" | "preview-discovered-devices") {
-        let mut items = Vec::with_capacity(devices.len());
-        for d in &devices {
-            let cand = NamingCandidate {
-                key: d.id.clone(),
-                current_name: String::new(),
-                discovered_name: d.name.clone(),
-                hostname: d.name.clone(),
-                ip_address: d.ip_address.clone(),
-                ..NamingCandidate::default()
-            };
-            let eval = evaluate_naming_rules_for_candidate(&inline_rules, &cand, &HashSet::new());
-            let mut obj = Map::new();
-            obj.insert("key".to_string(), json!(d.id));
-            obj.insert("discoveredName".to_string(), json!(d.name));
-            obj.insert("outcome".to_string(), json!(eval.outcome));
-            obj.insert(
-                "name".to_string(),
-                json!(eval.proposed_name.unwrap_or_else(|| d.name.clone())),
-            );
-            if let Some(rid) = eval.rule_id {
-                obj.insert("ruleId".to_string(), json!(rid));
-            }
-            if let Some(rname) = eval.rule_name {
-                obj.insert("ruleName".to_string(), json!(rname));
-            }
-            items.push(Value::Object(obj));
-        }
-        let redacted = redact_naming_preview_items(items, can_read_rules);
-        return Ok(Json(json!({
-            "hasRules": has_rules,
-            "items": redacted,
-        })));
-    }
-
-    let mut following_count = 0usize;
-    let mut plan_items = Vec::new();
-    let mut renamed = 0usize;
-    let mut skipped = 0usize;
-    let devices_checked = devices.len();
-    for mut d in devices {
-        let cand = NamingCandidate {
-            key: d.id.clone(),
-            current_name: d.name.clone(),
-            discovered_name: d.name.clone(),
-            hostname: d.name.clone(),
-            ip_address: d.ip_address.clone(),
-            ..NamingCandidate::default()
-        };
-        let eval = evaluate_naming_rules_for_candidate(&inline_rules, &cand, &taken);
-        if eval.outcome == "FollowsRules" {
-            following_count += 1;
-        }
-        if action == "apply" {
-            if eval.outcome == "Named" {
-                if let Some(new_name) = eval.proposed_name {
-                    taken.remove(&d.name.to_ascii_lowercase());
-                    taken.insert(new_name.to_ascii_lowercase());
-                    d.name = new_name;
-                    state.store.upsert_network_device(d).await?;
-                    renamed += 1;
-                } else {
-                    skipped += 1;
-                }
-            } else {
-                skipped += 1;
-            }
-        } else {
-            plan_items.push(json!({
-                "deviceId": d.id,
-                "currentName": d.name,
-                "proposedName": eval.proposed_name,
-                "outcome": eval.outcome,
-                "ruleId": eval.rule_id,
-                "ruleName": eval.rule_name,
-            }));
-        }
-    }
-
-    if action == "apply" {
-        Ok(Json(json!({
-            "renamed": renamed,
-            "skipped": skipped,
-        })))
-    } else {
-        Ok(Json(json!({
-            "hasRules": has_rules,
-            "devicesChecked": devices_checked,
-            "items": plan_items,
-            "followingCount": following_count,
-            "isTruncated": false,
-        })))
+        }))),
+        (_, Some(work)) => work.apply_names(&payload).await,
+        (_, None) => Ok(Json(json!({ "renamed": 0, "skipped": [] }))),
     }
 }
 
@@ -3199,7 +2565,8 @@ async fn discovered_device_list(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_discovered_devices(&props)?;
     let devices = state.store.list_discovered_devices(&project_id).await?;
     Ok(Json(json!({ "devices": devices })))
 }
@@ -3210,7 +2577,8 @@ async fn discovered_device_ids(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_discovered_devices(&props)?;
     let ids: Vec<String> = state
         .store
         .list_discovered_devices(&project_id)
@@ -3229,7 +2597,10 @@ async fn discovered_device_set_hidden(
     hidden: bool,
     all: bool,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_read_discovered_devices(&props)?;
+    assert_can_change_map(&props, hidden)?;
     let target_ids: HashSet<String> = payload
         .get("ids")
         .and_then(Value::as_array)
@@ -3389,8 +2760,11 @@ fn assert_can_operate_controllers(
     )
 }
 
-/// Adds a controller/Meraki organization's devices into `NetworkDevice` (`#14429`),
-/// enforcing `assert_can_operate_controllers` and `CreateNetworkDevice`.
+/// Asks for the connection's Meraki devices that are no network device here to be added
+/// (Node's `NetworkControllerConnectionAPI` `add-devices`): `{ productTypes, groupBySite?,
+/// probeId? }`, checked, recorded on the connection and its job queued
+/// (`NetworkControllerDeviceAddRunner.ask`). Answers the connection's `lastDeviceAdd`; the job
+/// adds the devices as the person who asked.
 async fn controller_connection_add_devices(
     State(state): State<Arc<CoreDomainState>>,
     Path(connection_id): Path<String>,
@@ -3402,274 +2776,62 @@ async fn controller_connection_add_devices(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_controllers(&props, &project_id)?;
-    let create = DatabaseRequestType::Create;
-    refused_as(
-        check_model_permissions(&NETWORK_DEVICE, &props, create),
-        ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE,
-    )?;
-
-    let product_types: HashSet<String> = payload
-        .get("productTypes")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let requested_devices: Vec<Value> = payload
-        .get("devices")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    if let (Some(pool), Ok(pid), Ok(conn_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&cid),
-    ) {
-        let conn_row = sqlx::query(
-            r#"SELECT "_id", "name", "provider", "pullState"
-               FROM "NetworkControllerConnection"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    let request = DeviceAddRequest::read(&Value::Object(payload))
+        .map_err(|message| DomainError::BadData(message.to_string()))?;
+    assert_may_add(&props, &request).map_err(ask_refusal)?;
+    let pool = state.store.pg_pool().ok_or_else(|| {
+        DomainError::ServiceUnavailable(
+            "Adding a Meraki organization's devices needs the database.".to_string(),
         )
-        .bind(conn_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading controller connection: {e}")))?
-        .ok_or_else(|| {
-            DomainError::NotFound("Network controller connection not found.".to_string())
-        })?;
-
-        let source_devices: Vec<Value> = if !requested_devices.is_empty() {
-            requested_devices
-        } else {
-            conn_row
-                .try_get::<Option<Value>, _>("pullState")
-                .ok()
-                .flatten()
-                .and_then(|ps| ps.get("devices").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
-        };
-
-        let existing_serials: HashSet<String> = sqlx::query_scalar::<_, Option<String>>(
-            r#"SELECT "serialNumber" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "serialNumber" IS NOT NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading existing devices: {e}")))?
-        .into_iter()
-        .flatten()
-        .map(|s| s.trim().to_ascii_uppercase())
-        .collect();
-
-        let naming_rules = load_enabled_naming_rules(pool, pid)
+    })?;
+    let (pid, conn_uuid) = (
+        Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid tenantId".to_string()))?,
+        Uuid::parse_str(&cid)
+            .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?,
+    );
+    // `assertResourceBelongsToProject`: a connection of another project, or none, is refused.
+    let belongs: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "NetworkControllerConnection"
+             WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
+    )
+    .bind(conn_uuid)
+    .bind(pid)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Failed reading controller connection: {e}")))?;
+    if !belongs {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    }
+    if let Some(probe) = request.probe_id.as_deref() {
+        let attachable = is_probe_attachable(pool, probe, pid)
             .await
-            .unwrap_or_default();
-        let mut taken_names: HashSet<String> = sqlx::query_scalar::<_, String>(
-            r#"SELECT "name" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|n| n.to_ascii_lowercase())
-        .collect();
-
-        let mut added = 0usize;
-        let mut skipped = 0usize;
-        let mut failed = 0usize;
-        let mut created_ids: Vec<String> = Vec::new();
-        let default_site_id = payload
-            .get("siteId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        let default_probe_id = payload
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-
-        for dev in source_devices {
-            if !product_types.is_empty() {
-                let pt = dev
-                    .get("productType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                if !pt.is_empty() && !product_types.contains(&pt) {
-                    continue;
-                }
-            }
-            let serial = dev
-                .get("serial")
-                .or_else(|| dev.get("serialNumber"))
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_uppercase())
-                .filter(|s| !s.is_empty());
-            if let Some(ref s) = serial {
-                if existing_serials.contains(s) {
-                    skipped += 1;
-                    continue;
-                }
-            }
-            let raw_name = dev
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or(serial.as_deref())
-                .unwrap_or("Controller Device");
-            let host = dev
-                .get("lanIp")
-                .or_else(|| dev.get("wan1Ip"))
-                .or_else(|| dev.get("hostname"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(raw_name);
-            let mac = dev
-                .get("mac")
-                .or_else(|| dev.get("macAddress"))
-                .and_then(Value::as_str)
-                .and_then(|m| normalize_mac_address(m).ok());
-            let model = dev
-                .get("model")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let vendor = dev
-                .get("vendor")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| Some("Cisco Meraki".to_string()));
-
-            let cand = NamingCandidate {
-                key: serial.clone().unwrap_or_else(|| host.to_string()),
-                current_name: String::new(),
-                discovered_name: raw_name.to_string(),
-                hostname: host.to_string(),
-                ip_address: host.to_string(),
-                mac_address: mac.clone(),
-                vendor: vendor.clone(),
-                model: model.clone(),
-                serial_number: serial.clone(),
-                site_id: default_site_id,
-                ..NamingCandidate::default()
-            };
-            let eval = evaluate_naming_rules_for_candidate(&naming_rules, &cand, &taken_names);
-            let chosen_name: String = eval
-                .proposed_name
-                .filter(|_| eval.outcome == "Named")
-                .unwrap_or_else(|| raw_name.to_string())
-                .chars()
-                .take(MAX_NETWORK_DEVICE_NAME_LEN)
-                .collect();
-
-            let dev_id = Uuid::new_v4();
-            let slug = format!("ctrl-{}", &dev_id.to_string()[..12]);
-            match sqlx::query(
-                r#"INSERT INTO "NetworkDevice" (
-                       "_id", "projectId", "name", "slug", "hostname",
-                       "probeId", "siteId", "macAddress", "vendor",
-                       "deviceModel", "serialNumber", "discoveredName",
-                       "isPollingEnabled", "nextPollAt",
-                       "version", "createdByActorType", "createdAt", "updatedAt"
-                   ) VALUES (
-                       $1, $2, $3, $4, $5,
-                       $6, $7, $8, $9,
-                       $10, $11, $12,
-                       $13, NOW(),
-                       1, 'User', NOW(), NOW()
-                   )"#,
-            )
-            .bind(dev_id)
-            .bind(pid)
-            .bind(&chosen_name)
-            .bind(&slug)
-            .bind(host)
-            .bind(default_probe_id)
-            .bind(default_site_id)
-            .bind(&mac)
-            .bind(&vendor)
-            .bind(&model)
-            .bind(&serial)
-            .bind(raw_name)
-            .bind(default_probe_id.is_some())
-            .execute(pool)
-            .await
-            {
-                Ok(_) => {
-                    taken_names.insert(chosen_name.to_ascii_lowercase());
-                    added += 1;
-                    created_ids.push(dev_id.to_string());
-                }
-                Err(_) => {
-                    failed += 1;
-                }
-            }
+            .map_err(|e| DomainError::Internal(format!("Failed reading the probe: {e}")))?;
+        if !attachable {
+            return Err(DomainError::BadData(
+                DEVICE_ADD_PROBE_NOT_ATTACHABLE.to_string(),
+            ));
         }
-
-        return Ok(Json(json!({
-            "connectionId": cid,
-            "devicesAdded": added,
-            "devicesSkipped": skipped,
-            "devicesFailed": failed,
-            "deviceIds": created_ids,
-        })));
     }
+    let user_id = props
+        .user_id
+        .clone()
+        .ok_or_else(|| DomainError::NotAuthenticated("Sign in to add devices.".to_string()))?;
+    let asked = ask(pool, pid, conn_uuid, &user_id, request, Utc::now())
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed recording the ask: {e}")))?
+        .map_err(ask_refusal)?;
+    Ok(Json(json!({ "lastDeviceAdd": asked.to_json() })))
+}
 
-    // In-memory store fallback.
-    let mut added = 0usize;
-    let mut created_ids = Vec::new();
-    for dev in requested_devices {
-        let name = dev
-            .get("name")
-            .or_else(|| dev.get("serial"))
-            .and_then(Value::as_str)
-            .unwrap_or("Controller Device")
-            .to_string();
-        let ip = dev
-            .get("lanIp")
-            .or_else(|| dev.get("hostname"))
-            .and_then(Value::as_str)
-            .unwrap_or("0.0.0.0")
-            .to_string();
-        let id = Uuid::new_v4().to_string();
-        state
-            .store
-            .upsert_network_device(crate::state::NetworkDeviceRecord {
-                id: id.clone(),
-                project_id: project_id.clone(),
-                name,
-                ip_address: ip,
-                site_id: None,
-                status: "Up".to_string(),
-                latency_ms: 0.0,
-                neighbor_device_ids: Vec::new(),
-                serial_number: dev
-                    .get("serial")
-                    .and_then(Value::as_str)
-                    .map(|s| s.to_ascii_uppercase()),
-            })
-            .await?;
-        added += 1;
-        created_ids.push(id);
+/// An ask's refusal, as the API answers it.
+fn ask_refusal(refusal: AskRefusal) -> DomainError {
+    match refusal {
+        AskRefusal::BadData(message) => DomainError::BadData(message),
+        AskRefusal::NotAuthorized(message) => DomainError::NotAuthorized(message),
     }
-    Ok(Json(json!({
-        "connectionId": cid,
-        "devicesAdded": added,
-        "devicesSkipped": 0,
-        "devicesFailed": 0,
-        "deviceIds": created_ids,
-    })))
 }
 
 async fn traffic_usage_appliances(
@@ -3678,7 +2840,10 @@ async fn traffic_usage_appliances(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
+    assert_can_read("NetworkControllerConnection", &props)?;
     let target_device_id = payload
         .get("networkDeviceId")
         .and_then(Value::as_str)
@@ -3781,6 +2946,16 @@ async fn traffic_link_appliance(
         .unwrap_or("");
     let serial = validate_appliance_serial(raw_serial)?;
 
+    check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &device_id,
+        &project_id,
+        &props,
+        "Network device not found",
+    )
+    .await?;
     let mut device = state
         .store
         .get_network_device(&project_id, &device_id)
@@ -3867,7 +3042,8 @@ async fn traffic_unlink_appliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let device_id = parse_uuid(
         payload
             .get("networkDeviceId")
@@ -3875,6 +3051,16 @@ async fn traffic_unlink_appliance(
             .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
         "Invalid networkDeviceId.",
     )?;
+    check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &device_id,
+        &project_id,
+        &props,
+        "Network device not found",
+    )
+    .await?;
     let mut device = state
         .store
         .get_network_device(&project_id, &device_id)
@@ -3938,6 +3124,10 @@ fn read_boolean_flag(payload: &Map<String, Value>, key: &str) -> Result<bool, Do
     }
 }
 
+/// What a network rule's Run now answers an id in its path that is no UUID (Node's
+/// `NetworkRuleRun.readRuleId`).
+const RULE_ID_REFUSED: &str = "Invalid Rule ID.";
+
 async fn run_site_assignment_rule(
     State(state): State<Arc<CoreDomainState>>,
     Path(rule_id): Path<String>,
@@ -3945,8 +3135,15 @@ async fn run_site_assignment_rule(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkSiteAssignmentRule",
+        "site assignment rules",
+        false,
+    )?;
     let overwrite_existing = read_boolean_flag(&payload, "overwriteExisting")?;
 
     if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
@@ -4086,11 +3283,11 @@ async fn run_site_assignment_rule(
             }
         }
 
+        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
+        // device writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
         if devices_assigned > 0 {
-            reconcile_project_alert_policies(pool, pid).await;
-            for sid in touched_sites {
-                let _ = recompute_network_site_rollup(pool, pid, sid).await;
-            }
+            let touched: Vec<Uuid> = touched_sites.into_iter().collect();
+            request_network_site_rollups(pool, pid, &touched).await;
         }
 
         return Ok(Json(json!({
@@ -4125,8 +3322,14 @@ async fn run_label_rule(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkDeviceLabelRule",
+        "network device label rules",
+        false,
+    )?;
 
     if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
         state.store.pg_pool(),
@@ -4233,9 +3436,8 @@ async fn run_label_rule(
             }
         }
 
-        if labels_attached > 0 {
-            reconcile_project_alert_policies(pool, pid).await;
-        }
+        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
+        // label writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
 
         return Ok(Json(json!({
             "devicesEvaluated": devices_evaluated,
@@ -4265,225 +3467,19 @@ async fn run_auto_import_rule(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkDeviceAutoImportRule",
+        "auto-import rules",
+        true,
+    )?;
     let dry_run = read_boolean_flag(&payload, "dryRun")?;
 
-    if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&rid),
-    ) {
-        let rule_row = sqlx::query(
-            r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
-                      "sysObjectIdPattern", "includePingOnlyHosts", "isExclusion",
-                      "monitorTemplateId", "pollingIntervalInMinutes"
-               FROM "NetworkDeviceAutoImportRule"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rule_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading auto-import rule: {e}")))?
-        .ok_or_else(|| DomainError::NotFound("Auto-import rule not found.".to_string()))?;
-
-        let is_exclusion: bool = rule_row.try_get("isExclusion").unwrap_or(false);
-        let tpl_id: Option<Uuid> = rule_row.try_get("monitorTemplateId").ok().flatten();
-        let poll_interval: i32 = rule_row
-            .try_get::<Option<i32>, _>("pollingIntervalInMinutes")
-            .ok()
-            .flatten()
-            .unwrap_or(5);
-
-        let exclusion_rules = sqlx::query(
-            r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
-                      "sysObjectIdPattern", "includePingOnlyHosts"
-               FROM "NetworkDeviceAutoImportRule"
-               WHERE "projectId" = $1
-                 AND "isEnabled" = TRUE
-                 AND "isExclusion" = TRUE
-                 AND "_id" <> $2
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(rule_uuid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading exclusion rules: {e}")))?;
-
-        let scans = sqlx::query(
-            r#"SELECT "_id", "probeId", "discoveredDevices", "autoImportProcessedAt"
-               FROM "NetworkDeviceDiscoveryScan"
-               WHERE "projectId" = $1
-                 AND "status" = 'Completed'
-                 AND "deletedAt" IS NULL
-               ORDER BY "completedAt" DESC NULLS LAST
-               LIMIT 51"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading completed scans: {e}")))?;
-
-        let has_more_scans = scans.len() > 50;
-        let scans_to_eval = &scans[..scans.len().min(50)];
-        let has_unevaluated_scans = scans_to_eval.iter().any(|s| {
-            s.try_get::<Option<DateTime<Utc>>, _>("autoImportProcessedAt")
-                .ok()
-                .flatten()
-                .is_none()
-        });
-
-        let existing_hosts: HashSet<String> = sqlx::query_scalar::<_, String>(
-            r#"SELECT "hostname" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading registered devices: {e}")))?
-        .into_iter()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .collect();
-
-        let mut hosts_evaluated = 0usize;
-        let mut hosts_matched = 0usize;
-        let mut hosts_excluded = 0usize;
-        let mut hosts_skipped_registered = 0usize;
-        let mut devices_created = 0usize;
-        let mut devices_failed = 0usize;
-        let mut monitors_would_create = 0usize;
-        let mut monitors_created = 0usize;
-        let mut monitors_failed = 0usize;
-        let mut matched_ip_sample: Vec<String> = Vec::new();
-        let mut seen_ips: HashSet<String> = HashSet::new();
-        let mut hosts_to_import: Vec<(Option<Uuid>, Option<Uuid>, Value)> = Vec::new();
-
-        for scan in scans_to_eval {
-            let scan_id: Uuid = scan.try_get("_id").unwrap_or_else(|_| Uuid::nil());
-            let probe_id: Option<Uuid> = scan.try_get("probeId").ok().flatten();
-            let discovered: Vec<Value> = scan
-                .try_get::<Option<Value>, _>("discoveredDevices")
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            for host in discovered {
-                let ip = host
-                    .get("ipAddress")
-                    .or_else(|| host.get("hostname"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if ip.is_empty() || !seen_ips.insert(ip.to_ascii_lowercase()) {
-                    continue;
-                }
-                hosts_evaluated += 1;
-                if !auto_import_rule_row_matches_host(&rule_row, &host) {
-                    continue;
-                }
-                if !is_exclusion
-                    && exclusion_rules
-                        .iter()
-                        .any(|ex| auto_import_rule_row_matches_host(ex, &host))
-                {
-                    hosts_excluded += 1;
-                    continue;
-                }
-                hosts_matched += 1;
-                if matched_ip_sample.len() < 10 {
-                    matched_ip_sample.push(ip.clone());
-                }
-                if existing_hosts.contains(&ip.to_ascii_lowercase()) {
-                    hosts_skipped_registered += 1;
-                    continue;
-                }
-                if tpl_id.is_some() {
-                    monitors_would_create += 1;
-                }
-                hosts_to_import.push((Some(scan_id), probe_id, host));
-            }
-        }
-
-        if !dry_run && !is_exclusion && !hosts_to_import.is_empty() {
-            // Group by (scan_id, probe_id) and run through our shared discovery import runner.
-            let mut by_scan: HashMap<(Option<Uuid>, Option<Uuid>), Vec<Value>> = HashMap::new();
-            for (sid_opt, probe_opt, host) in hosts_to_import {
-                by_scan.entry((sid_opt, probe_opt)).or_default().push(host);
-            }
-            for ((sid_opt, probe_opt), batch_hosts) in by_scan {
-                let import_id = Uuid::new_v4();
-                let settings = json!({
-                    "source": "scan",
-                    "alerting": if tpl_id.is_some() { "MonitorTemplate" } else { "None" },
-                    "monitorTemplateId": tpl_id.map(|u| u.to_string()),
-                    "probeId": probe_opt.map(|u| u.to_string()),
-                    "pollingIntervalInMinutes": poll_interval,
-                });
-                let total = batch_hosts.len();
-                let inserted = sqlx::query(
-                    r#"INSERT INTO "NetworkDeviceDiscoveryImport" (
-                           "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                           "settings", "hosts", "results", "progress",
-                           "resumeCount", "version", "createdByActorType", "createdAt", "updatedAt"
-                       ) VALUES (
-                           $1, $2, $3, 'Queued',
-                           $4, $5, '{}'::jsonb, $6,
-                           0, 1, 'User', NOW(), NOW()
-                       )"#,
-                )
-                .bind(import_id)
-                .bind(pid)
-                .bind(sid_opt)
-                .bind(&settings)
-                .bind(Value::Array(batch_hosts))
-                .bind(json!({ "total": total, "processed": 0 }))
-                .execute(pool)
-                .await;
-                if inserted.is_ok() {
-                    if let Ok(view) = run_discovery_import_job(pool, import_id).await {
-                        let prog = &view["progress"];
-                        devices_created += prog["devicesCreated"].as_u64().unwrap_or(0) as usize;
-                        devices_failed += prog["devicesFailed"].as_u64().unwrap_or(0) as usize;
-                        monitors_created += prog["monitorsCreated"].as_u64().unwrap_or(0) as usize;
-                        monitors_failed += prog["monitorsFailed"].as_u64().unwrap_or(0) as usize;
-                    }
-                }
-            }
-        }
-
-        let hosts_pending = if dry_run {
-            hosts_matched.saturating_sub(hosts_skipped_registered)
-        } else {
-            0
-        };
-        let monitors_pending = if dry_run { monitors_would_create } else { 0 };
-
-        return Ok(Json(json!({
-            "hostsEvaluated": hosts_evaluated,
-            "hostsMatched": hosts_matched,
-            "hostsExcluded": hosts_excluded,
-            "hostsSkippedAlreadyRegistered": hosts_skipped_registered,
-            "devicesCreated": devices_created,
-            "devicesFailed": devices_failed,
-            "monitorsWouldCreate": monitors_would_create,
-            "monitorsCreated": monitors_created,
-            "monitorsSkippedAlreadyExisting": 0,
-            "monitorsSkippedUnsupportedHost": 0,
-            "monitorsFailed": monitors_failed,
-            "deviceFailureReasons": [],
-            "monitorFailureReasons": [],
-            "monitorProvisioningHalted": false,
-            "isTruncated": false,
-            "hostsPendingImport": hosts_pending,
-            "monitorsPendingCreation": monitors_pending,
-            "hasUnevaluatedScans": has_unevaluated_scans,
-            "hasMoreScans": has_more_scans,
-            "isDryRun": dry_run,
-            "matchedIpAddressSample": matched_ip_sample,
-        })));
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.run_auto_import_rule(id_of_path(&rid)?, dry_run).await;
     }
 
     let devices = state.store.list_network_devices(&project_id).await?;
@@ -4522,7 +3518,8 @@ async fn inventory_overview(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("InventoryItem", &props)?;
     let hosts = state.store.list_hosts(&project_id).await?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let sites = state.store.list_network_sites(&project_id).await?;
@@ -4637,7 +3634,8 @@ async fn inventory_placement_options(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("InventoryItem", &props)?;
     let sites = state.store.list_network_sites(&project_id).await?;
     let options: Vec<Value> = sites
         .into_iter()
@@ -4652,7 +3650,8 @@ async fn host_needs_attention(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("Host", &props)?;
     let (hosts, is_truncated) = state
         .store
         .list_hosts_needing_attention(&project_id)
@@ -4671,16 +3670,36 @@ async fn host_cloud_machine(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let hid = parse_uuid(&id, "Invalid host ID.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let _host = state
-        .store
-        .get_host(&project_id, &hid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    // As Node's `CloudHostLinks.vmOfHost`, the host is read as the caller: refused without
+    // permission to read hosts, and no machine for a host they do not see (another project's,
+    // or one its labels or owners keep from them), as Node answered rather than a 404.
+    if !caller_sees(&state, "Host", &hid, &project_id, &props).await? {
+        return Ok(Json(json!({ "machine": null })));
+    }
     let machine = state
         .store
         .get_host_cloud_machine(&project_id, &hid)
         .await?;
+    // As Node's `CloudHostLinks.vmOfHost`, the VM is read as the caller once the host is found
+    // to be it: refused without permission to read cloud resources, none where its labels or
+    // owners keep it from them.
+    let vm = machine
+        .as_ref()
+        .and_then(|machine| machine.get("cloudResourceId"))
+        .and_then(Value::as_str)
+        .filter(|vm| !vm.is_empty())
+        .map(str::to_string);
+    let machine = match vm {
+        Some(vm) => {
+            if caller_sees(&state, "CloudResource", &vm, &project_id, &props).await? {
+                machine
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     Ok(Json(json!({ "machine": machine })))
 }
 
@@ -4718,11 +3737,32 @@ async fn host_of_cloud_resource(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let crid = parse_uuid(&cloud_resource_id, "Invalid cloudResourceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    // As Node's `CloudHostLinks.hostOfVm`: the VM is read as the caller, then the host it is,
+    // once found, as the caller too.
+    if !caller_sees(&state, "CloudResource", &crid, &project_id, &props).await? {
+        return Ok(Json(json!({ "host": null })));
+    }
     let host = state
         .store
         .get_host_of_cloud_resource(&project_id, &crid)
         .await?;
+    let host_id = host
+        .as_ref()
+        .and_then(|host| host.get("hostId"))
+        .and_then(Value::as_str)
+        .filter(|host_id| !host_id.is_empty())
+        .map(str::to_string);
+    let host = match host_id {
+        Some(host_id) => {
+            if caller_sees(&state, "Host", &host_id, &project_id, &props).await? {
+                host
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     Ok(Json(json!({ "host": host })))
 }
 
@@ -4733,8 +3773,17 @@ async fn host_log_session_lines(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&id, "Invalid host log session ID.")?;
-    let (project_id, _, _) =
+    let (project_id, props, _) =
         auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    assert_can_see(
+        &state,
+        "HostLogSession",
+        &sid,
+        &project_id,
+        &props,
+        "Host log session not found.",
+    )
+    .await?;
     let session = state
         .store
         .get_host_log_session(&project_id, &sid)
@@ -4798,19 +3847,6 @@ async fn k8s_inventory_summary(
     ))
 }
 
-async fn k8s_view_not_served(
-    st: &CoreDomainState,
-    view: KubernetesView,
-    cid: &str,
-    headers: &HeaderMap,
-    qp: HashMap<String, String>,
-    body: &Bytes,
-) -> Result<Json<Value>, DomainError> {
-    Ok(Json(
-        infra_inventory::kubernetes_view_not_served(st, view, cid, headers, qp, body).await?,
-    ))
-}
-
 async fn k8s_needs_attention(
     State(st): State<Arc<CoreDomainState>>,
     Path(cid): Path<String>,
@@ -4818,8 +3854,9 @@ async fn k8s_needs_attention(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let view = KubernetesView::NeedsAttention;
-    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_needs_attention(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_part(
@@ -4829,7 +3866,9 @@ async fn k8s_part(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_view_not_served(&st, KubernetesView::Part, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_part(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_compliance(
@@ -4839,8 +3878,9 @@ async fn k8s_compliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let view = KubernetesView::Compliance;
-    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_compliance(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_latest_pod_metrics_by_namespace(
@@ -5020,6 +4060,12 @@ async fn persist_cloud_account_agent_key(
     Ok(true)
 }
 
+/// What OneUptime AI did on a cluster or a resource, newest first: its Runner jobs there, each
+/// with its AI run's type, as statuses and dates only. Node's AI Logs (`getClusterAiLogs`,
+/// `getResourceAiLogs`) read which runs, suggestions and Runner jobs touched the scope as root
+/// and returned nothing more of them: never a command's text or output, and a run's TL;DR
+/// only beside an incident or alert the caller may read. Those are left out here, as a run's
+/// title is.
 async fn query_ai_logs_for_target(
     pool: &PgPool,
     project_id: Uuid,
@@ -5033,9 +4079,8 @@ async fn query_ai_logs_for_target(
     let job_rows = if let Some(cid) = cluster_id {
         sqlx::query(
             r#"SELECT j."_id", j."aiRunId", j."status", j."origin", j."stepType",
-                      j."script", j."output", j."errorMessage", j."exitCode",
-                      j."createdAt", j."startedAt", j."completedAt",
-                      r."title" AS "runTitle", r."runType", r."analysisTldr"
+                      j."exitCode", j."createdAt", j."startedAt", j."completedAt",
+                      r."runType"
                FROM "RunnerJob" j
                LEFT JOIN "AIRun" r ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
                WHERE j."projectId" = $1
@@ -5051,9 +4096,8 @@ async fn query_ai_logs_for_target(
     } else if let Some(rid) = resource_id {
         sqlx::query(
             r#"SELECT j."_id", j."aiRunId", j."status", j."origin", j."stepType",
-                      j."script", j."output", j."errorMessage", j."exitCode",
-                      j."createdAt", j."startedAt", j."completedAt",
-                      r."title" AS "runTitle", r."runType", r."analysisTldr"
+                      j."exitCode", j."createdAt", j."startedAt", j."completedAt",
+                      r."runType"
                FROM "RunnerJob" j
                LEFT JOIN "AIRun" r ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
                WHERE j."projectId" = $1
@@ -5083,29 +4127,19 @@ async fn query_ai_logs_for_target(
         let status: String = row.try_get("status").unwrap_or_default();
         let origin: Option<String> = row.try_get("origin").unwrap_or(None);
         let step_type: Option<String> = row.try_get("stepType").unwrap_or(None);
-        let script: Option<String> = row.try_get("script").unwrap_or(None);
-        let output: Option<String> = row.try_get("output").unwrap_or(None);
-        let error_message: Option<String> = row.try_get("errorMessage").unwrap_or(None);
         let exit_code: Option<i32> = row.try_get("exitCode").unwrap_or(None);
         let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
         let started_at: Option<DateTime<Utc>> = row.try_get("startedAt").unwrap_or(None);
         let completed_at: Option<DateTime<Utc>> = row.try_get("completedAt").unwrap_or(None);
-        let run_title: Option<String> = row.try_get("runTitle").unwrap_or(None);
         let run_type: Option<String> = row.try_get("runType").unwrap_or(None);
-        let analysis_tldr: Option<String> = row.try_get("analysisTldr").unwrap_or(None);
 
         let entry = json!({
             "_id": id.to_string(),
             "aiRunId": ai_run_id.map(|u| u.to_string()),
-            "title": run_title,
             "runType": run_type,
-            "analysisTldr": analysis_tldr,
             "status": status,
             "origin": origin,
             "stepType": step_type,
-            "script": script,
-            "output": output,
-            "errorMessage": error_message,
             "exitCode": exit_code,
             "createdAt": created_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
             "startedAt": started_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
@@ -5125,6 +4159,11 @@ async fn query_ai_logs_for_target(
     Ok((investigations, fixes))
 }
 
+/// The fixes OneUptime AI proposed for a cluster or a resource, newest first, as statuses and
+/// dates: Node's AI Insights read them so (`AiActivityInsightsReader.readFixes`: "never a
+/// rationale or a command plan"). The preventive findings Node added beside them are the
+/// scope's own, read under the caller's own permissions; until they are ported (#14440), none
+/// is listed, rather than the project's latest.
 async fn query_ai_insights_for_target(
     pool: &PgPool,
     project_id: Uuid,
@@ -5137,7 +4176,7 @@ async fn query_ai_insights_for_target(
         .unwrap_or_default();
     let suggestion_rows = if let Some(cid) = cluster_id {
         sqlx::query(
-            r#"SELECT "_id", "aiRunId", "status", "suggestionType", "rationaleMarkdown",
+            r#"SELECT "_id", "aiRunId", "status", "suggestionType",
                       "ruleNameSnapshot", "verificationStatus", "createdAt"
                FROM "AutoRemediationSuggestion"
                WHERE "projectId" = $1
@@ -5152,7 +4191,7 @@ async fn query_ai_insights_for_target(
         .await
     } else if let Some(rid) = resource_id {
         sqlx::query(
-            r#"SELECT "_id", "aiRunId", "status", "suggestionType", "rationaleMarkdown",
+            r#"SELECT "_id", "aiRunId", "status", "suggestionType",
                       "ruleNameSnapshot", "verificationStatus", "createdAt"
                FROM "AutoRemediationSuggestion"
                WHERE "projectId" = $1
@@ -5180,7 +4219,6 @@ async fn query_ai_insights_for_target(
         let ai_run_id: Option<Uuid> = row.try_get("aiRunId").unwrap_or(None);
         let status: Option<String> = row.try_get("status").unwrap_or(None);
         let suggestion_type: Option<String> = row.try_get("suggestionType").unwrap_or(None);
-        let rationale: Option<String> = row.try_get("rationaleMarkdown").unwrap_or(None);
         let rule_name: Option<String> = row.try_get("ruleNameSnapshot").unwrap_or(None);
         let verification_status: Option<String> = row.try_get("verificationStatus").unwrap_or(None);
         let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
@@ -5191,53 +4229,9 @@ async fn query_ai_insights_for_target(
             "status": status,
             "insightType": suggestion_type,
             "title": rule_name,
-            "summary": rationale,
             "verificationStatus": verification_status,
             "createdAt": created_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
         }));
-    }
-
-    if insights.is_empty() {
-        if let Ok(rows) = sqlx::query(
-            r#"SELECT "_id", "title", "severity", "status", "insightType", "classification",
-                      "triageSummaryMarkdown", "occurrenceCount", "firstSeenAt", "lastSeenAt"
-               FROM "AIInsight"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "lastSeenAt" DESC NULLS LAST, "createdAt" DESC
-               LIMIT 25"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        {
-            for row in rows {
-                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-                    continue;
-                };
-                let title: Option<String> = row.try_get("title").unwrap_or(None);
-                let severity: Option<String> = row.try_get("severity").unwrap_or(None);
-                let status: Option<String> = row.try_get("status").unwrap_or(None);
-                let insight_type: Option<String> = row.try_get("insightType").unwrap_or(None);
-                let classification: Option<String> = row.try_get("classification").unwrap_or(None);
-                let summary: Option<String> = row.try_get("triageSummaryMarkdown").unwrap_or(None);
-                let occurrence_count: Option<i32> = row.try_get("occurrenceCount").unwrap_or(None);
-                let first_seen: Option<DateTime<Utc>> = row.try_get("firstSeenAt").unwrap_or(None);
-                let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt").unwrap_or(None);
-                insights.push(json!({
-                    "_id": id.to_string(),
-                    "source": "AIInsight",
-                    "title": title,
-                    "severity": severity,
-                    "status": status,
-                    "insightType": insight_type,
-                    "classification": classification,
-                    "summary": summary,
-                    "occurrenceCount": occurrence_count,
-                    "firstSeenAt": first_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                    "lastSeenAt": last_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                }));
-            }
-        }
     }
 
     Ok(insights)
@@ -5249,7 +4243,8 @@ async fn k8s_ai_access_status(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -5257,6 +4252,15 @@ async fn k8s_ai_access_status(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -5359,7 +4363,8 @@ async fn k8s_ai_access_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -5367,6 +4372,16 @@ async fn k8s_ai_access_test(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
+    check_dynamic_model_permission("KubernetesCluster", &props, DatabaseRequestType::Update)?;
     let results = state
         .cloud_client
         .run_ai_access_test(&project_id, "kubernetes-cluster", &cluster_id)
@@ -5435,7 +4450,8 @@ async fn k8s_ai_access_logs(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -5443,6 +4459,15 @@ async fn k8s_ai_access_logs(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
     let (investigations, fixes) = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -5463,7 +4488,8 @@ async fn k8s_ai_access_insights(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -5471,6 +4497,15 @@ async fn k8s_ai_access_insights(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
     let insights = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -7241,6 +6276,13 @@ async fn handle_openstack_resource_action(
     }
 }
 
+/// Who the notice of `row` tells, its webhook's address read with the server's secrets.
+fn notice_address_of(state: &CoreDomainState, row: &PgRow) -> Result<NoticeAddress, DomainError> {
+    NoticeAddress::of_row(row, &|stored| state.config.read_stored_value(stored)).map_err(|e| {
+        DomainError::ServiceUnavailable(format!("Could not read who the notice tells: {e}"))
+    })
+}
+
 async fn openstack_notice_preview(
     State(state): State<Arc<CoreDomainState>>,
     Path(notice_id): Path<String>,
@@ -7276,24 +6318,7 @@ async fn openstack_notice_preview(
             DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
         })?;
         let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
-        let email: Option<String> = row.try_get("email").unwrap_or(None);
-        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
-        let status_page_id: Option<Uuid> = row.try_get("statusPageId").unwrap_or(None);
-
-        let (channel, address) =
-            if let Some(e) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                (Some("email"), e.to_string())
-            } else if let Some(w) = webhook_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                (Some("webhook"), w.to_string())
-            } else if let Some(sp) = status_page_id {
-                (Some("statusPage"), sp.to_string())
-            } else {
-                (None, String::new())
-            };
+        let tells = notice_address_of(&state, &row)?;
 
         let preview_token = Uuid::new_v4().to_string();
         sqlx::query(
@@ -7345,8 +6370,8 @@ async fn openstack_notice_preview(
 
         return Ok(Json(json!({
             "previewToken": preview_token,
-            "channel": channel,
-            "address": address,
+            "channel": tells.channel().map(NoticeChannel::name),
+            "address": tells.address(),
             "projectId": os_proj,
             "projectName": project_name,
             "isProjectInCloud": is_project_in_cloud,
@@ -7440,28 +6465,16 @@ async fn openstack_notice_turn_on(
             DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
         })?;
         let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
-        let email: Option<String> = row.try_get("email").unwrap_or(None);
-        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
-        let status_page_id: Option<Uuid> = row.try_get("statusPageId").unwrap_or(None);
-
-        let recipient = if let Some(e) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            e.to_string()
-        } else if let Some(w) = webhook_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            validate_outbound_http_url(w, "webhookUrl", true)
-                .map_err(|e| DomainError::BadData(e.to_string()))?;
-            w.to_string()
-        } else if let Some(sp) = status_page_id {
-            sp.to_string()
-        } else {
+        let tells = notice_address_of(&state, &row)?;
+        let Some(recipient) = tells.recipient() else {
             return Err(DomainError::BadData(
-                "Add an email address, webhook URL, or status page before turning this notice on."
-                    .to_string(),
+                "A notice tells one email, one webhook or one status page.".to_string(),
             ));
         };
+        if let Some(url) = &tells.webhook_url {
+            validate_outbound_http_url(url, "webhookUrl", true)
+                .map_err(|e| DomainError::BadData(e.to_string()))?;
+        }
 
         let proj_exists: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
@@ -7495,7 +6508,11 @@ async fn openstack_notice_turn_on(
         )
         .bind(notice_uuid)
         .bind(caller_user_id)
-        .bind(&recipient)
+        // It holds a copy of the webhook's address, so it is kept encrypted at rest as it is.
+        .bind(ou_crypto::encrypt(
+            &recipient,
+            &state.config.encryption_secret,
+        ))
         .execute(pool)
         .await
         .map_err(|e| {
@@ -7765,6 +6782,10 @@ async fn handle_openstack_notice_cloud_action(
             .execute(pool)
             .await
             .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create status page: {e}")))?;
+            // Made through `StatusPageService.create`, it took its project's label and owner
+            // rules (`onCreateSuccess`).
+            apply_rules_to_discovered_resource(pool, "StatusPage", &project_id, &sp_id.to_string())
+                .await;
 
             for (order, grp) in (1i32..).zip(
                 plan.get("groups")
@@ -7881,6 +6902,8 @@ async fn handle_openstack_notice_cloud_action(
             .execute(pool)
             .await
             .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create project status page: {e}")))?;
+            apply_rules_to_discovered_resource(pool, "StatusPage", &project_id, &sp_id.to_string())
+                .await;
 
             let _ = sqlx::query(
                 r#"INSERT INTO "OpenStackProjectNotice"
@@ -7926,7 +6949,7 @@ async fn handle_openstack_notice_cloud_action(
             } else {
                 sqlx::query(
                     r#"SELECT "_id", "openStackProjectId", "email", "webhookUrl", "statusPageId",
-                              "isEnabled", "previewedRecipient"
+                              "isEnabled", "previewSeenAt", "previewedRecipient"
                        FROM "OpenStackProjectNotice"
                        WHERE "openStackCloudId" = $1
                          AND "projectId" = $2
@@ -7943,25 +6966,20 @@ async fn handle_openstack_notice_cloud_action(
 
             let mut told: Vec<Value> = Vec::new();
             let mut told_projects: HashSet<String> = HashSet::new();
-            for n in notices {
-                let is_en: bool = n.try_get("isEnabled").unwrap_or(false);
-                let os_p: String = n.try_get("openStackProjectId").unwrap_or_default();
-                let email: Option<String> = n.try_get("email").unwrap_or(None);
-                let webhook: Option<String> = n.try_get("webhookUrl").unwrap_or(None);
-                let sp: Option<Uuid> = n.try_get("statusPageId").unwrap_or(None);
-                let previewed: Option<String> = n.try_get("previewedRecipient").unwrap_or(None);
-                let recipient = email
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| webhook.filter(|s| !s.trim().is_empty()))
-                    .or_else(|| sp.map(|u| u.to_string()));
-                if is_en && recipient.is_some() && previewed == recipient {
-                    told_projects.insert(os_p.clone());
-                    told.push(json!({
-                        "noticeId": n.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                        "projectId": os_p,
-                        "recipient": recipient,
-                    }));
+            for notice in &notices {
+                let read = |stored: &str| state.config.read_stored_value(stored);
+                if !is_notice_armed(notice, &read).unwrap_or(false) {
+                    continue;
                 }
+                let tells = notice_address_of(&state, notice)?;
+                let os_p: String = notice.try_get("openStackProjectId").unwrap_or_default();
+                told_projects.insert(os_p.clone());
+                told.push(json!({
+                    "noticeId": notice.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+                    "projectId": os_p,
+                    "channel": tells.channel().map(NoticeChannel::name),
+                    "address": tells.address(),
+                }));
             }
             let not_told: Vec<Value> = affected_projects
                 .iter()
@@ -8082,7 +7100,16 @@ async fn storage_array_summary(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&id, "Invalid resource scope ID.")?;
-    let (project_id, _, _) = auth_project_request(&st, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&st, &headers, qp, &body, false).await?;
+    assert_can_see(
+        &st,
+        "StorageArray",
+        &sid,
+        &project_id,
+        &props,
+        "Storage Array not found",
+    )
+    .await?;
 
     let mut counts_by_kind = Map::new();
     let mut unhealthy_hardware_count: i64 = 0;
@@ -8173,17 +7200,25 @@ async fn iot_device_summary(
 // CloudResourceAPI, CloudConnectionAPI & ResourceAiAccessAPI
 // ============================================================================
 
+/// `POST /cloud-resource/app-platforms-summary` (Node's `CloudResourceAPI`): App Platforms at
+/// a glance, each table counted as the caller may read it (`app_platforms::summary`). The
+/// windows are read first - a request that names one wrongly is refused before anything is -
+/// then the caller, who reads a project's records: any principal of the project, a master
+/// admin among them, as Node's `assertTenantScoped` and the ORM let them.
 async fn cloud_app_platforms_summary(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "platforms": [],
-    })))
+    let payload = parse_json_object(&body)?;
+    let windows = read_app_platforms_summary_windows(&payload)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_reads_project_records(&props, &project_id)?;
+    Ok(Json(
+        app_platforms_summary(&state, &project_id, &props, windows).await?,
+    ))
 }
 
 async fn cloud_connection_test(
@@ -8657,6 +7692,10 @@ async fn cloud_aws_role_setup(
     }))
 }
 
+/// `GET /cloud-connection/app-service-site/:cloudResourceId/activity` (Node's
+/// `CloudConnectionAPI`): an Azure App Service app's instances, deployments and image, asked
+/// of Azure now through the site's connection, for a person of the project who may read the
+/// site (`app_platforms::app_service_activity`).
 async fn cloud_app_service_site_activity(
     State(state): State<Arc<CoreDomainState>>,
     Path(rid_raw): Path<String>,
@@ -8667,12 +7706,9 @@ async fn cloud_app_service_site_activity(
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "cloudResourceId": rid,
-        "instances": [],
-        "deployments": [],
-    })))
+    Ok(Json(
+        read_app_service_site_activity(&state, &project_id, &rid, &props).await?,
+    ))
 }
 
 fn extract_resource_ai_target(
@@ -8701,8 +7737,18 @@ async fn resource_ai_status(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -8812,8 +7858,18 @@ async fn resource_ai_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Update,
+    )
+    .await?;
     let results = state
         .cloud_client
         .run_ai_access_test(&project_id, &rtype, &rid)
@@ -8947,8 +8003,18 @@ async fn resource_ai_organization(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     let mut accounts = Vec::new();
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
@@ -9074,8 +8140,18 @@ async fn resource_ai_logs(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     let (investigations, fixes) = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -9099,8 +8175,18 @@ async fn resource_ai_insights(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     let insights = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;

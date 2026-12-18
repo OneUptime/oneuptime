@@ -16,7 +16,7 @@ use crate::state::{
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
     StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
     StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, ToolImportRunRecord, UnsubscribedSubscriberOutcome,
+    StoredFile, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -187,7 +187,8 @@ const STATUS_PAGE_COLUMNS: &str = r#"
     sp."_id", sp."projectId", sp."name", sp."pageTitle", sp."description", sp."pageDescription",
     sp."defaultLanguage", sp."theme", sp."visualTheme", sp."isPublicStatusPage",
     sp."isArchived", sp."enableSearchEngineIndexing", sp."enableMasterPassword",
-    sp."masterPassword", sp."masterPasswordSalt", sp."showAnnouncementsOnStatusPage",
+    sp."masterPassword", sp."masterPasswordSalt", sp."ipWhitelist", sp."requireSsoForLogin",
+    sp."showAnnouncementsOnStatusPage",
     sp."showScheduledMaintenanceEventsOnStatusPage", sp."faviconFileId", sp."logoFileId",
     sp."darkThemeLogoFileId", sp."coverImageFileId",
     COALESCE((SELECT p."isBlocked" FROM "Project" p WHERE p."_id" = sp."projectId" AND p."deletedAt" IS NULL LIMIT 1), FALSE) AS "isProjectBlocked",
@@ -273,20 +274,24 @@ const FORM_DOMAIN_JOIN: &str = r#"
     ) fd ON true
 "#;
 
-fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
-    let fields = match row.try_get::<Option<Value>, _>("fields")? {
-        Some(Value::Array(fields)) => fields,
-        _ => Vec::new(),
-    };
-    // `getFormIpAllowlistEntries`: one entry a line, trimmed, blanks dropped.
-    let ip_allowlist = row
-        .try_get::<Option<String>, _>("ipWhitelist")?
+/// The entries of an `ipWhitelist` column (`getFormIpAllowlistEntries`): one a line,
+/// trimmed, blanks dropped.
+pub(crate) fn ip_allowlist_of(stored: Option<String>) -> Vec<String> {
+    stored
         .unwrap_or_default()
         .lines()
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .map(ToString::to_string)
-        .collect();
+        .collect()
+}
+
+fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
+    let fields = match row.try_get::<Option<Value>, _>("fields")? {
+        Some(Value::Array(fields)) => fields,
+        _ => Vec::new(),
+    };
+    let ip_allowlist = ip_allowlist_of(row.try_get("ipWhitelist")?);
     Ok(FormRecord {
         id: id_text(row, "_id")?,
         project_id: id_text(row, "projectId")?,
@@ -404,6 +409,8 @@ impl PgPlatformStore {
             is_public: row.try_get("isPublicStatusPage")?,
             is_archived: row.try_get("isArchived")?,
             is_project_blocked: row.try_get("isProjectBlocked")?,
+            ip_allowlist: ip_allowlist_of(row.try_get("ipWhitelist")?),
+            require_sso_for_login: row.try_get("requireSsoForLogin")?,
             is_search_engine_indexing_enabled: row.try_get("enableSearchEngineIndexing")?,
             master_password,
             sso_enabled: row.try_get("ssoEnabled")?,
@@ -714,7 +721,11 @@ impl PlatformStore for PgPlatformStore {
                 .await
         } else {
             self.status_page_where(
+                // A custom domain opens its page while the project's domain it is under is
+                // verified (`StatusPageService.resolveCustomDomainOrNull`).
                 r#"sp."_id" = (SELECT d."statusPageId" FROM "StatusPageDomain" d
+                   JOIN "Domain" parent ON parent."_id" = d."domainId"
+                     AND parent."isVerified" = true AND parent."deletedAt" IS NULL
                    WHERE lower(d."fullDomain") = lower($1) AND d."deletedAt" IS NULL
                    ORDER BY d."createdAt" DESC LIMIT 1)"#,
                 needle,
@@ -787,7 +798,9 @@ impl PlatformStore for PgPlatformStore {
         let row = sqlx::query(
             r#"SELECT "projectId", "embeddedOverallStatusToken" FROM "StatusPage"
                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                 AND "enableEmbeddedOverallStatus" = true AND "isArchived" = false"#,
+                 AND "enableEmbeddedOverallStatus" = true AND "isArchived" = false
+                 AND NOT EXISTS (SELECT 1 FROM "Project" p
+                                 WHERE p."_id" = "StatusPage"."projectId" AND p."isBlocked")"#,
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -879,22 +892,13 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn is_status_page_private_user_email(
-        &self,
-        status_page_id: &str,
-        email: &str,
-    ) -> StoreResult<bool> {
-        self.pg_is_status_page_private_user_email(status_page_id, email)
-            .await
-    }
-
-    async fn has_active_status_page_private_session(
+    async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
-    ) -> StoreResult<bool> {
-        self.pg_has_active_status_page_private_session(status_page_id, session_id, private_user_id)
+    ) -> StoreResult<Option<String>> {
+        self.pg_signed_in_status_page_reader(status_page_id, session_id, private_user_id)
             .await
     }
 
@@ -995,6 +999,8 @@ impl PlatformStore for PgPlatformStore {
         let sql = format!(
             r#"SELECT {FORM_COLUMNS} FROM "Form" f
                JOIN "FormDomain" fd ON fd."formId" = f."_id" AND fd."deletedAt" IS NULL
+               JOIN "Domain" parent ON parent."_id" = fd."domainId"
+                 AND parent."isVerified" = true AND parent."deletedAt" IS NULL
                WHERE f."deletedAt" IS NULL AND lower(fd."fullDomain") = lower($1)
                ORDER BY fd."createdAt" DESC LIMIT 1"#
         );
@@ -1229,26 +1235,6 @@ impl PlatformStore for PgPlatformStore {
 
     async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
         self.pg_delete_short_link(short_id).await
-    }
-
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        self.pg_list_tool_import_runs(project_id, limit).await
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>> {
-        self.pg_get_tool_import_run(project_id, run_id).await
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
-        self.pg_upsert_tool_import_run(record).await
     }
 
     async fn topology_service_map(

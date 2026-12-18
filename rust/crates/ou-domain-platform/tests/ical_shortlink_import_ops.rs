@@ -3,8 +3,8 @@
 //!   wire invariants, 30d rotation grace, kill switch 503, render cap 4 + Warning 110,
 //!   MAX_EVENTS = 5000 auto-shrink, constant fallback, session management)
 //! - `ShortLinkAPI` (`"status"`, 8-char `shortId`, redirect, 3-day billing TTL)
-//! - `ToolImportAPI`'s refusals made before anything is kept (the runs
-//!   themselves are tested against PostgreSQL in `ou-app`)
+//! - `ToolImportAPI`'s refusals made before anything is kept, and its file
+//!   upload (the runs themselves are tested against PostgreSQL in `ou-app`)
 //! - `StatusAPI` & `VersionAPI` (dual mount `/<appName>` & `/`, 5s cache for success &
 //!   failure, single-flight dedup, 3500ms `/status/ready` timeout, ClickHouse omitted from
 //!   readiness, process-only `/status/live`, graceful shutdown).
@@ -21,13 +21,15 @@ use ou_domain_platform::ical_shortlink_import_ops::{
     serialize_icalendar, validate_iso_duration, ICalendarEvent, ICalendarMeta, CALENDAR_MAX_EVENTS,
     ICALENDAR_MAX_LINE_OCTETS, STALE_WARNING_HEADER,
 };
+use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     CalendarFeedKind, CalendarShiftEvent, InMemoryDataSourceExecutor, InMemoryHealthProbe,
     InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig, PlatformDomainState,
     ScheduledMaintenanceRecord,
 };
+use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::PlatformError;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -2114,22 +2116,40 @@ async fn tool_import_validation_error_messages_match_node() -> TestResult {
         (
             "/api/tool-import/read",
             json!({ "source": "SplunkOnCall", "apiKey": "k" }),
-            "OneUptime cannot import from Splunk On-Call yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
+            "Paste your Splunk On-Call API ID.",
         ),
         (
             "/api/tool-import/read",
             json!({ "source": "GrafanaOnCall", "apiKey": "k" }),
-            "OneUptime cannot import from Grafana OnCall yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
+            "Paste your Grafana OnCall API URL.",
         ),
+        (
+            "/api/tool-import/read",
+            json!({ "source": "GrafanaOnCall", "apiUrl": "oncall", "apiKey": "k" }),
+            "That does not look like your Grafana OnCall API URL. Copy it from Grafana OnCall's settings.",
+        ),
+        // A server that keeps off private networks sends a key over https only.
+        (
+            "/api/tool-import/read",
+            json!({ "source": "GrafanaOnCall", "apiUrl": "http://oncall.example.com/api/v1/", "apiKey": "k" }),
+            "The Grafana OnCall API URL must start with https://.",
+        ),
+        // The file is read before anything is kept: one that is not a backup
+        // is refused in Node's words.
         (
             "/api/tool-import/upload",
             json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
-            "OneUptime cannot import from Uptime Kuma yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
+            "This file is not an Uptime Kuma backup: it has no list of monitors.",
+        ),
+        (
+            "/api/tool-import/upload",
+            json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": " \n" }),
+            "Choose the file to read.",
         ),
         (
             "/api/tool-import/upload",
             json!({ "source": "PagerDuty", "fileName": "a.json", "content": "{}" }),
-            "PagerDuty is read over its API, not from a file.",
+            "This tool is read with its API key, not from a file.",
         ),
     ];
 
@@ -2141,6 +2161,86 @@ async fn tool_import_validation_error_messages_match_node() -> TestResult {
             payload["message"], expected_msg,
             "unexpected ToolImport validation message for {path} {body}"
         );
+    }
+    Ok(())
+}
+
+/// `POST /tool-import/upload` reads an Uptime Kuma backup at once and answers
+/// the run it made, which waits to be reviewed by the person who uploaded it.
+/// Neither the file nor a secret in it is kept.
+#[tokio::test]
+async fn an_uploaded_backup_answers_a_run_to_review_and_is_not_kept() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, user) = (Uuid::new_v4(), Uuid::new_v4());
+    ensure_project(&pool, project).await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 'Ann Archer', $2, $3, 1, 'System', now(), now())"#,
+    )
+    .bind(user)
+    .bind(format!("ann-{}@example.test", user.simple()))
+    .bind(format!("u-{}", user.simple()))
+    .execute(&pool)
+    .await?;
+    let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = PlatformDomainState::with_components(
+        config,
+        store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    );
+    let router = common::router(Arc::new(state));
+    let (project_id, user_id) = (project.to_string(), user.to_string());
+    let owner = user_headers(&user_id, &project_id);
+    let backup = json!({
+        "version": "1.23.11",
+        "notificationList": [{ "config": "{\"smtpPassword\":\"kuma-notification-secret\"}" }],
+        "monitorList": [{
+            "id": 7, "name": "Home page", "type": "http", "url": "https://example.com",
+            "interval": 60, "active": true,
+            "headers": "{\"Authorization\":\"Bearer kuma-header-secret\"}",
+            "basic_auth_user": "ops", "basic_auth_pass": "kuma-sign-in-secret"
+        }]
+    });
+    let answer = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/upload",
+        &owner,
+        &json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": backup.to_string() }),
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?);
+    let body = answer.json()?;
+    let run_id = body["runId"].as_str().ok_or("the run's id")?;
+
+    // The Dashboard asks for the run next, and shows what it would make.
+    let path = format!("/api/tool-import/run/{run_id}");
+    let run = send(&router, Method::GET, &path, &owner, None)
+        .await?
+        .json()?;
+    assert_eq!(run["run"]["status"], "ReadyToReview", "{run}");
+    assert_eq!(run["run"]["accountName"], "backup.json", "{run}");
+    assert_eq!(run["plan"]["items"][0]["key"], "Monitor:7", "{run}");
+    assert_eq!(run["plan"]["items"][0]["name"], "Home page", "{run}");
+
+    let kept: Value =
+        sqlx::query_scalar(r#"SELECT to_jsonb(r) FROM "ToolImportRun" r WHERE "_id" = $1::uuid"#)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?;
+    pool.close().await;
+    drop(database);
+    assert_eq!(kept["apiKey"], Value::Null);
+    assert_eq!(kept["createdByUserId"], json!(user_id));
+    for secret in [
+        "kuma-notification-secret",
+        "kuma-header-secret",
+        "kuma-sign-in-secret",
+    ] {
+        assert!(!kept.to_string().contains(secret), "{secret} is kept");
     }
     Ok(())
 }

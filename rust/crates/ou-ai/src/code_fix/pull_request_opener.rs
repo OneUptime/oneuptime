@@ -9,6 +9,9 @@
 //! on the others - while OneUptime's server reaches the host
 //! ([`CodeHostConnectionApi`]).
 //!
+//! A new pull request then asks the code owners of what it changes to review it
+//! ([`reviewers`]); that they cannot be asked never fails it.
+//!
 //! Nothing is opened but what the host opened: where the host cannot be reached through the
 //! connection now, or the server has nothing to reach it with, it is refused, saying so, as
 //! is a GitHub repository on a server with no GitHub App. A Git repository gets a pushed
@@ -17,6 +20,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use ou_code_host::code_owners::CodeOwnerReviewers;
+use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{FixPullRequest, GitHubApp, OpenedPullRequest};
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::http::{
@@ -28,6 +33,7 @@ use ou_db_pg::PgService;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::reviewers::{self, NewPullRequest};
 use crate::store::{AiPipelineStore, CodeFixRepositoryRecord};
 use crate::AiError;
 
@@ -96,6 +102,26 @@ pub struct FixPullRequestRequest {
     pub title: String,
     /// Its description, held to [`MAX_PULL_REQUEST_BODY_LENGTH`].
     pub body: String,
+    /// How the worker's build and test of the change went, when it says so in a word this
+    /// server knows ([`read_verification_status`]).
+    pub runner_verification_status: Option<String>,
+    /// What that verification says.
+    pub runner_verification_summary: Option<String>,
+    /// The files the change touches, whose code owners are asked to review it: none when the
+    /// worker said none, or asked for no reviews (`requestCodeOwnersReview: false`).
+    pub changed_files: Vec<String>,
+}
+
+/// The words a worker's build and test of a change can end in (`FixVerificationStatus`).
+pub const VERIFICATION_STATUSES: [&str; 3] = ["Passed", "Failed", "Skipped"];
+
+/// A verification status a worker sent, when this server knows it: the column is a typed
+/// word, and the worker may be older or newer than this server.
+pub fn read_verification_status(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|status| VERIFICATION_STATUSES.contains(status))
+        .map(ToString::to_string)
 }
 
 impl FixPullRequestRequest {
@@ -134,6 +160,18 @@ impl FixPullRequestRequest {
             base_ref_name,
             title: title.chars().take(MAX_PULL_REQUEST_TITLE_LENGTH).collect(),
             body: truncate_body(body),
+            runner_verification_status: read_verification_status(
+                data.get("runnerVerificationStatus"),
+            ),
+            runner_verification_summary: data
+                .get("runnerVerificationSummary")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            changed_files: if data.get("requestCodeOwnersReview") == Some(&Value::Bool(false)) {
+                Vec::new()
+            } else {
+                reviewers::read_changed_files(data.get("changedFiles"))
+            },
         })
     }
 }
@@ -211,19 +249,76 @@ pub fn host_not_served_message(kind: CodeRepositoryType) -> String {
 pub struct CodeHosts {
     db: Arc<PgService>,
     transport: Arc<dyn CodeHostTransport>,
+    /// Whether the server keeps out private addresses (`DataSourceEgressGuard
+    /// .shouldBlockPrivateAddresses`): a global Runner reaches a private network only where
+    /// the server does.
+    blocks_private_addresses: bool,
+    /// The release this server runs (`APP_VERSION`), which a Runner too old for a
+    /// repository is told to update to.
+    server_version: Option<String>,
 }
 
 impl CodeHosts {
     /// Reads connections with `db`, reaches their servers through `transport`.
     pub fn new(db: Arc<PgService>, transport: Arc<dyn CodeHostTransport>) -> Self {
-        Self { db, transport }
+        Self {
+            db,
+            transport,
+            blocks_private_addresses: false,
+            server_version: None,
+        }
     }
 
     /// What the server reaches them with in production: the egress guard, which keeps out
     /// private addresses where `block_private` (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, and
     /// always on OneUptime Cloud).
     pub fn guarded(db: Arc<PgService>, block_private: bool) -> Self {
-        Self::new(db, Arc::new(GuardedTransport::new(block_private)))
+        let mut code_hosts = Self::new(db, Arc::new(GuardedTransport::new(block_private)));
+        code_hosts.blocks_private_addresses = block_private;
+        code_hosts
+    }
+
+    /// Says the server keeps out private addresses, as [`Self::guarded`] does - for a test
+    /// that reaches its own servers through another transport.
+    pub fn with_private_addresses_blocked(mut self, blocks: bool) -> Self {
+        self.blocks_private_addresses = blocks;
+        self
+    }
+
+    /// The release this server runs (`APP_VERSION`), named to a Runner too old for a
+    /// repository.
+    pub fn with_server_version(mut self, version: Option<String>) -> Self {
+        self.server_version = version.filter(|version| !version.is_empty());
+        self
+    }
+
+    /// The database the connections are read from.
+    pub(crate) fn db(&self) -> &Arc<PgService> {
+        &self.db
+    }
+
+    /// The transport every request to a Git server goes through.
+    pub(crate) fn transport(&self) -> &Arc<dyn CodeHostTransport> {
+        &self.transport
+    }
+
+    /// Whether the server keeps out private addresses.
+    pub(crate) fn blocks_private_addresses(&self) -> bool {
+        self.blocks_private_addresses
+    }
+
+    /// The release this server runs, when known.
+    pub(crate) fn server_version(&self) -> Option<&str> {
+        self.server_version.as_deref()
+    }
+
+    /// The short-lived GitLab tokens code fixes push with, made and revoked through these
+    /// connections (`CodeRepositoryMintedTokens`).
+    pub fn minted_tokens(&self) -> ou_code_host::minted_tokens::MintedTokens {
+        ou_code_host::minted_tokens::MintedTokens::new(
+            Arc::clone(&self.db),
+            Arc::clone(&self.transport),
+        )
     }
 
     /// The server of repository `repository_id`, through its connection - or none while it
@@ -244,12 +339,37 @@ impl CodeHosts {
     }
 }
 
+impl CodeHosts {
+    /// As [`Self::connection_api`], for reading the repository's code alone, which a plain Git
+    /// repository's server answers too (`CodeHostAccess.getReader`).
+    pub(crate) async fn reader(
+        &self,
+        repository_id: Uuid,
+    ) -> Result<Option<CodeHostConnectionApi>, ou_db_pg::DbError> {
+        CodeHostConnectionApi::for_reading(
+            Arc::clone(&self.db),
+            Arc::clone(&self.transport),
+            repository_id,
+        )
+        .await
+    }
+}
+
 impl fmt::Debug for CodeHosts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodeHosts")
             .field("transport", &self.transport)
             .finish_non_exhaustive()
     }
+}
+
+/// A fix's pull request, opened, and who was asked to review it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedFix {
+    /// The pull request, as the host answered it.
+    pub pull_request: OpenedPullRequest,
+    /// The code owners asked to review it.
+    pub asked: CodeOwnerReviewers,
 }
 
 /// Opens the fix's pull request on the repository's host (`CodeFixPullRequestOpener.open`),
@@ -260,7 +380,7 @@ pub async fn open(
     code_hosts: Option<&CodeHosts>,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
-) -> Result<OpenedPullRequest, AiError> {
+) -> Result<OpenedFix, AiError> {
     match CodeRepositoryType::read(Some(repository.repository_hosted_at.as_str())) {
         CodeRepositoryType::GitHub => open_on_github(store, github_app, repository, request).await,
         CodeRepositoryType::Git => Err(AiError::BadData(
@@ -288,7 +408,7 @@ async fn open_on_code_host(
     kind: CodeRepositoryType,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
-) -> Result<OpenedPullRequest, AiError> {
+) -> Result<OpenedFix, AiError> {
     let term = kind.pull_request_term();
     let Some(mut api) = code_hosts.connection_api(&repository.id).await? else {
         return Err(AiError::BadData(format!(
@@ -364,13 +484,30 @@ async fn open_on_code_host(
     } else {
         opened.html_url
     };
-    Ok(OpenedPullRequest {
-        id: opened.id,
-        number: opened.number,
-        html_url,
-        title: request.title.clone(),
-        is_new,
+    let asked = if is_new {
+        reviewers::ask_on_code_host(&mut api, kind, new_pull_request(request, opened.number)).await
+    } else {
+        CodeOwnerReviewers::default()
+    };
+    Ok(OpenedFix {
+        pull_request: OpenedPullRequest {
+            id: opened.id,
+            number: opened.number,
+            html_url,
+            title: request.title.clone(),
+            is_new,
+        },
+        asked,
     })
+}
+
+/// The pull request `request` opened as `number`, for its reviewers.
+fn new_pull_request(request: &FixPullRequestRequest, number: i64) -> NewPullRequest<'_> {
+    NewPullRequest {
+        number,
+        base_ref_name: &request.base_ref_name,
+        changed_files: &request.changed_files,
+    }
 }
 
 /// Opens it on GitHub through the installation the repository's project is bound to - the
@@ -380,7 +517,7 @@ async fn open_on_github(
     github_app: Option<&GitHubApp>,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
-) -> Result<OpenedPullRequest, AiError> {
+) -> Result<OpenedFix, AiError> {
     let app = github_app
         .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_MESSAGE.to_string()))?;
     let bound = store
@@ -403,17 +540,33 @@ async fn open_on_github(
             GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
         ));
     }
-    app.open_fix_pull_request(&FixPullRequest {
-        installation_id,
-        organization_name: &repository.organization_name,
-        repository_name: &repository.repository_name,
-        base_branch_name: &request.base_ref_name,
-        head_branch_name: &request.head_ref_name,
-        title: &request.title,
-        body: &request.body,
+    let pull_request = app
+        .open_fix_pull_request(&FixPullRequest {
+            installation_id,
+            organization_name: &repository.organization_name,
+            repository_name: &repository.repository_name,
+            base_branch_name: &request.base_ref_name,
+            head_branch_name: &request.head_ref_name,
+            title: &request.title,
+            body: &request.body,
+        })
+        .await
+        .map_err(|error| AiError::BadData(error.to_string()))?;
+    let asked = if pull_request.is_new {
+        let repository = ConversationRepository {
+            installation_id,
+            organization_name: &repository.organization_name,
+            repository_name: &repository.repository_name,
+        };
+        let opened = new_pull_request(request, pull_request.number);
+        reviewers::ask_on_github(app, repository, opened).await
+    } else {
+        CodeOwnerReviewers::default()
+    };
+    Ok(OpenedFix {
+        pull_request,
+        asked,
     })
-    .await
-    .map_err(|error| AiError::BadData(error.to_string()))
 }
 
 #[cfg(test)]
@@ -445,6 +598,9 @@ mod tests {
                 "baseBranch": "main",
                 "title": "  Fix the checkout  ",
                 "description": "Guards a null cart.",
+                "runnerVerificationStatus": "Passed",
+                "runnerVerificationSummary": "Build and tests passed.",
+                "changedFiles": ["src/cart.rs"],
             }))
             .ok(),
             Some(FixPullRequestRequest {
@@ -453,7 +609,37 @@ mod tests {
                 base_ref_name: "main".to_string(),
                 title: "Fix the checkout".to_string(),
                 body: "Guards a null cart.".to_string(),
+                runner_verification_status: Some("Passed".to_string()),
+                runner_verification_summary: Some("Build and tests passed.".to_string()),
+                changed_files: vec!["src/cart.rs".to_string()],
             })
+        );
+        // A worker that wants no reviews asked for says so.
+        assert_eq!(
+            request(json!({
+                "codeRepositoryId": repository,
+                "headRefName": "oneuptime/fix-0f8fad5b",
+                "baseRefName": "main",
+                "title": "Fix",
+                "changedFiles": ["src/cart.rs"],
+                "requestCodeOwnersReview": false,
+            }))
+            .map(|request| request.changed_files)
+            .ok(),
+            Some(Vec::new())
+        );
+        // A word this server does not know is left out, not refused.
+        assert_eq!(
+            request(json!({
+                "codeRepositoryId": repository,
+                "headRefName": "oneuptime/fix-0f8fad5b",
+                "baseRefName": "main",
+                "title": "Fix",
+                "runnerVerificationStatus": "Flaky",
+            }))
+            .ok()
+            .and_then(|request| request.runner_verification_status),
+            None
         );
         assert_eq!(
             refusal(request(json!({ "codeRepositoryId": "repo-1" }))),

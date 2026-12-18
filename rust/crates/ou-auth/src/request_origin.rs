@@ -1073,11 +1073,13 @@ pub const SAML_SIGN_IN_AGAIN_REQUEST_PREFIX: &str = "ONEUPTIME_SIGN_IN_AGAIN_";
 /// Purpose label used to derive the HMAC key for SAML `SignInAgain` request IDs.
 const SAML_SIGN_IN_AGAIN_PURPOSE: &str = "saml-sign-in-again-request";
 
-/// Creates a signed SAML `AuthnRequest` ID encoding `requested_at` (epoch ms in
-/// base36), an 8-byte random nonce, and a 32-hex-char HMAC-SHA256 signature
-/// (`SamlSignInAgainRequest.create`, #13891).
+/// Creates a signed SAML `AuthnRequest` ID for the provider `provider_id` encoding
+/// `requested_at` (epoch ms in base36), an 8-byte random nonce, and a 32-hex-char HMAC-SHA256
+/// signature over the provider, the time and the nonce (Node's `SignInAgain.createSamlRequestId`):
+/// a response of another provider names no request of this one.
 pub fn create_saml_sign_in_again_request_id(
     key: &TokenSigningKey,
+    provider_id: &str,
     requested_at: DateTime<Utc>,
 ) -> String {
     let ms = u64::try_from(requested_at.timestamp_millis().max(0)).unwrap_or(0);
@@ -1085,15 +1087,17 @@ pub fn create_saml_sign_in_again_request_id(
     let mut nonce = [0u8; 8];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
     let nonce_hex = hex::encode(nonce);
-    let sig = sign_saml_request_parts(key, &ts_b36, &nonce_hex);
+    let sig = sign_saml_request_parts(key, provider_id, &ts_b36, &nonce_hex);
     format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}{ts_b36}_{nonce_hex}_{sig}")
 }
 
 /// Verifies a SAML `InResponseTo` request ID created by
-/// [`create_saml_sign_in_again_request_id`] in constant time and returns its
-/// `requested_at` timestamp, or `None` if invalid or tampered (#13891).
+/// [`create_saml_sign_in_again_request_id`] for the provider `provider_id` in constant time and
+/// returns its `requested_at` timestamp, or `None` if invalid, tampered or another provider's
+/// (Node's `SignInAgain.readSamlRequestId`).
 pub fn read_saml_sign_in_again_request_id(
     key: &TokenSigningKey,
+    provider_id: &str,
     request_id: &str,
 ) -> Option<DateTime<Utc>> {
     let rest = request_id
@@ -1112,7 +1116,7 @@ pub fn read_saml_sign_in_again_request_id(
     {
         return None;
     }
-    let expected = sign_saml_request_parts(key, ts_b36, nonce_hex);
+    let expected = sign_saml_request_parts(key, provider_id, ts_b36, nonce_hex);
     if !bool::from(
         expected
             .as_bytes()
@@ -1125,10 +1129,24 @@ pub fn read_saml_sign_in_again_request_id(
     DateTime::<Utc>::from_timestamp_millis(ms_i64)
 }
 
-fn sign_saml_request_parts(key: &TokenSigningKey, ts_b36: &str, nonce_hex: &str) -> String {
-    let payload = format!("{SAML_SIGN_IN_AGAIN_PURPOSE}:{ts_b36}:{nonce_hex}");
-    let digest = ou_crypto::derive_purpose_key(key.active_key(), &payload);
-    hex::encode(&digest[..16])
+/// HMAC-SHA256 under the key of this purpose alone over the provider (lowercase), the time and
+/// the nonce, the first 32 hex characters (Node's `SignInAgain.signSamlRequestId`).
+fn sign_saml_request_parts(
+    key: &TokenSigningKey,
+    provider_id: &str,
+    ts_b36: &str,
+    nonce_hex: &str,
+) -> String {
+    let purpose_key = ou_crypto::derive_purpose_key(key.active_key(), SAML_SIGN_IN_AGAIN_PURPOSE);
+    let message = format!(
+        "{}|{ts_b36}|{nonce_hex}",
+        provider_id.trim().to_ascii_lowercase()
+    );
+    let tag = aws_lc_rs::hmac::sign(
+        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &purpose_key),
+        message.as_bytes(),
+    );
+    hex::encode(&tag.as_ref()[..16])
 }
 
 fn encode_base36(mut value: u64) -> String {
@@ -1491,14 +1509,34 @@ mod tests {
             TokenSigningKey::from_encryption_secret(Some("other-saml-sign-in-again-key-00"));
         let now =
             DateTime::<Utc>::from_timestamp_millis(1_730_000_123_456).unwrap_or_else(Utc::now);
-        let id = create_saml_sign_in_again_request_id(&key, now);
+        let provider = "5e000000-0000-4000-8000-0000000000aa";
+        let id = create_saml_sign_in_again_request_id(&key, provider, now);
         assert!(id.starts_with(SAML_SIGN_IN_AGAIN_REQUEST_PREFIX));
-        assert_eq!(read_saml_sign_in_again_request_id(&key, &id), Some(now));
-        assert_eq!(read_saml_sign_in_again_request_id(&other, &id), None);
+        assert_eq!(
+            read_saml_sign_in_again_request_id(&key, provider, &id),
+            Some(now)
+        );
+        assert_eq!(
+            read_saml_sign_in_again_request_id(&key, &provider.to_ascii_uppercase(), &id),
+            Some(now)
+        );
+        assert_eq!(
+            read_saml_sign_in_again_request_id(&other, provider, &id),
+            None
+        );
+        // Another provider of the same server names no request of this one.
+        let another = "5e000000-0000-4000-8000-0000000000bb";
+        assert_eq!(read_saml_sign_in_again_request_id(&key, another, &id), None);
         let mut tampered = id.clone();
         tampered.pop();
         tampered.push(if id.ends_with('a') { 'b' } else { 'a' });
-        assert_eq!(read_saml_sign_in_again_request_id(&key, &tampered), None);
-        assert_eq!(read_saml_sign_in_again_request_id(&key, "_plain_id"), None);
+        assert_eq!(
+            read_saml_sign_in_again_request_id(&key, provider, &tampered),
+            None
+        );
+        assert_eq!(
+            read_saml_sign_in_again_request_id(&key, provider, "_plain_id"),
+            None
+        );
     }
 }

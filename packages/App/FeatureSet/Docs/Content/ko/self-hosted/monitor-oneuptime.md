@@ -336,9 +336,11 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP 요청
 
-OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다.
+OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 �
 
 ### 백그라운드 작업과 큐
 
-OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다.
+OneUptime이 PostgreSQL의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업�
 | `worker.job.wait.duration` | 히스토그램 | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 워커가 시작하기 전까지 각 작업이 큐에서 기다린 시간 |
 | `worker.job.retry.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 시도가 실패한 뒤 다시 시작된 작업 |
 | `worker.job.stalled.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | 끝나기 전에 워커가 잠금 갱신을 멈춘 작업 |
-| `worker.error.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | Valkey 연결이 끊기는 것처럼 큐의 워커 자체에서 난 오류 |
+| `worker.error.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL 연결이 끊기는 것처럼 큐의 워커 자체에서 난 오류 |
 | `queue.enqueue.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 큐에 추가된 작업, `outcome`별: `enqueued`, `deduplicated`, 또는 큐 Valkey가 응답하지 않는 동안 거부된 경우처럼 추가할 수 없었던 작업이면 `error` |
 | `queue.size` | 게이지 | `1` | `messaging.system`, `messaging.destination.name`, `state` | 지금 각 큐에 있는 작업, `state`별: `waiting`, `active`, `delayed`, `failed` 등 |
 
@@ -428,6 +430,8 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 ### 상태 검사, 로그, 오류
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | 카운터 | `1` | — | `/status`에 대한 응답 |
@@ -444,7 +448,7 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 ### 텔레메트리 수집
 
-OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이스 등입니다. `telemetry.signal`은 `logs`나 `traces` 같은 종류이고, `telemetry.surface`는 들어온 경로입니다. OTLP, 호환 엔드포인트, 업로드 같은 것입니다.
+OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이스 등입니다. `telemetry.signal`은 `logs`나 `traces` 같은 종류이고, `telemetry.surface`는 들어온 경로입니다. OTLP, 호환 엔드포인트, 업로드 같은 것입니다. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. It does not record yet `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -489,8 +493,6 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 ### 프로브
 
 이 메트릭은 프로브가 기록합니다. 단, `probe.scheduling.*`, `probe.dispatch.lag`, `probe.monitor_test.wait` 메트릭은 프로브에 일을 나눠 주는 `app` 서버가 기록합니다.
-
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -569,6 +571,8 @@ The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send t
 | `oneuptime.realtime.before_write.decision.skipped.count` | 카운터 | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | 누구의 읽기 권한도 확인할 필요가 없었던 변경 |
 
 ### 워크플로, 런북, Runner, AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

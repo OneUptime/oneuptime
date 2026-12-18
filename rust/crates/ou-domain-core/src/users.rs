@@ -3,13 +3,15 @@
 //! `CustomNotificationChannel`, `ApiKeyAPI`, `ChannelVerification` engine (Email/SMS/Call/WhatsApp/
 //! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
 
+use crate::files_settings::build_file_response;
 use crate::projects::remove_user_memberships_in_project;
 use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
 };
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    UserRecord, UserWebAuthnCredential, VerificationChannelKind,
+    StoredFileRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
@@ -32,13 +34,16 @@ use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PROD
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
+use ou_auth::password_rule::password_validation_error;
+pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
+use ou_auth::two_factor_wrong_codes;
 use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{
-    decrypt_with_rotation, encrypt as encrypt_secret_value, generate_password_salt, hash_password,
-    timing_safe_equal, verify_hs256_jwt, ENCRYPTED_VALUE_PREFIX,
+    encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
 };
+use ou_db_pg::enterprise_features::{custom_channels_are_active, custom_channels_are_available};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
@@ -67,12 +72,15 @@ use ou_notifications::telephony_config::{
     load_server_telephony_config_with_pool,
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_security::{RateLimitDecision, VerificationCodeRateLimit, VerificationCodeRateLimitBucket};
 use ou_tz::Tz;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -101,10 +109,6 @@ pub const CHANNEL_NO_ITEM_MESSAGE: &str =
     "The request did not say which notification method to verify. Reload the page and try again.";
 /// Message when `code` is omitted on verify.
 pub const CHANNEL_NO_CODE_MESSAGE: &str = "Enter the code from the message we sent.";
-
-/// What a person whose sign-in single sign-on manages is told when they
-/// change it (Node's `SSO_MANAGED_SIGN_IN_MESSAGE`).
-pub const SSO_MANAGED_SIGN_IN_MESSAGE: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
 
 /// No authenticator app has the ID a validation names (Node's
 /// `UserTotpAuthAPI`).
@@ -256,10 +260,6 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
             "/custom-notification-channel/instance/test",
             post(custom_channel_instance_test),
         )
-        .route(
-            "/custom-notification-channel/page/{notificationId}/{action}",
-            post(custom_channel_page_action),
-        )
         // ApiKeyAPI
         .route("/api-key/{id}/reset-key", post(reset_api_key))
         // Telegram
@@ -309,10 +309,11 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
                 &format!("{prefix}/verify"),
                 post(
                     move |State(st): State<Arc<CoreDomainState>>,
+                          ClientPeer(peer): ClientPeer,
                           headers: HeaderMap,
                           Query(qp): Query<HashMap<String, String>>,
                           body: Bytes| async move {
-                        handle_channel_verify(st, kind, headers, qp, body).await
+                        handle_channel_verify(st, kind, peer, headers, qp, body).await
                     },
                 ),
             )
@@ -320,10 +321,11 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
                 &format!("{prefix}/resend-verification-code"),
                 post(
                     move |State(st): State<Arc<CoreDomainState>>,
+                          ClientPeer(peer): ClientPeer,
                           headers: HeaderMap,
                           Query(qp): Query<HashMap<String, String>>,
                           body: Bytes| async move {
-                        handle_channel_resend(st, kind, headers, qp, body).await
+                        handle_channel_resend(st, kind, peer, headers, qp, body).await
                     },
                 ),
             )
@@ -527,6 +529,32 @@ fn resend_retry_after_seconds(sent_at_ms: Option<i64>, now_ms: i64, cooldown_sec
     (remaining_ms + 999) / 1_000
 }
 
+/// Counts one code tried, or asked for, for a notification method (Node's
+/// `VerificationCodeRateLimit` middleware): per method (`itemId` as the request names it), per
+/// person and per client address, before anything is read. Over a limit the request is refused
+/// with the bucket's words; a counter that cannot be read lets it go on, as Node's did.
+async fn assert_within_verification_limit(
+    state: &CoreDomainState,
+    bucket: VerificationCodeRateLimitBucket,
+    payload: &serde_json::Map<String, Value>,
+    caller_id: &str,
+    client_ip: &str,
+) -> Result<(), DomainError> {
+    let item_key =
+        VerificationCodeRateLimit::resolve_item_key(payload.get("itemId").and_then(Value::as_str));
+    let user_key = VerificationCodeRateLimit::resolve_user_key(Some(caller_id));
+    match state
+        .verification_rate_limit
+        .consume(bucket, &item_key, &user_key, client_ip)
+        .await
+    {
+        RateLimitDecision::RateLimited { .. } => Err(DomainError::TooManyRequests(
+            bucket.refusal_message().to_string(),
+        )),
+        RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => Ok(()),
+    }
+}
+
 async fn load_owned_member_channel(
     state: &CoreDomainState,
     kind: VerificationChannelKind,
@@ -552,6 +580,7 @@ async fn load_owned_member_channel(
 async fn handle_channel_verify(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
+    peer: Option<IpAddr>,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
@@ -559,6 +588,15 @@ async fn handle_channel_verify(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let caller_id = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Verify,
+        &payload,
+        &caller_id,
+        &address,
+    )
+    .await?;
     assert_credential_can_write(&props)?;
 
     let item_id_raw = payload
@@ -783,23 +821,6 @@ fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> Chan
     dispatcher
 }
 
-fn decrypt_config_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
-        decrypt_with_rotation(
-            trimmed,
-            &state.config.encryption_secret,
-            state.config.previous_encryption_secret.as_deref(),
-        )
-        .ok()
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
 /// Dispatches the freshly issued 6-digit verification code for `channel` through
 /// the live notification transports (`#14451` Finding 1) when a PostgreSQL pool is wired.
 async fn dispatch_channel_verification_code(
@@ -867,6 +888,7 @@ async fn dispatch_channel_verification_code(
 async fn handle_channel_resend(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
+    peer: Option<IpAddr>,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
@@ -874,6 +896,15 @@ async fn handle_channel_resend(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let caller_id = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &caller_id,
+        &address,
+    )
+    .await?;
     assert_credential_can_write(&props)?;
 
     let item_id_raw = payload
@@ -1124,13 +1155,11 @@ fn two_factor_auth_status_str(enabled_or_required: bool, verified_count: usize) 
     }
 }
 
-async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_id: &str) {
+pub(crate) async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_id: &str) {
     let Some(cache) = state.cache.as_ref() else {
         return;
     };
-    let normalized = user_id.trim().to_ascii_lowercase();
-    for kind in ["authenticator-code", "backup-code"] {
-        let key = format!("identity:two-factor-wrong-codes:{{{normalized}}}:{kind}");
+    for key in two_factor_wrong_codes::count_keys(user_id.trim()) {
         if let Err(err) = cache.delete(&key).await {
             tracing::warn!(error = %err, key = %key, "Failed to clear two-factor wrong-code counter");
         }
@@ -1778,35 +1807,102 @@ async fn bulk_update_profiles(
     })))
 }
 
+/// The picture of a person with none (`Common/UI/Images/users/blank-profile.svg`), and of one
+/// whoever asks does not know.
+const BLANK_PROFILE_PICTURE: &str = r##"<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="401px" height="401px" enable-background="new 312.809 0 401 401" version="1.1" viewBox="312.809 0 401 401">
+<g transform="matrix(1.223 0 0 1.223 -467.5 -843.44)">
+	<rect x="601.45" y="653.07" width="401" height="401" fill="#E4E6E7"/>
+	<path d="m802.38 908.08c-84.515 0-153.52 48.185-157.38 108.62h314.79c-3.87-60.44-72.9-108.62-157.41-108.62z" fill="#AEB4B7"/>
+	<path d="m881.37 818.86c0 46.746-35.106 84.641-78.41 84.641s-78.41-37.895-78.41-84.641 35.106-84.641 78.41-84.641c43.31 0 78.41 37.9 78.41 84.64z" fill="#AEB4B7"/>
+</g>
+</svg>"##;
+
+/// `GET /user/profile-picture/{userId}`: the person's picture to those who know them, and the
+/// blank picture to everybody else. Kept by no cache: whoever is let in changes.
 async fn profile_picture(
     State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
     Path(user_id): Path<String>,
-) -> Result<Response, DomainError> {
-    let uid = Uuid::parse_str(user_id.trim())
-        .map(|u| u.to_string())
-        .map_err(|_| DomainError::NotFound("Profile picture not found.".to_string()))?;
-    let Some(user) = state.store.get_user(&uid).await? else {
-        return Err(DomainError::NotFound(
-            "Profile picture not found.".to_string(),
-        ));
+) -> Response {
+    let picture = match Uuid::parse_str(user_id.trim()) {
+        Ok(person) => seen_profile_picture(&state, &headers, &person.to_string())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "A profile picture could not be read; the blank one is shown.");
+                None
+            }),
+        Err(_) => None,
     };
-    let Some(bytes) = user.profile_picture_bytes else {
-        return Err(DomainError::NotFound(
-            "Profile picture not found.".to_string(),
-        ));
+    let mut response = match picture {
+        Some(picture) => build_file_response(&picture, false, false, &headers),
+        None => (
+            [(header::CONTENT_TYPE, "image/svg+xml")],
+            BLANK_PROFILE_PICTURE,
+        )
+            .into_response(),
     };
-    let mime = user
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    response
+}
+
+/// The picture `person` uploaded, when whoever asks may see it
+/// (`PendingInviteeProfiles.maySeePicture`): the person themselves, a master admin, and the
+/// people of a project they have joined - never a project that has only invited them, nor
+/// somebody who only holds their id.
+async fn seen_profile_picture(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    person: &str,
+) -> Result<Option<StoredFileRecord>, DomainError> {
+    let Ok(reader) = authenticate(state, headers, HashMap::new(), HashMap::new(), None).await
+    else {
+        return Ok(None);
+    };
+    let Ok(reader_id) = assert_authenticated_user(&reader) else {
+        return Ok(None);
+    };
+    if !reader.is_master_admin && !reader_id.eq_ignore_ascii_case(person) {
+        let joined: HashSet<String> = state
+            .store
+            .list_team_members_for_user(person)
+            .await?
+            .into_iter()
+            .filter(|membership| membership.has_accepted_invitation)
+            .map(|membership| membership.project_id.to_ascii_lowercase())
+            .collect();
+        let shares_a_project = !joined.is_empty()
+            && state
+                .store
+                .list_team_members_for_user(&reader_id)
+                .await?
+                .iter()
+                .any(|membership| joined.contains(&membership.project_id.to_ascii_lowercase()));
+        if !shares_a_project {
+            return Ok(None);
+        }
+    }
+    let Some(user) = state.store.get_user(person).await? else {
+        return Ok(None);
+    };
+    let mime_type = user
         .profile_picture_mime
         .unwrap_or_else(|| "image/png".to_string());
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&mime) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=300"),
-    );
-    Ok(resp)
+    Ok(user.profile_picture_bytes.map(|bytes| StoredFileRecord {
+        id: String::new(),
+        project_id: None,
+        uploader_user_id: Some(person.to_string()),
+        image_access_token: None,
+        is_public: false,
+        is_icon: false,
+        name: "profile-picture".to_string(),
+        mime_type,
+        bytes,
+        readable_record_project_ids: Vec::new(),
+    }))
 }
 
 fn parse_non_negative_query_usize(
@@ -2129,10 +2225,9 @@ async fn admin_set_password(
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::BadData("Password is required".to_string()))?;
     reauthentication::assert_session_confirmed(&state, &props).await?;
-    if password.len() < 8 {
-        return Err(DomainError::BadData(
-            "Password must be at least 8 characters.".to_string(),
-        ));
+    // Before the user is looked up: a weak password is refused for anybody.
+    if let Some(refusal) = password_validation_error(password) {
+        return Err(DomainError::BadData(refusal.to_string()));
     }
     let mut user = require_user(&state, &target_uid).await?;
     let salt = generate_password_salt();
@@ -2147,7 +2242,7 @@ async fn admin_set_password(
     state.store.upsert_user(user).await?;
     state
         .store
-        .revoke_all_user_sessions(&target_uid, "Password changed by admin")
+        .revoke_all_user_sessions(&target_uid, "Password changed")
         .await?;
     if !user_email.trim().is_empty() {
         if let Some(pool) = state.store.pg_pool() {
@@ -2374,7 +2469,7 @@ async fn admin_set_two_factor_auth_required(
     if required {
         state
             .store
-            .revoke_all_user_sessions(&target_uid, "Two-factor authentication required")
+            .revoke_all_user_sessions(&target_uid, "Two factor auth required by admin")
             .await?;
     }
     Ok(Json(json!({})))
@@ -2400,7 +2495,7 @@ async fn admin_reset_two_factor_auth(
     state.store.upsert_user(user).await?;
     state
         .store
-        .revoke_all_user_sessions(&target_uid, "Two-factor authentication reset")
+        .revoke_all_user_sessions(&target_uid, "Two factor auth reset by admin")
         .await?;
     clear_two_factor_wrong_codes(&state, &target_uid).await;
     Ok(Json(json!({})))
@@ -2434,52 +2529,16 @@ async fn admin_clear_local_sign_in(
             CLEAR_OWN_LOCAL_SIGN_IN_MESSAGE.to_string(),
         ));
     }
-    let mut user = require_user(&state, &target_uid).await?;
-    if user.is_master_admin && !is_master_admin_confirmed {
-        return Err(DomainError::BadData(
-            CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
-        ));
-    }
-    let had_password =
-        user.password_hash.as_deref().is_some_and(|h| !h.is_empty()) && !user.is_password_generated;
-    let had_password_reset_link = user
-        .reset_password_token_hash
-        .as_deref()
-        .is_some_and(|h| !h.is_empty())
-        && user
-            .reset_password_expires_at_ms
-            .is_some_and(|exp| exp > state.now_ms());
-    let had_two_factor = user.enable_two_factor_auth;
-    let authenticator_app_count = user.totp_authenticators.len();
-    let passkey_and_security_key_count = user.webauthn_credentials.len();
-    let backup_code_count = user.backup_code_hashes.len();
-    let sessions_ended = user.sessions_without_sso;
-
-    user.password_hash = None;
-    user.password_salt = None;
-    user.is_password_generated = false;
-    user.has_local_sign_in = false;
-    user.reset_password_token_hash = None;
-    user.reset_password_expires_at_ms = None;
-    user.enable_two_factor_auth = false;
-    user.totp_authenticators.clear();
-    user.backup_code_hashes.clear();
-    user.backup_codes_total_count = 0;
-    user.backup_codes_generated_at_ms = None;
-    user.webauthn_credentials.clear();
-    user.sessions_without_sso = 0;
-    state.store.upsert_user(user).await?;
-    clear_two_factor_wrong_codes(&state, &target_uid).await;
+    let clearer = sign_in_clearing::Clearer {
+        user_id: props.user_id.clone().unwrap_or_default(),
+        by: SignInSettingsClearedBy::ServerAdmin,
+    };
+    let person =
+        sign_in_clearing::clear_person(&state, &target_uid, is_master_admin_confirmed, &clearer)
+            .await?;
     Ok(Json(json!({
-        "cleared": {
-            "hasPassword": had_password,
-            "hasPasswordResetLink": had_password_reset_link,
-            "isTwoFactorAuthEnabled": had_two_factor,
-            "authenticatorAppCount": authenticator_app_count,
-            "passkeyAndSecurityKeyCount": passkey_and_security_key_count,
-            "backupCodeCount": backup_code_count,
-        },
-        "sessionsEnded": sessions_ended,
+        "cleared": person.cleared.to_json(),
+        "sessionsEnded": person.sessions_ended,
     })))
 }
 
@@ -3182,9 +3241,8 @@ async fn admin_delete_notification_method(
 /// The server's custom channels that are on, for anybody signed in: what
 /// their notification methods and on-call rules may offer, by ID and name
 /// only (Node's `CustomNotificationChannelService.getChannelsThatAreOn`).
-/// Custom channels belong to the server, not to a project. Node lists none
-/// while its Enterprise license leaves the feature off, which no setting of
-/// this crate says.
+/// Custom channels belong to the server, not to a project. None while the
+/// Enterprise license leaves the feature off: nothing reaches a channel then.
 async fn custom_channel_available(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3192,6 +3250,9 @@ async fn custom_channel_available(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_authenticated_user(&props)?;
+    if !custom_channels_are_active(state.enterprise_features.as_ref()) {
+        return Ok(Json(json!({ "channels": [] })));
+    }
     let mut channels: Vec<CustomNotificationChannelRecord> = state
         .store
         .list_custom_notification_channels()
@@ -3213,47 +3274,14 @@ async fn custom_channel_available(
     Ok(Json(json!({ "channels": channels })))
 }
 
-fn is_valid_custom_channel_page_token(
-    state: &CoreDomainState,
-    token: &str,
-    notification_id: &str,
-) -> bool {
-    const MAX_PAGE_TOKEN_LEN: usize = 2048;
-    if token.is_empty() || token.encode_utf16().count() > MAX_PAGE_TOKEN_LEN {
-        return false;
-    }
-    let now_secs = (state.now_ms() / 1_000) as f64;
-    let secrets = std::iter::once(state.config.encryption_secret.as_str())
-        .chain(state.config.previous_encryption_secret.as_deref());
-    for key in secrets {
-        if key.trim().is_empty() {
-            continue;
-        }
-        let Ok(Value::Object(claims)) = verify_hs256_jwt::<Value>(token, key) else {
-            continue;
-        };
-        let not_expired = match claims.get("exp") {
-            None => true,
-            Some(v) => v.as_f64().is_some_and(|exp| now_secs < exp),
-        };
-        let already_valid = match claims.get("nbf") {
-            None => true,
-            Some(v) => v.as_f64().is_some_and(|nbf| nbf <= now_secs),
-        };
-        let purpose_ok = claims
-            .get("purpose")
-            .and_then(Value::as_str)
-            .is_some_and(|p| matches!(p, "on-call-page" | "custom-channel-page"));
-        let notification_matches = claims
-            .get("notification")
-            .or_else(|| claims.get("notificationId"))
-            .and_then(Value::as_str)
-            .is_some_and(|n| n.eq_ignore_ascii_case(notification_id));
-        if not_expired && already_valid && purpose_ok && notification_matches {
-            return true;
-        }
-    }
-    false
+/// Refuses a custom channel's test send while custom channels may not be used: an Enterprise
+/// feature, refused saying so without a license for it - on the Community Edition that it is an
+/// Enterprise Edition feature, on an Enterprise server that it needs a license that includes it
+/// (`402`, Node's `CustomChannelEdition.assertAvailable`). Asked once who is asking is settled,
+/// before anything is read or sent.
+fn assert_custom_channels_available(state: &CoreDomainState) -> Result<(), DomainError> {
+    custom_channels_are_available(state.enterprise_features.as_ref())
+        .map_err(|refusal| DomainError::PaymentRequired(refusal.message().to_string()))
 }
 
 async fn custom_channel_test(
@@ -3272,6 +3300,7 @@ async fn custom_channel_test(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can test custom notification channels.",
     )?;
+    assert_custom_channels_available(&state)?;
     let channel_id = payload
         .get("customNotificationChannelId")
         .or_else(|| payload.get("channelId"))
@@ -3365,6 +3394,7 @@ async fn custom_channel_instance_test(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
+    assert_custom_channels_available(&state)?;
     let explicit_url = payload
         .get("url")
         .or_else(|| payload.get("webhookUrl"))
@@ -3547,15 +3577,18 @@ fn custom_channel_config_from_row(
         .ok()
         .flatten()
         .unwrap_or_else(|| "http".to_string());
-    let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
-    let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
-    let secret = secret_raw
-        .as_deref()
-        .and_then(|s| decrypt_config_secret(state, s));
+    // The address, the secrets and the certificates are kept encrypted at rest.
+    let read = |column: &str| {
+        row.try_get::<Option<String>, _>(column)
+            .ok()
+            .flatten()
+            .and_then(|stored| state.config.read_stored_value(&stored))
+    };
+    let webhook_url = read("webhookUrl");
+    let secret = read("secret");
     let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
     let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
-        let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
-        broker_url
+        read("mqttBrokerUrl")
             .filter(|u| !u.trim().is_empty())
             .map(|broker_url| {
                 let topic_template = row
@@ -3581,29 +3614,17 @@ fn custom_channel_config_from_row(
                     .flatten()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
-                let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
-                let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
-                let password = password_raw
-                    .as_deref()
-                    .and_then(|s| decrypt_config_secret(state, s));
-                let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
-                let client_cert_pem: Option<String> =
-                    row.try_get("mqttClientCertPem").ok().flatten();
-                let client_key_raw: Option<String> = row.try_get("mqttClientKeyPem").ok().flatten();
-                let client_key_pem = client_key_raw
-                    .as_deref()
-                    .and_then(|s| decrypt_config_secret(state, s));
                 MqttChannelConfig {
                     broker_url,
                     topic_template,
                     qos,
                     retain,
                     client_id_prefix,
-                    username,
-                    password,
-                    ca_cert_pem,
-                    client_cert_pem,
-                    client_key_pem,
+                    username: row.try_get("mqttUsername").ok().flatten(),
+                    password: read("mqttPassword"),
+                    ca_cert_pem: read("mqttCaCertPem"),
+                    client_cert_pem: read("mqttClientCertPem"),
+                    client_key_pem: read("mqttClientKeyPem"),
                 }
             })
     } else {
@@ -3648,475 +3669,6 @@ async fn load_custom_channel_person(
     }
 }
 
-/// What a POST to a link of a page sent on a custom channel does.
-#[derive(Clone, Copy)]
-enum CustomChannelPageAction {
-    Acknowledge,
-    Escalate,
-    Resolve,
-}
-
-async fn custom_channel_page_action(
-    State(state): State<Arc<CoreDomainState>>,
-    Path((notification_id, action)): Path<(String, String)>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let nid = parse_uuid(&notification_id, "Invalid notificationId.")?;
-    let normalized = action.trim().to_ascii_lowercase();
-    // The three links a page on a custom channel carries (Node's
-    // `CustomChannelAction`): nothing else is an action.
-    let page_action = match normalized.as_str() {
-        "acknowledge" => CustomChannelPageAction::Acknowledge,
-        "escalate" => CustomChannelPageAction::Escalate,
-        "resolve" => CustomChannelPageAction::Resolve,
-        _ => {
-            return Err(DomainError::BadData(format!(
-                "Unknown action: {action}. Use acknowledge, escalate or resolve."
-            )))
-        }
-    };
-
-    let presented_token = qp
-        .get("token")
-        .or_else(|| qp.get("pageToken"))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let (authenticated_via_token, session_props) = if let Some(ref token) = presented_token {
-        if !is_valid_custom_channel_page_token(&state, token, &nid) {
-            return Err(DomainError::NotAuthenticated(
-                "Invalid or expired page action token.".to_string(),
-            ));
-        }
-        (true, None)
-    } else {
-        let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-        (false, Some(props))
-    };
-
-    if let Some(pool) = state.store.pg_pool() {
-        let timeline_uuid = Uuid::parse_str(&nid)
-            .map_err(|_| DomainError::BadData("Invalid notificationId.".to_string()))?;
-        let row = sqlx::query(
-            r#"SELECT "projectId", "userId", "userNotificationLogId",
-                      "triggeredByIncidentId", "triggeredByAlertId",
-                      "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId"
-               FROM "UserOnCallLogTimeline"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(timeline_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
-        let Some(row) = row else {
-            return Err(DomainError::NotFound(
-                "On-call notification not found.".to_string(),
-            ));
-        };
-        let project_id: Uuid = row
-            .try_get("projectId")
-            .map_err(|e| DomainError::Internal(e.to_string()))?;
-        let owner_user_id: Option<Uuid> = row.try_get("userId").unwrap_or(None);
-        let user_log_id: Option<Uuid> = row.try_get("userNotificationLogId").unwrap_or(None);
-        let incident_id: Option<Uuid> = row.try_get("triggeredByIncidentId").unwrap_or(None);
-        let alert_id: Option<Uuid> = row.try_get("triggeredByAlertId").unwrap_or(None);
-        let incident_episode_id: Option<Uuid> =
-            row.try_get("triggeredByIncidentEpisodeId").unwrap_or(None);
-        let alert_episode_id: Option<Uuid> =
-            row.try_get("triggeredByAlertEpisodeId").unwrap_or(None);
-
-        if !authenticated_via_token {
-            if let Some(ref props) = session_props {
-                let allowed = props.is_root
-                    || props.is_master_admin
-                    || owner_user_id.is_some_and(|owner| {
-                        props
-                            .user_id
-                            .as_deref()
-                            .is_some_and(|caller| caller.eq_ignore_ascii_case(&owner.to_string()))
-                    });
-                if !allowed {
-                    return Err(DomainError::NotAuthorized(
-                        "You are not authorized to act on this page.".to_string(),
-                    ));
-                }
-            }
-        }
-
-        let actor_user_id = session_props
-            .as_ref()
-            .and_then(|p| p.user_id.as_deref())
-            .and_then(|u| Uuid::parse_str(u).ok())
-            .or(owner_user_id);
-
-        let mut action_result = match page_action {
-            CustomChannelPageAction::Acknowledge => "acknowledged",
-            CustomChannelPageAction::Escalate => "escalated",
-            CustomChannelPageAction::Resolve => "resolved",
-        };
-        let mut action_message = match page_action {
-            CustomChannelPageAction::Acknowledge => "Acknowledged.",
-            CustomChannelPageAction::Escalate => "Escalated to the next level.",
-            CustomChannelPageAction::Resolve => "Resolved.",
-        };
-
-        match page_action {
-            CustomChannelPageAction::Acknowledge => {
-                let already_ack: bool = sqlx::query_scalar(
-                    r#"SELECT COALESCE("isAcknowledged", false)
-                       FROM "UserOnCallLogTimeline"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(timeline_uuid)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-                if already_ack {
-                    action_result = "alreadyAcknowledged";
-                    action_message = "This page was already acknowledged.";
-                }
-                sqlx::query(
-                    r#"UPDATE "UserOnCallLogTimeline"
-                       SET "isAcknowledged" = true,
-                           "acknowledgedAt" = COALESCE("acknowledgedAt", now()),
-                           "status" = 'Acknowledged',
-                           "statusMessage" = 'Acknowledged via custom notification channel.',
-                           "version" = "version" + 1,
-                           "updatedAt" = now()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(timeline_uuid)
-                .execute(pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))?;
-
-                if let Some(log_id) = user_log_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "UserOnCallLog"
-                           SET "status" = 'Acknowledged',
-                               "statusMessage" = 'Acknowledged via custom notification channel.',
-                               "acknowledgedAt" = COALESCE("acknowledgedAt", now()),
-                               "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", $2),
-                               "version" = "version" + 1,
-                               "updatedAt" = now()
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(log_id)
-                    .bind(actor_user_id)
-                    .execute(pool)
-                    .await;
-                }
-
-                // Also transition parent Incident / Alert / Episode to its acknowledged state if still open.
-                if let Some(inc_id) = incident_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "Incident" i
-                           SET "currentIncidentStateId" = ack."_id",
-                               "version" = i."version" + 1,
-                               "updatedAt" = now()
-                           FROM "IncidentState" cur, "IncidentState" ack
-                           WHERE i."_id" = $1
-                             AND i."projectId" = $2
-                             AND i."deletedAt" IS NULL
-                             AND cur."_id" = i."currentIncidentStateId"
-                             AND ack."projectId" = $2
-                             AND ack."isAcknowledgedState" = true
-                             AND ack."deletedAt" IS NULL
-                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
-                    )
-                    .bind(inc_id)
-                    .bind(project_id)
-                    .execute(pool)
-                    .await;
-                }
-                if let Some(al_id) = alert_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "Alert" a
-                           SET "currentAlertStateId" = ack."_id",
-                               "version" = a."version" + 1,
-                               "updatedAt" = now()
-                           FROM "AlertState" cur, "AlertState" ack
-                           WHERE a."_id" = $1
-                             AND a."projectId" = $2
-                             AND a."deletedAt" IS NULL
-                             AND cur."_id" = a."currentAlertStateId"
-                             AND ack."projectId" = $2
-                             AND ack."isAcknowledgedState" = true
-                             AND ack."deletedAt" IS NULL
-                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
-                    )
-                    .bind(al_id)
-                    .bind(project_id)
-                    .execute(pool)
-                    .await;
-                }
-                if let Some(ep_id) = incident_episode_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "IncidentEpisode" e
-                           SET "currentIncidentStateId" = ack."_id",
-                               "version" = e."version" + 1,
-                               "updatedAt" = now()
-                           FROM "IncidentState" cur, "IncidentState" ack
-                           WHERE e."_id" = $1
-                             AND e."projectId" = $2
-                             AND e."deletedAt" IS NULL
-                             AND cur."_id" = e."currentIncidentStateId"
-                             AND ack."projectId" = $2
-                             AND ack."isAcknowledgedState" = true
-                             AND ack."deletedAt" IS NULL
-                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
-                    )
-                    .bind(ep_id)
-                    .bind(project_id)
-                    .execute(pool)
-                    .await;
-                }
-                if let Some(ep_id) = alert_episode_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "AlertEpisode" e
-                           SET "currentAlertStateId" = ack."_id",
-                               "version" = e."version" + 1,
-                               "updatedAt" = now()
-                           FROM "AlertState" cur, "AlertState" ack
-                           WHERE e."_id" = $1
-                             AND e."projectId" = $2
-                             AND e."deletedAt" IS NULL
-                             AND cur."_id" = e."currentAlertStateId"
-                             AND ack."projectId" = $2
-                             AND ack."isAcknowledgedState" = true
-                             AND ack."deletedAt" IS NULL
-                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
-                    )
-                    .bind(ep_id)
-                    .bind(project_id)
-                    .execute(pool)
-                    .await;
-                }
-            }
-            CustomChannelPageAction::Escalate => {
-                sqlx::query(
-                    r#"UPDATE "UserOnCallLogTimeline"
-                       SET "status" = 'Passed On',
-                           "statusMessage" = 'Escalated via custom notification channel.',
-                           "version" = "version" + 1,
-                           "updatedAt" = now()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(timeline_uuid)
-                .execute(pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))?;
-
-                if let Some(log_id) = user_log_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "UserOnCallLog"
-                           SET "status" = 'Passed On',
-                               "statusMessage" = 'Escalated via custom notification channel.',
-                               "version" = "version" + 1,
-                               "updatedAt" = now()
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(log_id)
-                    .execute(pool)
-                    .await;
-                }
-            }
-            CustomChannelPageAction::Resolve => {
-                let mut changed = 0u64;
-                if let Some(inc_id) = incident_id {
-                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "_id" FROM "IncidentState"
-                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
-                           ORDER BY "order" ASC LIMIT 1"#,
-                    )
-                    .bind(project_id)
-                    .fetch_optional(pool)
-                    .await
-                    {
-                        let upd = sqlx::query(
-                            r#"UPDATE "Incident" i
-                               SET "currentIncidentStateId" = $2,
-                                   "version" = i."version" + 1,
-                                   "updatedAt" = now()
-                               FROM "IncidentState" cur
-                               WHERE i."_id" = $1
-                                 AND i."projectId" = $3
-                                 AND i."deletedAt" IS NULL
-                                 AND cur."_id" = i."currentIncidentStateId"
-                                 AND COALESCE(cur."isResolvedState", false) = false"#,
-                        )
-                        .bind(inc_id)
-                        .bind(res_state_id)
-                        .bind(project_id)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| DomainError::Internal(e.to_string()))?;
-                        changed += upd.rows_affected();
-                        if upd.rows_affected() > 0 {
-                            let _ = sqlx::query(
-                                r#"INSERT INTO "IncidentStateTimeline" (
-                                       "_id", "createdAt", "updatedAt", "version",
-                                       "projectId", "incidentId", "incidentStateId",
-                                       "createdByUserId", "startsAt", "isStatusPageSubscribersNotified"
-                                   ) VALUES ($1, now(), now(), 1, $2, $3, $4, $5, now(), false)"#,
-                            )
-                            .bind(Uuid::new_v4())
-                            .bind(project_id)
-                            .bind(inc_id)
-                            .bind(res_state_id)
-                            .bind(actor_user_id)
-                            .execute(pool)
-                            .await;
-                        }
-                    }
-                }
-                if let Some(al_id) = alert_id {
-                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "_id" FROM "AlertState"
-                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
-                           ORDER BY "order" ASC LIMIT 1"#,
-                    )
-                    .bind(project_id)
-                    .fetch_optional(pool)
-                    .await
-                    {
-                        let upd = sqlx::query(
-                            r#"UPDATE "Alert" a
-                               SET "currentAlertStateId" = $2,
-                                   "version" = a."version" + 1,
-                                   "updatedAt" = now()
-                               FROM "AlertState" cur
-                               WHERE a."_id" = $1
-                                 AND a."projectId" = $3
-                                 AND a."deletedAt" IS NULL
-                                 AND cur."_id" = a."currentAlertStateId"
-                                 AND COALESCE(cur."isResolvedState", false) = false"#,
-                        )
-                        .bind(al_id)
-                        .bind(res_state_id)
-                        .bind(project_id)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| DomainError::Internal(e.to_string()))?;
-                        changed += upd.rows_affected();
-                        if upd.rows_affected() > 0 {
-                            let _ = sqlx::query(
-                                r#"INSERT INTO "AlertStateTimeline" (
-                                       "_id", "createdAt", "updatedAt", "version",
-                                       "projectId", "alertId", "alertStateId",
-                                       "createdByUserId", "startsAt"
-                                   ) VALUES ($1, now(), now(), 1, $2, $3, $4, $5, now())"#,
-                            )
-                            .bind(Uuid::new_v4())
-                            .bind(project_id)
-                            .bind(al_id)
-                            .bind(res_state_id)
-                            .bind(actor_user_id)
-                            .execute(pool)
-                            .await;
-                        }
-                    }
-                }
-                if let Some(ep_id) = incident_episode_id {
-                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "_id" FROM "IncidentState"
-                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
-                           ORDER BY "order" ASC LIMIT 1"#,
-                    )
-                    .bind(project_id)
-                    .fetch_optional(pool)
-                    .await
-                    {
-                        let upd = sqlx::query(
-                            r#"UPDATE "IncidentEpisode" e
-                               SET "currentIncidentStateId" = $2,
-                                   "version" = e."version" + 1,
-                                   "updatedAt" = now()
-                               FROM "IncidentState" cur
-                               WHERE e."_id" = $1
-                                 AND e."projectId" = $3
-                                 AND e."deletedAt" IS NULL
-                                 AND cur."_id" = e."currentIncidentStateId"
-                                 AND COALESCE(cur."isResolvedState", false) = false"#,
-                        )
-                        .bind(ep_id)
-                        .bind(res_state_id)
-                        .bind(project_id)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| DomainError::Internal(e.to_string()))?;
-                        changed += upd.rows_affected();
-                    }
-                }
-                if let Some(ep_id) = alert_episode_id {
-                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "_id" FROM "AlertState"
-                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
-                           ORDER BY "order" ASC LIMIT 1"#,
-                    )
-                    .bind(project_id)
-                    .fetch_optional(pool)
-                    .await
-                    {
-                        let upd = sqlx::query(
-                            r#"UPDATE "AlertEpisode" e
-                               SET "currentAlertStateId" = $2,
-                                   "version" = e."version" + 1,
-                                   "updatedAt" = now()
-                               FROM "AlertState" cur
-                               WHERE e."_id" = $1
-                                 AND e."projectId" = $3
-                                 AND e."deletedAt" IS NULL
-                                 AND cur."_id" = e."currentAlertStateId"
-                                 AND COALESCE(cur."isResolvedState", false) = false"#,
-                        )
-                        .bind(ep_id)
-                        .bind(res_state_id)
-                        .bind(project_id)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| DomainError::Internal(e.to_string()))?;
-                        changed += upd.rows_affected();
-                    }
-                }
-                let _ = sqlx::query(
-                    r#"UPDATE "UserOnCallLogTimeline"
-                       SET "isAcknowledged" = true,
-                           "acknowledgedAt" = COALESCE("acknowledgedAt", now()),
-                           "status" = 'Acknowledged',
-                           "statusMessage" = 'Resolved via custom notification channel.',
-                           "version" = "version" + 1,
-                           "updatedAt" = now()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(timeline_uuid)
-                .execute(pool)
-                .await;
-                if changed == 0 {
-                    action_result = "alreadyResolved";
-                    action_message = "Already resolved.";
-                }
-            }
-        }
-        return Ok(Json(json!({
-            "notificationId": nid,
-            "action": normalized,
-            "result": action_result,
-            "message": action_message,
-            "applied": true,
-        })));
-    }
-
-    Ok(Json(json!({
-        "notificationId": nid,
-        "action": normalized,
-        "applied": true,
-    })))
-}
-
 // ============================================================================
 // ApiKeyAPI's own route: a key made over (hash-only storage, the new secret
 // answered once with Cache-Control: no-store). Making a key is BaseAPI's
@@ -4145,6 +3697,25 @@ async fn reset_api_key(
         .await?
         .filter(|k| k.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("API key not found.".to_string()))?;
+    // The key's new value hands its taker everything the key may do: it goes only to who could
+    // give the key each permission it allows, at its labels (Node's
+    // `ApiKeyService.onUpdatePermitted`, `ApiKeyPermissionService.assertCallerCanTakeKey`). A key
+    // resetting itself holds all of its own; OneUptime and a master admin are not held to it.
+    if !props.is_root && !props.is_master_admin {
+        let allows = state
+            .store
+            .api_key_allow_rows(&existing.id, &project_id)
+            .await?;
+        if let Some(permission) = ou_db_pg::grant_ceiling::first_api_key_permission_not_givable(
+            &props,
+            &project_id,
+            &allows,
+        ) {
+            return Err(DomainError::NotAuthorized(
+                ou_db_pg::grant_ceiling::api_key_take_refused_message(&existing.name, permission),
+            ));
+        }
+    }
 
     let new_plaintext = generate_random_secret_uuid();
     let new_hash = crate::api_key_hash(&new_plaintext, &state.config.encryption_secret);
@@ -4199,7 +3770,7 @@ async fn telegram_verification_info(
     let bot_username = if let Some(pool) = state.store.pg_pool() {
         let server_cfg =
             load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| decrypt_config_secret(&state, &s))
+                raw.and_then(|s| state.config.read_stored_value(&s))
             })
             .await;
         server_cfg.telegram.bot_username
@@ -4222,6 +3793,7 @@ async fn telegram_verification_info(
 
 async fn telegram_resend_verification_code(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
@@ -4229,6 +3801,15 @@ async fn telegram_resend_verification_code(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &uid,
+        &address,
+    )
+    .await?;
     let item_id = parse_uuid(
         payload
             .get("itemId")
@@ -4361,7 +3942,7 @@ async fn handle_testable_channel(
                     .ok()
                     .flatten()
                     .flatten()
-                    .and_then(|s| decrypt_config_secret(&state, &s))
+                    .and_then(|s| state.config.read_stored_value(&s))
                 } else {
                     None
                 };
@@ -4808,7 +4389,9 @@ async fn push_test_notification(
                 }
             },
             |raw| {
-                decrypt_config_secret(&state, raw)
+                state
+                    .config
+                    .read_stored_value(raw)
                     .ok_or_else(|| "Unable to decrypt VAPID private key".to_string())
             },
         )

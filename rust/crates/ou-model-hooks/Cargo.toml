@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What the tests of other crates seed and read to see that a resource took its rules
+# (`resource_rules::testing`).
+testing = []
+
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
@@ -19,19 +24,28 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-kubectl-policy.workspace = true
 ou-markdown.workspace = true
+ou-runtime.workspace = true
+ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
+ou-security.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 rand.workspace = true
+regex-automata.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The API tests ask the CRUD routes, as the Dashboard does, over the hooks registered here.
 axum.workspace = true
 http.workspace = true
 http-body-util.workspace = true

@@ -4,12 +4,13 @@
 
 use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::generate_opaque_token;
+use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::saml::{GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -91,6 +92,11 @@ pub struct GlobalAuthSettings {
     pub first_account_setup_token: Option<String>,
     /// Sign-in links turned off by a master admin (`disableMagicLinkLogin`).
     pub disable_magic_link_login: bool,
+    /// The email domains a master admin keeps from signing up, as typed on
+    /// Settings > Authentication (`blockedEmailDomains`, read with
+    /// `ou_security::email_domain_blocklist`).
+    #[serde(default)]
+    pub blocked_email_domains: Option<String>,
 }
 
 /// The first-account setup token is a secret: it is not printed.
@@ -105,6 +111,7 @@ impl std::fmt::Debug for GlobalAuthSettings {
             )
             .field("simulate_config_outage", &self.simulate_config_outage)
             .field("disable_magic_link_login", &self.disable_magic_link_login)
+            .field("blocked_email_domains", &self.blocked_email_domains)
             .finish_non_exhaustive()
     }
 }
@@ -291,6 +298,11 @@ pub struct UserSessionRecord {
     /// The SAML sign-in that gave this session, when one did in a browser.
     #[serde(default)]
     pub saml_sign_in: Option<SamlSessionSignIn>,
+    /// What the OpenID Connect sign-in that gave this session kept for the sign-out at its
+    /// provider, when one did in a browser with the provider's "Sign out of the identity
+    /// provider too" on.
+    #[serde(default)]
+    pub oidc_sign_in: Option<OidcSessionSignIn>,
 }
 
 /// Full input for creating a `UserSession` with client IP, device metadata,
@@ -460,6 +472,10 @@ pub struct OidcProviderConfig {
     pub default_team_ids: Vec<String>,
     /// Disable sign-up via this Global OIDC provider.
     pub disable_sign_up_with_sso: bool,
+    /// Whether signing out of OneUptime signs out of this provider too
+    /// (`signOutOfIdentityProvider`, a project's and the server's providers').
+    #[serde(default)]
+    pub sign_out_of_identity_provider: bool,
     /// Global OIDC attached projects.
     pub global_attachments: Vec<GlobalSsoAttachment>,
 }
@@ -602,6 +618,9 @@ pub struct PrivateResourceDetails {
     /// Whether the resource uses master-password protection
     /// (`enableMasterPassword && masterPassword` set).
     pub has_master_password: bool,
+    /// The addresses a dashboard's or a form's visitors sign in from (`ipWhitelist`); none
+    /// lets every address in.
+    pub ip_allowlist: Vec<String>,
     /// Public status-page email logo URL (`StatusPageEmailLogo.getLogoUrl`),
     /// set only when the page is active and its `logoFile` belongs to the page's project.
     pub logo_url: Option<String>,
@@ -723,6 +742,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
         Ok(false)
     }
+    /// This installation's SAML signing key and its certificate (Node's
+    /// `InstanceSamlSigningKeyService.getKeyPair`): the one stored, or one made and stored by
+    /// whichever server asks first, so every server signs with the same key. `None` where no
+    /// key can be kept.
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        Ok(None)
+    }
     /// Whether this server's email channel is positively known to be not set up
     /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
@@ -753,8 +779,23 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         token_hash: &str,
         now: DateTime<Utc>,
     ) -> Result<bool, AuthError>;
-    /// Inserts or updates a user record.
+    /// Saves a whole account: a new one. A route that changes one it read
+    /// changes what it means to with [`IdentityStore::update_user`].
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+    /// Writes what `changed` changes of the account `read`, and nothing else:
+    /// whatever somebody changed since it was read - a block, an admin's
+    /// right taken away, a new password - stays as they left it. Nothing is
+    /// written for an account deleted since.
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
+    /// Saves the account a first sign-up makes while the server still has
+    /// none (`runFirstMasterAdminElection`): asked again in the step that
+    /// saves it, so of two first sign-ups at the same moment one makes the
+    /// server's admin. `None`, with nothing saved, once there is one.
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError>;
     /// Creates a new user record and persists any sanitized visitor attribution
     /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045).
     async fn create_user_with_attribution(
@@ -910,6 +951,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         sign_in: SamlSessionSignIn,
     ) -> Result<(), AuthError>;
+    /// Keeps on session `session_id` what its OpenID Connect sign-in gave for the sign-out at
+    /// the provider, its ID token encrypted where it is stored.
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError>;
+    /// Forgets what session `session_id` kept for the sign-out at its identity provider, once
+    /// the session has ended (`UserSessionService.forgetIdentityProviderSignOut`).
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError>;
 
     /// The account's security keys and passkeys, newest first, as Node's
     /// `findBy` sorts them (`UserWebAuthn` where `userId` and `isVerified`).
@@ -1111,6 +1162,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Projects `user_id` currently belongs to (accepted invitations).
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
 
+    /// Whether `user_id` has any non-deleted `TeamMember` row in any project, an invitation not
+    /// accepted yet included (`TeamMemberService.countBy({ userId })`): a session of the server's
+    /// own provider is of use to somebody invited, who accepts in the Dashboard.
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        Ok(!self.user_projects(user_id).await?.is_empty())
+    }
+
     /// Whether `user_id` has ANY non-deleted `TeamMember` row (accepted or pending invitation)
     /// in `project_id` (`#14488` Finding 3).
     async fn has_any_project_membership(
@@ -1132,27 +1190,27 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         Ok(0)
     }
 
-    /// Whether `user_id`'s sign-in is managed by SSO — either server-wide `requireSsoForLogin`
-    /// or because every accepted project they belong to has both `requireSsoForLogin` and
-    /// `manageSignInWithSso` enabled (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5).
-    /// Master admins are never managed by SSO.
-    async fn is_user_managed_by_sso(
-        &self,
-        user_id: &str,
-        is_master_admin: bool,
-    ) -> Result<bool, AuthError> {
-        if is_master_admin {
+    /// Whether single sign-on manages `user`'s sign-in, so their password,
+    /// passkeys and two-factor authentication are their identity provider's
+    /// (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5): never a
+    /// master admin's; everybody else's while the server requires single
+    /// sign-on; otherwise while they have a project and every one they are in
+    /// or invited to requires it and manages sign-in with it.
+    async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
+        if user.is_master_admin {
             return Ok(false);
         }
         if self.get_global_settings().await?.is_sso_required {
             return Ok(true);
         }
-        let projects = self.user_projects(user_id).await?;
+        let mut projects = self.user_projects(&user.id).await?;
+        let invitations = self.find_pending_invitations(&user.email).await?;
+        projects.extend(invitations.into_iter().map(|i| i.project_id));
         if projects.is_empty() {
             return Ok(false);
         }
-        for project_id in projects {
-            if !self.manages_sign_in_with_sso(&project_id).await? {
+        for project in &projects {
+            if !self.manages_sign_in_with_sso(project).await? {
                 return Ok(false);
             }
         }
@@ -1182,6 +1240,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
                 config,
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             }))
@@ -1280,6 +1339,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<usize, AuthError> {
         Ok(0)
     }
+    /// Ends live private session `session_id`, as a sign-out ends it;
+    /// `false` when there was no such live session.
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
 }
 
@@ -1362,6 +1423,27 @@ struct MemState {
     is_backup_code_store_down: bool,
 }
 
+/// Saves `user` as a new account, with the visitor attribution its sign-up
+/// carried.
+fn insert_account(
+    state: &mut MemState,
+    mut user: UserRecord,
+    attribution: Option<&SignUpAttribution>,
+) -> Result<UserRecord, AuthError> {
+    if state.is_account_store_down {
+        let refusal = "The account could not be saved.".to_string();
+        return Err(AuthError::ServiceUnavailable(refusal));
+    }
+    user.email = user.email.trim().to_ascii_lowercase();
+    state.users.insert(user.id.clone(), user.clone());
+    if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
+        state
+            .user_attributions
+            .insert(user.id.clone(), attr.clone());
+    }
+    Ok(user)
+}
+
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
 #[derive(Default, Clone)]
 pub struct InMemoryIdentityStore {
@@ -1430,9 +1512,7 @@ impl InMemoryIdentityStore {
                     .private_resources
                     .get(&(session.kind, session.resource_id.clone()))
                 {
-                    if !details.config.allow_password_sign_in
-                        && !details.config.allow_magic_link_sign_in
-                    {
+                    if !details.config.allow_password_sign_in {
                         return false;
                     }
                 }
@@ -1577,6 +1657,7 @@ impl InMemoryIdentityStore {
             config: cfg,
             is_archived: false,
             has_master_password: false,
+            ip_allowlist: Vec::new(),
             logo_url: None,
             smtp_config_id: None,
         });
@@ -1772,24 +1853,60 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(user)
     }
 
-    async fn create_user_with_attribution(
-        &self,
-        mut user: UserRecord,
-        attribution: Option<&SignUpAttribution>,
-    ) -> Result<UserRecord, AuthError> {
-        user.email = user.email.trim().to_ascii_lowercase();
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
         let mut inner = self.inner.write();
         if inner.is_account_store_down {
             let refusal = "The account could not be saved.".to_string();
             return Err(AuthError::ServiceUnavailable(refusal));
         }
-        inner.users.insert(user.id.clone(), user.clone());
-        if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
-            inner
-                .user_attributions
-                .insert(user.id.clone(), attr.clone());
+        if let Some(kept) = inner.users.get_mut(&read.id) {
+            macro_rules! write_changed {
+                ($($field:ident),+ $(,)?) => {$(
+                    if read.$field != changed.$field {
+                        kept.$field = changed.$field.clone();
+                    }
+                )+};
+            }
+            write_changed!(
+                email,
+                name,
+                timezone,
+                clock_format,
+                profile_pic_id,
+                password_hash,
+                password_salt,
+                is_password_generated,
+                is_email_verified,
+                is_blocked,
+                is_master_admin,
+                enable_two_factor_auth,
+                reset_password_token,
+                reset_password_expires_at,
+                magic_link_token,
+                magic_link_expires_at,
+            );
         }
-        Ok(user)
+        Ok(())
+    }
+
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        let mut inner = self.inner.write();
+        if !inner.users.is_empty() || !inner.project_teams.is_empty() {
+            return Ok(None);
+        }
+        insert_account(&mut inner, user, attribution).map(Some)
+    }
+
+    async fn create_user_with_attribution(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        insert_account(&mut self.inner.write(), user, attribution)
     }
 
     async fn get_user_attribution(
@@ -1962,6 +2079,7 @@ impl IdentityStore for InMemoryIdentityStore {
             reauthenticated_at,
             additional_info: Some(additional_info),
             saml_sign_in: None,
+            oidc_sign_in: None,
         };
         self.inner
             .write()
@@ -1980,6 +2098,27 @@ impl IdentityStore for InMemoryIdentityStore {
             .sessions
             .entry(session_id.to_string())
             .and_modify(|s| s.saml_sign_in = Some(sign_in));
+        Ok(())
+    }
+
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .sessions
+            .entry(session_id.to_string())
+            .and_modify(|s| s.oidc_sign_in = Some(sign_in));
+        Ok(())
+    }
+
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError> {
+        if let Some(session) = self.inner.write().sessions.get_mut(session_id) {
+            session.saml_sign_in = None;
+            session.oidc_sign_in = None;
+        }
         Ok(())
     }
 
@@ -2757,6 +2896,22 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(SsoTeamMembershipOutcome::Added)
     }
 
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard.project_members.values().any(|m| m.contains(user_id)) {
+            return Ok(true);
+        }
+        let user_email = guard
+            .users
+            .get(user_id)
+            .map(|u| u.email.to_ascii_lowercase());
+        Ok(guard.invitations.values().any(|inv| {
+            user_email
+                .as_deref()
+                .is_some_and(|e| inv.email.eq_ignore_ascii_case(e))
+        }))
+    }
+
     async fn has_any_project_membership(
         &self,
         project_id: &str,
@@ -3112,10 +3267,17 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
-        if let Some(s) = self.inner.write().private_sessions.get_mut(session_id) {
-            s.is_revoked = true;
-            return Ok(true);
+        let mut inner = self.inner.write();
+        if inner.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
         }
-        Ok(false)
+        let session = inner.private_sessions.get_mut(session_id);
+        let Some(session) = session.filter(|session| !session.is_revoked) else {
+            return Ok(false);
+        };
+        session.is_revoked = true;
+        Ok(true)
     }
 }

@@ -446,6 +446,9 @@ empty and see [Use your own certificate](#use-your-own-certificate).
 | `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
 | `nginx.proxyProtocol.enabled` | The gateway takes only connections that open with the PROXY protocol on its Service's ports, and the visitor's address from it, for a load balancer that ends the connection itself. See [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol). | `false` |
 | `nginx.proxyProtocol.trustedAddresses` | The addresses and CIDR ranges connections reach the gateway from, whose PROXY protocol the gateway takes the visitor's address from. Required with `nginx.proxyProtocol.enabled`. | `[]` |
+| `nginx.trustedEdge.enabled` | The gateway answers `host` with `403` to every connection but those from your CDN's addresses and the cluster's private networks, for a `host` that a CDN such as Cloudflare proxies; status pages and dashboards on custom domains keep taking every connection. See [Accept host only through your CDN](#accept-host-only-through-your-cdn). | `false` |
+| `nginx.trustedEdge.addresses` | The CDN's IP addresses and CIDR ranges. Cloudflare's published ranges as of the chart's release; set your CDN's instead. | Cloudflare's ranges |
+| `nginx.trustedEdge.extraAddresses` | Addresses and CIDR ranges added to `nginx.trustedEdge.addresses`, such as a range your CDN published after the chart's release. | `[]` |
 | `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. `exposure: ingress` turns it on too. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
 | `ingress.className`          | Your controller's IngressClass. With `nginx`, `traefik`, `alb`, `gce` or `gce-internal` the chart sets `trustedProxyHops` and the annotations the controller needs; any other class needs `trustedProxyHops`. Empty: the cluster's default class. | `""` |
 | `ingress.annotations`        | Annotations of the Ingress. They win over the ones the chart adds for its class. | `{}` |
@@ -1575,8 +1578,10 @@ testServer:
 
 The app, worker, critical worker, ingest, telemetry writer, migrate Job,
 home, nginx's certificate sidecar, probes and global Runner run Rust, which
-has no heap to size: the memory limit caps what each uses, and neither
-`NODE_OPTIONS` nor `<service>.nodeMaxHeapMb` changes it.
+has no heap to size: the memory limit caps what each uses, and
+`NODE_OPTIONS` does not change it. The chart no longer has the
+`<service>.nodeMaxHeapMb` values that sized their Node.js heaps: one your
+values still set does nothing, and the install notes name it.
 
 ### Example: libuv's threadpool
 
@@ -2329,6 +2334,70 @@ sends them through it: DigitalOcean's
 Keep `trustedProxyHops` as it is: a load balancer that sends the PROXY protocol
 adds no `X-Forwarded-For`. `helm test` asks the gateway over the PROXY protocol
 too.
+
+### Accept host only through your CDN
+
+When a CDN such as Cloudflare proxies `host`, the gateway's own address is still
+public, and whoever connects to it and names `host` reaches the dashboard, the
+API and the sign-in pages without the CDN: without its firewall rules, bot
+checks and rate limits. `nginx.trustedEdge.enabled: true` has the gateway answer
+`host`, and its `localhost` and `ingress` names, with `403` to every connection
+but those from the CDN's addresses and from the private networks the cluster's
+own pods, probes and `helm test` call from: `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`, link-local and loopback. Status
+pages and dashboards on custom domains, whose names point at the gateway
+directly, keep taking every connection, and so does OTLP over gRPC on
+`nginx.ports.otlpGrpc`.
+
+```yaml
+nginx:
+  trustedEdge:
+    enabled: true
+```
+
+`nginx.trustedEdge.addresses` holds Cloudflare's published ranges
+(<https://www.cloudflare.com/ips/>) as of the chart's release. Cloudflare adds
+ranges from time to time, and a connection from a range the list does not hold
+yet gets `403`: compare the list with that page when you upgrade, and add a new
+range ahead of the chart with `extraAddresses`, which go beside `addresses`:
+
+```yaml
+nginx:
+  trustedEdge:
+    enabled: true
+    extraAddresses:
+      - 192.0.2.0/24
+```
+
+For another CDN, set `addresses` to its ranges. The chart refuses the setting
+with no address at all, and an entry that is not an IP address or CIDR range,
+such as a host name or an address with a port.
+
+The gateway decides by the address each connection reaches it from, never by a
+header such as `CF-Connecting-IP` or `X-Forwarded-For`, which anyone can write.
+So it has to see that address:
+
+- under `nginx.service.externalTrafficPolicy: Local`, behind a load balancer
+  that passes the address through (see [Visitor addresses](#visitor-addresses));
+- or with `nginx.proxyProtocol.enabled`, by the address the load balancer names
+  in the PROXY protocol (see
+  [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)).
+
+Under `Cluster`, Kubernetes' default, every connection reaches the gateway from
+a node's private address, which the gateway lets in: `helm install`,
+`helm upgrade` and OneUptime Health say so. Behind an ingress controller or a
+Gateway of yours (`ingress.enabled`, `gatewayApi.enabled`) every connection
+comes from the controller, inside the cluster, so the chart refuses the setting
+there: accept `host` only from your CDN's addresses at the controller instead.
+
+A list of addresses tells the CDN apart from everyone else, but not one of the
+CDN's customers from another: someone who sends requests for `host` to the
+gateway's address through an account of their own at the same CDN connects
+from its addresses too, past your rules there. Cloudflare's Authenticated
+Origin Pulls closes that gap: Cloudflare shows a client certificate on each
+connection, which the gateway would then require, one of your own zone's
+rather than the one Cloudflare shares among all its customers. The chart does
+not set that up.
 
 ## HTTPS
 

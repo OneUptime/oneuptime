@@ -17,15 +17,16 @@ use ou_ingest::monitor_ingest::{
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
-    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter,
-    INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
-    UNREADABLE_SYSLOG_BATCH_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    ProbeSchedulingLane, ProbeSchedulingLimiter, INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE,
+    PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE, UNREADABLE_SYSLOG_BATCH_MESSAGE,
+    WRONG_PROBE_ID_OR_KEY_MESSAGE, WRONG_PROBE_KEYS_MESSAGE,
 };
 use ou_ingest::probe_scheduling::KeyedLimits;
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::ClientIpResolver;
 use serde_json::{json, Value};
@@ -46,6 +47,24 @@ async fn send(
     let headers = resp.headers().clone();
     let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
     Ok((status, headers, bytes))
+}
+
+#[test]
+fn the_scheduling_view_reads_the_lanes_of_a_limiter_given_after_it() {
+    let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    let state = state
+        .with_scheduling_metrics(ProbeSchedulingMetrics::new("replica:1"))
+        .with_scheduling_limiter(ProbeSchedulingLimiter::new(3, 4, 2));
+    let slots = |lane: &str| {
+        state
+            .scheduling_metrics
+            .lane_state(lane)
+            .max_concurrent_requests
+    };
+    assert_eq!(
+        ["work", "monitor-list", "network-devices", "monitor-tests"].map(slots),
+        [3, 4, 3, 2]
+    );
 }
 
 #[tokio::test]
@@ -202,41 +221,53 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
     .await?;
     assert_eq!(st_ship, StatusCode::BAD_REQUEST);
 
-    // Repeating the SAME wrong key does NOT trigger 429, while 5 DISTINCT wrong keys DOES!
-    for _ in 0..8 {
-        let (st, _, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/alive")
-                .header("x-forwarded-for", "10.0.0.1")
-                .body(Body::from(
-                    r#"{"probeId":"probe-1","probeKey":"same-old-stale-key"}"#,
-                ))?,
-        )
-        .await?;
+    // Node's WrongComponentKeyLimit: different wrong keys are counted for the probe, the same
+    // wrong key sent again is one key, a private network address is never counted, and the
+    // 11th different wrong key is refused 429 + Retry-After, the right key too, from that
+    // address alone.
+    let counted = "5f0c4b1e-2a3d-4c5b-8e9f-0a1b2c3d4e5f";
+    state.register_probe(ProbeRecord {
+        id: counted.to_string(),
+        key: "counted-probe-key-123".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "Counted".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let alive_from = |client: &str, key: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/alive")
+            .header("x-forwarded-for", client)
+            .body(Body::from(
+                json!({ "probeId": counted, "probeKey": key }).to_string(),
+            ))
+    };
+    for i in 0..15 {
+        let (st, _, _) = send(&app, alive_from("10.0.0.1", &format!("guess-{i}"))?).await?;
         assert_eq!(st, StatusCode::BAD_REQUEST);
     }
-    let mut hit_429 = false;
-    for i in 0..6 {
-        let (st, hdrs, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/alive")
-                .header("x-forwarded-for", "198.51.100.2")
-                .body(Body::from(format!(
-                    r#"{{"probeId":"probe-1","probeKey":"guess-{i}-unique"}}"#
-                )))?,
-        )
-        .await?;
-        if st == StatusCode::TOO_MANY_REQUESTS {
-            assert!(hdrs.get("retry-after").is_some());
-            hit_429 = true;
-            break;
-        }
+    for _ in 0..8 {
+        let (st, _, _) = send(&app, alive_from("198.51.100.2", "same-old-stale-key")?).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
-    assert!(hit_429);
+    for i in 0..9 {
+        let key = format!("guess-{i}-unique");
+        let (st, _, _) = send(&app, alive_from("198.51.100.2", &key)?).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "different wrong key {i}");
+    }
+    for key in ["guess-9-unique", "counted-probe-key-123"] {
+        let (st, hdrs, body) = send(&app, alive_from("198.51.100.2", key)?).await?;
+        assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        assert!(hdrs.get("retry-after").is_some());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?["message"],
+            WRONG_PROBE_KEYS_MESSAGE
+        );
+    }
+    let (st, _, _) = send(&app, alive_from("198.51.100.3", "counted-probe-key-123")?).await?;
+    assert_eq!(st, StatusCode::OK);
 
     // Throttled fire-and-forget lastAlive (2 requests within 30s -> only 1 write!)
     for _ in 0..2 {
@@ -1111,18 +1142,6 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         Some((Some("  ".to_string()), None))
     );
 
-    // 3. WrongKeyLimiter window reset + blocked check
-    let wkl = WrongKeyLimiter::new(2, Duration::from_millis(25));
-    assert!(wkl.record_wrong_key("b1", "k1").is_none());
-    assert!(wkl.record_wrong_key("b1", "k2").is_some());
-    assert!(wkl.check_blocked("b1").is_some());
-    tokio::time::sleep(Duration::from_millis(35)).await;
-    assert!(wkl.check_blocked("b1").is_none());
-    assert!(wkl.record_wrong_key("b1", "k3").is_none());
-    tokio::time::sleep(Duration::from_millis(35)).await;
-    // record_wrong_key after expiry resets the window
-    assert!(wkl.record_wrong_key("b1", "k4").is_none());
-
     // 4. Probe registration error paths & brute-force 429
     let (state, jobs, buf) = ProbeIngestState::in_memory();
     state.register_probe(ProbeRecord {
@@ -1194,7 +1213,7 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         .0,
         StatusCode::BAD_REQUEST
     );
-    // Brute-force wrong registerProbeKey -> 429 + subsequent check_blocked 429
+    // Ten different wrong registerProbeKeys are refused 400; the 11th and every one after 429.
     for i in 0..26 {
         let (st, _, _) = send(
             &app,
@@ -1208,9 +1227,12 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
                 ))?,
         )
         .await?;
-        if i >= 24 {
-            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-        }
+        let expected = if i < 10 {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(st, expected, "wrong registration key {i}");
     }
 
     // 5. Probe auth error paths (missing key, header auth on JSON, bad gzip, bad JSON, unknown probe)
@@ -1317,14 +1339,20 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         StatusCode::BAD_REQUEST
     );
 
-    // Oversized gzipped body (> 50 MiB decoded) -> 413 on authorize_json_request & authorize_collection_request (header + no-header)
+    // Oversized gzipped body (> 50 MiB decoded) -> 413 on authorize_json_request & authorize_collection_request
+    // for a known probe; a collection with no headers that opens with anything but its probe's id
+    // and key is refused at its opening, as Node refuses it, before the rest is inflated.
     let mut gz_51m = GzEncoder::new(Vec::new(), Compression::fast());
     gz_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
     let gz_51m_bytes = gz_51m.finish()?;
-    for (uri, with_hdr) in [
-        ("/alive", true),
-        ("/probe/host/collection", true),
-        ("/probe/host/collection", false),
+    for (uri, with_hdr, status) in [
+        ("/alive", true, StatusCode::PAYLOAD_TOO_LARGE),
+        (
+            "/probe/host/collection",
+            true,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        ("/probe/host/collection", false, StatusCode::BAD_REQUEST),
     ] {
         let mut req = Request::builder()
             .method(Method::POST)
@@ -1339,25 +1367,62 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
             send(&app, req.body(Body::from(gz_51m_bytes.clone()))?)
                 .await?
                 .0,
-            StatusCode::PAYLOAD_TOO_LARGE
+            status,
+            "{uri} with headers: {with_hdr}"
         );
     }
-
-    // Wrong key brute-force -> hits both record_wrong_key 429 and subsequent check_blocked 429
-    for i in 0..27 {
-        let (st, _, _) = send(
+    // An older probe's collection whose opening names it rightly is read whole, and refused as
+    // too large once it inflates past what a collection may be.
+    let mut gz_named_51m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_named_51m.write_all(br#"{"probeId":"p-edge","probeKey":"real-edge-probe-key","hosts":""#)?;
+    gz_named_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
+    gz_named_51m.write_all(br#""}"#)?;
+    assert_eq!(
+        send(
             &app,
             Request::builder()
                 .method(Method::POST)
-                .uri("/alive")
-                .header("x-forwarded-for", "203.0.113.99")
-                .body(Body::from(
-                    json!({"probeId": "p-edge", "probeKey": format!("wrong-k-{i}")}).to_string(),
-                ))?,
+                .uri("/probe/host/collection")
+                .header("content-encoding", "gzip")
+                .body(Body::from(gz_named_51m.finish()?))?,
         )
-        .await?;
-        if i >= 24 {
-            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // Different wrong keys for a probe whose id is no id are never counted: nothing can be
+    // let in with it. For a probe with an id, the 11th and every one after are refused.
+    let edge_id = "7d3e9a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b";
+    state.register_probe(ProbeRecord {
+        id: edge_id.to_string(),
+        key: "real-edge-probe-key-2".to_string(),
+        project_id: Some("proj-edge".to_string()),
+        name: "Edge 2".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    for (probe_id, refused_from) in [("p-edge", usize::MAX), (edge_id, 10)] {
+        for i in 0..27 {
+            let (st, _, _) = send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/alive")
+                    .header("x-forwarded-for", "203.0.113.99")
+                    .body(Body::from(
+                        json!({"probeId": probe_id, "probeKey": format!("wrong-k-{i}")})
+                            .to_string(),
+                    ))?,
+            )
+            .await?;
+            let expected = if i < refused_from {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(st, expected, "{probe_id}: wrong key {i}");
         }
     }
 
@@ -2554,7 +2619,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
 ) -> TestResult {
     let (state, _jobs, _buf) = ProbeIngestState::in_memory();
     state.register_probe(ProbeRecord {
-        id: "probe-xff".to_string(),
+        id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".to_string(),
         key: concat!("probe", "-key-", "right").to_string(),
         project_id: None,
         name: "p".to_string(),
@@ -2574,9 +2639,10 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
     });
     let monitors = monitor_ingest::router(monitors_state);
 
-    // Each guess names a new client of its own before the proxy's entry.
+    // Each guess names a new client of its own before the proxy's entry: ten different wrong
+    // keys are answered as wrong keys, the eleventh is refused.
     let mut statuses = Vec::new();
-    for guess in 0..6 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}, 198.51.100.40");
         statuses.push(
             send_forwarded(
@@ -2584,7 +2650,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
                 "/alive",
                 &forwarded,
                 &[],
-                format!(r#"{{"probeId":"probe-xff","probeKey":"guess-{guess}"}}"#),
+                format!(r#"{{"probeId":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","probeKey":"guess-{guess}"}}"#),
             )
             .await?,
         );
@@ -2596,7 +2662,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
     );
 
     let mut statuses = Vec::new();
-    for guess in 0..6 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}, 198.51.100.41");
         statuses.push(
             send_forwarded(
@@ -2644,7 +2710,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
             "/alive",
             "10.1.2.3",
             &[],
-            format!(r#"{{"probeId":"probe-xff","probeKey":"private-{guess}"}}"#),
+            format!(r#"{{"probeId":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","probeKey":"private-{guess}"}}"#),
         )
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2682,7 +2748,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
     let right_secret = concat!("monitor", "-secret-", "right");
     let (state, _jobs, _buf) = ProbeIngestState::in_memory();
     state.register_probe(ProbeRecord {
-        id: "probe-peer".to_string(),
+        id: "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e".to_string(),
         key: right_probe_key.to_string(),
         project_id: None,
         name: "p".to_string(),
@@ -2709,14 +2775,14 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
         ("2001:db8::5", "2001:db9::9"),
     ] {
         let mut statuses = Vec::new();
-        for guess in 0..5 {
+        for guess in 0..11 {
             statuses.push(
                 send_from_peer(
                     &probes,
                     "/alive",
                     guesser,
                     &[],
-                    format!(r#"{{"probeId":"probe-peer","probeKey":"guess-{guess}"}}"#),
+                    format!(r#"{{"probeId":"1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e","probeKey":"guess-{guess}"}}"#),
                 )
                 .await?,
             );
@@ -2726,7 +2792,9 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
             Some(&StatusCode::TOO_MANY_REQUESTS),
             "{statuses:?}"
         );
-        let right_probe = format!(r#"{{"probeId":"probe-peer","probeKey":"{right_probe_key}"}}"#);
+        let right_probe = format!(
+            r#"{{"probeId":"1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e","probeKey":"{right_probe_key}"}}"#
+        );
         assert_eq!(
             send_from_peer(&probes, "/alive", other, &[], right_probe.clone()).await?,
             StatusCode::OK
@@ -2738,7 +2806,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
         );
 
         let mut statuses = Vec::new();
-        for guess in 0..5 {
+        for guess in 0..11 {
             statuses.push(
                 send_from_peer(
                     &probes,
@@ -2816,7 +2884,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
             "/alive",
             "10.0.0.7",
             &[],
-            format!(r#"{{"probeId":"probe-peer","probeKey":"private-{guess}"}}"#),
+            format!(r#"{{"probeId":"1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e","probeKey":"private-{guess}"}}"#),
         )
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2830,7 +2898,7 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
     state.client_ip = ClientIpResolver::new(0);
     let right_key = concat!("probe", "-key-", "right");
     state.register_probe(ProbeRecord {
-        id: "probe-hops".to_string(),
+        id: "2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f".to_string(),
         key: right_key.to_string(),
         project_id: None,
         name: "p".to_string(),
@@ -2843,7 +2911,7 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
     // TRUSTED_PROXY_HOPS=0: X-Forwarded-For is the caller's own writing, so
     // a new address in it each time buys no new client.
     let mut statuses = Vec::new();
-    for guess in 0..5 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}");
         statuses.push(
             send_from_peer(
@@ -2851,7 +2919,7 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
                 "/alive",
                 "203.0.113.77",
                 &[("x-forwarded-for", forwarded.as_str())],
-                format!(r#"{{"probeId":"probe-hops","probeKey":"guess-{guess}"}}"#),
+                format!(r#"{{"probeId":"2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f","probeKey":"guess-{guess}"}}"#),
             )
             .await?,
         );
@@ -2861,7 +2929,8 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
         Some(&StatusCode::TOO_MANY_REQUESTS),
         "{statuses:?}"
     );
-    let right = format!(r#"{{"probeId":"probe-hops","probeKey":"{right_key}"}}"#);
+    let right =
+        format!(r#"{{"probeId":"2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f","probeKey":"{right_key}"}}"#);
     assert_eq!(
         send_from_peer(&probes, "/alive", "203.0.113.78", &[], right).await?,
         StatusCode::OK
@@ -2899,4 +2968,200 @@ fn probe_and_monitor_records_print_no_secret() {
         assert!(!printed.contains("-secret-"), "{printed}");
         assert!(printed.contains("[redacted]"), "{printed}");
     }
+}
+
+/// What `app` answers, over a real connection, a request whose body comes in chunks with no
+/// length - `sent` of it, and never the chunk that ends it: an answer that comes was given with
+/// the rest of the body unread. `None` when none came, the server still waiting for more of it.
+async fn answer_with_the_rest_unsent(
+    app: axum::Router,
+    head: &str,
+    sent: &[u8],
+) -> Result<Option<(u16, Value)>, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+    let (mut reading, mut writing) = tokio::net::TcpStream::connect(address).await?.into_split();
+    let mut request = head.as_bytes().to_vec();
+    for chunk in sent.chunks(16 * 1024) {
+        request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        request.extend_from_slice(chunk);
+        request.extend_from_slice(b"\r\n");
+    }
+    // Written beside the read, and held open after: the body never ends.
+    let writer = tokio::spawn(async move {
+        let _ = tokio::io::AsyncWriteExt::write_all(&mut writing, &request).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(writing);
+    });
+    let mut answer: Vec<u8> = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buffer = [0u8; 8192];
+        while complete_answer_length(&answer).is_none_or(|length| answer.len() < length) {
+            match tokio::io::AsyncReadExt::read(&mut reading, &mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => answer.extend_from_slice(&buffer[..read]),
+            }
+        }
+    })
+    .await;
+    writer.abort();
+    server.abort();
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let Some(status) = text
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+    else {
+        return Ok(None);
+    };
+    let body = text
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    Ok(Some((status, body)))
+}
+
+/// How long an answer is - its head and the body its Content-Length gives - once its head is in.
+fn complete_answer_length(answer: &[u8]) -> Option<usize> {
+    let head_end = answer.windows(4).position(|four| four == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&answer[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(head_end + length)
+}
+
+/// A probe's collection is read only once its probe is known (Node's
+/// `PROBE_COLLECTION_MIDDLEWARES`, #10222, #10260): a wrong key in its headers is refused before
+/// a byte of its body is sent, and an older probe's report - which names its probe only at its
+/// start - once its opening names a wrong key or no probe at all, compressed or not, while the
+/// rest of it is still unsent. The right key, in its headers or its opening, has the whole
+/// collection read and queued.
+#[tokio::test]
+async fn a_collection_is_read_only_once_its_probe_is_known() -> TestResult {
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.register_probe(ProbeRecord {
+        id: "p-collects".to_string(),
+        key: "collecting-probe-key".to_string(),
+        project_id: Some("proj-collects".to_string()),
+        name: "Collects".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let app = probe_ingest::router(state);
+    let head = |path: &str, extra: &str| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: oneuptime.test\r\nTransfer-Encoding: chunked\r\n{extra}\r\n"
+        )
+    };
+
+    // A wrong key in its headers: refused with none of the body sent.
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head(
+            "/probe/vmware/collection",
+            "x-oneuptime-probe-id: p-collects\r\nx-oneuptime-probe-key: wrong-key\r\n",
+        ),
+        b"",
+    )
+    .await?
+    .ok_or("a wrong key in the headers waited for the body")?;
+    assert_eq!(status, 400);
+    assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+
+    // An older probe's report naming a wrong key at its start: 16 KiB of it sent, then nothing.
+    let mut wrong_opening = br#"{"probeId":"p-collects","probeKey":"wrong-key","vms":["#.to_vec();
+    wrong_opening.resize(16 * 1024, b' ');
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head("/probe/openstack/collection", ""),
+        &wrong_opening,
+    )
+    .await?
+    .ok_or("a wrong key in the opening waited for the rest of the report")?;
+    assert_eq!(status, 400);
+    assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+
+    // The same, gzip-compressed: the opening is inflated no further than it takes.
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(br#"{"probeId":"p-collects","probeKey":"wrong-key","vms":["#)?;
+    for index in 0..200_000 {
+        gz.write_all(format!("{{\"vm\":{index}}},").as_bytes())?;
+    }
+    let compressed = gz.finish()?;
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head("/probe/xcp-ng/collection", "Content-Encoding: gzip\r\n"),
+        &compressed[..16 * 1024],
+    )
+    .await?
+    .ok_or("a compressed report's opening waited for the rest of it")?;
+    assert_eq!(status, 400);
+    assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+
+    // A report that opens with anything else is refused as one that names no probe.
+    let mut nameless = br#"{"vms":["#.to_vec();
+    nameless.resize(16 * 1024, b' ');
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head("/probe/storage-array/collection", ""),
+        &nameless,
+    )
+    .await?
+    .ok_or("a report naming no probe waited for the rest of it")?;
+    assert_eq!(status, 400);
+    assert_eq!(
+        answer["message"],
+        probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE
+    );
+    assert!(jobs.snapshot().is_empty());
+
+    // The right key, in the headers or at the start of the report: read whole and queued.
+    for (path, request) in [
+        (
+            "/probe/host/collection",
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/host/collection")
+                .header("x-oneuptime-probe-id", "p-collects")
+                .header("x-oneuptime-probe-key", "collecting-probe-key")
+                .body(Body::from(r#"{"hosts":[{"name":"db-1"}]}"#))?,
+        ),
+        (
+            "/probe/vmware/collection",
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/vmware/collection")
+                .header("content-encoding", "gzip")
+                .body(Body::from(compressed_report(
+                    br#"{"probeId":"p-collects","probeKey":"collecting-probe-key","hosts":[{"name":"db-1"}]}"#,
+                )?))?,
+        ),
+    ] {
+        let (status, _, body) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {}", String::from_utf8_lossy(&body));
+    }
+    let queued = jobs.snapshot();
+    assert_eq!(queued.len(), 2);
+    for job in &queued {
+        assert_eq!(job.payload["probeId"], "p-collects");
+        assert_eq!(job.payload["collection"]["hosts"][0]["name"], "db-1");
+    }
+    Ok(())
+}
+
+fn compressed_report(report: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(report)?;
+    gz.finish()
 }

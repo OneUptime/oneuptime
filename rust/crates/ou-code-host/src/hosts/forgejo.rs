@@ -1,7 +1,8 @@
 //! A Forgejo or Gitea server - Codeberg among them - read with an access token through
 //! its v1 API (Node's `ForgejoApi`): Forgejo keeps Gitea's API, so one client reads both.
-//! Who the token is, what the server is, the repositories it can push to, a repository, a
-//! pull request opened or found open, its state, and the CI on a ref.
+//! Who the token is, what the server is, the repositories it can push to, a repository, its
+//! branches' names and a file's text, a pull request opened or found open, its reviewers,
+//! its state, and the CI on a ref.
 
 use std::sync::Arc;
 
@@ -9,13 +10,17 @@ use serde_json::{json, Map, Value};
 
 use super::address::encode_path;
 use super::api::{BackOff, CodeHostApiClient};
-use super::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
+use super::http::{
+    CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
+};
 use super::types::{
-    is_commit_sha, js_number, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
-    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
-    CodeHostRepositoryPage, CodeHostServerInfo,
+    decode_base64_text, is_commit_sha, js_number, positive_integer, read_blob_paths, read_id,
+    read_moment, read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment,
+    CodeHostOpenedPullRequest, CodeHostPullRequestDetails, CodeHostPullRequestStatus,
+    CodeHostRepository, CodeHostRepositoryPage, CodeHostServerInfo, MAX_BRANCH_NAMES,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
+use crate::code_owners::CodeOwnerReviewers;
 use crate::pull_request_state::PullRequestState;
 
 /// What a Forgejo or Gitea token needs, said when the server refuses it a request
@@ -24,6 +29,15 @@ pub const FORGEJO_TOKEN_SCOPE_HINT: &str = "The token needs read and write acces
 
 /// Forgejo's and Gitea's largest page (`FORGEJO_PAGE_SIZE`).
 pub const FORGEJO_PAGE_SIZE: i64 = 50;
+
+/// The files of one page of a repository's tree (`TREE_PAGE_SIZE`).
+const TREE_PAGE_SIZE: i64 = 1000;
+
+/// The pages of a repository's tree read (`MAX_TREE_PAGES`).
+const MAX_TREE_PAGES: i64 = 100;
+
+/// The pages of branches looked through for a name (`MAX_BRANCH_PAGES`).
+const MAX_BRANCH_PAGES: i64 = 6;
 
 /// The pages of open pull requests looked through for one (`MAX_OPEN_PULL_REQUEST_PAGES`).
 const MAX_OPEN_PULL_REQUEST_PAGES: i64 = 5;
@@ -212,6 +226,177 @@ impl ForgejoApi {
         })
     }
 
+    /// A repository's branch names (`listBranchNames`): the first page the server lists, or -
+    /// given what a person typed - those whose names start with it, looked for over the first
+    /// few pages.
+    pub async fn branch_names(
+        &self,
+        owner: &str,
+        name: &str,
+        search: &str,
+        limit: usize,
+    ) -> Result<CodeHostBranchNames, CodeHostHttpError> {
+        let search = search.trim();
+        let limit = limit.clamp(1, MAX_BRANCH_NAMES);
+        let page_size = usize::try_from(FORGEJO_PAGE_SIZE).unwrap_or(usize::MAX);
+        let mut names: Vec<String> = Vec::new();
+        let mut is_complete = false;
+        for page in 1..=MAX_BRANCH_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!("{}/branches", repository_path(owner, name)),
+                    vec![
+                        ("page", Some(page.into())),
+                        ("limit", Some(FORGEJO_PAGE_SIZE.into())),
+                    ],
+                )
+                .await?;
+            let entries = match &answer.json {
+                Some(Value::Array(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            for entry in entries {
+                let branch = read_string(entry.get("name"));
+                if !branch.is_empty() && branch.starts_with(search) && !names.contains(&branch) {
+                    names.push(branch);
+                }
+            }
+            if entries.len() < page_size {
+                is_complete = names.len() <= limit;
+                break;
+            }
+            if names.len() > limit || (search.is_empty() && names.len() >= limit) {
+                break;
+            }
+        }
+        names.truncate(limit);
+        Ok(CodeHostBranchNames { names, is_complete })
+    }
+
+    /// Whether the repository has the branch `branch` now (`getBranch`).
+    pub async fn has_branch(
+        &self,
+        owner: &str,
+        name: &str,
+        branch: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let path = format!(
+            "{}/branches/{}",
+            repository_path(owner, name),
+            encode_path(branch)
+        );
+        match self.client.get_json(&path, Vec::new()).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every file in the repository at `reference`, by its path (`getTreePaths`), read a page
+    /// at a time. Cut at [`MAX_TREE_PAGES`].
+    pub async fn tree_paths(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+    ) -> Result<Vec<String>, CodeHostHttpError> {
+        let mut paths = Vec::new();
+        for page in 1..=MAX_TREE_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!(
+                        "{}/git/trees/{}",
+                        repository_path(owner, name),
+                        crate::js::encode_uri_component(reference)
+                    ),
+                    vec![
+                        ("recursive", Some(true.into())),
+                        ("page", Some(page.into())),
+                        ("per_page", Some(TREE_PAGE_SIZE.into())),
+                    ],
+                )
+                .await?;
+            let body = answer.json.unwrap_or(Value::Null);
+            let tree = body
+                .get("tree")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            paths.extend(read_blob_paths(tree));
+            if body.get("truncated") != Some(&Value::Bool(true)) || tree.is_empty() {
+                break;
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
+    /// is no such file, it is a folder, or it is binary.
+    pub async fn file_text(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/contents/{}",
+                    repository_path(owner, name),
+                    encode_path(file_path)
+                ),
+                vec![("ref", Some(reference.into()))],
+            )
+            .await;
+        let file = match answer {
+            Ok(answer) => answer.json.unwrap_or(Value::Null),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // A folder is a list of its entries.
+        if file.get("type").and_then(Value::as_str) != Some("file") {
+            return Ok(None);
+        }
+        match file.get("content").and_then(Value::as_str) {
+            Some(encoded) => Ok(decode_base64_text(encoded)),
+            None => Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::BadResponse,
+                format!("{file_path} is more than the server returns at once."),
+            )),
+        }
+    }
+
+    /// Asks `asked` to review pull request `number` (`requestPullRequestReviewers`).
+    pub async fn request_reviewers(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+        asked: &CodeOwnerReviewers,
+    ) -> Result<(), CodeHostHttpError> {
+        let mut body = json!({});
+        if !asked.reviewers.is_empty() {
+            body["reviewers"] = json!(asked.reviewers);
+        }
+        if !asked.team_reviewers.is_empty() {
+            body["team_reviewers"] = json!(asked.team_reviewers);
+        }
+        self.client
+            .post_json(
+                &format!(
+                    "{}/pulls/{number}/requested_reviewers",
+                    repository_path(owner, name)
+                ),
+                &body,
+            )
+            .await?;
+        Ok(())
+    }
+
     /// The open pull request of `head_branch` into `base_branch` from the repository
     /// itself - never a fork's - if there is one, looked for over the first pages
     /// (`findOpenPullRequest`).
@@ -287,6 +472,112 @@ impl ForgejoApi {
             merged_at: None,
             ci: None,
         })
+    }
+
+    /// A pull request, as a command on it is carried out (`getPullRequest`).
+    pub async fn get_pull_request(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+    ) -> Result<CodeHostPullRequestDetails, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/pulls/{number}", repository_path(owner, name)),
+                Vec::new(),
+            )
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(read_pull_request)
+            .ok_or_else(|| bad_answer("the pull request"))
+    }
+
+    /// What a user may do in the repository (`getUserPermission`): `owner`, `admin`, `write`,
+    /// `read` or `none`, owners and organization teams included - `none` for a user the
+    /// server does not know. `None` when the server will not say: it tells another user's
+    /// permission only to the repository's administrators, so a token whose account only
+    /// writes to the repository is refused.
+    pub async fn get_user_permission(
+        &self,
+        owner: &str,
+        name: &str,
+        login: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        if login.is_empty() {
+            return Ok(Some("none".to_string()));
+        }
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/collaborators/{}/permission",
+                    repository_path(owner, name),
+                    crate::js::encode_uri_component(login)
+                ),
+                Vec::new(),
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(Some(
+                Some(
+                    read_string(answer.json.as_ref().and_then(|json| json.get("permission")))
+                        .to_lowercase(),
+                )
+                .filter(|permission| !permission.is_empty())
+                .unwrap_or_else(|| "none".to_string()),
+            )),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => {
+                Ok(Some("none".to_string()))
+            }
+            Err(error) if error.kind == CodeHostHttpErrorKind::Forbidden => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A comment on an issue or pull request, written as the token's account
+    /// (`createIssueComment`).
+    pub async fn create_issue_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+        body: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        let answer = self
+            .client
+            .post_json(
+                &format!("{}/issues/{number}/comments", repository_path(owner, name)),
+                &json!({ "body": body }),
+            )
+            .await?;
+        read_comment(answer.json.as_ref())
+    }
+
+    /// A comment OneUptime wrote, edited in place (`updateIssueComment`).
+    pub async fn update_issue_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        comment_id: i64,
+        body: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        let answer = self
+            .client
+            .request(
+                CodeHostHttpMethod::Patch,
+                &format!(
+                    "{}/issues/comments/{comment_id}",
+                    repository_path(owner, name)
+                ),
+                Vec::new(),
+                Some(&json!({ "body": body })),
+                false,
+            )
+            .await?;
+        read_comment(answer.json.as_ref())
     }
 
     /// The CI on a ref, from its commit statuses (what Forgejo Actions, Woodpecker or
@@ -432,6 +723,88 @@ pub fn summarize_statuses(statuses: &[Value]) -> CodeHostCiSummary {
         completed: total.saturating_sub(pending),
         failed,
         pending,
+    })
+}
+
+/// A pull request as the API answers it, or `None` for one that is not (`readPullRequest`).
+pub(crate) fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+    let pull_request = raw.as_object()?;
+    let number = positive_integer(pull_request.get("number"))?;
+    let part = |key: &str| pull_request.get(key).and_then(Value::as_object);
+    let repository_id = |side: Option<&Map<String, Value>>| {
+        read_id(
+            side.and_then(|side| side.get("repo"))
+                .and_then(|repository| repository.get("id")),
+        )
+    };
+    let is_true = |key: &str| pull_request.get(key) == Some(&Value::Bool(true));
+    let (head, base, user) = (part("head"), part("base"), part("user"));
+    let (head_repository, base_repository) = (repository_id(head), repository_id(base));
+    let title = read_string(pull_request.get("title"));
+    let head_ref_name = read_string(head.and_then(|head| head.get("ref")));
+    let is_merged = is_true("merged");
+    // `Math.max(0, Number(value) || 0)`.
+    let count = |key: &str| {
+        super::types::js_number(pull_request.get(key))
+            .filter(|count| *count > 0.0)
+            .map_or(0, |count| count.floor() as u64)
+    };
+    Some(CodeHostPullRequestDetails {
+        number,
+        is_open: read_string(pull_request.get("state")) == "open" && !is_merged,
+        is_merged,
+        is_draft: is_true("draft") || is_work_in_progress(&title),
+        title,
+        html_url: read_string(pull_request.get("html_url")),
+        author_login: read_string(user.and_then(|user| user.get("login"))),
+        author_id: read_id(user.and_then(|user| user.get("id"))),
+        head_sha: read_string(head.and_then(|head| head.get("sha"))),
+        is_from_fork: head_repository.is_empty()
+            || base_repository.is_empty()
+            || head_repository != base_repository
+            || !is_branch_head(&head_ref_name),
+        head_ref_name,
+        base_ref_name: read_string(base.and_then(|base| base.get("ref"))),
+        changed_files_count: count("changed_files"),
+        changed_line_count: count("additions") + count("deletions"),
+        updated_at: read_string(pull_request.get("updated_at")),
+        labels: Vec::new(),
+        body: None,
+        diff_refs: None,
+    })
+}
+
+/// Whether a pull request's head is a branch of a repository (`isBranchHead`). One opened with
+/// AGit (`git push origin HEAD:refs/for/main`) has none: its head is the server's own ref,
+/// which anyone who may read the repository can push - so, like a fork's, its code need not
+/// come from someone who can write.
+pub fn is_branch_head(head_ref_name: &str) -> bool {
+    !head_ref_name.is_empty() && !head_ref_name.starts_with("refs/")
+}
+
+/// A title the server's own work-in-progress prefixes mark as a draft (`isWorkInProgress`), as
+/// a server older than its `draft` field marks one.
+pub fn is_work_in_progress(title: &str) -> bool {
+    let start = title.trim_start().to_uppercase();
+    start.starts_with("WIP:") || start.starts_with("[WIP]")
+}
+
+/// Whether a permission may push to the repository (`canPush`).
+pub fn can_push(permission: &str) -> bool {
+    matches!(
+        permission.to_lowercase().as_str(),
+        "write" | "admin" | "owner"
+    )
+}
+
+/// A comment as the server answers one it wrote (`readComment`).
+fn read_comment(raw: Option<&Value>) -> Result<CodeHostComment, CodeHostHttpError> {
+    let comment = raw.and_then(Value::as_object);
+    let comment_id = positive_integer(comment.and_then(|comment| comment.get("id")))
+        .ok_or_else(|| bad_answer("the comment it wrote"))?;
+    Ok(CodeHostComment {
+        comment_id,
+        html_url: read_string(comment.and_then(|comment| comment.get("html_url"))),
     })
 }
 

@@ -6,6 +6,8 @@
 
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
 #[path = "support/identity.rs"]
 mod identity;
 
@@ -19,14 +21,20 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use fake_marketplace::FakeMarketplace;
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseModule};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_billing::SubscriptionPlan;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_ee::cloud_marketplace_adapters::{
+    AwsMarketplaceAdapter, CloudMarketplaceAdapters, MarketplacePurchaseFacts,
+};
+use ou_ee::cloud_marketplace_apis::AwsSellerApi;
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider,
@@ -34,17 +42,19 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::{
     build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
-    marketplace_kind_str, parse_marketplace_kind, sign_vercel_webhook_payload,
-    CloudMarketplaceKind, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase,
-    SelfHostedReportOutcome, SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport,
-    AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
+    marketplace_kind_str, parse_marketplace_kind, CloudMarketplaceKind, CompleteClaimError,
+    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PgCloudMarketplaceState,
+    PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageOutcome, SelfHostedUsageReport,
+    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER,
+    MARKETPLACE_CLAIM_COOKIE,
 };
+use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{
     enterprise_job_catalog, register_enterprise_worker_jobs, EnterpriseJobContext,
-    EnterpriseJobExecutor, UnconfiguredSelfHostedTransport,
+    EnterpriseJobExecutor,
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
@@ -79,12 +89,19 @@ struct AcceptingSelfHostedTransport;
 
 #[async_trait]
 impl SelfHostedUsageTransport for AcceptingSelfHostedTransport {
-    async fn report_usage(
-        &self,
-        _hour: DateTime<Utc>,
-        _user_count: u64,
-    ) -> SelfHostedReportOutcome {
-        SelfHostedReportOutcome::Accepted
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        CloudMarketplaceKind::Aws
+    }
+    fn max_report_age(&self) -> ChronoDuration {
+        ChronoDuration::hours(5)
+    }
+    fn accepts_zero_quantity(&self) -> bool {
+        true
+    }
+    async fn report(&self, report: &SelfHostedUsageReport) -> SelfHostedUsageOutcome {
+        SelfHostedUsageOutcome::Accepted {
+            report_id: report.idempotency_key.clone(),
+        }
     }
 }
 
@@ -129,7 +146,7 @@ fn extract_cookie_token(headers: &axum::http::HeaderMap) -> Option<String> {
 }
 
 #[tokio::test]
-async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
+async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -151,20 +168,23 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     }
     assert_eq!(parse_marketplace_kind("unknown"), None);
 
-    // SelfHostedUsageStore on GlobalConfig.enterpriseMarketplaceBilling.
-    let initial = store.load().await?;
-    assert_eq!(initial.observed_users, 0);
-    let now = Utc::now();
+    // SelfHostedUsageStore on GlobalConfig.enterpriseMarketplaceBilling: the row the
+    // data migration makes, with nothing billed yet, then what was saved, as Node stores it.
+    let stored = store.load().await?.ok_or("the row")?;
+    assert_eq!(stored.state, None);
+    assert!(stored.instance_id.is_some());
+    let verified = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
     let updated_state = SelfHostedUsageState {
-        observed_users: 12,
-        claimed_hour: Some(now),
-        last_reported_hour: Some(now),
-        verified_at: Some(now),
-        refused_at: None,
-        ..SelfHostedUsageState::default()
+        verified_at: Some(verified),
+        ..SelfHostedUsageState::empty(CloudMarketplaceKind::Aws)
     };
     store.save(&updated_state).await?;
-    assert_eq!(store.load().await?.observed_users, 12);
+    assert_eq!(
+        store.load().await?.and_then(|stored| stored.state),
+        Some(updated_state)
+    );
+    assert_eq!(store.count_users().await?, 0);
+    let now = Utc::now();
 
     // Project + identities for claim/usage routes.
     let project_id = Uuid::new_v4();
@@ -196,18 +216,37 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         ("AWS_MARKETPLACE_EVENTS_SECRET", "aws-secret-123"),
         ("AZURE_MARKETPLACE_WEBHOOK_BEARER", "azure-bearer-123"),
         ("GCP_MARKETPLACE_EVENTS_BEARER", "gcp-bearer-123"),
-        ("VERCEL_MARKETPLACE_OIDC_TOKEN", "vercel-oidc-123"),
-        ("VERCEL_MARKETPLACE_WEBHOOK_SECRET", "vercel-wh-123"),
+        ("VERCEL_MARKETPLACE_CLIENT_ID", "vercel-client"),
+        ("VERCEL_MARKETPLACE_CLIENT_SECRET", "vercel-secret-123"),
     ]);
     let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state.purchase_resolver = Arc::new(StaticResolver {
         result: Ok(ResolvedMarketplacePurchase {
             external_subscription_id: "sub-ext-1".to_string(),
+            facts: MarketplacePurchaseFacts {
+                external_customer_id: Some("111122223333".to_string()),
+                external_entitlement_id: Some("agmt-sub-ext-1".to_string()),
+                ..MarketplacePurchaseFacts::default()
+            },
+            status: None,
         }),
+    });
+    // AWS Marketplace, which says the purchase's agreement is active when it is set up.
+    let aws = FakeMarketplace::default();
+    state.adapters = Arc::new(CloudMarketplaceAdapters {
+        aws: Some(AwsMarketplaceAdapter::new(
+            AwsSellerApi::new(
+                marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT),
+                "AKIAOUSELLER",
+                "seller-secret",
+            )
+            .with_origin(aws.serve().await?),
+        )),
+        ..CloudMarketplaceAdapters::default()
     });
     let dbg = format!("{state:?}");
     assert!(!dbg.contains("aws-secret-123"));
-    assert!(!dbg.contains("vercel-oidc-123"));
+    assert!(!dbg.contains("vercel-secret-123"));
     let state = Arc::new(state);
     let api_app = build_pg_cloud_marketplace_api_router(state.clone(), ids.auth());
     let id_app = build_pg_cloud_marketplace_identity_router(state.clone());
@@ -262,6 +301,16 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     assert_eq!(st, StatusCode::SEE_OTHER);
     let claim_tok2 = extract_cookie_token(&hdrs2).ok_or("missing refreshed claim cookie")?;
     assert_ne!(claim_tok, claim_tok2);
+    // The purchase keeps the buyer's AWS account its usage is metered against, and
+    // the agreement it is read back by (`registerBuyer`).
+    let (customer, agreement): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "externalCustomerId", "externalEntitlementId" FROM "MarketplaceSubscription"
+           WHERE "externalSubscriptionId" = 'sub-ext-1' AND marketplace = 'AWS'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(customer.as_deref(), Some("111122223333"));
+    assert_eq!(agreement.as_deref(), Some("agmt-sub-ext-1"));
 
     // Purchase details, complete, dismiss (including CSRF, missing cookie, API key 401).
     let cookie_hdr: Header = (
@@ -317,8 +366,9 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(det["externalId"], "sub-ext-1");
+    assert_eq!(det["buyerId"], "111122223333");
 
+    // The purchase links the project its owner names, not the one the request is sent for.
     let (st, _, comp) = send(
         &api_app,
         "POST",
@@ -328,8 +378,28 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(comp["completed"], true);
+    assert_eq!(
+        (st, comp),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Choose a project for this purchase, or name a new one." })
+        )
+    );
+    aws.answer_json(
+        200,
+        json!({ "agreementId": "agmt-sub-ext-1", "status": "ACTIVE" }),
+    );
+    let (st, _, comp) = send(
+        &api_app,
+        "POST",
+        "/marketplace/purchase/complete",
+        &[buyer, tenant(p_str), cookie_hdr],
+        Some(serde_json::to_vec(&json!({ "projectId": p_str }))?),
+        Some("application/json"),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{comp}");
+    assert_eq!(comp["projectId"], json!(p_str));
 
     // Dismiss (foreign refused, no-cookie ok, then valid clears token).
     assert_eq!(
@@ -683,23 +753,50 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
             true,
         )
         .await?;
-    // Second claim of an already-linked subscription is atomically refused (#13902).
-    assert!(store
-        .complete_claim(sub_id, user_id, None, CloudMarketplaceKind::Aws)
-        .await
-        .is_err());
-    // Claiming a fresh unclaimed subscription without project_id covers optional project update branch.
+    // Linking a subscription another request already linked is atomically refused (#13902),
+    // whichever project the second link was for.
+    let other_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'MpOther', 'mp-other')"#,
+    )
+    .bind(other_project)
+    .execute(&pool)
+    .await?;
+    let no_facts = MarketplacePurchaseFacts::default();
+    let growth = SubscriptionPlan::from_env_value("Growth,plan_growth,plan_growth_y,22,220,2,0");
+    let linked_again = PurchaseLink {
+        purchase_id: sub_id,
+        marketplace: CloudMarketplaceKind::Aws,
+        user_id,
+        target: LinkTarget::Existing(other_project),
+        facts: &no_facts,
+        now,
+    };
+    assert_eq!(
+        store.link_to_project(linked_again).await,
+        Err(CompleteClaimError::AlreadyClaimed)
+    );
+    // A fresh one is linked, to a new project.
     let _ = store
-        .record_claim(CloudMarketplaceKind::Aws, "sub-ext-unlinked-opt")
+        .record_claim(
+            CloudMarketplaceKind::Aws,
+            &ResolvedMarketplacePurchase::new("sub-ext-unlinked-opt"),
+        )
         .await?;
     let opt_sub_id: Uuid = sqlx::query_scalar(
         r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-unlinked-opt' AND marketplace IN ('AWS', 'aws')"#,
     )
     .fetch_one(&pool)
     .await?;
-    store
-        .complete_claim(opt_sub_id, user_id, None, CloudMarketplaceKind::Aws)
-        .await?;
+    let fresh = PurchaseLink {
+        purchase_id: opt_sub_id,
+        target: LinkTarget::New {
+            name: "Fresh",
+            plan: &growth,
+        },
+        ..linked_again
+    };
+    store.link_to_project(fresh).await?;
     sqlx::query(r#"DELETE FROM "MarketplaceSubscription" WHERE _id = $1"#)
         .bind(opt_sub_id)
         .execute(&pool)
@@ -719,17 +816,6 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .find_claim_by_hash("unknown-vendor-hash")
         .await?
         .is_none());
-    // Without configured upstream Cloud Marketplace adapters, sync/usage jobs fail honestly
-    // instead of falsely marking usage as reported (#14480 Finding 2).
-    assert!(store.sync_purchases().await.is_err());
-    assert!(store.report_cloud_usage(now).await.is_err());
-    let still_unreported: f64 = sqlx::query_scalar(
-        r#"SELECT "unreportedUsageInUSD"::float8 FROM "MarketplaceSubscription" WHERE _id = $1"#,
-    )
-    .bind(sub_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(still_unreported > 0.0);
 
     assert_eq!(
         send(&api_app, "GET", "/marketplace/usage", &[], None, None)
@@ -763,6 +849,19 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .0,
         StatusCode::FORBIDDEN
     );
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceUsageReport"
+           (_id, version, "marketplaceSubscriptionId", "projectId", marketplace, "periodStart",
+            "periodEnd", quantity, status, "externalReportId")
+           VALUES ($1, 1, $2, $3, 'AWS', $4, $5, 42, 'Reported', 'record-1')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(sub_id)
+    .bind(project_id)
+    .bind(now - ChronoDuration::hours(1))
+    .bind(now)
+    .execute(&pool)
+    .await?;
     let (st, _, usage) = send(
         &api_app,
         "GET",
@@ -774,409 +873,10 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(usage["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(usage["items"][0]["quantity"], json!(42));
+    assert_eq!(usage["items"][0]["externalReportId"], json!("record-1"));
 
-    // Vercel Provider API v1 full CRUD + Idempotency + Secret Rotation + Webhook + SSO!
-    let v_auth: Header = ("authorization", "Bearer vercel-oidc-123");
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/inst1/resources",
-            &[v_auth],
-            Some(serde_json::to_vec(
-                &json!({"productId":"p","name":"r","billingPlanId":"free"})
-            )?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    // Upsert (create + update), get, patch, plans.
-    assert_eq!(
-        send(
-            &api_app,
-            "PUT",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(serde_json::to_vec(&json!({"billingPlanId":"free"}))?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PUT",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(serde_json::to_vec(&json!({"billingPlanId":"growth"}))?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PUT",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(serde_json::to_vec(&json!({"billingPlanId":"scale"}))?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    let (st, _, inst) = send(
-        &api_app,
-        "GET",
-        "/marketplace/vercel/v1/installations/inst1",
-        &[v_auth],
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(inst["billingPlanId"], "scale");
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1/plans",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/products/logs/plans",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    // Resource CRUD + Idempotency-Key + Rotate Secrets + Delete.
-    let res_body = serde_json::to_vec(
-        &json!({"productId":"logs","name":"Prod Logs","billingPlanId":"scale"}),
-    )?;
-    let (st, _, r1) = send(
-        &api_app,
-        "POST",
-        "/marketplace/vercel/v1/installations/inst1/resources",
-        &[v_auth, ("idempotency-key", "idem-1")],
-        Some(res_body.clone()),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let res_id = r1["id"].as_str().ok_or("no res id")?.to_string();
-    let (st, _, r2) = send(
-        &api_app,
-        "POST",
-        "/marketplace/vercel/v1/installations/inst1/resources",
-        &[v_auth, ("idempotency-key", "idem-1")],
-        Some(res_body.clone()),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(r2["id"], res_id);
-    // Create without idempotency key.
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/inst1/resources",
-            &[v_auth],
-            Some(res_body),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1/resources/missing",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            Some(serde_json::to_vec(
-                &json!({"name":"Renamed","billingPlanId":"free"})
-            )?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1/resources/missing",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/missing-inst/resources/r1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}/plans"),
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    let (st, _, rot) = send(
-        &api_app,
-        "POST",
-        &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}/secrets/rotate"),
-        &[v_auth],
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(rot["secretVersion"], 2);
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/inst1/resources/missing/secrets/rotate",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/missing-inst/resources/r1/secrets/rotate",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    // Without Vercel billing API submission configured, bill_vercel_installations refuses honestly.
-    assert!(store.bill_vercel_installations().await.is_err());
-    assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            "/marketplace/vercel/v1/installations/missing-inst/resources/r1",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    // Vercel webhook HMAC & SSO.
-    let wh_body = b"{\"type\":\"integration.configuration.removed\"}".to_vec();
-    let wh_sig = sign_vercel_webhook_payload(&wh_body, "vercel-wh-123")?;
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/webhook",
-            &[("x-vercel-signature", "bad")],
-            Some(wh_body.clone()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/webhook",
-            &[("x-vercel-signature", Box::leak(wh_sig.into_boxed_str()))],
-            Some(wh_body),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // Sign-in from Vercel.
     assert_eq!(
         send(&id_app, "GET", "/vercel/sso?mode=bad", &[], None, None)
             .await?
@@ -1217,8 +917,6 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         ("POST", "/marketplace/purchase/complete"),
         ("POST", "/marketplace/purchase/dismiss"),
         ("GET", "/marketplace/usage"),
-        ("GET", "/marketplace/vercel/v1/installations/x"),
-        ("POST", "/marketplace/vercel/webhook"),
     ] {
         assert_eq!(
             send(
@@ -1259,19 +957,6 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
             "GET",
             "/marketplace/usage",
             &[buyer, tenant(p_str)],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        send(
-            &closed_api,
-            "GET",
-            "/marketplace/vercel/v1/installations/i1",
-            &[v_auth],
             None,
             None
         )
@@ -1408,11 +1093,14 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         ("AWS_REGION", "us-east-1"),
     ]);
     assert_eq!(
-        UnconfiguredSelfHostedTransport
-            .report_usage(Utc::now(), 1)
-            .await,
-        SelfHostedReportOutcome::TransientError
+        AcceptingSelfHostedTransport.marketplace(),
+        CloudMarketplaceKind::Aws
     );
+    assert_eq!(
+        AcceptingSelfHostedTransport.max_report_age(),
+        ChronoDuration::hours(5)
+    );
+    assert!(AcceptingSelfHostedTransport.accepts_zero_quantity());
     let mp_ctx = Arc::new(
         EnterpriseJobContext::new(
             pool.clone(),
@@ -1429,7 +1117,8 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     let mp_exec = EnterpriseJobExecutor::new(mp_ctx.clone());
     let wctx_mp = mk_ctx(mp_spec.name, mp_spec.queue, json!({}));
     let mp_res = mp_exec.execute(mp_spec, &wctx_mp).await?;
-    assert_eq!(mp_res.records_processed, 1);
+    // A first run starts watching the hour: nothing has ended to be billed yet.
+    assert_eq!(mp_res.records_processed, 0);
 
     // 3. Test unknown job name guard and job_err on closed pool.
     static UNKNOWN_SPEC: JobSpec = JobSpec {
@@ -1443,10 +1132,11 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     };
     assert!(mp_exec.execute(&UNKNOWN_SPEC, &wctx_mp).await.is_err());
 
+    // OneUptime Cloud, where the license notifications run, with a database that is gone.
     let closed_job_ctx = Arc::new(EnterpriseJobContext::new(
         closed_pool().await,
         None,
-        EnvSource::new(),
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
         mp_ctx.license.clone(),
         mp_ctx.session_lengths.clone(),
         mp_ctx.audit_recorder.clone(),

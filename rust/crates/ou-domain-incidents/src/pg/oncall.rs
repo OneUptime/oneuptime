@@ -11,6 +11,10 @@ use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
     UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use crate::paging_feed::PagingFeed;
+use crate::readiness::{
+    refused_by_recipient, ReadinessFacts, SentPage, Standing, JUDGED_CHANNELS, PAGES_JUDGED,
+};
 use crate::schedule_math::{
     DailyRestriction, DayOfWeek, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
     RotationInterval, RotationUnit, ScheduleLayersSaveUtil, ScheduleLayersState,
@@ -27,6 +31,9 @@ use crate::state::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
+use ou_db_pg::enterprise_features::{
+    custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
 use ou_db_pg::Slug;
 use ou_tz::Tz;
 use parking_lot::RwLock;
@@ -42,9 +49,6 @@ const IDENTIFIER_MASK: &str = "•••";
 
 /// How many trailing digits of a phone number are revealed by `mask_identifier`.
 const REVEALED_PHONE_DIGITS: usize = 4;
-
-/// How many consecutive failed deliveries in 30 days mark a method undelivered (`#12946`).
-const UNDELIVERED_FAILED_PAGE_COUNT: usize = 3;
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -257,6 +261,8 @@ pub struct PgOnCallStore {
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     setup_reminders: SetupReminderMap,
+    paging_feed: Option<PagingFeed>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 /// The secrets are not printed.
@@ -280,7 +286,28 @@ impl PgOnCallStore {
             encryption_secret: encryption_secret.into(),
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             setup_reminders: Arc::new(RwLock::new(HashMap::new())),
+            paging_feed: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
         }
+    }
+
+    /// The same store, asking `features` whether custom channels are active before readiness
+    /// counts one (Node's `CustomNotificationChannelService.getChannelsThatAreOn`, which read
+    /// none while they are not). Without it, the Community Edition's answer: none is counted.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
+    /// The same store, telling `feed` of each step of a run and each notification of a page
+    /// it writes, as the tables' hooks tell of a write through the records' service: the
+    /// record's feed, the step's channel list and the run's chat message
+    /// ([`crate::paging_feed`]).
+    #[must_use]
+    pub fn with_paging_feed(mut self, feed: PagingFeed) -> Self {
+        self.paging_feed = Some(feed);
+        self
     }
 
     async fn begin(&self) -> Result<Transaction<'static, Postgres>, DomainError> {
@@ -479,6 +506,7 @@ impl PgOnCallStore {
         schedule_id: Uuid,
         timezone: Option<&str>,
         layers: &[StoredScheduleLayer],
+        hold: bool,
     ) -> Result<(), DomainError> {
         let layer_ids: Vec<Uuid> = layers
             .iter()
@@ -568,7 +596,11 @@ impl PgOnCallStore {
             }
         }
         // `ScheduleLayerChanges.hold`: Node's workers tell who is on call once the change
-        // is quiet (`OnCallDutySchedule:TellLayerChanges`).
+        // is quiet (`OnCallDutySchedule:TellLayerChanges`). A save of the Layers page holds
+        // nothing: it is told at once (`ScheduleLayersSave`).
+        if !hold {
+            return Ok(());
+        }
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule" SET "shiftConfigVersion" = "shiftConfigVersion" + 1,
                    "rosterRefreshDueAt" = now() + make_interval(secs => $2), "updatedAt" = now(),
@@ -1591,6 +1623,7 @@ impl OnCallStore for PgOnCallStore {
             id,
             schedule.timezone.as_deref(),
             &schedule.layers,
+            true,
         )
         .await?;
         tx.commit().await.map_err(failed)
@@ -1628,7 +1661,15 @@ impl OnCallStore for PgOnCallStore {
                 SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
             ));
         }
-        Self::write_layers(&mut tx, project_id, id, timezone.as_deref(), &new_layers).await?;
+        Self::write_layers(
+            &mut tx,
+            project_id,
+            id,
+            timezone.as_deref(),
+            &new_layers,
+            false,
+        )
+        .await?;
         tx.commit().await.map_err(failed)?;
         let saved = self
             .get_schedule(schedule_id)
@@ -1882,11 +1923,10 @@ impl OnCallStore for PgOnCallStore {
         let (Some(project_id), Some(user_id)) = (uuid_of(project_id), uuid_of(user_id)) else {
             return Ok(None);
         };
-        Ok(self
-            .read_user_readiness(project_id, Some(user_id))
-            .await?
-            .into_iter()
-            .next())
+        let found = self
+            .read_readiness(project_id, Whom::Members(Some(user_id)))
+            .await?;
+        Ok(found.into_iter().next().map(|facts| facts.profile))
     }
 
     async fn list_user_readiness(
@@ -1896,7 +1936,21 @@ impl OnCallStore for PgOnCallStore {
         let Some(project_id) = uuid_of(project_id) else {
             return Ok(Vec::new());
         };
-        self.read_user_readiness(project_id, None).await
+        let found = self.read_readiness(project_id, Whom::Members(None)).await?;
+        Ok(found.into_iter().map(|facts| facts.profile).collect())
+    }
+
+    async fn readiness_facts(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<Vec<ReadinessFacts>, DomainError> {
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let user_ids: Vec<Uuid> = user_ids.iter().filter_map(|id| uuid_of(id)).collect();
+        self.read_readiness(project_id, Whom::People(&user_ids))
+            .await
     }
 
     async fn get_project_readiness_settings(
@@ -1906,21 +1960,34 @@ impl OnCallStore for PgOnCallStore {
         let Some(project_id) = uuid_of(project_id) else {
             return Ok(ProjectReadinessSettings::default());
         };
-        let row: Option<(bool, bool)> = sqlx::query_as(
+        type SettingsRow = (bool, bool, bool, bool, bool, bool, bool);
+        let row: Option<SettingsRow> = sqlx::query_as(
             r#"SELECT COALESCE(NOT "disableOnCallNotificationFallback", true),
-                      COALESCE("requirePhoneMethodForOnCall", false)
+                      COALESCE("requirePhoneMethodForOnCall", false),
+                      "enableSmsNotifications", "enableCallNotifications",
+                      "enableWhatsAppNotifications", "enableTelegramNotifications",
+                      COALESCE((SELECT g."disablePushNotifications" FROM "GlobalConfig" g
+                                WHERE g."_id" = $2 AND g."deletedAt" IS NULL), false)
                FROM "Project"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
+        .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
         Ok(row.map_or_else(
             ProjectReadinessSettings::default,
-            |(is_fallback_enabled, require_phone_method_for_on_call)| ProjectReadinessSettings {
-                is_fallback_enabled,
-                require_phone_method_for_on_call,
+            |(fallback, phone_required, sms, call, whatsapp, telegram, push_off)| {
+                ProjectReadinessSettings {
+                    is_fallback_enabled: fallback,
+                    require_phone_method_for_on_call: phone_required,
+                    enable_sms_notifications: sms,
+                    enable_call_notifications: call,
+                    enable_whatsapp_notifications: whatsapp,
+                    enable_telegram_notifications: telegram,
+                    is_push_turned_off_on_server: push_off,
+                }
             },
         ))
     }
@@ -3000,6 +3067,9 @@ impl OnCallStore for PgOnCallStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(&row.id)) {
+            feed.step_created(id).await;
+        }
         Ok(())
     }
 
@@ -3009,17 +3079,25 @@ impl OnCallStore for PgOnCallStore {
         status: &str,
         status_message: &str,
     ) -> Result<(), DomainError> {
-        sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" SET "status" = $2, "statusMessage" = $3,
-                   "version" = "version" + 1, "updatedAt" = now()
-               WHERE "_id" = $1"#,
+        let step_id = id_to_write(id)?;
+        let before: Option<Option<String>> = sqlx::query_scalar(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t SET "status" = $2,
+                   "statusMessage" = $3, "version" = t."version" + 1, "updatedAt" = now()
+               FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
+                     WHERE "_id" = $1 FOR UPDATE) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING before."status""#,
         )
-        .bind(id_to_write(id)?)
+        .bind(step_id)
         .bind(fit(status, 100))
         .bind(fit(status_message, 500))
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
+        if let (Some(feed), Some(before)) = (&self.paging_feed, before) {
+            feed.step_status_written(step_id, Some(before.as_deref().unwrap_or_default()))
+                .await;
+        }
         Ok(())
     }
 
@@ -3155,8 +3233,10 @@ impl OnCallStore for PgOnCallStore {
         &self,
         row: UserOnCallLogTimelineRecord,
     ) -> Result<(), DomainError> {
-        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
+        let notification_id = id_to_write(&row.id)?;
+        let written: Option<(bool, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"WITH "before" AS (SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1)
+               INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
                    "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
                    "onCallDutyPolicyExecutionLogTimelineId", "onCallDutyPolicyEscalationRuleId",
                    "userNotificationEventType", "triggeredByIncidentId", "triggeredByAlertId",
@@ -3173,9 +3253,10 @@ impl OnCallStore for PgOnCallStore {
                    "statusMessage" = EXCLUDED."statusMessage",
                    "isAcknowledged" = EXCLUDED."isAcknowledged",
                    "acknowledgedAt" = EXCLUDED."acknowledgedAt",
-                   "version" = "UserOnCallLogTimeline"."version" + 1, "updatedAt" = now()"#
+                   "version" = "UserOnCallLogTimeline"."version" + 1, "updatedAt" = now()
+               RETURNING (xmax = 0), (SELECT "status" FROM "before")"#
         )))
-        .bind(id_to_write(&row.id)?)
+        .bind(notification_id)
         .bind(id_to_write(&row.project_id)?)
         .bind(id_to_write(&row.user_id)?)
         .bind(id_to_write(&row.user_on_call_log_id)?)
@@ -3184,13 +3265,25 @@ impl OnCallStore for PgOnCallStore {
         .bind(row.acknowledged_at)
         .bind(row.created_at)
         .bind(id_to_write(&row.execution_log_id)?)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        if done.rows_affected() == 0 {
+        let Some((is_new, status_before)) = written else {
             return Err(DomainError::BadData(
                 "A notification is written after the page it is part of.".to_string(),
             ));
+        };
+        if let Some(feed) = &self.paging_feed {
+            if is_new {
+                feed.notifications_created(&[notification_id]).await;
+            } else {
+                feed.notification_status_written(
+                    notification_id,
+                    &fit(&row.status, 100),
+                    status_before.as_deref(),
+                )
+                .await;
+            }
         }
         Ok(())
     }
@@ -3225,7 +3318,12 @@ impl OnCallStore for PgOnCallStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+        let claimed = done.rows_affected() > 0;
+        if let (true, Some(feed)) = (claimed, &self.paging_feed) {
+            feed.notification_status_written(row_id, "Acknowledged", None)
+                .await;
+        }
+        Ok(claimed)
     }
 
     async fn transition_user_on_call_log_timelines_status(
@@ -3239,24 +3337,33 @@ impl OnCallStore for PgOnCallStore {
             return Ok(0);
         };
         let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
-        let done = sqlx::query(
-            r#"UPDATE "UserOnCallLogTimeline"
+        let written: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"UPDATE "UserOnCallLogTimeline" AS t
                SET "status" = $3,
                    "statusMessage" = $4,
-                   "version" = "version" + 1,
+                   "version" = t."version" + 1,
                    "updatedAt" = now()
-               WHERE "userNotificationLogId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "status" = ANY($2)"#,
+               FROM (SELECT "_id", "status" FROM "UserOnCallLogTimeline"
+                     WHERE "userNotificationLogId" = $1 AND "deletedAt" IS NULL
+                       AND "status" = ANY($2)
+                     FOR UPDATE) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING t."_id", before."status""#,
         )
         .bind(log_id)
         .bind(&allowed)
         .bind(to_status)
         .bind(status_message)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected())
+        if let Some(feed) = &self.paging_feed {
+            for (id, before) in &written {
+                feed.notification_status_written(*id, to_status, before.as_deref())
+                    .await;
+            }
+        }
+        Ok(written.len() as u64)
     }
 
     async fn resolve_user_display_names(
@@ -4014,39 +4121,69 @@ async fn upsert_readiness_method(
     Ok(())
 }
 
+/// Whose readiness is read.
+#[derive(Clone, Copy)]
+enum Whom<'a> {
+    /// Every member of the project, or the one named.
+    Members(Option<Uuid>),
+    /// These people, in the project or not.
+    People(&'a [Uuid]),
+}
+
+/// How somebody who has not joined yet was invited: the name typed for them, and the address.
+#[derive(Debug, Default)]
+struct Invitation {
+    name: Option<String>,
+    email: Option<String>,
+}
+
 impl PgOnCallStore {
-    async fn read_user_readiness(
+    /// What the readiness of `whom` is worked out from, however many they are: somebody with no
+    /// account any more is left out.
+    async fn read_readiness(
         &self,
         project_id: Uuid,
-        filter_user_id: Option<Uuid>,
-    ) -> Result<Vec<UserReadinessProfile>, DomainError> {
-        // 1. Accepted project members (`TeamMember.hasAcceptedInvitation = true`).
-        let member_rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT m."userId", m."teamId"
+        whom: Whom<'_>,
+    ) -> Result<Vec<ReadinessFacts>, DomainError> {
+        // 1. Their memberships of the project's teams, accepted or not, the newest first.
+        let asked: Option<Vec<Uuid>> = match whom {
+            Whom::Members(member) => member.map(|id| vec![id]),
+            Whom::People(people) => Some(people.to_vec()),
+        };
+        type MembershipRow = (Uuid, Option<Uuid>, bool, Option<String>, Option<String>);
+        let memberships: Vec<MembershipRow> = sqlx::query_as(
+            r#"SELECT m."userId", m."teamId", m."hasAcceptedInvitation",
+                      NULLIF(BTRIM(m."inviteeName"), ''), NULLIF(BTRIM(m."inviteeEmail"), '')
                FROM "TeamMember" m
-               WHERE m."projectId" = $1
-                 AND m."deletedAt" IS NULL
-                 AND m."hasAcceptedInvitation" = true
-                 AND ($2::uuid IS NULL OR m."userId" = $2)
-               ORDER BY m."userId", m."teamId""#,
+               WHERE m."projectId" = $1 AND m."deletedAt" IS NULL
+                 AND ($2::uuid[] IS NULL OR m."userId" = ANY($2))
+               ORDER BY m."createdAt" DESC, m."_id""#,
         )
         .bind(project_id)
-        .bind(filter_user_id)
+        .bind(&asked)
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
 
         let mut teams_by_user: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
-        for (uid, team_id) in member_rows {
-            let entry = teams_by_user.entry(uid).or_default();
-            if let Some(tid) = team_id {
-                entry.insert(tid.to_string());
+        let mut invitations: HashMap<Uuid, Invitation> = HashMap::new();
+        for (uid, team_id, is_accepted, name, email) in memberships {
+            if is_accepted {
+                let teams = teams_by_user.entry(uid).or_default();
+                teams.extend(team_id.map(|id| id.to_string()));
+            } else {
+                let invitation = invitations.entry(uid).or_default();
+                invitation.name = invitation.name.take().or(name);
+                invitation.email = invitation.email.take().or(email);
             }
         }
-        if teams_by_user.is_empty() {
+        let user_ids: Vec<Uuid> = match (whom, asked) {
+            (Whom::People(_), Some(people)) => people,
+            _ => teams_by_user.keys().copied().collect(),
+        };
+        if user_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let user_ids: Vec<Uuid> = teams_by_user.keys().copied().collect();
 
         // 2. Load User rows.
         type ReadinessUserRow = (Uuid, String, String, Option<String>, Option<Uuid>);
@@ -4153,16 +4290,22 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
 
-        // 5. Enabled server-level custom notification channels.
-        let custom_channels: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            r#"SELECT "_id", "name", "pageEveryoneByDefault"
-               FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL
-               ORDER BY "name", "_id""#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+        // 5. Enabled server-level custom notification channels: none while custom channels are
+        // not active, as no page reaches one then (Node's `getChannelsThatAreOn`).
+        let custom_channels: Vec<(Uuid, String, bool)> =
+            if custom_channels_are_active(self.enterprise_features.as_ref()) {
+                sqlx::query_as(
+                    r#"SELECT "_id", "name", "pageEveryoneByDefault"
+                       FROM "CustomNotificationChannel"
+                       WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                       ORDER BY "name", "_id""#,
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?
+            } else {
+                Vec::new()
+            };
 
         // 6. Severities for the coverage grid.
         let incident_severities: Vec<(Uuid, String)> = sqlx::query_as(
@@ -4226,70 +4369,18 @@ impl PgOnCallStore {
             }
         }
 
-        // 8. 3-strike undelivered check over the latest 3 UserOnCallLogTimeline rows
-        // in the last 30 days for verified/usable SMS, WhatsApp, and Email methods.
-        let mut sms_ids = Vec::new();
-        let mut whatsapp_ids = Vec::new();
-        let mut email_ids = Vec::new();
-        for (_, mid, mtype, _, _, is_verified, is_added_by_admin, _) in &personal_methods {
-            let usable = *is_verified
-                || (allow_unverified_admin_phone
-                    && *is_added_by_admin
-                    && matches!(mtype.as_str(), "SMS" | "Call"));
-            if !usable {
-                continue;
-            }
-            match mtype.as_str() {
-                "SMS" => sms_ids.push(*mid),
-                "WhatsApp" => whatsapp_ids.push(*mid),
-                "Email" => email_ids.push(*mid),
-                _ => {}
-            }
-        }
-        let mut undelivered_ids: HashSet<Uuid> = HashSet::new();
-        for (col, ids) in [
-            ("userSmsId", &sms_ids),
-            ("userWhatsAppId", &whatsapp_ids),
-            ("userEmailId", &email_ids),
-        ] {
-            if ids.is_empty() {
-                continue;
-            }
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT sub.method_id, sub.status
-                   FROM (
-                       SELECT t."{col}" AS method_id, t."status",
-                              ROW_NUMBER() OVER (
-                                  PARTITION BY t."{col}"
-                                  ORDER BY t."createdAt" DESC, t."_id" DESC
-                              ) AS rn
-                       FROM "UserOnCallLogTimeline" t
-                       WHERE t."projectId" = $1
-                         AND t."{col}" = ANY($2)
-                         AND t."deletedAt" IS NULL
-                         AND t."createdAt" >= now() - interval '30 days'
-                         AND t."status" IN ('Sent', 'Error', 'Not Answered', 'Acknowledged', 'Passed On', 'Success')
-                   ) sub
-                   WHERE sub.rn <= $3"#
-            )))
-            .bind(project_id)
-            .bind(ids)
-            .bind(i64::try_from(UNDELIVERED_FAILED_PAGE_COUNT).unwrap_or(3))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-            let mut by_method: HashMap<Uuid, Vec<String>> = HashMap::new();
-            for (mid, status) in rows {
-                by_method.entry(mid).or_default().push(status);
-            }
-            for (mid, statuses) in by_method {
-                if statuses.len() == UNDELIVERED_FAILED_PAGE_COUNT
-                    && statuses.iter().all(|s| s == "Error")
-                {
-                    undelivered_ids.insert(mid);
-                }
-            }
-        }
+        // 8. The methods a page may go to none of whose last pages arrived.
+        let judged: Vec<(Uuid, &str)> = personal_methods
+            .iter()
+            .filter(|(_, _, channel, _, _, is_verified, is_added_by_admin, _)| {
+                *is_verified
+                    || (allow_unverified_admin_phone
+                        && *is_added_by_admin
+                        && matches!(channel.as_str(), "SMS" | "Call"))
+            })
+            .map(|(_, method_id, channel, ..)| (*method_id, channel.as_str()))
+            .collect();
+        let undelivered = self.read_undelivered(project_id, &judged).await?;
 
         // 9. Setup reminder timestamps: in-store map + EmailLog fallback.
         let email_reminders: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
@@ -4352,7 +4443,7 @@ impl PgOnCallStore {
                     is_verified,
                     is_added_by_admin,
                     is_usable_unverified,
-                    is_undelivered: undelivered_ids.contains(&mid),
+                    is_undelivered: undelivered.contains_key(&mid),
                 },
             ));
         }
@@ -4367,10 +4458,8 @@ impl PgOnCallStore {
                         ReadinessMethodRecord {
                             method_id: cid.to_string(),
                             method_type: "Custom Channel".to_string(),
-                            masked_identifier: mask_identifier(
-                                Some(cname.as_str()),
-                                MaskedIdentifierKind::Handle,
-                            ),
+                            // The admin's label for everyone, and no secret of theirs.
+                            masked_identifier: cname.clone(),
                             is_verified: true,
                             is_added_by_admin: false,
                             is_usable_unverified: false,
@@ -4381,10 +4470,15 @@ impl PgOnCallStore {
             }
         }
 
-        // 11. Build UserReadinessProfile per user.
+        // 11. What each person's readiness is worked out from.
         let project_id_str = project_id.to_string();
-        let mut profiles = Vec::with_capacity(user_rows.len());
-        for (uid, user_name, user_email, timezone, profile_pic_id) in user_rows {
+        let paging_everyone: HashSet<String> = custom_channels
+            .iter()
+            .filter(|(_, _, pages_everyone)| *pages_everyone)
+            .map(|(id, ..)| id.to_string())
+            .collect();
+        let mut people = Vec::with_capacity(user_rows.len());
+        for (uid, mut user_name, mut user_email, timezone, mut profile_pic_id) in user_rows {
             let mut user_methods = methods_by_user.remove(&uid).unwrap_or_default();
             user_methods.sort_by(|a, b| {
                 a.0.cmp(&b.0)
@@ -4415,26 +4509,113 @@ impl PgOnCallStore {
                 }
             }
 
-            let team_ids: Vec<String> = teams_by_user
-                .remove(&uid)
-                .map(|set| set.into_iter().collect())
-                .unwrap_or_default();
-
-            profiles.push(UserReadinessProfile {
-                user_id: uid.to_string(),
-                project_id: project_id_str.clone(),
-                user_name,
-                user_email,
-                user_profile_picture_id: profile_pic_id.map(|id| id.to_string()),
-                timezone,
-                methods,
-                coverage,
-                team_ids,
-                last_setup_reminder_sent_at: reminder_by_user.get(&uid).copied(),
+            let standing = if teams_by_user.contains_key(&uid) {
+                Standing::Member
+            } else if let Some(invitation) = invitations.remove(&uid) {
+                // The project sees no more of somebody who has not joined than it invited.
+                user_email = invitation.email.unwrap_or(user_email);
+                user_name = invitation.name.unwrap_or_else(|| user_email.clone());
+                profile_pic_id = None;
+                Standing::Invited
+            } else {
+                Standing::NotAMember
+            };
+            let undelivered = methods
+                .iter()
+                .filter_map(|method| {
+                    let id = Uuid::parse_str(&method.method_id).ok()?;
+                    Some((method.method_id.clone(), undelivered.get(&id)?.clone()))
+                })
+                .collect();
+            people.push(ReadinessFacts {
+                profile: UserReadinessProfile {
+                    user_id: uid.to_string(),
+                    project_id: project_id_str.clone(),
+                    user_name,
+                    user_email,
+                    user_profile_picture_id: profile_pic_id.map(|id| id.to_string()),
+                    timezone,
+                    methods,
+                    coverage,
+                    team_ids: teams_by_user
+                        .remove(&uid)
+                        .map(|teams| teams.into_iter().collect())
+                        .unwrap_or_default(),
+                    last_setup_reminder_sent_at: reminder_by_user.get(&uid).copied(),
+                },
+                standing,
+                undelivered,
+                paging_everyone: paging_everyone.clone(),
             });
         }
+        Ok(people)
+    }
 
-        Ok(profiles)
+    /// Which of `methods` - each with its channel - had none of their last pages arrive, for a
+    /// reason that is their owner's, with the codes of it (`OnCallMethodDeliveries`).
+    async fn read_undelivered(
+        &self,
+        project_id: Uuid,
+        methods: &[(Uuid, &str)],
+    ) -> Result<HashMap<Uuid, Vec<String>>, DomainError> {
+        let mut undelivered = HashMap::new();
+        for (channel, column) in JUDGED_CHANNELS {
+            let ids: Vec<Uuid> = methods
+                .iter()
+                .filter(|(_, of)| *of == channel)
+                .map(|(id, _)| *id)
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            // An SMS Twilio refused at once has no report of its delivery: its log has the code.
+            let sms_code = if channel == "SMS" {
+                r#"(SELECT l."errorCode" FROM "SmsLog" l
+                    WHERE l."userOnCallLogTimelineId" = sent."_id" AND l."deletedAt" IS NULL
+                    ORDER BY l."createdAt" DESC LIMIT 1)"#
+            } else {
+                "NULL::text"
+            };
+            let rows: Vec<(Uuid, String, String, Option<String>)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    r#"SELECT sent.method_id, sent."status", COALESCE(sent."statusMessage", ''),
+                              {sms_code}
+                       FROM (
+                           SELECT t."_id", t."{column}" AS method_id, t."status",
+                                  t."statusMessage",
+                                  ROW_NUMBER() OVER (
+                                      PARTITION BY t."{column}"
+                                      ORDER BY t."createdAt" DESC, t."_id" DESC
+                                  ) AS place
+                           FROM "UserOnCallLogTimeline" t
+                           WHERE t."projectId" = $1 AND t."{column}" = ANY($2)
+                             AND t."deletedAt" IS NULL
+                             AND t."createdAt" >= now() - interval '30 days'
+                             AND t."status" IN ('Sent', 'Error', 'Not Answered', 'Acknowledged',
+                                                'Passed On', 'Success')
+                       ) sent
+                       WHERE sent.place <= $3
+                       ORDER BY sent.method_id, sent.place"#
+                )))
+                .bind(project_id)
+                .bind(&ids)
+                .bind(i64::try_from(PAGES_JUDGED).unwrap_or(i64::MAX))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+            let mut pages: HashMap<Uuid, Vec<SentPage>> = HashMap::new();
+            for (method_id, status, status_message, sms_code) in rows {
+                pages.entry(method_id).or_default().push(SentPage {
+                    status,
+                    status_message,
+                    sms_code,
+                });
+            }
+            undelivered.extend(pages.into_iter().filter_map(|(method_id, pages)| {
+                Some((method_id, refused_by_recipient(channel, &pages)?))
+            }));
+        }
+        Ok(undelivered)
     }
 }
 

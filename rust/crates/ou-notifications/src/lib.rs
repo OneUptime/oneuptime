@@ -1,9 +1,15 @@
 //! OneUptime Notification Delivery Engine, Channel Transports, Rules, and Routers (`ou-notifications`).
 
 pub mod account_mailer;
+pub mod aws_credential_process;
+pub mod aws_credentials;
+pub mod aws_shared_config;
 pub mod aws_sts;
 pub mod blocked_projects;
+pub mod chat_members;
+pub mod credentials_checks;
 pub mod custom_channel;
+pub mod delivery_reports;
 pub mod email;
 pub mod email_address;
 pub mod email_color;
@@ -18,29 +24,55 @@ pub mod email_store;
 pub mod email_templates;
 pub mod email_words;
 pub mod handlebars;
+pub(crate) mod matrix_markdown;
+pub mod mattermost_text;
 pub mod messaging_push;
+pub mod microsoft_teams_reaction_notes;
 pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
+pub mod on_call_answers;
+pub mod playbook_approval;
 pub mod push_support;
+pub(crate) mod record_channels;
+pub use record_channels::rule_test::{test_rule, RuleTestError};
 pub mod router;
 pub mod rules;
 pub mod sending_health;
+pub mod server_aws_identity;
 pub mod slack;
 pub mod smpp_snpp;
 pub mod smtp_egress;
 pub mod teams;
+pub mod teams_message_markdown;
 pub mod telegram_polling;
 pub mod telegram_updates;
 pub mod telephony_config;
+pub mod twilio_errors;
+pub mod twilio_numbers;
 pub mod tzif;
 pub mod user_notification_rule_defaults;
 pub mod video_calls;
 pub mod voice_sms;
+pub mod webhook_address;
+pub mod whatsapp_setup;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub mod workspace_app_health;
+pub mod workspace_app_outcomes;
+pub mod workspace_app_recorder;
+pub mod workspace_ask_to_connect;
+pub mod workspace_bot_posts;
+pub mod workspace_channel_links;
+pub mod workspace_channel_members;
+pub mod workspace_channel_posts;
+pub mod workspace_connection;
+pub mod workspace_message_time;
 pub mod workspace_messaging;
+pub mod workspace_people;
+pub mod workspace_posted_messages;
+pub mod workspace_refusal;
+pub mod workspace_user_groups;
 
 pub use account_mailer::NotificationAccountMailer;
 pub use email::{
@@ -125,6 +157,6 @@ pub use voice_sms::{
 };
 pub use whatsapp_store::{
     build_whatsapp_status_message, parse_whatsapp_db_status, whatsapp_status_db_value,
-    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusStore,
-    WhatsAppStatusStoreError, WhatsAppStatusTransition,
+    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved,
+    WhatsAppStatusStore, WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };

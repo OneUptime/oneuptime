@@ -1,0 +1,931 @@
+//! The roles people hold on an incident (`IncidentMember`, #14763) and on an incident episode
+//! (`IncidentEpisodeRoleMember`, #14522), written through the service every write of the Dashboard
+//! and the API runs through, by a project owner, over a real PostgreSQL holding the Node release's
+//! schema (`OU_TEST_PG_URL`; skipped without it).
+//!
+//! On an incident: each change is an entry in its feed in Node's words, by whoever made it; a
+//! Reassign or a move is refused as Node refused it; and whoever holds the role now is told of it
+//! and invited to the incident's channels. On an episode: a role given, handed on, moved or taken
+//! off is the same on each of its incidents, and the roles a grouping rule gives on the episode it
+//! opens are given the same way.
+
+use async_trait::async_trait;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::workspace_messaging::{
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel,
+};
+use ou_db_pg::{
+    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_incidents::hooks::{
+    register_model_hooks, IncidentsHookDeps, ALREADY_HOLDS_EPISODE_ROLE_MESSAGE,
+    ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
+    ALREADY_HOLDS_TARGET_ROLE_MESSAGE, EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE,
+    MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
+    REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE,
+    ROLE_HOLDER_REQUIRED_MESSAGE, ROLE_REQUIRED_MESSAGE,
+};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use std::time::Duration;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
+const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+const ADA: &str = "a0000000-0000-4000-8000-000000000001";
+const BO: &str = "a0000000-0000-4000-8000-000000000002";
+const TEAM: &str = "33333333-3333-4333-8333-333333333333";
+const RESPONDER: &str = "44444444-4444-4444-8444-444444444441";
+const COMMANDER: &str = "44444444-4444-4444-8444-444444444442";
+const STATE: &str = "55555555-5555-4555-8555-555555555551";
+const SEVERITY: &str = "55555555-5555-4555-8555-555555555552";
+const EPISODE: &str = "66666666-6666-4666-8666-666666666666";
+const FIRST: &str = "77777777-7777-4777-8777-777777777771";
+const SECOND: &str = "77777777-7777-4777-8777-777777777772";
+
+/// What the hooks asked of the workspaces: about which kind of record, and which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    InviteUsers(
+        WorkspaceEventType,
+        String,
+        Vec<String>,
+        WorkspaceInviteReason,
+    ),
+    RefreshTopic(WorkspaceEventType, String),
+}
+
+impl Asked {
+    fn kind(&self) -> WorkspaceEventType {
+        match self {
+            Self::InviteUsers(kind, ..) | Self::RefreshTopic(kind, _) => *kind,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Recorder {
+    asked: Mutex<Vec<Asked>>,
+}
+
+#[async_trait]
+impl WorkspaceMessaging for Recorder {
+    async fn open_record_channels(
+        &self,
+        _r: &WorkspaceRecord,
+        _n: &WorkspaceChannelNameSource,
+        _p: bool,
+    ) -> WorkspaceChannelsCreated {
+        WorkspaceChannelsCreated::default()
+    }
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _r: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        Vec::new()
+    }
+    async fn note_members_not_added(&self, _r: &WorkspaceRecord, _m: &[ChannelMembersNotAdded]) {}
+    async fn post_message(&self, _m: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        Vec::new()
+    }
+    async fn post_messages_together(&self, _m: &WorkspaceMessagesOfMany) {}
+    async fn invite_users(
+        &self,
+        record: &WorkspaceRecord,
+        user_ids: &[String],
+        reason: WorkspaceInviteReason,
+    ) {
+        self.asked.lock().push(Asked::InviteUsers(
+            record.event_type,
+            record.id.clone(),
+            user_ids.to_vec(),
+            reason,
+        ));
+    }
+    async fn invite_teams(&self, _r: &WorkspaceRecord, _t: &[String]) {}
+    async fn archive_record_channels(&self, _r: &WorkspaceRecord, _m: &str) {}
+    async fn refresh_channel_topic(&self, record: &WorkspaceRecord) {
+        self.asked
+            .lock()
+            .push(Asked::RefreshTopic(record.event_type, record.id.clone()));
+    }
+    async fn refresh_announcement_card(&self, _r: &WorkspaceRecord) {}
+    fn refresh_on_call_policy_run_message(&self, _id: &str) {}
+    async fn post_playbook_approval(&self, _a: &PlaybookApproval) -> usize {
+        0
+    }
+    async fn refresh_playbook_approvals(&self, _p: &str, _r: &str) {}
+}
+
+fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
+    find_table(name).ok_or_else(|| format!("missing table {name}").into())
+}
+
+fn obj(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+async fn execute(pool: &PgPool, sql: &str) -> TestResult {
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
+    Ok(())
+}
+
+/// The project, its members Ada and Bo, its roles, and an episode of two incidents.
+async fn seed(pool: &PgPool) -> TestResult {
+    let mut statements = vec![
+        format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'Acme', 'acme')"),
+        format!("INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ('{TEAM}', 1, '{PROJECT}', 'SRE', 'sre')"),
+        format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color) VALUES ('{RESPONDER}', 1, '{PROJECT}', 'Responder', 'responder', '#000000')"),
+        format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color, \"canAssignMultipleUsers\") VALUES ('{COMMANDER}', 1, '{PROJECT}', 'Scribe', 'scribe', '#000000', true)"),
+        format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\", \"isCreatedState\") VALUES ('{STATE}', 1, '{PROJECT}', 'Created', 'created', '#ff0000', 1, true)"),
+        format!("INSERT INTO \"IncidentSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{SEVERITY}', 1, '{PROJECT}', 'Sev 1', 'sev-1', '#ff0000', 1)"),
+        format!("INSERT INTO \"IncidentEpisode\" (_id, version, \"projectId\", title, \"currentIncidentStateId\") VALUES ('{EPISODE}', 1, '{PROJECT}', 'Checkout down', '{STATE}')"),
+    ];
+    for (user, name) in [(ADA, "Ada"), (BO, "Bo")] {
+        statements.push(format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{user}', 1, '{name}', '{name}@example.com', '{name}')"));
+        statements.push(format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{user}', true)"));
+    }
+    for (incident, slug, number) in [(FIRST, "first", 1), (SECOND, "second", 2)] {
+        statements.push(format!("INSERT INTO \"Incident\" (_id, version, \"projectId\", title, slug, \"currentIncidentStateId\", \"incidentSeverityId\", \"incidentNumber\") VALUES ('{incident}', 1, '{PROJECT}', 'Checkout {slug}', '{slug}', '{STATE}', '{SEVERITY}', {number})"));
+        statements.push(format!("INSERT INTO \"IncidentEpisodeMember\" (version, \"projectId\", \"incidentEpisodeId\", \"incidentId\") VALUES (1, '{PROJECT}', '{EPISODE}', '{incident}')"));
+    }
+    for sql in statements {
+        execute(pool, &sql).await?;
+    }
+    Ok(())
+}
+
+fn service(pool: &PgPool, recorder: &Arc<Recorder>) -> TestResult<PgService> {
+    let relay = WorkspaceMessagingRelay::new();
+    relay.fill(Arc::clone(recorder) as Arc<dyn WorkspaceMessaging>);
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let deps = IncidentsHookDeps::new(false)
+        .with_postgres(pool.clone())
+        .with_dashboard_url(DashboardUrl::new(true, "oneuptime.test"))
+        .with_workspace_messaging(relay);
+    register_model_hooks(&mut hooks, &deps)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// Bo, the project's owner, as a request of theirs is made.
+fn bo() -> InteractionProps {
+    owner(BO)
+}
+
+/// `user`, an owner of the project, as a request of theirs is made.
+fn owner(user: &str) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user, Some(PROJECT));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+async fn give_role(service: &PgService, user: &str, role: &str) -> TestResult<String> {
+    let created = service
+        .create(
+            table("IncidentEpisodeRoleMember")?,
+            obj(json!({"incidentEpisodeId": EPISODE, "userId": user, "incidentRoleId": role, "projectId": PROJECT})),
+            &bo(),
+            Vec::new(),
+        )
+        .await?;
+    Ok(created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string())
+}
+
+async fn change_role(service: &PgService, query: Value, data: Value) -> Result<u64, DbError> {
+    let table = find_table("IncidentEpisodeRoleMember")
+        .ok_or_else(|| DbError::Database("no table".to_string()))?;
+    service
+        .update_by(table, UpdateBy::new(obj(query), obj(data), bo()))
+        .await
+}
+
+/// Each incident's roles, as (incident, person, role), sorted, with who gave each.
+async fn incident_roles(
+    pool: &PgPool,
+) -> TestResult<Vec<(String, String, String, Option<String>)>> {
+    let rows = sqlx::query(
+        r#"SELECT "incidentId"::text AS incident, "userId"::text AS person, "incidentRoleId"::text AS role, "createdByUserId"::text AS by FROM "IncidentMember" WHERE "deletedAt" IS NULL ORDER BY 1, 2, 3"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut found = Vec::new();
+    for row in rows {
+        found.push((
+            row.try_get("incident")?,
+            row.try_get("person")?,
+            row.try_get("role")?,
+            row.try_get("by")?,
+        ));
+    }
+    Ok(found)
+}
+
+/// An entry of an incident's feed: who made the change, its colour, and what it says.
+type Said = (Option<String>, String, String);
+
+fn said(by: &str, color: &str, markdown: String) -> Said {
+    (Some(by.to_string()), color.to_string(), markdown)
+}
+
+fn person_link(user: &str, name: &str) -> String {
+    format!("**[{name}](https://oneuptime.test/dashboard/{PROJECT}/users/{user})**")
+}
+
+fn incident_link(incident: &str, number: &str) -> String {
+    format!("[Incident {number}](https://oneuptime.test/dashboard/{PROJECT}/incidents/{incident})")
+}
+
+/// The entries about an incident's roles in its feed, in order.
+async fn role_feed(pool: &PgPool, incident: &str) -> TestResult<Vec<Said>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "userId"::text, "displayColor", "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1::uuid
+             AND "incidentFeedEventType" IN ('IncidentMemberAdded', 'IncidentMemberRemoved')
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(incident)
+    .fetch_all(pool)
+    .await?)
+}
+
+fn on_both(person: &str, role: &str) -> Vec<(String, String, String)> {
+    vec![
+        (FIRST.to_string(), person.to_string(), role.to_string()),
+        (SECOND.to_string(), person.to_string(), role.to_string()),
+    ]
+}
+
+fn without_by(
+    rows: Vec<(String, String, String, Option<String>)>,
+) -> Vec<(String, String, String)> {
+    rows.into_iter().map(|(i, p, r, _)| (i, p, r)).collect()
+}
+
+/// What the hooks asked about records of `kind`, sorted, waiting up to ten seconds for `count`.
+async fn wait_for(recorder: &Recorder, kind: WorkspaceEventType, count: usize) -> Vec<Asked> {
+    let mut asked = Vec::new();
+    for _ in 0..100 {
+        asked = recorder
+            .asked
+            .lock()
+            .iter()
+            .filter(|asked| asked.kind() == kind)
+            .cloned()
+            .collect();
+        if asked.len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    asked.sort_by_key(|asked| format!("{asked:?}"));
+    asked
+}
+
+#[tokio::test]
+async fn an_episode_s_roles_are_its_incidents_roles_as_node_kept_them() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+
+    // Given on the episode: given on each incident, by Bo; Ada invited, the topic set again.
+    let first = give_role(&service, ADA, RESPONDER).await?;
+    let given = incident_roles(&pool).await?;
+    assert_eq!(without_by(given.clone()), on_both(ADA, RESPONDER));
+    assert!(
+        given.iter().all(|(_, _, _, by)| by.as_deref() == Some(BO)),
+        "{given:?}"
+    );
+    let episodes = WorkspaceEventType::IncidentEpisode;
+    assert_eq!(
+        wait_for(&recorder, episodes, 2).await,
+        vec![
+            Asked::InviteUsers(
+                episodes,
+                EPISODE.to_string(),
+                vec![ADA.to_string()],
+                WorkspaceInviteReason::Roles
+            ),
+            Asked::RefreshTopic(episodes, EPISODE.to_string()),
+        ]
+    );
+
+    // Handed to Bo (Reassign): handed on in each incident.
+    assert_eq!(
+        change_role(&service, json!({"_id": first}), json!({"userId": BO})).await?,
+        1
+    );
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        on_both(BO, RESPONDER)
+    );
+    let feed = role_feed(&pool, FIRST).await?;
+    assert_eq!(
+        feed.last(),
+        Some(&said(
+            BO,
+            "#6b7280",
+            format!(
+                "👤 Took over the **Responder** role on {} from {}.",
+                incident_link(FIRST, "#1"),
+                person_link(ADA, "Ada")
+            )
+        )),
+        "an episode's change reads in its incidents as their own, by who made it"
+    );
+
+    // Ada given it again; handing hers to Bo, who holds it, is refused.
+    let second = give_role(&service, ADA, RESPONDER).await?;
+    let refused = change_role(&service, json!({"_id": second}), json!({"userId": BO})).await;
+    assert_eq!(
+        refused,
+        Err(DbError::BadData(
+            ALREADY_HOLDS_EPISODE_ROLE_MESSAGE.to_string()
+        ))
+    );
+    // So is a Reassign to nobody, and one of many rows.
+    let refused = change_role(&service, json!({"_id": second}), json!({"userId": null})).await;
+    assert_eq!(
+        refused,
+        Err(DbError::BadData(
+            EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE.to_string()
+        ))
+    );
+    let refused = change_role(
+        &service,
+        json!({"incidentEpisodeId": EPISODE}),
+        json!({"userId": ADA}),
+    )
+    .await;
+    assert_eq!(
+        refused,
+        Err(DbError::BadData(
+            REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE.to_string()
+        ))
+    );
+
+    // Ada moved to the other role: moved in each incident.
+    assert_eq!(
+        change_role(
+            &service,
+            json!({"_id": second}),
+            json!({"incidentRoleId": COMMANDER})
+        )
+        .await?,
+        1
+    );
+    let mut expected = on_both(ADA, COMMANDER);
+    expected.extend(on_both(BO, RESPONDER));
+    expected.sort();
+    assert_eq!(without_by(incident_roles(&pool).await?), expected);
+    // Moving Bo to the role he would then hold twice is refused.
+    let third = give_role(&service, BO, COMMANDER).await?;
+    let refused = change_role(
+        &service,
+        json!({"_id": first}),
+        json!({"incidentRoleId": COMMANDER}),
+    )
+    .await;
+    assert_eq!(
+        refused,
+        Err(DbError::BadData(
+            ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE.to_string()
+        ))
+    );
+
+    // Taken off the episode: taken off each incident.
+    let episode_roles = find_table("IncidentEpisodeRoleMember").ok_or("no table")?;
+    for id in [&first, &third] {
+        let query = obj(json!({"_id": id}));
+        assert_eq!(
+            service
+                .delete_by(episode_roles, DeleteBy::new(query, bo()))
+                .await?,
+            1
+        );
+    }
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        on_both(ADA, COMMANDER)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let first = give_role(&service, ADA, RESPONDER).await?;
+    // Ada invited to the episode's channels and to each incident's, and each topic set again.
+    wait_for(&recorder, WorkspaceEventType::IncidentEpisode, 2).await;
+    wait_for(&recorder, WorkspaceEventType::Incident, 4).await;
+    recorder.asked.lock().clear();
+
+    // An edit of the row's notes, whose request also carries the change a Reassign to Bo would
+    // make, where the hook keeps it between the checks and the write: only the notes change.
+    let table = find_table("IncidentEpisodeRoleMember").ok_or("no table")?;
+    let mut update_by = UpdateBy::new(
+        obj(json!({"_id": first})),
+        obj(json!({"notes": "Paged at 09:00"})),
+        bo(),
+    );
+    update_by.misc_data_props = obj(json!({
+        "__incidentRoleChange": {
+            "memberId": first,
+            "recordId": EPISODE,
+            "projectId": PROJECT,
+            "fromUserId": ADA,
+            "toUserId": BO,
+            "fromRoleId": RESPONDER,
+            "toRoleId": RESPONDER,
+        }
+    }));
+    assert_eq!(service.update_by(table, update_by).await?, 1);
+    let notes: Option<String> =
+        sqlx::query_scalar(r#"SELECT notes FROM "IncidentEpisodeRoleMember" WHERE _id = $1::uuid"#)
+            .bind(&first)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(notes.as_deref(), Some("Paged at 09:00"));
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        on_both(ADA, RESPONDER)
+    );
+    // Nobody is invited for it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(recorder.asked.lock().clone(), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn a_grouping_rule_s_roles_reach_the_episode_it_opens_and_its_incident() -> TestResult {
+    on_a_deep_stack(a_grouping_rule_s_roles_reaching_its_episode)
+}
+
+async fn a_grouping_rule_s_roles_reaching_its_episode() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    // Cy has left the project, and the rule names them still.
+    let cy = "a0000000-0000-4000-8000-000000000003";
+    execute(
+        &pool,
+        &format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{cy}', 1, 'Cy', 'cy@example.com', 'cy')"),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority", "isEnabled", "episodeMemberRoleAssignments")
+           VALUES ('88888888-8888-4888-8888-888888888888', 1, $1::uuid, 'Everything', 1, TRUE, $2)"#,
+    )
+    .bind(PROJECT)
+    .bind(json!([
+        {"userId": ADA, "incidentRoleId": RESPONDER},
+        {"userId": cy, "incidentRoleId": RESPONDER},
+        {"userId": BO},
+    ]))
+    .execute(&pool)
+    .await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+
+    let incident = service
+        .create(
+            table("Incident")?,
+            obj(json!({"projectId": PROJECT, "title": "Checkout down again", "incidentSeverityId": SEVERITY})),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let incident = incident
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string();
+
+    // The rule opened an episode of the incident, with Ada in the role it names.
+    let episode: String = sqlx::query_scalar(
+        r#"SELECT "incidentEpisodeId"::text FROM "IncidentEpisodeMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&incident)
+    .fetch_one(&pool)
+    .await?;
+    let on_episode: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentEpisodeRoleMember" WHERE "incidentEpisodeId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&episode)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(on_episode, vec![(ADA.to_string(), RESPONDER.to_string())]);
+    // The incident gives Ada the role too, and Ada is invited to the episode's channels.
+    let on_incident: Vec<(String, String, String)> = without_by(incident_roles(&pool).await?);
+    assert_eq!(
+        on_incident,
+        vec![(incident, ADA.to_string(), RESPONDER.to_string())]
+    );
+    let episodes = WorkspaceEventType::IncidentEpisode;
+    assert_eq!(
+        wait_for(&recorder, episodes, 2).await,
+        vec![
+            Asked::InviteUsers(
+                episodes,
+                episode.clone(),
+                vec![ADA.to_string()],
+                WorkspaceInviteReason::Roles
+            ),
+            Asked::RefreshTopic(episodes, episode),
+        ]
+    );
+    Ok(())
+}
+
+/// `user` given `role` on the first incident, as `props`.
+async fn give_on_incident(
+    service: &PgService,
+    user: &str,
+    role: &str,
+    props: &InteractionProps,
+) -> TestResult<String> {
+    let created = service
+        .create(
+            table("IncidentMember")?,
+            obj(json!({"incidentId": FIRST, "userId": user, "incidentRoleId": role, "projectId": PROJECT})),
+            props,
+            Vec::new(),
+        )
+        .await?;
+    Ok(created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string())
+}
+
+async fn change_on_incident(
+    service: &PgService,
+    query: Value,
+    data: Value,
+    props: InteractionProps,
+) -> Result<u64, DbError> {
+    let table =
+        find_table("IncidentMember").ok_or_else(|| DbError::Database("no table".to_string()))?;
+    service
+        .update_by(table, UpdateBy::new(obj(query), obj(data), props))
+        .await
+}
+
+/// Whether the person `row` gives a role to was told of it.
+async fn is_told(pool: &PgPool, row: &str) -> TestResult<bool> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT "isMemberNotified" FROM "IncidentMember" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(row)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn mark_told(pool: &PgPool) -> TestResult {
+    execute(
+        pool,
+        r#"UPDATE "IncidentMember" SET "isMemberNotified" = TRUE"#,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_incident_s_roles_are_said_in_its_feed_as_node_said_them() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let on = incident_link(FIRST, "#1");
+    let (ada, bo_link) = (person_link(ADA, "Ada"), person_link(BO, "Bo"));
+    let (gray, red) = ("#6b7280", "#ef4444");
+
+    // Bo gives Ada a role: said by him, and Ada invited to the incident's channels.
+    let row = give_on_incident(&service, ADA, RESPONDER, &bo()).await?;
+    let incidents = WorkspaceEventType::Incident;
+    assert_eq!(
+        wait_for(&recorder, incidents, 2).await,
+        vec![
+            Asked::InviteUsers(
+                incidents,
+                FIRST.to_string(),
+                vec![ADA.to_string()],
+                WorkspaceInviteReason::Roles
+            ),
+            Asked::RefreshTopic(incidents, FIRST.to_string()),
+        ]
+    );
+    mark_told(&pool).await?;
+    recorder.asked.lock().clear();
+
+    // Handed to himself, then back to Ada by him, then on by Ada: each is one entry, and whoever
+    // holds the role now is told of it and invited.
+    let to = |user: &str| json!({ "userId": user });
+    change_on_incident(&service, json!({"_id": row}), to(BO), bo()).await?;
+    assert!(!is_told(&pool, &row).await?, "Bo is to be told of it");
+    assert!(wait_for(&recorder, incidents, 2)
+        .await
+        .contains(&Asked::InviteUsers(
+            incidents,
+            FIRST.to_string(),
+            vec![BO.to_string()],
+            WorkspaceInviteReason::Roles
+        )));
+    change_on_incident(&service, json!({"_id": row}), to(ADA), bo()).await?;
+    change_on_incident(&service, json!({"_id": row}), to(BO), owner(ADA)).await?;
+    // By the API: the role is said to be reassigned, by the key.
+    let mut by_key = InteractionProps::root();
+    by_key.api_key_id = Some("99999999-9999-4999-8999-999999999999".to_string());
+    by_key.api_key_name = Some("Jira Automation".to_string());
+    change_on_incident(&service, json!({"_id": row}), to(ADA), by_key).await?;
+
+    // Moved to another role, then handed on and moved at once.
+    let role = |role: &str| json!({ "incidentRoleId": role });
+    change_on_incident(&service, json!({"_id": row}), role(COMMANDER), bo()).await?;
+    mark_told(&pool).await?;
+    change_on_incident(
+        &service,
+        json!({"_id": row}),
+        json!({"userId": BO, "incidentRoleId": RESPONDER}),
+        bo(),
+    )
+    .await?;
+    assert!(!is_told(&pool, &row).await?);
+
+    // An update of the row that names the same person and role changes, and says, nothing.
+    mark_told(&pool).await?;
+    change_on_incident(&service, json!({"_id": row}), to(BO), bo()).await?;
+    assert!(is_told(&pool, &row).await?);
+
+    // Taken off by a workflow; given to Ada by a monitor's criteria, and she leaves it.
+    let mut by_workflow = InteractionProps::root();
+    by_workflow.workflow_id = Some("99999999-9999-4999-8999-999999999998".to_string());
+    by_workflow.workflow_name = Some("Stand down".to_string());
+    let members = table("IncidentMember")?;
+    service
+        .delete_by(
+            members,
+            DeleteBy::new(obj(json!({"_id": row})), by_workflow),
+        )
+        .await?;
+    let mut given = ou_db_pg::CreateBy::new(
+        obj(
+            json!({"incidentId": FIRST, "userId": ADA, "incidentRoleId": RESPONDER, "projectId": PROJECT}),
+        ),
+        InteractionProps::root(),
+    );
+    given.misc_data_props = obj(json!({
+        "incidentRoleAssignmentCause": {"kind": "monitor", "monitorName": "API *health*"},
+    }));
+    service.create_with(members, given).await?;
+    service
+        .delete_by(
+            members,
+            DeleteBy::new(obj(json!({"incidentId": FIRST, "userId": ADA})), owner(ADA)),
+        )
+        .await?;
+
+    let nobody = |color: &str, markdown: String| (None, color.to_string(), markdown);
+    assert_eq!(
+        role_feed(&pool, FIRST).await?,
+        vec![
+            said(
+                BO,
+                gray,
+                format!("👤 Added {ada} as **Responder** to {on}.")
+            ),
+            said(
+                BO,
+                gray,
+                format!("👤 Took over the **Responder** role on {on} from {ada}.")
+            ),
+            said(
+                BO,
+                gray,
+                format!("👤 Handed the **Responder** role on {on} to {ada}.")
+            ),
+            said(
+                ADA,
+                gray,
+                format!("👤 Handed the **Responder** role on {on} to {bo_link}.")
+            ),
+            nobody(
+                gray,
+                format!("👤 Reassigned **Responder** on {on} from {bo_link} to {ada}.")
+            ),
+            said(
+                BO,
+                gray,
+                format!("👤 Moved {ada} from **Responder** to **Scribe** on {on}.")
+            ),
+            said(
+                BO,
+                red,
+                format!("👤 Removed {ada} as **Scribe** from {on}.")
+            ),
+            said(BO, gray, format!("👤 Took the **Responder** role on {on}.")),
+            nobody(
+                red,
+                format!("👤 Workflow **Stand down** removed {bo_link} as **Responder** from {on}.")
+            ),
+            nobody(
+                gray,
+                format!("👤 Monitor **API \\*health\\*** added {ada} as **Responder** to {on}.")
+            ),
+            said(ADA, red, format!("👤 Left the **Responder** role on {on}.")),
+        ]
+    );
+    let key: Option<String> = sqlx::query_scalar(
+        r#"SELECT "apiKeyName" FROM "IncidentFeed" WHERE "apiKeyId" IS NOT NULL"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(key.as_deref(), Some("Jira Automation"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_of_an_incident_s_role_is_refused_as_node_refused_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    // Cy was invited to the project, and has not accepted.
+    let cy = "a0000000-0000-4000-8000-000000000003";
+    for sql in [
+        format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{cy}', 1, 'Cy', 'cy@example.com', 'cy')"),
+        format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{cy}', false)"),
+    ] {
+        execute(&pool, &sql).await?;
+    }
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let adas = give_on_incident(&service, ADA, RESPONDER, &bo()).await?;
+    give_on_incident(&service, BO, RESPONDER, &bo()).await?;
+    give_on_incident(&service, ADA, COMMANDER, &bo()).await?;
+    let before = role_feed(&pool, FIRST).await?;
+
+    let its = json!({ "_id": adas });
+    let all = json!({ "incidentId": FIRST });
+    for (query, data, refusal) in [
+        (&its, json!({"userId": null}), ROLE_HOLDER_REQUIRED_MESSAGE),
+        (&its, json!({"incidentRoleId": null}), ROLE_REQUIRED_MESSAGE),
+        (
+            &its,
+            json!({"userId": cy}),
+            NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
+        ),
+        (
+            &its,
+            json!({"userId": BO}),
+            ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE,
+        ),
+        (
+            &its,
+            json!({"incidentRoleId": COMMANDER}),
+            ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
+        ),
+        (
+            &all,
+            json!({"userId": BO}),
+            REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE,
+        ),
+        (
+            &all,
+            json!({"incidentRoleId": COMMANDER}),
+            MOVE_ONE_ROLE_AT_A_TIME_MESSAGE,
+        ),
+    ] {
+        assert_eq!(
+            change_on_incident(&service, query.clone(), data.clone(), bo()).await,
+            Err(DbError::BadData(refusal.to_string())),
+            "{data}"
+        );
+    }
+    assert_eq!(
+        role_feed(&pool, FIRST).await?,
+        before,
+        "what is refused says nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_hook_says_what_an_update_of_an_incident_s_role_changes() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let adas = give_on_incident(&service, ADA, RESPONDER, &bo()).await?;
+    wait_for(&recorder, WorkspaceEventType::Incident, 2).await;
+    recorder.asked.lock().clear();
+    mark_told(&pool).await?;
+    let said_on_first = role_feed(&pool, FIRST).await?;
+
+    // An edit of the row's notes, whose request also carries the change a Reassign to Bo on the
+    // other incident would make, where the hook keeps it between the checks and the write: only
+    // the notes change.
+    let mut update_by = UpdateBy::new(
+        obj(json!({"_id": adas})),
+        obj(json!({"notes": "Paged at 09:00"})),
+        bo(),
+    );
+    update_by.misc_data_props = obj(json!({
+        "__incidentRoleChange": {
+            "memberId": adas,
+            "recordId": SECOND,
+            "projectId": PROJECT,
+            "fromUserId": ADA,
+            "toUserId": BO,
+            "fromRoleId": RESPONDER,
+            "toRoleId": RESPONDER,
+        }
+    }));
+    assert_eq!(
+        service
+            .update_by(table("IncidentMember")?, update_by)
+            .await?,
+        1
+    );
+    let notes: Option<String> =
+        sqlx::query_scalar(r#"SELECT notes FROM "IncidentMember" WHERE _id = $1::uuid"#)
+            .bind(&adas)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(notes.as_deref(), Some("Paged at 09:00"));
+    // Nothing is said, nobody is told again, and nobody is invited.
+    assert_eq!(role_feed(&pool, FIRST).await?, said_on_first);
+    assert_eq!(role_feed(&pool, SECOND).await?, Vec::new());
+    assert!(is_told(&pool, &adas).await?);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(recorder.asked.lock().clone(), Vec::new());
+    Ok(())
+}

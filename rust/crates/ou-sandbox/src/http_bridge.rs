@@ -10,8 +10,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, AddressTier, CertificateCheck, PinnedRequest,
-    PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, CertificateCheck,
+    PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -285,6 +285,7 @@ impl PinnedHttpBridge {
             let tier = match literal {
                 _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
                 Some(ip) => self.tier_of(ip),
+                None if is_private_hostname(host) => AddressTier::Private,
                 None => AddressTier::Public,
             };
             if let Some(refusal) = self.refusal(tier, "points to") {

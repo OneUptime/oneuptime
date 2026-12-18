@@ -26,6 +26,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::uri::PathAndQuery;
@@ -61,9 +62,12 @@ mod answers;
 pub mod auth;
 pub mod call_keypad;
 pub mod incoming_call;
+pub mod project_test_sends;
 mod push_relay;
 pub mod stores;
+pub mod twilio_callbacks;
 pub mod user_routes;
+mod whatsapp_admin;
 mod workspace_handlers;
 
 pub use admin_email::{
@@ -109,6 +113,9 @@ pub use stores::{
     PreviewIncidentRecord, PreviewStatusPageRecord, ProjectCallSmsConfigRecord,
     SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
+pub use twilio_callbacks::{
+    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
+};
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
@@ -139,6 +146,12 @@ pub struct NotificationRouterState {
     pub twilio_webhook_auth_token: Option<String>,
     pub twilio_callback_token: Option<String>,
     pub twilio_public_base_url: String,
+    /// Checks Twilio's SMS status, call status and answering machine callbacks against the
+    /// accounts their messages and calls went out on, and logs and counts each refusal for
+    /// OneUptime Health (`findTwilioAccountThatSigned`, `TwilioCallbackRefusalLog`,
+    /// `TwilioCallbackHealth`). Without it, a callback signed with any of the candidate auth
+    /// tokens is accepted, and nothing is counted.
+    pub twilio_status_callback_checks: Option<Arc<dyn TwilioStatusCallbackChecks>>,
     /// Optional Twilio REST API base URL override for project configs in tests.
     pub twilio_api_base_url_override: Option<String>,
     pub keypad_signing_secret: String,
@@ -151,6 +164,10 @@ pub struct NotificationRouterState {
     /// Pluggable Postgres / in-memory store for telephony logs, project configs, users,
     /// phone numbers, and subscriber previews (`#13923`, `#13924`).
     pub data_store: Option<Arc<dyn stores::NotificationDataStore>>,
+    /// What answers a key pressed on another provider's call as a key pressed on Twilio's is
+    /// answered, once the server fills it ([`with_pg_stores`](Self::with_pg_stores) hands it to
+    /// the store).
+    pub keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay,
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
@@ -210,10 +227,24 @@ pub struct NotificationRouterState {
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
+    /// The Microsoft Teams app this server is configured with: what the bot signs in with to
+    /// answer a press of a card's button in the conversation it was pressed in (else
+    /// [`Self::teams_bot_token`]).
+    pub teams_app: TeamsAppCredentials,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
+    /// The installation's token signing key (`TokenSigningKey.get`), which a playbook step's
+    /// approval buttons are signed under (a key derived from it for them alone). Without it no
+    /// press of them is read.
+    pub token_signing_key: Option<String>,
+    /// What decides a press of a playbook step's Approve, Approve Some… or Reject: the Security
+    /// product's own decision, as the member who pressed. Without it a press is answered that it
+    /// could not be checked.
+    pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
+    /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
+    pub server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck,
 }
 
 impl std::fmt::Debug for NotificationRouterState {
@@ -225,6 +256,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_user_emails", &self.user_emails.is_some())
             .field("has_mail_transport", &self.mail_transport.is_some())
             .field("has_twilio_client", &self.twilio_client.is_some())
+            .field(
+                "has_twilio_status_callback_checks",
+                &self.twilio_status_callback_checks.is_some(),
+            )
             .field("has_keypad_handler", &self.keypad_handler.is_some())
             .field(
                 "has_incoming_call_store",
@@ -239,6 +274,9 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field("teams_app", &self.teams_app)
+            .field("has_token_signing_key", &self.token_signing_key.is_some())
+            .field("has_playbook_approvals", &self.playbook_approvals.is_some())
             .finish()
     }
 }
@@ -256,6 +294,7 @@ impl Default for NotificationRouterState {
             twilio_webhook_auth_token: None,
             twilio_callback_token: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
+            twilio_status_callback_checks: None,
             twilio_api_base_url_override: None,
             // A secret nobody holds: keypad tokens are accepted only once the server is
             // given its own, never with one anyone can read here.
@@ -268,6 +307,7 @@ impl Default for NotificationRouterState {
             keypad_replay_guard: Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
             incoming_call_store: None,
             data_store: None,
+            keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
@@ -311,10 +351,14 @@ impl Default for NotificationRouterState {
             slack_bot_token: None,
             teams_client: None,
             teams_bot_token: None,
+            teams_app: TeamsAppCredentials::default(),
             bot_verifier: None,
+            token_signing_key: None,
+            playbook_approvals: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
         }
     }
 }
@@ -379,7 +423,8 @@ impl NotificationRouterState {
         keypad_replay_cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
-            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service)),
+            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
@@ -389,7 +434,8 @@ impl NotificationRouterState {
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
-            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard),
+            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));
@@ -630,8 +676,13 @@ fn core_notification_routes(
             post(incoming_call::handle_incoming_call_dial_status_query),
         )
         .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
+        // Send Test SMS and Send Test Call on a project's own configuration.
+        .route("/sms/test", post(project_test_sends::handle_sms_test))
+        .route("/call/test", post(project_test_sends::handle_call_test))
         .route("/telegram/webhook", post(handle_telegram_webhook))
         .route("/telegram/connect", post(handle_telegram_connect))
+        // Master admins only, never a key: which AWS identity the server signs in as.
+        .route("/server-aws-identity", get(handle_server_aws_identity))
         .route("/telegram/verify-bot", post(handle_telegram_verify_bot))
         .route(
             "/telegram/register-webhook",
@@ -643,6 +694,21 @@ fn core_notification_routes(
             "/whatsapp/webhook",
             get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
         )
+        // Settings > WhatsApp in the Admin Dashboard, for master admins.
+        .route("/whatsapp/connect", post(whatsapp_admin::handle_connect))
+        .route(
+            "/whatsapp/verify-connection",
+            post(whatsapp_admin::handle_verify_connection),
+        )
+        .route(
+            "/whatsapp/generate-webhook-token",
+            post(whatsapp_admin::handle_generate_webhook_token),
+        )
+        .route(
+            "/whatsapp/templates-status",
+            post(whatsapp_admin::handle_templates_status),
+        )
+        .route("/whatsapp/test", post(whatsapp_admin::handle_test))
         // User- and project-member-authenticated routes (#13924).
         .route(
             "/smtp-config/aws-role-setup",
@@ -751,10 +817,21 @@ async fn require_cluster_key(
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
-    let slack_auth = Arc::new(SlackAuthorization::new(
-        state.slack_signing_secret.clone(),
-        Arc::clone(&state.slack_replay_store),
-    ));
+    // Each request whose signature was checked says how the server's Slack
+    // app fares (#12944), for OneUptime Health.
+    let slack_auth = Arc::new(
+        SlackAuthorization::new(
+            state.slack_signing_secret.clone(),
+            Arc::clone(&state.slack_replay_store),
+        )
+        .with_outcome_hook(Arc::new(|is_accepted, content_type, raw_body| {
+            let _ = crate::workspace_app_outcomes::slack_request_checked(
+                is_accepted,
+                content_type,
+                raw_body,
+            );
+        })),
+    );
     let slack_webhooks = Router::new()
         .route(
             "/api/slack/events",
@@ -2344,6 +2421,55 @@ async fn collect_twilio_candidate_auth_tokens(
     auth_tokens
 }
 
+/// Whether Twilio signed a status or answering machine callback about a log of `project_id`'s,
+/// made at a URL that carries the log's `token` (`findTwilioAccountThatSigned`): through the
+/// server's own checks ([`NotificationRouterState::twilio_status_callback_checks`]), which log
+/// and count a refusal for OneUptime Health, else against every candidate auth token. `Err` is
+/// the answer to give when the accounts could not be read: Node's `next(err)`, a 500 Twilio
+/// sends the callback again on.
+#[allow(clippy::too_many_arguments)]
+async fn is_twilio_status_callback_signed(
+    state: &NotificationRouterState,
+    store: &dyn stores::NotificationDataStore,
+    callback: TwilioStatusCallback,
+    log_id: &str,
+    project_id: Option<&str>,
+    token: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+    params: &BTreeMap<String, Vec<String>>,
+) -> Result<bool, Response> {
+    if let Some(checks) = &state.twilio_status_callback_checks {
+        // As posted, in order: Twilio signs every value of a parameter posted twice.
+        let posted: Vec<(String, String)> =
+            url::form_urlencoded::parse(body).into_owned().collect();
+        return checks
+            .is_signed(TwilioStatusCallbackRequest {
+                callback,
+                log_id,
+                project_id,
+                headers,
+                original_url: uri.path_and_query().map_or(uri.path(), PathAndQuery::as_str),
+                params: &posted,
+                url_secrets: &[token],
+            })
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, log_id, "the {} could not be checked", callback.kind());
+                answers::unexplained_answer(&answers::request_id(headers))
+            });
+    }
+    let auth_tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+    Ok(call_keypad::verify_any_twilio_auth_token(
+        &auth_tokens,
+        headers,
+        &urls,
+        params,
+    ))
+}
+
 /// `POST /sms/status-callback/{sms_log_id}/{token}` (`API/SMS.ts`, `#13923`):
 /// verifies the log's own per-message `statusCallbackToken` AND Twilio's signature
 /// against the project's `ProjectCallSMSConfig` auth tokens or the server's auth token.
@@ -2368,14 +2494,24 @@ async fn handle_sms_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let auth_tokens =
-        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
-            .await;
-
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
-    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    match is_twilio_status_callback_signed(
+        &state,
+        store.as_ref(),
+        TwilioStatusCallback::SmsStatus,
+        &log.id,
+        log.project_id.as_deref(),
+        &token,
+        &uri,
+        &headers,
+        &body,
+        &params,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
+        Err(answer) => return answer,
     }
 
     let raw_status = params
@@ -2395,9 +2531,28 @@ async fn handle_sms_status_callback_per_log(
         .map(String::as_str);
 
     if !is_stale_sms_status(log.status.as_deref(), next_status) {
-        let _ = store
-            .update_sms_log_status(&log.id, next_status, error_message, error_code)
-            .await;
+        let moved = store
+            .move_sms_log_status(
+                &log.id,
+                log.status.as_deref(),
+                next_status,
+                error_message,
+                error_code,
+            )
+            .await
+            .unwrap_or(false);
+        // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its
+        // log into it, on the account its callback's address names (`recordDelivery`).
+        if moved {
+            crate::delivery_reports::count_sms_report(
+                log.status.as_deref(),
+                next_status,
+                crate::delivery_reports::provider_config_of_query(uri.query()),
+                log.user_on_call_log_timeline_id.is_some(),
+                log.project_id.as_deref(),
+                crate::delivery_reports::twilio_reason(error_code),
+            );
+        }
         if let (Some(tid), Some((tl_status, tl_default))) = (
             log.user_on_call_log_timeline_id.as_deref(),
             alt_callbacks::timeline_outcome_for_sms_status(next_status),
@@ -2456,14 +2611,24 @@ async fn handle_call_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let auth_tokens =
-        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
-            .await;
-
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
-    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    match is_twilio_status_callback_signed(
+        &state,
+        store.as_ref(),
+        TwilioStatusCallback::CallStatus,
+        &log.id,
+        log.project_id.as_deref(),
+        &token,
+        &uri,
+        &headers,
+        &body,
+        &params,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
+        Err(answer) => return answer,
     }
 
     let raw_status = params
@@ -2477,9 +2642,28 @@ async fn handle_call_status_callback_per_log(
         .and_then(|v| v.first())
         .map(String::as_str);
 
+    // How the call ended, for OneUptime Health > Delivery (`recordCallEnd`): once a call, by its
+    // status callback - a machine's answer written first by its answering machine callback is
+    // an answered call too.
+    let config = crate::delivery_reports::provider_config_of_query(uri.query());
+    let is_on_call_page = log.user_on_call_log_timeline_id.is_some();
+    if log.status.as_deref() == Some("Voicemail") {
+        crate::delivery_reports::count_call_report(
+            "Voicemail",
+            config,
+            is_on_call_page,
+            log.project_id.as_deref(),
+        );
+    }
     if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
         || log.status.as_deref() == Some("Success")
     {
+        crate::delivery_reports::count_call_report(
+            next_status,
+            config,
+            is_on_call_page,
+            log.project_id.as_deref(),
+        );
         let _ = store
             .update_call_log_status(&log.id, next_status, None, error_code)
             .await;
@@ -2536,13 +2720,24 @@ async fn handle_call_amd_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let auth_tokens =
-        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
-            .await;
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
-    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    match is_twilio_status_callback_signed(
+        &state,
+        store.as_ref(),
+        TwilioStatusCallback::CallAnsweringMachine,
+        &log.id,
+        log.project_id.as_deref(),
+        &token,
+        &uri,
+        &headers,
+        &body,
+        &params,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
+        Err(answer) => return answer,
     }
 
     let answered_by = params
@@ -2884,9 +3079,27 @@ async fn handle_gateway_status_callback_per_log(
             if !is_stale_sms_status(log.status.as_deref(), next_status) {
                 let default_msg = format!("Gateway reported SMS status: {next_status}.");
                 let msg = status_message.unwrap_or(&default_msg);
-                let _ = store
-                    .update_sms_log_status(&log.id, next_status, Some(msg), error_code)
-                    .await;
+                let moved = store
+                    .move_sms_log_status(
+                        &log.id,
+                        log.status.as_deref(),
+                        next_status,
+                        Some(msg),
+                        error_code,
+                    )
+                    .await
+                    .unwrap_or(false);
+                // The server's own gateway's report, counted once (`recordDelivery`).
+                if moved {
+                    crate::delivery_reports::count_sms_report(
+                        log.status.as_deref(),
+                        next_status,
+                        ou_delivery_ledger::DeliveryConfig::Server,
+                        log.user_on_call_log_timeline_id.is_some(),
+                        log.project_id.as_deref(),
+                        None,
+                    );
+                }
                 if let (Some(tid), Some((tl_status, _))) = (
                     log.user_on_call_log_timeline_id.as_deref(),
                     alt_callbacks::timeline_outcome_for_sms_status(next_status),
@@ -2937,6 +3150,13 @@ async fn handle_gateway_status_callback_per_log(
         {
             let default_msg = format!("Gateway reported call status: {next_status}.");
             let msg = status_message.unwrap_or(&default_msg);
+            // How the call ended on the server's own gateway (`recordCallEnd`).
+            crate::delivery_reports::count_call_report(
+                next_status,
+                ou_delivery_ledger::DeliveryConfig::Server,
+                log.user_on_call_log_timeline_id.is_some(),
+                log.project_id.as_deref(),
+            );
             let _ = store
                 .update_call_log_status(&log.id, next_status, Some(msg), error_code)
                 .await;
@@ -3095,6 +3315,25 @@ fn telegram_client_for_state(state: &NotificationRouterState) -> TelegramClient 
         .as_deref()
         .cloned()
         .unwrap_or_default()
+}
+
+/// `GET /server-aws-identity?region=` (Node's `ServerAwsIdentity` route): which AWS identity
+/// this server signs in as, for the Admin Dashboard's Amazon SES card. Master admins only, and
+/// never a key: the answer names the server's AWS account and role, and asking it runs the
+/// server's own sign-in.
+async fn handle_server_aws_identity(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let region =
+        crate::server_aws_identity::read_identity_region(query.get("region").map(String::as_str));
+    let answer = state.server_aws_identity.check(region.as_deref()).await;
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 /// `POST /telegram/connect` (Master Admin, `#14451` Finding 2):
@@ -3802,8 +4041,9 @@ async fn handle_whatsapp_webhook_event(
             .transition_status(msg_id, next, status_message.as_deref())
             .await
         {
-            Ok(WhatsAppStatusTransition::Updated) => {
+            Ok(WhatsAppStatusTransition::Updated(moved)) => {
                 updated += 1;
+                crate::delivery_reports::count_whatsapp_report(&moved, next, item);
             }
             Ok(WhatsAppStatusTransition::Stale) => {}
             Ok(WhatsAppStatusTransition::NotFound) => {

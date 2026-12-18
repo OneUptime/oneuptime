@@ -232,6 +232,25 @@ impl UserPermission {
     }
 }
 
+/// Whether `rows` hold one of `accepted` for every record of the project
+/// (`HeldPermissionsUtil.holdsAnyOf` with `projectWideOnly` and `labelledBlocksRefuse`): what
+/// hands out something of the whole project, its events say, asks for that. A grant limited to
+/// labels or to what its holder owns is not held so, and a block on any of them refuses, one for
+/// some labels too.
+pub fn holds_project_wide(rows: &[UserPermission], accepted: &[&str]) -> bool {
+    let mut is_granted = false;
+    for row in rows {
+        if !accepted.contains(&row.permission.as_str()) {
+            continue;
+        }
+        if row.is_block_row() {
+            return false;
+        }
+        is_granted |= row.is_project_wide();
+    }
+    is_granted
+}
+
 /// Global user access metadata across all projects the user belongs to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -470,6 +489,23 @@ impl InteractionProps {
         copy
     }
 
+    /// Node's `OnBehalfOfProps.get`: a write OneUptime makes because `self` asked for it, recorded
+    /// as theirs. It is root, with no project on the request, and carries who acted - the person,
+    /// or the API key, MCP client or workflow they acted through - and none of their permissions.
+    pub fn on_behalf_of(&self) -> Self {
+        Self {
+            user_type: self.user_type,
+            user_id: self.user_id.clone(),
+            api_key_id: self.api_key_id.clone(),
+            api_key_name: self.api_key_name.clone(),
+            mcp_oauth_grant_id: self.mcp_oauth_grant_id.clone(),
+            mcp_client_name: self.mcp_client_name.clone(),
+            workflow_id: self.workflow_id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            ..Self::root()
+        }
+    }
+
     /// Computes audit actor attribution `(actor_type, actor_id)` for write stamping.
     pub fn actor_attribution(&self) -> (&'static str, Option<String>) {
         if let Some(grant_id) = &self.mcp_oauth_grant_id {
@@ -487,7 +523,8 @@ impl InteractionProps {
             }
             return ("MasterAdmin", self.user_id.clone());
         }
-        if self.is_root {
+        // A root write on behalf of a person (`on_behalf_of`) is theirs, not OneUptime's own.
+        if self.is_root && !(self.user_type == UserType::User && self.user_id.is_some()) {
             return ("System", self.user_id.clone());
         }
         if let Some(uid) = &self.user_id {
@@ -496,19 +533,22 @@ impl InteractionProps {
         ("Public", None)
     }
 
-    /// Stable caller key for read-your-writes tracking (`ReadReplicaRouter`).
+    /// Who a read or a write is by, if anyone: the key of their mark of recent writes
+    /// (`ReadReplicaRouter`), as Node's `ReadReplicaRouting.getActorKey` names it - a person,
+    /// then an API key, an MCP client, a workflow. Every process names one the same, as the
+    /// marks are shared in Valkey.
     pub fn writer_key(&self) -> Option<String> {
         if let Some(uid) = &self.user_id {
             return Some(format!("user:{}", uid.to_ascii_lowercase()));
         }
         if let Some(key_id) = &self.api_key_id {
-            return Some(format!("apikey:{}", key_id.to_ascii_lowercase()));
-        }
-        if let Some(wf_id) = &self.workflow_id {
-            return Some(format!("workflow:{}", wf_id.to_ascii_lowercase()));
+            return Some(format!("api-key:{}", key_id.to_ascii_lowercase()));
         }
         if let Some(grant_id) = &self.mcp_oauth_grant_id {
             return Some(format!("mcp:{}", grant_id.to_ascii_lowercase()));
+        }
+        if let Some(wf_id) = &self.workflow_id {
+            return Some(format!("workflow:{}", wf_id.to_ascii_lowercase()));
         }
         None
     }
@@ -727,6 +767,26 @@ mod tests {
         assert!(blk.is_block_row());
         assert!(!blk.is_project_wide());
 
+        // What reaches the whole project is held by a whole grant that no block touches.
+        let accepted = ["ReadIncident", "ProjectMember"];
+        let member = UserPermission::allow("ProjectMember");
+        let block = UserPermission::block("ReadIncident");
+        assert!(holds_project_wide(std::slice::from_ref(&wide), &accepted));
+        assert!(holds_project_wide(
+            &[labelled.clone(), member.clone()],
+            &accepted
+        ));
+        for rows in [
+            vec![],
+            vec![labelled],
+            vec![owned],
+            vec![UserPermission::allow("ReadMonitor")],
+            vec![member.clone(), block.clone()],
+            vec![block.with_labels(["lbl-1"]), member],
+        ] {
+            assert!(!holds_project_wide(&rows, &accepted), "{rows:?}");
+        }
+
         // InteractionProps constructors & attribution
         let pub_props = InteractionProps::default();
         assert!(pub_props.is_anonymous());
@@ -761,7 +821,7 @@ mod tests {
 
         let key = InteractionProps::for_api_key("P-1", "K-1", Some("CI Key"));
         assert_eq!(key.actor_attribution(), ("APIKey", Some("k-1".into())));
-        assert_eq!(key.writer_key().as_deref(), Some("apikey:k-1"));
+        assert_eq!(key.writer_key().as_deref(), Some("api-key:k-1"));
 
         let mut wf = InteractionProps::public();
         wf.user_type = UserType::Workflow;
@@ -773,6 +833,9 @@ mod tests {
         mcp.user_type = UserType::User;
         mcp.mcp_oauth_grant_id = Some("g-1".into());
         assert_eq!(mcp.actor_attribution(), ("MCPOAuth", Some("g-1".into())));
+        assert_eq!(mcp.writer_key().as_deref(), Some("mcp:g-1"));
+        // An MCP client's workflow write is the client's, as Node keys it.
+        mcp.workflow_id = Some("wf-1".into());
         assert_eq!(mcp.writer_key().as_deref(), Some("mcp:g-1"));
 
         // DbError HTTP status & wire envelopes

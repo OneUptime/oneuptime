@@ -40,8 +40,8 @@ use ou_workers::ExecutorDeps;
 use serde_json::json;
 
 use crate::support::{
-    closed_port, get as get_answer, image, logged, request, send, signing_key, unreachable_pool,
-    Services, TestResult, LIMIT,
+    closed_port, get as get_answer, image, logged, master_admin_cookie, request, send, signing_key,
+    unreachable_pool, Services, TestResult, LIMIT,
 };
 
 /// A model's hooks that change nothing.
@@ -247,6 +247,7 @@ fn datastores() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
         postgres_tls: PostgresTlsInfo::default(),
+        read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),
@@ -315,6 +316,7 @@ impl Parts {
             workers: None,
             realtime: None,
             otlp: None,
+            rum_metrics: None,
             mcp_broadcaster: None,
             email_event_secrets: Default::default(),
             log_levels: &self.log_levels,
@@ -714,9 +716,15 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
     assert_eq!(license["edition"], "enterprise");
     assert_eq!(license["status"], "missing");
     assert_eq!(license["licenseValid"], false);
-    let info = get_answer(&server.router, "/api/runtime-info", &[])
-        .await?
-        .json()?;
+    // What the server runs, told to a master admin.
+    let admin = master_admin_cookie(&services.db.connect().await?, &env).await?;
+    let info = get_answer(
+        &server.router,
+        "/api/runtime-info",
+        &[("cookie", admin.as_str())],
+    )
+    .await?
+    .json()?;
     assert!(info["notMounted"]
         .as_array()
         .ok_or("no notMounted")?

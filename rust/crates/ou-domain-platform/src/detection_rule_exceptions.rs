@@ -4,11 +4,10 @@
 //! exception of its rule skips: the exceptions that apply to what it reads become one `NOT (...)`
 //! its every read ANDs in.
 
+use crate::security_value_match::{any_element, or_all, text_matches_value, WILDCARD};
 use chrono::{DateTime, Utc};
-use ou_db_ch::{
-    escape_ilike_pattern, format_clickhouse_datetime64, ChParamType, ParamOptions, Statement,
-};
-use ou_security::sigma::{resolve_sigma_field, ResolvedColumn};
+use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
+use ou_security::sigma::fields::{resolve_field, SigmaField};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -20,10 +19,8 @@ pub const KIND_VALUE: &str = "Value";
 /// `DetectionRuleExceptionKind.TimeWindow`.
 pub const KIND_TIME_WINDOW: &str = "Time Window";
 
-const WILDCARD: &str = "*";
 /// The most API keys one exception of a user names (`MAX_API_KEY_PRINCIPALS_PER_EXCEPTION`).
 const MAX_API_KEY_PRINCIPALS_PER_EXCEPTION: usize = 100;
-const ELEMENT: &str = "__exception_element";
 
 /// One exception of a rule, as a run reads it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,7 +112,7 @@ pub fn does_exception_name_users(exception: &DetectionRuleException) -> bool {
         KIND_ENTITY => exception.entity_type.as_deref() == Some("User"),
         KIND_VALUE => {
             let field = exception.field_name.as_deref().map(str::trim).unwrap_or("");
-            !field.is_empty() && resolve_sigma_field(field) == ResolvedColumn::Text("principalUser")
+            !field.is_empty() && resolve_field(field) == SigmaField::Text("principalUser")
         }
         _ => false,
     }
@@ -175,69 +172,6 @@ pub fn api_key_principals_named_by(
     principals
 }
 
-fn keep_out() -> ParamOptions {
-    ParamOptions::keep_out_of_plan()
-}
-
-/// `expression`'s text matches `value`: equal case aside, a `LIKE` of a pattern with `*`, or -
-/// an address range - an address in it (`buildTextMatchesValue`).
-fn text_matches(expression: &Statement, value: &str, is_address_range: bool) -> Statement {
-    let mut stmt = Statement::new();
-    if is_address_range {
-        stmt.push_sql("((isIPv4String(");
-        stmt.append(expression);
-        stmt.push_sql(") OR isIPv6String(");
-        stmt.append(expression);
-        stmt.push_sql(")) AND isIPAddressInRange(if((isIPv4String(");
-        stmt.append(expression);
-        stmt.push_sql(") OR isIPv6String(");
-        stmt.append(expression);
-        stmt.push_sql(")), ");
-        stmt.append(expression);
-        stmt.push_sql(", '::'), ");
-        stmt.push_text_param(value, keep_out());
-        stmt.push_sql("))");
-        return stmt;
-    }
-    let lowered = value.to_lowercase();
-    stmt.push_sql("lowerUTF8(");
-    stmt.append(expression);
-    if lowered.contains(WILDCARD) {
-        stmt.push_sql(") LIKE ");
-        let pattern: Vec<String> = lowered.split(WILDCARD).map(escape_ilike_pattern).collect();
-        stmt.push_text_param(&pattern.join("%"), keep_out());
-        return stmt;
-    }
-    stmt.push_sql(") = ");
-    stmt.push_text_param(&lowered, keep_out());
-    stmt
-}
-
-fn column(name: &str) -> Statement {
-    Statement::from_sql(name)
-}
-
-fn any_element_matches(array_column: &str, value: &str, is_address_range: bool) -> Statement {
-    let mut stmt = Statement::from_sql(format!("arrayExists({ELEMENT} -> "));
-    stmt.append(&text_matches(&column(ELEMENT), value, is_address_range));
-    stmt.push_sql(&format!(", {array_column})"));
-    stmt
-}
-
-fn or_all(parts: &[Statement]) -> Statement {
-    let mut stmt = Statement::from_sql("(");
-    for (index, part) in parts.iter().enumerate() {
-        if index > 0 {
-            stmt.push_sql(" OR ");
-        }
-        stmt.push_sql("(");
-        stmt.append(part);
-        stmt.push_sql(")");
-    }
-    stmt.push_sql(")");
-    stmt
-}
-
 fn principal_is_one_of(principals: &[String]) -> Statement {
     let lowered: Vec<String> = principals.iter().map(|p| p.to_lowercase()).collect();
     let mut stmt = Statement::from_sql("lowerUTF8(principalUser) IN ");
@@ -284,9 +218,12 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
         let is_address_range = entity_type == "IP Address" && is_exception_cidr(&value);
         let mut parts: Vec<Statement> = entity_fields(entity_type)
             .iter()
-            .map(|field| text_matches(&column(field), &value, is_address_range))
+            .map(|field| text_matches_value(&Statement::from_sql(*field), &value, is_address_range))
             .collect();
-        parts.push(any_element_matches("observables", &value, is_address_range));
+        parts.push(any_element(
+            &Statement::from_sql("observables"),
+            |element| text_matches_value(element, &value, is_address_range),
+        ));
         if entity_type == "User" {
             let principals = api_key_principals_of(exception);
             if !principals.is_empty() {
@@ -300,19 +237,18 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
         if field.is_empty() {
             return None;
         }
-        return Some(match resolve_sigma_field(field) {
-            ResolvedColumn::Attribute(key) => {
+        let matches = |expression: &Statement| text_matches_value(expression, &value, false);
+        return Some(match resolve_field(field) {
+            SigmaField::Attribute(key) => {
                 let mut expression = Statement::from_sql("attributes[");
                 expression.push_text_param(&key, ParamOptions::plain());
                 expression.push_sql("]");
-                text_matches(&expression, &value, false)
+                matches(&expression)
             }
-            ResolvedColumn::Number(name) => {
-                text_matches(&column(&format!("toString({name})")), &value, false)
-            }
-            ResolvedColumn::Array(name) => any_element_matches(name, &value, false),
-            ResolvedColumn::Text(name) => {
-                let matched = text_matches(&column(name), &value, false);
+            SigmaField::Number(name) => matches(&Statement::from_sql(format!("toString({name})"))),
+            SigmaField::Array(name) => any_element(&Statement::from_sql(name), matches),
+            SigmaField::Text(name) => {
+                let matched = matches(&Statement::from_sql(name));
                 let principals = if name == "principalUser" {
                     api_key_principals_of(exception)
                 } else {
@@ -329,16 +265,21 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
     None
 }
 
+/// The events any of `exceptions` skips; `None` when none skips anything
+/// (`buildDetectionRuleExceptionsMatch`).
+pub fn exceptions_match(exceptions: &[DetectionRuleException]) -> Option<Statement> {
+    let matches: Vec<Statement> = exceptions.iter().filter_map(exception_match).collect();
+    (!matches.is_empty()).then(|| or_all(&matches))
+}
+
 /// What a run ANDs into its reads: `NOT` the events any exception skips; `None` when none skips
 /// anything (`buildDetectionRuleExceptionsFilter`).
 pub fn exceptions_filter(exceptions: &[DetectionRuleException]) -> Option<Statement> {
-    let matches: Vec<Statement> = exceptions.iter().filter_map(exception_match).collect();
-    if matches.is_empty() {
-        return None;
-    }
-    let mut stmt = Statement::from_sql("NOT ");
-    stmt.append(&or_all(&matches));
-    Some(stmt)
+    exceptions_match(exceptions).map(|skipped| {
+        let mut stmt = Statement::from_sql("NOT ");
+        stmt.append(&skipped);
+        stmt
+    })
 }
 
 /// `(first) AND (second)`, either alone when the other is none (`andRestrictions`).
@@ -452,6 +393,218 @@ pub async fn load_exceptions_for_project(
     Ok(by_rule)
 }
 
+/// The most exceptions one rule keeps (`DETECTION_RULE_EXCEPTIONS_PER_RULE_MAX`).
+pub const DETECTION_RULE_EXCEPTIONS_PER_RULE_MAX: u64 = 100;
+const VALUE_MAX_LENGTH: usize = 500;
+const FIELD_MAX_LENGTH: usize = 100;
+const REASON_MAX_LENGTH: usize = 500;
+const WINDOW_MAX_IN_DAYS: i64 = 30;
+
+/// An exception as a person writes it, before it is checked (`DetectionRuleExceptionShape`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExceptionShape {
+    /// `kind`.
+    pub kind: Option<String>,
+    /// `entityType`.
+    pub entity_type: Option<String>,
+    /// `fieldName`.
+    pub field_name: Option<String>,
+    /// `value`.
+    pub value: Option<String>,
+    /// `startsAt`, read as a moment; `Err(())` when written but no moment.
+    pub starts_at: Option<DateTime<Utc>>,
+    /// `endsAt`.
+    pub ends_at: Option<DateTime<Utc>>,
+    /// `expiresAt`.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Whether `expiresAt` was written but is no moment.
+    pub expires_at_unreadable: bool,
+    /// `reason`.
+    pub reason: Option<String>,
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn value_problem(value: Option<&str>, missing: &'static str) -> Option<&'static str> {
+    let text = normalize_exception_value(value);
+    if text == WILDCARD {
+        return Some("A value of only * would skip everything. To stop the rule, turn it off.");
+    }
+    if text.is_empty() {
+        return Some(missing);
+    }
+    if utf16_len(&text) > VALUE_MAX_LENGTH {
+        return Some("A value is at most 500 characters.");
+    }
+    None
+}
+
+fn reason_problem(shape: &ExceptionShape) -> Option<&'static str> {
+    let reason = shape.reason.as_deref().map(str::trim).unwrap_or("");
+    if reason.is_empty() {
+        return Some("Say why it is safe for the rule to skip this.");
+    }
+    if utf16_len(reason) > REASON_MAX_LENGTH {
+        return Some("A reason is at most 500 characters.");
+    }
+    None
+}
+
+fn expiry_problem(
+    shape: &ExceptionShape,
+    now: DateTime<Utc>,
+    is_expiry_new: bool,
+) -> Option<&'static str> {
+    if !is_expiry_new {
+        return None;
+    }
+    if shape.expires_at_unreadable {
+        return Some("Enter when the exception expires, or leave it empty.");
+    }
+    match shape.expires_at {
+        Some(expires) if expires <= now => {
+            Some("An exception expires in the future. To stop one now, delete it.")
+        }
+        _ => None,
+    }
+}
+
+/// The first thing wrong with `shape`, in Node's order and words; `None` for an exception that
+/// can be saved (`getDetectionRuleExceptionProblem`). `is_expiry_new`: the expiry was written by
+/// this save, so it must lie ahead.
+pub fn exception_problem(
+    shape: &ExceptionShape,
+    now: DateTime<Utc>,
+    is_expiry_new: bool,
+) -> Option<&'static str> {
+    let kind = shape.kind.as_deref().unwrap_or("");
+    match kind {
+        KIND_ENTITY => {
+            if !is_exception_entity_type(shape.entity_type.as_deref()) {
+                return Some("Choose the kind of entity: a user, a host or an IP address.");
+            }
+            if let Some(problem) = value_problem(
+                shape.value.as_deref(),
+                "Enter the user, host or address the rule skips.",
+            ) {
+                return Some(problem);
+            }
+            let value = normalize_exception_value(shape.value.as_deref());
+            if shape.entity_type.as_deref() == Some("IP Address")
+                && value.contains('/')
+                && !is_exception_cidr(&value)
+            {
+                return Some(
+                    "Enter an address, a range such as 10.20.0.0/16, or a pattern with *.",
+                );
+            }
+            expiry_problem(shape, now, is_expiry_new).or_else(|| reason_problem(shape))
+        }
+        KIND_VALUE => {
+            let field = shape.field_name.as_deref().map(str::trim).unwrap_or("");
+            if field.is_empty() {
+                return Some("Enter the event field to match, such as processName.");
+            }
+            if utf16_len(field) > FIELD_MAX_LENGTH {
+                return Some("A field name is at most 100 characters.");
+            }
+            if field.chars().any(char::is_whitespace) {
+                return Some("A field name has no spaces: principalUser, processName or an attribute key such as http.user_agent.");
+            }
+            value_problem(shape.value.as_deref(), "Enter the value the rule skips.")
+                .or_else(|| expiry_problem(shape, now, is_expiry_new))
+                .or_else(|| reason_problem(shape))
+        }
+        KIND_TIME_WINDOW => {
+            match (shape.starts_at, shape.ends_at) {
+                (None, _) => return Some("Enter when the window starts."),
+                (_, None) => return Some("Enter when the window ends."),
+                (Some(starts), Some(ends)) => {
+                    if ends <= starts {
+                        return Some("The window must end after it starts.");
+                    }
+                    if ends - starts > chrono::Duration::days(WINDOW_MAX_IN_DAYS) {
+                        return Some(
+                            "A window is at most 30 days. To stop a rule for longer, turn it off.",
+                        );
+                    }
+                }
+            }
+            reason_problem(shape)
+        }
+        _ => Some("Choose what the rule skips: an entity, a value or a time window."),
+    }
+}
+
+/// The columns an exception is saved with: its kind's own fields tidied, the other kinds'
+/// cleared (`getDetectionRuleExceptionColumns`).
+pub fn exception_columns(shape: &ExceptionShape) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::{json, Value};
+    let date = |at: Option<DateTime<Utc>>| {
+        at.map_or(Value::Null, |at| {
+            json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        })
+    };
+    let text = |value: String| {
+        if value.is_empty() {
+            Value::Null
+        } else {
+            json!(value)
+        }
+    };
+    let reason = shape
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let mut columns = serde_json::Map::new();
+    if shape.kind.as_deref() == Some(KIND_TIME_WINDOW) {
+        columns.insert("entityType".into(), Value::Null);
+        columns.insert("fieldName".into(), Value::Null);
+        columns.insert("value".into(), Value::Null);
+        columns.insert("startsAt".into(), date(shape.starts_at));
+        columns.insert("endsAt".into(), date(shape.ends_at));
+        columns.insert("expiresAt".into(), Value::Null);
+        columns.insert("reason".into(), json!(reason));
+        return columns;
+    }
+    let is_entity = shape.kind.as_deref() == Some(KIND_ENTITY);
+    columns.insert(
+        "entityType".into(),
+        match shape.entity_type.as_deref() {
+            Some(entity) if is_entity && is_exception_entity_type(Some(entity)) => json!(entity),
+            _ => Value::Null,
+        },
+    );
+    columns.insert(
+        "fieldName".into(),
+        if is_entity {
+            Value::Null
+        } else {
+            text(
+                shape
+                    .field_name
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        },
+    );
+    columns.insert(
+        "value".into(),
+        text(normalize_exception_value(shape.value.as_deref())),
+    );
+    columns.insert("startsAt".into(), Value::Null);
+    columns.insert("endsAt".into(), Value::Null);
+    columns.insert("expiresAt".into(), date(shape.expires_at));
+    columns.insert("reason".into(), json!(reason));
+    columns
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +684,83 @@ mod tests {
         assert!(sql.contains("arrayExists"), "{sql}");
         assert!(sql.contains("IN "), "{sql}");
         assert!(exceptions_filter(&[exception(KIND_VALUE)]).is_none());
+    }
+
+    #[test]
+    fn a_saved_exception_is_checked_in_nodes_order_and_words() {
+        let now = Utc::now();
+        let shape = |kind: &str| ExceptionShape {
+            kind: Some(kind.to_string()),
+            reason: Some("ours".into()),
+            ..ExceptionShape::default()
+        };
+        assert_eq!(
+            exception_problem(&ExceptionShape::default(), now, true),
+            Some("Choose what the rule skips: an entity, a value or a time window.")
+        );
+        let mut entity = shape(KIND_ENTITY);
+        assert_eq!(
+            exception_problem(&entity, now, true),
+            Some("Choose the kind of entity: a user, a host or an IP address.")
+        );
+        entity.entity_type = Some("IP Address".into());
+        entity.value = Some("**".into());
+        assert_eq!(
+            exception_problem(&entity, now, true),
+            Some("A value of only * would skip everything. To stop the rule, turn it off.")
+        );
+        entity.value = Some("10.0.0.0/99".into());
+        assert_eq!(
+            exception_problem(&entity, now, true),
+            Some("Enter an address, a range such as 10.20.0.0/16, or a pattern with *.")
+        );
+        entity.value = Some("10.0.0.0/8".into());
+        entity.expires_at = Some(now - chrono::Duration::minutes(1));
+        assert_eq!(
+            exception_problem(&entity, now, true),
+            Some("An exception expires in the future. To stop one now, delete it.")
+        );
+        assert_eq!(exception_problem(&entity, now, false), None);
+        let mut value = shape(KIND_VALUE);
+        value.field_name = Some("http user".into());
+        value.value = Some("x".into());
+        assert_eq!(
+            exception_problem(&value, now, true),
+            Some("A field name has no spaces: principalUser, processName or an attribute key such as http.user_agent.")
+        );
+        let mut window = shape(KIND_TIME_WINDOW);
+        window.starts_at = Some(now);
+        window.ends_at = Some(now + chrono::Duration::days(31));
+        assert_eq!(
+            exception_problem(&window, now, true),
+            Some("A window is at most 30 days. To stop a rule for longer, turn it off.")
+        );
+        window.ends_at = Some(now + chrono::Duration::days(1));
+        window.reason = Some("  ".into());
+        assert_eq!(
+            exception_problem(&window, now, true),
+            Some("Say why it is safe for the rule to skip this.")
+        );
+    }
+
+    #[test]
+    fn a_saved_exception_keeps_its_kinds_fields_tidied_and_clears_the_rest() {
+        let shape = ExceptionShape {
+            kind: Some(KIND_ENTITY.into()),
+            entity_type: Some("User".into()),
+            field_name: Some("processName".into()),
+            value: Some("  svc-** ".into()),
+            starts_at: Some(Utc::now()),
+            reason: Some(" our scanner ".into()),
+            ..ExceptionShape::default()
+        };
+        let columns = exception_columns(&shape);
+        assert_eq!(columns.get("value"), Some(&serde_json::json!("svc-*")));
+        assert_eq!(columns.get("fieldName"), Some(&serde_json::Value::Null));
+        assert_eq!(columns.get("startsAt"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            columns.get("reason"),
+            Some(&serde_json::json!("our scanner"))
+        );
     }
 }

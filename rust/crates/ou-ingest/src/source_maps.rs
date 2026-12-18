@@ -4,8 +4,9 @@
 //! matching `@jridgewell/trace-mapping` output byte-for-byte.
 
 use crate::auth::{
-    authenticate_telemetry_token, bearer_as_sent, ingestion_disabled_ok_response, read_token_or,
-    stamp_key_use, TelemetryIngestSurface, TelemetryKeyStore,
+    authenticate_telemetry_token, bearer_as_sent, check_telemetry_token,
+    ingestion_disabled_ok_response, read_token_or, stamp_key_use, TelemetryIngestSurface,
+    TelemetryKeyStore,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
@@ -14,14 +15,19 @@ use crate::wire::{
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_blob::{BlobError, BlobStore};
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,12 +42,17 @@ use uuid::Uuid;
 pub const MAX_SHORT_TEXT_LEN: usize = 100;
 /// Maximum length for `bundlePath` (`LongText`).
 pub const MAX_BUNDLE_PATH_LEN: usize = 500;
-/// Default maximum size of a single source map file (25 MiB).
-pub const DEFAULT_MAX_SOURCE_MAP_FILE_BYTES: usize = 25 * 1024 * 1024;
-/// Default maximum source map files per upload request.
-pub const DEFAULT_MAX_FILES_PER_REQUEST: usize = 50;
-/// Default maximum source maps stored per `(projectId, serviceId, serviceVersion)` release.
-pub const DEFAULT_MAX_MAPS_PER_RELEASE: usize = 200;
+/// Default maximum size of a single source map file (50 MiB,
+/// `SOURCE_MAP_MAX_FILE_SIZE_BYTES`).
+pub const DEFAULT_MAX_SOURCE_MAP_FILE_BYTES: usize =
+    ou_config::limits::SOURCE_MAP_FILE_SIZE_CEILING;
+/// Default maximum source map files per upload request (50,
+/// `SOURCE_MAP_MAX_FILES_PER_REQUEST`).
+pub const DEFAULT_MAX_FILES_PER_REQUEST: usize =
+    ou_config::limits::SOURCE_MAP_FILES_PER_REQUEST_CEILING;
+/// Default maximum source maps stored per `(projectId, serviceId, serviceVersion)`
+/// release (1000, `SOURCE_MAP_MAX_MAPS_PER_RELEASE`).
+pub const DEFAULT_MAX_MAPS_PER_RELEASE: usize = 1000;
 /// Context lines included before and after the resolved line.
 pub const SNIPPET_CONTEXT_LINES: usize = 3;
 /// Maximum line length included in a snippet before appending `…`.
@@ -1192,10 +1203,11 @@ impl SourceMapsStore for PgSourceMapsStore {
         let new_id = Uuid::new_v4();
         let slug = Slug::get_slug(service_name, Some(MAX_SHORT_TEXT_LEN));
         let now = Utc::now();
+        // Described by its name, as ingest's `telemetryServiceFromName` makes one.
         let insert_res = sqlx::query(
             r#"INSERT INTO "Service"
-                 ("_id", "projectId", "name", "slug", "telemetryServiceName", "lastSeenAt", "version", "createdByActorType")
-               VALUES ($1, $2::uuid, $3, $4, $3, $5, 1, 'System')"#,
+                 ("_id", "projectId", "name", "slug", "description", "telemetryServiceName", "lastSeenAt", "version", "createdByActorType")
+               VALUES ($1, $2::uuid, $3, $4, $3, $3, $5, 1, 'System')"#,
         )
         .bind(new_id)
         .bind(project_id)
@@ -1206,7 +1218,14 @@ impl SourceMapsStore for PgSourceMapsStore {
         .await;
 
         match insert_res {
-            Ok(_) => Ok(new_id.to_string()),
+            Ok(_) => {
+                let id = new_id.to_string();
+                // Its feed says how it came, as `ServiceService` wrote it, and its project's
+                // label and owner rules are applied (`onCreateSuccess`).
+                write_discovered_line_in(&self.pool, "Service", &id).await;
+                apply_rules_to_discovered_resource(&self.pool, "Service", project_id, &id).await;
+                Ok(id)
+            }
             Err(err) => {
                 // Concurrent upload may have created the service simultaneously.
                 if let Some(existing) = self.find_service_id(project_id, service_name).await? {
@@ -1583,6 +1602,15 @@ impl SourceMapState {
         self
     }
 
+    /// Holds uploads to `limits` (`SOURCE_MAP_MAX_FILES_PER_REQUEST`,
+    /// `SOURCE_MAP_MAX_FILE_SIZE_BYTES`, `SOURCE_MAP_MAX_MAPS_PER_RELEASE`).
+    pub fn with_limits(mut self, limits: ou_config::SourceMapLimits) -> Self {
+        self.max_files_per_request = limits.max_files_per_request;
+        self.max_file_size_bytes = limits.max_file_size_bytes;
+        self.max_maps_per_release = limits.max_maps_per_release;
+        self
+    }
+
     /// Returns the configured source maps persistence store.
     pub fn store(&self) -> &Arc<dyn SourceMapsStore> {
         &self.store
@@ -1633,11 +1661,66 @@ pub fn router(state: SourceMapState) -> Router {
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
         .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            key_before_body,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
             state.key_store,
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            source_map_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// An upload is counted in the telemetry ingestion metrics as Node counted it
+/// (`ingestMetricsMiddleware("symbols", SourceMap)`).
+fn source_map_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    if method != Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[(
+            "/source-maps/v1/upload",
+            IngestRoute::new("symbols", TelemetryIngestSurface::SourceMap.as_slug()),
+        )],
+    )
+}
+
+/// A source map upload is read only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication.readUpload`): the key the upload route reads - one of
+/// OneUptime's headers, else `Authorization: Bearer` - is checked before a byte of the upload is
+/// read, and refused in the guard's own words. A key accepted goes on to the route, which reads
+/// the upload and checks the key again, counting it against the key's requests a minute.
+async fn key_before_body(
+    State(state): State<SourceMapState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    let path = path.strip_prefix("/telemetry").unwrap_or(path);
+    let is_upload = path.trim_end_matches('/') == "/source-maps/v1/upload"
+        && matches!(*request.method(), Method::POST | Method::PUT);
+    if !is_upload || state.ingestion_disabled {
+        return next.run(request).await;
+    }
+    let headers = request.headers();
+    let token = read_token_or(headers, bearer_as_sent(headers));
+    let checked = check_telemetry_token(
+        state.key_store.as_ref(),
+        headers,
+        token.as_deref(),
+        TelemetryIngestSurface::SourceMap,
+    )
+    .await;
+    match checked {
+        Ok(_) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
 }
 
 async fn upload_source_maps(

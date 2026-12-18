@@ -1317,17 +1317,13 @@ Eine Sonde prüft mit ihren Standardeinstellungen bis zu 50 Monitore gleichzeiti
 
 ## Speicherlimits
 
-Auf einem Server, auf dem Docker weniger als 16 GB Arbeitsspeicher hat, gibt `npm start` jedem Dienst ein eigenes Speicherlimit und schreibt es in `config.env`. Eine Lastspitze lässt dann einen Dienst innerhalb seines eigenen Limits arbeiten, statt dem ganzen Server den Speicher zu nehmen. Mit den Shared Buffers von PostgreSQL kommen die Limits zusammen auf etwa vier Fünftel des Speichers, und `npm start` gibt aus, was es gesetzt hat.
+Auf einem Server, auf dem Docker weniger als 16 GB Arbeitsspeicher hat, gibt `npm start` ClickHouse, Valkey und `probe-1` je ein eigenes Speicherlimit und schreibt es in `config.env`. Die eigenen Dienste von OneUptime führen kein Node.js mehr aus und haben kein Limit, das sich setzen ließe: `npm start` hält stattdessen für jeden einen Anteil des Speichers frei, so viel, wie sein Node.js-Heap hatte. Eine Lastspitze lässt dann einen Dienst innerhalb seines eigenen Limits arbeiten, statt dem ganzen Server den Speicher zu nehmen. Mit den Shared Buffers von PostgreSQL und den freigehaltenen Anteilen kommen die Limits zusammen auf etwa vier Fünftel des Speichers, und `npm start` gibt aus, was es gesetzt hat.
 
 | Einstellung | Was sie begrenzt | Anteil am Speicher | Mindestens |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `app`, in MB | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in Bytes | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `probe-1`, in MB | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Den ganzen `probe-1`: seinen Node.js-Prozess und die Browser seiner synthetischen Läufe | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `ingress`, in MB | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `global-runner`, in MB | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Den ganzen `probe-1`: die Sonde und die Browser ihrer synthetischen Läufe | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` beträgt auf jedem Server, auf dem es gesetzt wird, 2048 MB: Platz für die Sonde und einen synthetischen Lauf von bis zu 1,5 GiB, sodass `probe-1` seine synthetischen Läufe einen nach dem anderen ausführt, was sein Log beim Start meldet. Es zählt nicht zu den vier Fünfteln, denn der Browser eines Laufs, meist 600 bis 900 MiB, belegt seinen Speicher nur, solange der Lauf dauert. Solange `config.env` `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` oder `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` setzt, gibt `npm start` `probe-1` kein Limit und meldet das bei jedem Start: Eine `config.env` aus Release 18.3.0 oder früher setzt sie auf `4` und `1610612736`, also vier Läufe gleichzeitig mit je bis zu 1,5 GiB, die 2048 MB nicht fassen. Leeren Sie beide, damit das Limit gesetzt wird.
 
@@ -1335,21 +1331,14 @@ Auf einem Server, auf dem Docker weniger als 16 GB Arbeitsspeicher hat, gibt `np
 
 `npm start` schreibt außerdem den Speicher, für den es die Limits bemessen hat, als `ONEUPTIME_MEMORY_SIZED_FOR` in `config.env`. Ändert sich der Speicher von Docker um mehr als 5 %, etwa wenn Sie die Größe des Servers ändern, bemisst es jedes Limit neu, das noch den Wert hat, den es geschrieben hat. Mit 16 GB oder mehr und ohne das Scale-Overlay leert es sie, sodass jeder Dienst wieder seinen eigenen Standard nimmt. Es gibt jedes Limit aus, das es geändert hat. Ein Limit, das Sie geändert haben, bleibt so, wie Sie es gesetzt haben; beträgt es weniger als die Hälfte dessen, was `npm start` ihm geben würde, meldet `npm start` das bei jedem Start.
 
-Ein Node.js-Dienst, der mehr als sein Limit braucht, hält mit `JavaScript heap out of memory` in seinen Logs an und startet neu. Startet er immer wieder neu, nennt `npm run doctor` die Einstellung, die Sie erhöhen sollten. ClickHouse lehnt eine Abfrage ab, die es über sein Limit brächte, und ein volles Valkey lehnt Schreibvorgänge ab, die die Absender der Telemetrie wiederholen. `probe-2` nimmt `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, das `npm start` Ihnen überlässt.
+ClickHouse lehnt eine Abfrage ab, die es über sein Limit brächte, und ein volles Valkey lehnt Schreibvorgänge ab, die die Absender der Telemetrie wiederholen. Eine `config.env` aus der Zeit vor 18.8.0 kann noch die Node.js-Heaps enthalten, die `npm start` geschrieben hat, etwa `APP_NODE_MAX_HEAP_MB`: `npm start` leert jeden, der noch den Wert hat, den es geschrieben hat, da nichts sie mehr liest, und der Server nennt einen, den Sie selbst gesetzt haben.
 
-Mit dem Scale-Overlay bemisst `npm start` die Limits auf jedem Server, auch mit 16 GB oder mehr, und mit ihnen die Heaps der Dienste `worker`, `critical-worker` und `telemetry-writer` des Overlays. Sein Valkey nimmt `SCALE_VALKEY_MAX_MEMORY`, 4 GB, wenn leer, statt `VALKEY_MAX_MEMORY`, und PostgreSQL 1 GB Shared Buffers. Die anderen erhalten daher kleinere Anteile, einen Heap für jedes Replikat, und ClickHouse nimmt, was von 85 % des Speichers übrig bleibt. Kein Heap erhält mehr als 8096 MB, den eigenen Standard der Images.
+Mit dem Scale-Overlay bemisst `npm start` die Limits auf jedem Server, auch mit 16 GB oder mehr, und hält für jedes Replikat der Dienste `worker`, `critical-worker` und `telemetry-writer` des Overlays einen Anteil frei. Sein Valkey nimmt `SCALE_VALKEY_MAX_MEMORY`, 4 GB, wenn leer, statt `VALKEY_MAX_MEMORY`, und PostgreSQL 1 GB Shared Buffers. Die Anteile der Dienste sind daher kleiner, und ClickHouse nimmt, was von 85 % des Speichers übrig bleibt. Für keinen Dienst werden mehr als 8096 MB freigehalten.
 
 | Einstellung | Was sie begrenzt | Anteil am Speicher | Mindestens |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `app`, in MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | Den Node.js-Heap jedes `worker`, in MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | Den Node.js-Heap jedes `critical-worker`, in MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | Den Node.js-Heap jedes `telemetry-writer`, in MB | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in Bytes | Der Rest von 85 % | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `probe-1`, in MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Den ganzen `probe-1`: seinen Node.js-Prozess und die Browser seiner synthetischen Läufe | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `ingress`, in MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Den Node.js-Heap jedes `global-runner`, in MB | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Den ganzen `probe-1`: die Sonde und die Browser ihrer synthetischen Läufe | 1/8 | 2048 MB |
 
 Auf einem Server mit 16 GB, auf dem jede Schicht ihre zwei Replikate betreibt, kommen die Limits auf 85 % des Speichers. `probe-1` führt auf einem Server mit 16 GB einen synthetischen Lauf nach dem anderen aus, mit 32 GB zwei gleichzeitig und mit 64 GB vier. Wenn `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` oder `TELEMETRY_WRITER_REPLICAS` mehr Replikate betreibt und die Limits über neun Zehntel des Speichers bringt, nennt `npm start` die Einstellung, die Sie senken sollten. Nehmen Sie das Overlay auf einem Server mit 16 GB oder mehr heraus, leert `npm start` die Limits, die es geschrieben hat.
 
@@ -1403,7 +1392,7 @@ Tragen Sie diese Zeilen in `config.env` ein, nur mit den Profilen, die Sie verwe
 
 Die `worker`-Container starten nur die Queue-Worker (`APP_ROLE=worker`) und die `telemetry-writer`-Container nur die Telemetrie-Endpunkte (`APP_ROLE=telemetry-writer`): Keiner von beiden bedient die API, die UI oder die Dokumentation oder lauscht auf OTLP über gRPC oder auf MQTT. Damit einer davon auch API, UI und Dokumentation startet, setzen Sie `WORKER_APP_ROLE=all` oder `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`. Die `critical-worker`-Container starten allein die Worker der kritischen Warteschlangen (`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`), was auch immer `WORKER_QUEUES` in `config.env` den anderen gibt.
 
-Mit dem Overlay bemisst `npm start` das Speicherlimit jedes Dienstes passend zum Server, einschließlich der Heaps von `worker` und `telemetry-writer`, wie der Abschnitt zu den Speicherlimits oben beschreibt.
+Mit dem Overlay bemisst `npm start` die Speicherlimits passend zum Server und hält für jeden `worker`, `critical-worker` und `telemetry-writer` einen Anteil des Speichers frei, wie der Abschnitt zu den Speicherlimits oben beschreibt.
 
 Sie können die Limits der Datenspeicher auch direkt in `config.env` feinabstimmen, über `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` und den Speicher von Valkey: Unter diesem Overlay ist das `SCALE_VALKEY_MAX_MEMORY` (`4gb`, wenn leer), nicht `VALKEY_MAX_MEMORY`.
 
@@ -1915,7 +1904,7 @@ Wenn es wieder geschieht, prüfen Sie, ob Autovacuum eingeschaltet ist, für Pos
 
 PostgreSQL kann antworten, während die Abfragen von OneUptime fehlschlagen: Jede Verbindung des eigenen Pools von OneUptime ist belegt, durch langsame oder blockierte Abfragen, sodass jede Abfrage auf eine wartet und fehlschlägt. „OneUptime-Zustand“ öffnet dann eine eigene Verbindung, außerhalb des Pools, und sagt, dass der Pool voll ist, während PostgreSQL antwortet. Seine Befunde zu PostgreSQL-Sperren und langen Transaktionen nennen die Sitzungen, die im Weg sind: Beenden Sie diese zuerst. Ein Pool, der zu Beginn und am Ende der Prüfung voll war, mit wartenden Abfragen, ist einen Blick wert, auch während seine Abfragen noch durchkommen.
 
-Der Pool jedes Containers hält `DATABASE_MAX_OPEN_CONNECTIONS` Verbindungen, standardmäßig 20. Braucht OneUptime mehr, erhöhen Sie es in `config.env` innerhalb von `max_connections` von PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, standardmäßig 500), mit Platz für den Pool jedes Containers, und führen Sie dann `npm start` aus.
+Der Pool jedes Containers hält `DATABASE_MAX_OPEN_CONNECTIONS` Verbindungen, standardmäßig 50. Braucht OneUptime mehr, erhöhen Sie es in `config.env` innerhalb von `max_connections` von PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, standardmäßig 500), mit Platz für den Pool jedes Containers, und führen Sie dann `npm start` aus.
 :::
 
 :::details Der Datenträger von PostgreSQL füllt sich

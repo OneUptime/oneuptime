@@ -22,6 +22,8 @@ use ou_auth::{
     EXPOSE_VERIFICATION_CODE_SETTING,
 };
 use ou_config::EnvSource;
+use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
+use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -913,7 +915,147 @@ async fn enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate
     Ok(())
 }
 
+/// OneUptime Cloud makes no account at a disposable email service
+/// (`DisposableEmailDomain`): every address at one, or at a subdomain of
+/// one, is refused alike, in `error` as Node throws it, whether it has an
+/// account or not, before the account is looked up; and nothing is sent.
+async fn on_cloud_a_disposable_address_makes_no_account_and_is_told_why() -> TestResult {
+    let app = App::cloud()?;
+    app.store
+        .upsert_user(user("taken@euploading.com", &password())?)
+        .await?;
+    let refusal = serde_json::to_vec(&json!({ "error": DISPOSABLE_EMAIL_SIGN_UP_MESSAGE }))?;
+    let mut answers = Vec::new();
+    for email in [
+        "new@euploading.com",
+        "taken@euploading.com",
+        "someone@mail.guerrillamail.com",
+        "Someone@SharkLasers.COM",
+    ] {
+        let (status, content_type, bytes) = answer_bytes(&app, &sign_up(email)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{email}");
+        assert_eq!(bytes, refusal, "{email}");
+        answers.push((status, content_type));
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    for email in [
+        "new@euploading.com",
+        "someone@mail.guerrillamail.com",
+        "someone@sharklasers.com",
+    ] {
+        assert!(
+            app.store.find_user_by_email(email).await?.is_none(),
+            "{email}"
+        );
+    }
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+/// An address whose domain only looks like a disposable service's signs
+/// up as before.
+async fn on_cloud_an_address_that_only_looks_disposable_signs_up() -> TestResult {
+    let app = App::cloud()?;
+    for email in [
+        "someone@not-sharklasers.com",
+        "someone@euploading.com.example.org",
+    ] {
+        let (status, _, bytes) = answer_bytes(&app, &sign_up(email)).await?;
+        assert_eq!(status, StatusCode::OK, "{email}");
+        let answer = without_resend_token(&app, email, serde_json::from_slice(&bytes)?)?;
+        assert_eq!(
+            answer,
+            json!({ "_miscData": { "emailVerificationRequired": true } })
+        );
+    }
+    // Each answer's email is sent after it, in no set order.
+    let mut sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    sent.sort();
+    assert_eq!(
+        sent,
+        [
+            "someone@euploading.com.example.org",
+            "someone@not-sharklasers.com"
+        ]
+    );
+    Ok(())
+}
+
+/// No server makes an account at a domain its master admin blocked
+/// (`GlobalConfig.blockedEmailDomains`), or at a subdomain of one: refused
+/// alike, in `error`, whether the address has an account or not, and nothing
+/// is sent. An address at another domain signs up as before.
+async fn an_address_at_a_blocked_domain_makes_no_account_on_any_server() -> TestResult {
+    let refusal = serde_json::to_vec(&json!({ "error": BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE }))?;
+    // Both servers of a run over PostgreSQL share its one database: the taken address is made
+    // once, and each server signs up an address of its own.
+    for (server, app) in [App::cloud()?, App::new()?].into_iter().enumerate() {
+        app.store.set_global_settings(GlobalAuthSettings {
+            blocked_email_domains: Some("blocked-mail.test\n@other-blocked.test".to_string()),
+            ..GlobalAuthSettings::default()
+        });
+        if app
+            .store
+            .find_user_by_email("taken@blocked-mail.test")
+            .await?
+            .is_none()
+        {
+            app.store
+                .upsert_user(user("taken@blocked-mail.test", &password())?)
+                .await?;
+        }
+        for email in [
+            "new@blocked-mail.test",
+            "taken@blocked-mail.test",
+            "Someone@Mail.Blocked-Mail.TEST",
+            "someone@other-blocked.test",
+        ] {
+            let (status, _, bytes) = answer_bytes(&app, &sign_up(email)).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{email}");
+            assert_eq!(bytes, refusal, "{email}");
+        }
+        for email in [
+            "new@blocked-mail.test",
+            "someone@mail.blocked-mail.test",
+            "someone@other-blocked.test",
+        ] {
+            assert!(
+                app.store.find_user_by_email(email).await?.is_none(),
+                "{email}"
+            );
+        }
+        assert!(app.mailer.sent().is_empty());
+
+        // An address at another domain signs up as before.
+        let (status, _, answer) = app
+            .post(
+                "/api/identity/signup",
+                sign_up(&format!("someone{server}@example.com")),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    Ok(())
+}
+
+/// A self-hosted server makes its own rules about who signs up.
+async fn a_self_hosted_server_signs_up_an_address_at_a_disposable_service() -> TestResult {
+    let app = App::new()?;
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("someone@euploading.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let someone = app.account("someone@euploading.com").await?;
+    assert!(someone.is_email_verified);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    an_address_at_a_blocked_domain_makes_no_account_on_any_server,
+    on_cloud_a_disposable_address_makes_no_account_and_is_told_why,
+    on_cloud_an_address_that_only_looks_disposable_signs_up,
+    a_self_hosted_server_signs_up_an_address_at_a_disposable_service,
     while_sso_is_required_no_account_is_made_with_a_password,
     a_password_the_rule_refuses_makes_no_account,
     with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token,

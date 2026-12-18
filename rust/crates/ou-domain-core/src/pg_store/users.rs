@@ -34,10 +34,12 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::totp_otp_url;
-use ou_db_pg::{AccessChange, Slug};
+use ou_auth::session_audit::{SessionAudit, SessionKind};
+use ou_db_pg::{AccessChange, SignInSettingsClearedAudit, Slug};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What `revokedReason` holds for a session ended because it was signed in
@@ -98,6 +100,7 @@ const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
     u."resetPasswordExpires", f."file" AS "pictureBytes", f."fileType" AS "pictureType"
     FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
+        AND f."createdByUserId" = u."_id"
     WHERE u."deletedAt" IS NULL"#;
 
 fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
@@ -170,16 +173,25 @@ fn api_key_from(row: &PgRow) -> Result<ApiKeyRecord, sqlx::Error> {
 impl PgCoreStore {
     /// Announces the sessions `ended` - those a write just ended, in its
     /// order - to every server, as Node's `UserSessionService.onUpdateSuccess`
-    /// does (`endSessionsEverywhere`): nothing when it ended none.
+    /// does (`endSessionsEverywhere`): nothing when it ended none. Then each
+    /// end goes into the audit log, with why it ended.
     async fn announce_sessions_ended(&self, ended: Vec<String>) {
-        let Some(announcer) = self.access_changes.as_ref().filter(|_| !ended.is_empty()) else {
+        if ended.is_empty() {
             return;
-        };
-        let change = AccessChange::SessionsEnded {
-            user_id: None,
-            session_ids: Some(ended),
-        };
-        announcer.announce(change).await;
+        }
+        let ids: Vec<Uuid> = ended.iter().filter_map(|id| id_of(id)).collect();
+        if let Some(announcer) = &self.access_changes {
+            let change = AccessChange::SessionsEnded {
+                user_id: None,
+                session_ids: Some(ended),
+            };
+            announcer.announce(change).await;
+        }
+        if let Some(recorder) = &self.audit {
+            SessionAudit::new(self.pool.clone(), Arc::clone(recorder))
+                .ended(SessionKind::User, &ids, None)
+                .await;
+        }
     }
 
     /// The users `rows` hold, each with its sign-in methods and the count of
@@ -482,6 +494,12 @@ impl PgCoreStore {
 
 #[async_trait]
 impl UserStore for PgCoreStore {
+    async fn record_sign_in_settings_cleared(&self, events: &[SignInSettingsClearedAudit]) {
+        if let Some(audit) = self.audit.as_ref().filter(|_| !events.is_empty()) {
+            audit.record_sign_in_settings_cleared(events).await;
+        }
+    }
+
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
         let Some(id) = id_of(user_id) else {
             return Ok(None);
@@ -755,6 +773,33 @@ impl UserStore for PgCoreStore {
         .await
         .map_err(failed)?;
         Ok(())
+    }
+
+    async fn api_key_allow_rows(
+        &self,
+        api_key_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, DomainError> {
+        let (Some(api_key_id), Some(project_id)) = (id_of(api_key_id), id_of(project_id)) else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+            r#"SELECT p."permission",
+                ARRAY(
+                    SELECT lower(pl."labelId"::text) FROM "ApiKeyPermissionLabel" pl
+                    JOIN "Label" l ON l."_id" = pl."labelId" AND l."deletedAt" IS NULL
+                    WHERE pl."apiKeyPermissionId" = p."_id" ORDER BY pl."labelId"
+                ) AS "labelIds"
+            FROM "ApiKeyPermission" p
+            WHERE p."apiKeyId" = $1 AND p."projectId" = $2 AND p."deletedAt" IS NULL
+              AND p."isBlockPermission" IS NOT TRUE"#,
+        )
+        .bind(api_key_id)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows)
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {

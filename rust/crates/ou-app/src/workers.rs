@@ -20,54 +20,55 @@
 //! as long as the process lives.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::scheduled_jobs::ScheduledJobsSource;
+use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
-use ou_ai::{
-    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ClickHouseQueryClient, ProjectLlm,
-};
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
+use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
-use ou_domain_core::network_parity::{
-    process_auto_import_rules, process_queued_discovery_imports,
-    recompute_due_network_site_rollups, reconcile_network_alert_policies,
-    requeue_recurring_discovery_scans,
-};
+use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
-use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
-use ou_domain_incidents::state::{
-    CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
-};
+use ou_domain_incidents::state::DomainError;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
-    MetricDefinition, MetricRowsWriter, MetricWriteError,
+    ClickHouseMetricRowsWriter, MetricCatalog,
 };
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
-use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
-use ou_frontend_host::acme::{
-    AcmeOrderOptions, EnsureCertificateOutcome, DEFAULT_RENEWAL_LEAD_DAYS,
+use ou_domain_platform::security_case_pull_request_follower::{
+    SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
 };
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
+use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
 use ou_monitor::incoming_jobs::{CheckHeartbeat, IncomingRequestJob};
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecutor};
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::snmp_trap_routing::process_snmp_trap;
@@ -76,15 +77,6 @@ use ou_monitor::telemetry_monitor::{
     register_telemetry_monitor_evaluation, register_telemetry_monitor_executor,
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
-};
-use ou_notifications::slack::SlackClient;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::video_calls::{
-    fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
-};
-use ou_notifications::workspace_messaging::{
-    send_workspace_notification_summary, sync_microsoft_teams_reaction_notes,
-    sync_workspace_user_group,
 };
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
@@ -103,6 +95,7 @@ use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
+use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
@@ -116,6 +109,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::{auth, core_domain, health};
@@ -201,6 +195,27 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
 /// `ValkeyRunRecorder` (or `InMemoryRunRecorder` in single-node mode), the
 /// local `ServerAlerts:Standby` timer, the boot, and the driver.
+/// The Profiler's reads the insight scan finds slow code with (`ou_analytics_api::reads`), over
+/// the server's ClickHouse, telling callers apart as the API does: the scan reads as OneUptime.
+fn insight_scan_telemetry(
+    composition: &Composition,
+    resolver: Arc<dyn AuthResolver>,
+) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {
+    let pool = composition.datastores.postgres.clone();
+    let scopes = ou_analytics_api::read_scope::PgResourceScopeStore::new(pool.clone());
+    let callers = ou_analytics_api::caller::AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    let state = ou_analytics_api::AnalyticsApiState::new(
+        composition.datastores.clickhouse.clone(),
+        Arc::new(callers),
+    )
+    .with_pg_pool(pool)
+    .with_encryption_secret(crate::keys::encryption_secret(&composition.env))
+    .with_previous_encryption_secret(composition.env.previous_encryption_secret());
+    Arc::new(crate::code_task_telemetry::AnalyticsTelemetryReads::new(
+        Arc::new(state),
+    ))
+}
+
 pub async fn start_with_auth(
     composition: &Composition,
     auth_resolver: Arc<dyn AuthResolver>,
@@ -260,6 +275,10 @@ pub async fn start_with_auth(
         Arc::clone(&app_cache),
     );
     let db_config = composition.database.config();
+    let key_secrets = KeySecrets::new(
+        db_config.encryption_secret,
+        db_config.previous_encryption_secret,
+    );
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
@@ -267,7 +286,8 @@ pub async fn start_with_auth(
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
-    .with_cache(Arc::clone(&cache));
+    .with_cache(Arc::clone(&cache))
+    .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
     }
@@ -287,20 +307,16 @@ pub async fn start_with_auth(
         pool.clone(),
         evaluator.clone(),
     ));
-    let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor {
-        pool: pool.clone(),
-        evaluator: evaluator.clone(),
-    });
+    let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor::new(
+        pool.clone(),
+        evaluator.clone(),
+    ));
     let network_device_stale_executor = Arc::new(NetworkDeviceStalePollsExecutor {
         pool: pool.clone(),
         evaluator: evaluator.clone(),
         receiving_coverage: ReceivingCoverage::new(pool.clone()),
         cache: Some(Arc::clone(&cache)),
     });
-    let key_secrets = KeySecrets::new(
-        db_config.encryption_secret,
-        db_config.previous_encryption_secret,
-    );
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
@@ -347,6 +363,9 @@ pub async fn start_with_auth(
     let ai_service =
         crate::features::build_ai_service_for_composition(composition, &runbook_signing_key);
     let runbook_step_executor = crate::features::runbook_step_executor_on(Arc::clone(&ai_service));
+    // The Profiler's reads the insight scan finds slow code with, built before the resolver is
+    // handed to the runbooks.
+    let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         runbook_step_executor,
@@ -361,27 +380,126 @@ pub async fn start_with_auth(
         pg_runbook.store(),
     ));
 
-    let deps = executor_deps(composition, announces);
+    let deps = executor_deps_watching(
+        composition,
+        announces,
+        scheduled_job_records(&runtime, &composition.datastores),
+    );
+    composition
+        .database
+        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
     ou_domain_core::register_executors(&mut executors, &deps);
+    crate::custom_domain_certificates::register_executors(
+        &mut executors,
+        &deps,
+        composition.datastores.atomic_cache(),
+    );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
+    ou_domain_security::register_executors(&mut executors, &deps);
+    // OneUptime AI's work on Data Security's issues, asked through the project's AI.
+    ou_domain_platform::data_security::ai::executor::register_executors(
+        &mut executors,
+        &deps,
+        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+    );
+    // The pull requests people link to security cases, followed on their code hosts with the
+    // reader that checked them when they were linked; a change shows on the case's page at once.
+    executors.register_job(
+        FOLLOW_LINKED_PULL_REQUESTS_JOB,
+        Arc::new(
+            SecurityCasePullRequestFollower::new(
+                pool.clone(),
+                Arc::new(crate::database::linked_pull_request_reader(
+                    env,
+                    &composition.database.service(),
+                )),
+            )
+            .with_realtime(composition.database.emitters().realtime),
+        ),
+    );
     register_wave4_executors(
         &mut executors,
         pool.clone(),
-        composition.database.service(),
         env.clone(),
+        crate::call_transcripts::call_transcripts(
+            &pool,
+            &composition.database.service(),
+            env,
+            Arc::clone(&ai_service),
+            Arc::new(composition.database.workspace_messaging()),
+        ),
     );
+    crate::remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        server_products.clone(),
+        format!("{}/dashboard", composition.config.base_url()),
+    );
+    // The queue of OneUptime AI's runs, and what waits for its turn in it.
+    let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
+        pool: pool.clone(),
+        project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+        server_products: server_products.clone(),
+        drafter: Arc::new(PostmortemDrafter::new(
+            pool.clone(),
+            composition.database.service(),
+            Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            crate::keys::encryption_secret(env),
+        )),
+        is_drafting: Arc::default(),
+    });
+    for job in AI_RUN_QUEUE_JOBS {
+        executors.register_job(job, Arc::clone(&run_queue));
+    }
     executors.register_job(
-        ADAPTIVE_AUTONOMY_JOB_NAME,
-        Arc::new(AdaptiveAutonomyExecutor {
-            pool: pool.clone(),
-            cache: Arc::clone(&cache),
+        AI_INSIGHT_SCAN_JOB_NAME,
+        Arc::new(AiInsightScanExecutor {
+            scanner: ou_ai::insight_scan::InsightScanner::new(
+                pool.clone(),
+                Some(composition.datastores.clickhouse.clone()),
+                server_products.clone(),
+                Some(Arc::clone(&cache)),
+            )
+            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
+            // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
+            // once an hour for each project, claimed in the cache.
+            .with_telemetry_reads(insight_scan_reads)
+            .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
-    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
+    executors.register_job(
+        SYNC_PULL_REQUEST_STATES_JOB_NAME,
+        Arc::new(SyncPullRequestStatesExecutor {
+            sync: pull_request_sync(composition, Arc::clone(&ai_service)),
+        }),
+    );
+    // GitLab, Forgejo and Gitea are reached through each repository's connection and the
+    // egress guard, private addresses kept out where the server keeps them out.
+    let mut egress_warnings = Vec::new();
+    let block_private =
+        crate::features::code_hosts_block_private_addresses(env, &mut egress_warnings);
+    for warning in &egress_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    // The projects' AI provider accounts are read through the same guard (#14466).
+    let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
+        pool: pool.clone(),
+        service: composition.database.service(),
+        clickhouse: composition.datastores.clickhouse.clone(),
+        valkey: composition.datastores.cache.clone(),
+        transport: ou_ai::llm_connections::guarded_transport(block_private, &env.app_version()),
+        telemetry_ingestion_disabled: crate::ingest::telemetry_ingestion_disabled(env),
+    });
+    executors.register_job(LLM_CONNECTION_PULL_DUE_JOB, Arc::clone(&llm_reads));
+    executors.register_job(LLM_CONNECTION_PULL_JOB, llm_reads);
+    let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
+    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
+    // started on another host, in its conversation, as the connection's account.
+    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
     executors.register_job(
         github_run_outcome_sweep::JOB_NAME,
         Arc::new(GitHubRunOutcomesExecutor {
@@ -393,12 +511,30 @@ pub async fn start_with_auth(
                     env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
                 )
                 .map(Arc::new),
-                format!("{}/dashboard", composition.config.base_url()),
+                dashboard_url.clone(),
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                pool.clone(),
+                code_hosts.clone(),
+                dashboard_url,
             ),
         }),
     );
+    // The short-lived GitLab tokens code fixes push with are revoked on GitLab once their
+    // run no longer needs them.
+    executors.register_job(
+        ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
+        Arc::new(RevokeMintedTokensExecutor { code_hosts }),
+    );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
+    register_probe_behind_executor(
+        &mut executors,
+        Arc::new(ProbeBehindExecutor::new(
+            pool.clone(),
+            Arc::clone(&probe_status_evaluator),
+        )),
+    );
     register_probe_status_monitor_executor(&mut executors, probe_status_evaluator);
     executors.register_job(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -417,7 +553,7 @@ pub async fn start_with_auth(
     );
     register_data_observability_executors(
         &mut executors,
-        pool.clone(),
+        &deps,
         composition.datastores.clickhouse.clone(),
         server_products.clone(),
     );
@@ -454,16 +590,28 @@ pub async fn start_with_auth(
     register_queue_consumers(&runtime, &deps);
     register_live_ai_investigation_consumer(
         &runtime,
-        pool.clone(),
-        crate::features::ai_clickhouse_query_client(
-            env,
-            composition.datastores.clickhouse.database(),
-        ),
-        ai_service as Arc<dyn ProjectLlm>,
-        Arc::new(
-            ou_ai::PgAiRunLimitsReader::new(pool.clone())
-                .with_dashboard_url(Some(format!("{}/dashboard", composition.config.base_url()))),
-        ),
+        QueuedRunServices {
+            pool: pool.clone(),
+            clickhouse: crate::features::ai_clickhouse_query_client(
+                env,
+                composition.datastores.clickhouse.database(),
+            ),
+            project_llm: ai_service as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(
+                ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
+                    "{}/dashboard",
+                    composition.config.base_url()
+                ))),
+            ),
+            external_mcp: Some(crate::features::external_mcp_access(
+                env,
+                &composition.datastores,
+                &composition.database,
+            )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
+        },
         Some(server_products),
     );
 
@@ -501,28 +649,34 @@ pub async fn start_with_auth(
     if let Err(err) = requeue_waiting_workflows_on_boot(&pool, queue.as_ref()).await {
         tracing::warn!(error = %err, "failed to recover Waiting workflows on worker boot");
     }
-    let max_queue_job_connections = env
-        .get_non_empty("DATABASE_MAX_QUEUE_JOB_CONNECTIONS")
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .filter(|&count| count > 0)
-        .unwrap_or_else(|| {
-            // The jobs share the pool `DATABASE_MAX_OPEN_CONNECTIONS` sizes.
-            ou_config::postgres_pool_size(
-                env,
-                crate::datastores::POSTGRES_POOL_SIZE,
-                &mut Vec::new(),
-            ) as usize
-        });
+    // The jobs hold their share of the pool at most: about a connection each, and two for
+    // the queue itself.
+    let jobs_share = composition.datastores.connection_shares(env);
+    let max_jobs = jobs_share.queue_job_connections.saturating_sub(2).max(1);
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
         composition.config.graceful_shutdown_timeout_ms,
     ))
-    .with_max_concurrent_jobs(max_queue_job_connections.saturating_sub(2).max(1));
+    .with_max_concurrent_jobs(usize::try_from(max_jobs).unwrap_or(usize::MAX));
     let driver = drive(
         Arc::clone(&runtime),
         settings,
         shutting_down(composition.gate.clone()),
     );
     Ok(BackgroundJobs { runtime, driver })
+}
+
+/// The scheduled jobs `runtime` registers, with the records their runs leave
+/// in Valkey, for OneUptime Health; none where the server has no Valkey,
+/// which keeps no record.
+pub fn scheduled_job_records(
+    runtime: &WorkerRuntime,
+    datastores: &Datastores,
+) -> Option<Arc<dyn ScheduledJobsSource>> {
+    let valkey = datastores.cache.as_ref()?;
+    Some(Arc::new(RegisteredJobRecords::new(
+        Arc::clone(runtime.dictionary()),
+        Arc::clone(valkey),
+    )))
 }
 
 /// What the ported jobs' executors read and write through: `composition`'s
@@ -532,6 +686,16 @@ pub async fn start_with_auth(
 /// workspace engine that posts to records' channels. Cache generations are
 /// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
+    executor_deps_watching(composition, announces, None)
+}
+
+/// [`executor_deps`] of a process whose worker's scheduled jobs OneUptime
+/// Health looks at (`scheduled_jobs`), in what its record of findings checks.
+fn executor_deps_watching(
+    composition: &Composition,
+    announces: bool,
+    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
@@ -543,15 +707,52 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         &composition.database,
         Some(Arc::clone(&cache)),
     ));
+    // Which Enterprise features work now: what the on-call pages, the
+    // notifications, OneUptime Health and the Outage Notifications ask before
+    // they reach or speak of a custom channel.
+    let enterprise_features = crate::licensing::server_features(
+        composition.edition.is_enterprise(),
+        crate::billing_enabled(&composition.env),
+        composition.database.licensing(),
+    );
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
-    let installation_health = Arc::new(ou_admin::server_health_evaluator(
-        composition.datastores.postgres.clone(),
-        &composition.env,
-        composition.edition.is_enterprise(),
-        Some(Arc::new(composition.datastores.clickhouse.clone())),
-        Some(Arc::clone(&cache)),
-    ));
+    let installation_health = Arc::new(
+        ou_admin::server_health_evaluator(
+            composition.datastores.postgres.clone(),
+            &composition.env,
+            composition.edition.is_enterprise(),
+            Some(Arc::new(composition.datastores.clickhouse.clone())),
+            Some(Arc::clone(&cache)),
+        )
+        .with_read_replica(composition.datastores.read_replica.clone())
+        .with_scheduled_jobs(scheduled_jobs)
+        .with_update_source(Some(Arc::new(
+            ou_workers::update_check::HealthUpdates::new(
+                composition.datastores.postgres.clone(),
+                &composition.env,
+                crate::billing_enabled(&composition.env),
+            ),
+        )))
+        .with_license_source(Some(Arc::new(
+            crate::licensing::health::HealthLicense::new(
+                composition.database.licensing(),
+                crate::billing_enabled(&composition.env),
+            ),
+        )))
+        .with_enterprise_features(Arc::clone(&enterprise_features))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
+            ),
+        )))
+        .with_workspace_app_source(Some(Arc::new(
+            ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+                composition.datastores.postgres.clone(),
+                |name| composition.env.get(name).map(str::to_string),
+            ),
+        ))),
+    );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -562,15 +763,41 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_env(composition.env.clone())
     .with_billing_enabled(crate::billing_enabled(&composition.env))
     .with_enterprise_edition(composition.edition.is_enterprise())
+    .with_enterprise_features(enterprise_features)
     .with_installation_health(installation_health)
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
     )))
-    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()));
+    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
+    .with_trial_gate(composition.database.trial_gate())
+    // What a cloud connection's read reads of its cloud's metrics goes through the process's
+    // own ingest where it runs Telemetry (#14927).
+    .with_telemetry_importer(Arc::new(
+        crate::telemetry_import::ServerTelemetryImporter::new(
+            composition.otlp_service(),
+            crate::probes::ClickHouseInserts::new(composition.datastores.clickhouse.clone()),
+            Arc::new(
+                composition
+                    .database
+                    .project_admission(composition.datastores.postgres.clone()),
+            ),
+        ),
+    ));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
+    // One engine for the on-call user groups, which keeps the Microsoft Teams
+    // tokens it reads between the job's runs.
+    let workspace_user_groups =
+        ou_workers::executors::workspace_user_groups::workspace_user_groups_of(&deps);
+    // And one poster as projects' bots, which keeps the Microsoft Teams bot's token.
+    let workspace_bot_posts =
+        ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
+    deps = deps
+        .with_workspace_user_groups(Arc::new(workspace_user_groups))
+        .with_workspace_bot_posts(workspace_bot_posts)
+        .with_claims(composition.datastores.atomic_cache());
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -689,32 +916,6 @@ pub async fn shutting_down(gate: StartupGate) {
 }
 
 #[derive(Debug, Clone)]
-struct ClickHouseMetricRowsWriter {
-    clickhouse: ClickHouseClient,
-}
-
-#[async_trait]
-impl MetricRowsWriter for ClickHouseMetricRowsWriter {
-    async fn insert_rows(&self, rows: &[serde_json::Value]) -> Result<(), MetricWriteError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut buf = Vec::with_capacity(rows.len() * 192);
-        for row in rows {
-            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        self.clickhouse
-            .insert_json_each_row_bytes("MetricItemV3", &buf)
-            .await
-            .map_err(|e| MetricWriteError(e.to_string()))
-    }
-
-    async fn index_metrics(&self, _project_id: uuid::Uuid, _metrics: &[MetricDefinition]) {}
-}
-
-#[derive(Debug, Clone)]
 struct DataObservabilityCheckExecutor {
     pool: PgPool,
     writer: ClickHouseMetricRowsWriter,
@@ -773,13 +974,21 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
 
 fn register_data_observability_executors(
     executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
+    deps: &ExecutorDeps,
     clickhouse: ClickHouseClient,
     server_products: ServerProducts,
 ) {
+    // The checks' metric names are listed in each project's metric catalog, as Node's are.
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(DataObservabilityCheckExecutor {
-        pool,
-        writer: ClickHouseMetricRowsWriter { clickhouse },
+        pool: deps.pool.clone(),
+        writer: ClickHouseMetricRowsWriter::new(
+            clickhouse,
+            Some(MetricCatalog {
+                pool: deps.pool.clone(),
+                service: Arc::clone(&deps.service),
+                valkey: deps.valkey.clone(),
+            }),
+        ),
         server_products,
     });
     for job in [
@@ -796,120 +1005,15 @@ fn register_data_observability_executors(
 // #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
 // ============================================================================
 
-/// Catalog job name for Adaptive Autonomy evaluation (`#14463` Finding 7).
-pub const ADAPTIVE_AUTONOMY_JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
-
-const ADAPTIVE_AUTONOMY_LOOKBACK_DAYS: i64 = 30;
-const ADAPTIVE_AUTONOMY_COOLDOWN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn adaptive_autonomy_cooldown_key(rule_id: Uuid) -> String {
-    format!("adaptive-autonomy:last-demoted:{rule_id}")
-}
-
-/// Evaluates all enabled `FullAuto` `AutoRemediationRule` rows against Node's
-/// `AdaptiveAutonomyPolicy` (`>= 5` settled runs in the last 30 days, `< 60%`
-/// verified, and 24-hour demotion cooldown) via
-/// [`ou_ai::evaluate_adaptive_autonomy_policy`] (`#14463` Finding 7).
-pub async fn run_adaptive_autonomy_evaluation(
-    pool: &PgPool,
-    cache: &dyn CacheBackend,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = now - ChronoDuration::days(ADAPTIVE_AUTONOMY_LOOKBACK_DAYS);
-    let rows = sqlx::query(
-        r#"SELECT r."_id",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Verified')::bigint AS "verifiedCount",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')::bigint AS "failedCount"
-           FROM "AutoRemediationRule" AS r
-           INNER JOIN "AutoRemediationSuggestion" AS s
-             ON s."autoRemediationRuleId" = r."_id"
-            AND s."deletedAt" IS NULL
-            AND s."createdAt" >= $1
-            AND s."verificationStatus" IN ('Verified', 'Failed')
-           WHERE r."deletedAt" IS NULL
-             AND COALESCE(r."isEnabled", TRUE) = TRUE
-             AND r."executionMode" = 'FullAuto'
-           GROUP BY r."_id""#,
-    )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-    let mut demoted = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let rule_id: Uuid = row
-            .try_get("_id")
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-        let verified_raw: i64 = row.try_get("verifiedCount").unwrap_or(0);
-        let failed_raw: i64 = row.try_get("failedCount").unwrap_or(0);
-        let verified = u64::try_from(verified_raw.max(0)).unwrap_or(0);
-        let failed = u64::try_from(failed_raw.max(0)).unwrap_or(0);
-
-        let cooldown_key = adaptive_autonomy_cooldown_key(rule_id);
-        let last_demoted_at = cache
-            .get(&cooldown_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-
-        let eval = evaluate_adaptive_autonomy_policy(verified, failed, last_demoted_at, now);
-        if !eval.should_demote {
-            continue;
-        }
-
-        let updated = sqlx::query(
-            r#"UPDATE "AutoRemediationRule"
-               SET "executionMode" = 'Suggest',
-                   "updatedAt" = $2,
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "executionMode" = 'FullAuto'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rule_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        if updated.rows_affected() > 0 {
-            let _ = cache
-                .set(
-                    &cooldown_key,
-                    now.to_rfc3339(),
-                    ADAPTIVE_AUTONOMY_COOLDOWN_TTL,
-                )
-                .await;
-            tracing::info!(
-                %rule_id,
-                settled = eval.settled_count,
-                verified = eval.verified_count,
-                reason = %eval.reason,
-                "Adaptive autonomy demoted FullAuto rule to Suggest"
-            );
-            demoted = demoted.saturating_add(1);
-        }
-    }
-
-    Ok(demoted)
-}
-
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
-/// thread (`ou_ai::code_fix::github_run_outcome_sweep`). A run it could not answer is
-/// counted as a failure of the tick and left to the next one.
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
+/// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
+/// answer is counted as a failure of the tick and left to the next one.
 #[derive(Debug)]
 struct GitHubRunOutcomesExecutor {
     sweep: GitHubRunOutcomeSweep,
+    /// The runs started on GitLab, Forgejo and Gitea, answered the same way.
+    code_hosts: CodeHostRunOutcomeSweep,
 }
 
 #[async_trait]
@@ -938,43 +1042,381 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
                 report.first_error.clone(),
             );
         }
+        let on_code_hosts = self
+            .code_hosts
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if on_code_hosts.failed > 0 {
+            ctx.report.partial(
+                "GitLab, Forgejo and Gitea runs",
+                on_code_hosts.failed,
+                on_code_hosts.handled() - on_code_hosts.failed,
+                on_code_hosts.first_error.clone(),
+            );
+        }
         Ok(JobExecutionResult {
-            records_processed: report.handled(),
-            summary: format!("{}: {}", spec.name, report.summary()),
+            records_processed: report.handled() + on_code_hosts.handled(),
+            summary: format!(
+                "{}: {}; {}",
+                spec.name,
+                report.summary(),
+                on_code_hosts.summary()
+            ),
         })
     }
 }
 
-#[derive(Clone)]
-struct AdaptiveAutonomyExecutor {
-    pool: PgPool,
-    cache: Arc<dyn CacheBackend>,
+/// `AIAgent:RevokeMintedRepositoryTokens`: every token GitLab made for a code fix's run
+/// that the run no longer needs - it ended, went back to the queue, passed to another
+/// worker, or is gone - revoked on GitLab, and marked revoked only when GitLab confirmed
+/// (`ou_code_host::minted_tokens`). A token GitLab did not revoke is asked about again a
+/// few minutes later.
+#[derive(Debug)]
+struct RevokeMintedTokensExecutor {
+    code_hosts: CodeHosts,
 }
 
-impl std::fmt::Debug for AdaptiveAutonomyExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdaptiveAutonomyExecutor")
-            .finish_non_exhaustive()
+#[async_trait]
+impl DomainJobExecutor for RevokeMintedTokensExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let revoked = self
+            .code_hosts
+            .minted_tokens()
+            .try_revoke_ended(Utc::now())
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The tokens code fixes were handed could not be read: {error}"
+                ))
+            })?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
+            summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
+        })
+    }
+}
+
+/// The jobs of the queue of OneUptime AI's runs (#14466).
+const AI_RUN_QUEUE_JOBS: [&str; 4] = [
+    "AIChat:InvestigateAfterDailyLimitReset",
+    "AIChat:InvestigateAfterRuleWait",
+    "AIChat:ProcessQueuedInvestigations",
+    "AIChat:TimeoutStuckRuns",
+];
+
+/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
+/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
+/// records that waited - for an AI rule's wait, or for the project's daily limit - are
+/// investigated after the checks a new one gets (`ou_ai::run_queue`,
+/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
+/// written beside it.
+#[derive(Debug)]
+struct AiRunQueueExecutor {
+    pool: PgPool,
+    project_llm: Arc<dyn ProjectLlm>,
+    server_products: ServerProducts,
+    drafter: Arc<PostmortemDrafter>,
+    /// Whether this server is writing drafts now.
+    is_drafting: Arc<AtomicBool>,
+}
+
+impl AiRunQueueExecutor {
+    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
+    /// model: one batch at a time on this server, and each draft by one server.
+    async fn write_postmortem_drafts(&self) {
+        let is_off = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::Incidents)
+            .await
+            .is_some();
+        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let drafter = Arc::clone(&self.drafter);
+        let is_drafting = Arc::clone(&self.is_drafting);
+        tokio::spawn(async move {
+            if let Err(error) = drafter.write_wanted().await {
+                tracing::error!("AI: could not write the postmortem drafts: {error}");
+            }
+            is_drafting.store(false, Ordering::SeqCst);
+        });
     }
 }
 
 #[async_trait]
-impl DomainJobExecutor for AdaptiveAutonomyExecutor {
+impl DomainJobExecutor for AiRunQueueExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let starter = ou_ai::InvestigationStarter {
+            pool: &self.pool,
+            project_llm: Some(self.project_llm.as_ref()),
+            server_products: Some(&self.server_products),
+        };
+        let done = match spec.name {
+            "AIChat:TimeoutStuckRuns" => {
+                let now = Utc::now();
+                let silent_since =
+                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
+                // A code fix's Runner settles on its own terms: a branch may be pushed.
+                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
+                    &self.pool,
+                    now,
+                    silent_since,
+                )
+                .await?;
+                ou_ai::settle_stale_runs(&self.pool)
+                    .await
+                    .map(|settled| settled + code_fixes)
+            }
+            "AIChat:ProcessQueuedInvestigations" => {
+                self.write_postmortem_drafts().await;
+                ou_ai::process_queued_runs(&self.pool).await
+            }
+            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
+            "AIChat:InvestigateAfterDailyLimitReset" => {
+                ou_ai::catch_up_after_daily_limit(&starter).await
+            }
+            other => Err(format!("{other} is no job of the AI run queue.")),
+        }
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: done,
+            summary: format!("{}: {done} record(s)", spec.name),
+        })
+    }
+}
+
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
     async fn execute(
         &self,
         spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let demoted = run_adaptive_autonomy_evaluation(
-            &self.pool,
-            self.cache.as_ref(),
-            &ctx.deadline,
-            Utc::now(),
-        )
-        .await?;
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.triages,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
         Ok(JobExecutionResult {
-            records_processed: demoted,
-            summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
+        })
+    }
+}
+
+/// `LlmObservability:PullDueConnections` and `LlmObservability:PullConnection`: the reads of the
+/// projects' AI provider accounts (`ou_ai::llm_connections::read`, Node's
+/// `LlmConnectionScheduler` and `LlmConnectionPullRunner`), in place of `ou-workers`', which
+/// cannot reach `ou-ai`'s connectors.
+#[derive(Clone)]
+pub struct LlmConnectionReadsExecutor {
+    /// The database.
+    pub pool: PgPool,
+    /// The model service credentials are decrypted, and telemetry services made, through.
+    pub service: Arc<PgService>,
+    /// The metric table's database.
+    pub clickhouse: ClickHouseClient,
+    /// The shared cache the metric catalog's fences are kept in.
+    pub valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
+    /// What providers are asked through: the egress guard.
+    pub transport: Arc<dyn ou_ai::llm_connections::ConnectorTransport>,
+    /// Whether the installation turned telemetry ingestion off.
+    pub telemetry_ingestion_disabled: bool,
+}
+
+impl std::fmt::Debug for LlmConnectionReadsExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConnectionReadsExecutor")
+            .field(
+                "telemetry_ingestion_disabled",
+                &self.telemetry_ingestion_disabled,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for LlmConnectionReadsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if spec.name == LLM_CONNECTION_PULL_DUE_JOB {
+            let deadline = ctx.deadline.clone();
+            let out_of_time = move || deadline.has_passed();
+            let queued = ou_ai::llm_connections::read::enqueue_due_reads(
+                &self.pool,
+                Utc::now(),
+                &out_of_time,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+            return Ok(JobExecutionResult {
+                records_processed: queued,
+                summary: format!("{}: queued {queued} AI connection read(s)", spec.name),
+            });
+        }
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let connection_id = ["connectionId", "llmObservabilityConnectionId"]
+            .iter()
+            .find_map(|key| data.get(*key).and_then(Value::as_str))
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .ok_or_else(|| {
+                HandlerError::Failed(format!("{} names no connection to read", spec.name))
+            })?;
+        let stores = ou_ai::llm_connections::read::ReadStores {
+            pool: &self.pool,
+            service: self.service.as_ref(),
+            clickhouse: Some(&self.clickhouse),
+            valkey: self.valkey.as_deref(),
+            transport: self.transport.as_ref(),
+            telemetry_ingestion_disabled: self.telemetry_ingestion_disabled,
+        };
+        let outcome =
+            ou_ai::llm_connections::read::read_connection(&stores, connection_id, Utc::now()).await;
+        Ok(JobExecutionResult {
+            records_processed: u64::from(
+                outcome.status == ou_ai::llm_connections::read::ReadStatus::Success,
+            ),
+            summary: match outcome.error {
+                Some(error) => format!(
+                    "{}: {connection_id} {}: {error}",
+                    spec.name,
+                    outcome.status.as_str()
+                ),
+                None => format!("{}: {connection_id} {}", spec.name, outcome.status.as_str()),
+            },
+        })
+    }
+}
+
+/// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
+/// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
+/// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
+/// connection, behind the egress guard the code fixes' pull requests are opened through. The
+/// failing CI of one still open is repaired, within the day's AI limits as `ai_service` counts
+/// them.
+fn pull_request_sync(
+    composition: &Composition,
+    ai_service: Arc<ou_ai::AiService>,
+) -> PullRequestSync {
+    let env = &composition.env;
+    let mut warnings = Vec::new();
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let mut sync = PullRequestSync::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+    )
+    .with_code_hosts(CodeHosts::guarded(
+        composition.database.service(),
+        block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
+    ))
+    .with_ci_repairs(crate::code_webhooks::ci_repairs(
+        env,
+        &composition.datastores,
+        &composition.database,
+        composition.datastores.atomic_cache(),
+        Some(ai_service),
+        crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
+    ));
+    let github_app = crate::features::github_app(env).map(Arc::new);
+    // What a merged or closed pull request teaches its repository is kept in the shared cache.
+    sync = sync.with_lessons(
+        ou_ai::code_fix::lessons::capture::LessonCapture::new(
+            ou_ai::code_fix::lessons::store::LessonStore::new(
+                composition.datastores.cache_backend(),
+            ),
+            composition.datastores.postgres.clone(),
+            composition.database.service(),
+        )
+        .with_github_app(github_app.clone()),
+    );
+    if let Some(github_app) = github_app {
+        sync = sync.with_github_app(github_app);
+    }
+    sync
+}
+
+/// `AIAgent:SyncPullRequestStates`: OneUptime AI's pull requests followed on their hosts
+/// until they are merged or closed ([`ou_ai::code_fix::pull_request_sync`]).
+#[derive(Debug)]
+struct SyncPullRequestStatesExecutor {
+    sync: PullRequestSync,
+}
+
+#[async_trait]
+impl DomainJobExecutor for SyncPullRequestStatesExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let report = self
+            .sync
+            .run(&|| ctx.deadline.has_passed())
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(report.read).unwrap_or(u64::MAX),
+            summary: report.summary(),
         })
     }
 }
@@ -985,10 +1427,7 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
 /// graceful shutdown hand-back, and `securityCaseId` dispatch (`#14463` Finding 1).
 pub fn register_live_ai_investigation_consumer(
     runtime: &WorkerRuntime,
-    pool: PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    project_llm: Arc<dyn ProjectLlm>,
-    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    services: QueuedRunServices,
     server_products: Option<ServerProducts>,
 ) {
     let ai_timeout = u64::try_from(
@@ -999,10 +1438,8 @@ pub fn register_live_ai_investigation_consumer(
     )
     .ok();
     let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
-        pool,
-        clickhouse,
-        project_llm,
-        run_limits,
+        pool: services.pool.clone(),
+        services,
         server_products,
         shutdown_begun: runtime.shutdown_begun(),
     });
@@ -1018,11 +1455,9 @@ pub fn register_live_ai_investigation_consumer(
 
 struct LiveAiInvestigationConsumer {
     pool: PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    /// Every model call of a queued run goes through the project's AI service (#14462).
-    project_llm: Arc<dyn ProjectLlm>,
-    /// Each run keeps to its project's limits per run (#14466).
-    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    /// What a run works with: every model call through the project's AI service (#14462), its
+    /// project's limits per run and its own MCP servers (#14466).
+    services: QueuedRunServices,
     /// The products switched off on this server: a run that works on one waits.
     server_products: Option<ServerProducts>,
     shutdown_begun: watch::Receiver<bool>,
@@ -1031,7 +1466,7 @@ struct LiveAiInvestigationConsumer {
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveAiInvestigationConsumer")
-            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field("has_clickhouse", &self.services.clickhouse.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1149,7 +1584,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             match ou_ai::queued_run_must_wait(
                 &self.pool,
                 self.server_products.as_ref(),
-                self.project_llm.as_ref(),
+                self.services.project_llm.as_ref(),
                 &queued,
             )
             .await
@@ -1232,10 +1667,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 };
                 let interrupted_by_shutdown = tokio::select! {
                     res = execute_queued_ai_run(
-                        &self.pool,
-                        self.clickhouse.clone(),
-                        Arc::clone(&self.project_llm),
-                        Arc::clone(&self.run_limits),
+                        &self.services,
                         Some(rid),
                         security_case_id,
                         project_id_hint,
@@ -1250,16 +1682,9 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 if interrupted_by_shutdown {
                     let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
                 }
-            } else if let Err(err) = execute_queued_ai_run(
-                &self.pool,
-                self.clickhouse.clone(),
-                Arc::clone(&self.project_llm),
-                Arc::clone(&self.run_limits),
-                Some(rid),
-                security_case_id,
-                project_id_hint,
-            )
-            .await
+            } else if let Err(err) =
+                execute_queued_ai_run(&self.services, Some(rid), security_case_id, project_id_hint)
+                    .await
             {
                 tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
             }
@@ -1284,16 +1709,8 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 );
                 return Ok(());
             }
-            if let Err(err) = execute_queued_ai_run(
-                &self.pool,
-                self.clickhouse.clone(),
-                Arc::clone(&self.project_llm),
-                Arc::clone(&self.run_limits),
-                None,
-                Some(sc_id),
-                project_id_hint,
-            )
-            .await
+            if let Err(err) =
+                execute_queued_ai_run(&self.services, None, Some(sc_id), project_id_hint).await
             {
                 tracing::warn!(%sc_id, error = %err, "SecurityCaseResponse AIInvestigation execution failed");
             }
@@ -1305,149 +1722,6 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
 // ============================================================================
 // #14141, #14020 & #14428: Real ou-monitor sweep executors & raw monitor-ingest consumers
 // ============================================================================
-
-const MONITOR_SWEEP_BATCH: i64 = 500;
-const INCOMING_EMAIL_STALE_CHECK_STAMP_SECS: i64 = 300;
-
-/// Real `IncomingEmailMonitor:CheckOnlineStatus` sweep backed by [`PgMonitorEvaluator`]
-/// (replacing the timestamp-only stub in `ou-workers`, `#14020`).
-#[derive(Clone)]
-struct IncomingEmailOnlineStatusExecutor {
-    pool: PgPool,
-    evaluator: PgMonitorEvaluator,
-}
-
-impl std::fmt::Debug for IncomingEmailOnlineStatusExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IncomingEmailOnlineStatusExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{}: deadline passed", spec.name),
-            });
-        }
-        let now = Utc::now();
-        let rows = sqlx::query(
-            r#"SELECT m."_id", m."projectId", m."monitorSteps",
-                      m."incomingEmailMonitorRequest",
-                      m."incomingEmailMonitorLastEmailReceivedAt",
-                      m."incomingEmailMonitorHeartbeatCheckedAt",
-                      m."createdAt"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId" AND p."deletedAt" IS NULL
-               WHERE m."deletedAt" IS NULL
-                 AND m."monitorType" = 'Incoming Email'
-                 AND COALESCE(m."disableActiveMonitoring", FALSE) = FALSE
-                 AND COALESCE(m."disableActiveMonitoringBecauseOfManualIncident", FALSE) = FALSE
-                 AND COALESCE(m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE) = FALSE
-                 AND COALESCE(p."isBlocked", FALSE) = FALSE
-               ORDER BY m."incomingEmailMonitorHeartbeatCheckedAt" ASC NULLS FIRST
-               LIMIT $1"#,
-        )
-        .bind(MONITOR_SWEEP_BATCH)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        let mut evaluated = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let monitor_id: Uuid = row
-                .try_get("_id")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let project_id: Uuid = row
-                .try_get("projectId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
-            let last_checked: Option<DateTime<Utc>> = row
-                .try_get("incomingEmailMonitorHeartbeatCheckedAt")
-                .ok()
-                .flatten();
-
-            let should_stamp = last_checked
-                .is_none_or(|ts| (now - ts).num_seconds() >= INCOMING_EMAIL_STALE_CHECK_STAMP_SECS);
-            if should_stamp {
-                let _ = sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "incomingEmailMonitorHeartbeatCheckedAt" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(monitor_id)
-                .bind(now)
-                .execute(&self.pool)
-                .await;
-            }
-
-            if !steps_check_on(steps.as_ref(), "Email Received At") {
-                continue;
-            }
-
-            let stored_req: Option<Value> =
-                row.try_get("incomingEmailMonitorRequest").ok().flatten();
-            let last_email_at: Option<DateTime<Utc>> = row
-                .try_get("incomingEmailMonitorLastEmailReceivedAt")
-                .ok()
-                .flatten();
-            let created_at: DateTime<Utc> = row.try_get("createdAt").unwrap_or(now);
-
-            let received_at = stored_req
-                .as_ref()
-                .and_then(|v| v.get("emailReceivedAt").and_then(Value::as_str))
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .or(last_email_at)
-                .unwrap_or(created_at)
-                .min(now);
-
-            let mut request = stored_req
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
-            if let Some(obj) = request.as_object_mut() {
-                obj.insert("monitorId".to_string(), json!(monitor_id.to_string()));
-                obj.insert("projectId".to_string(), json!(project_id.to_string()));
-                obj.insert(
-                    "emailReceivedAt".to_string(),
-                    json!(received_at.to_rfc3339()),
-                );
-                obj.insert("checkedAt".to_string(), json!(now.to_rfc3339()));
-                obj.insert(
-                    "onlyCheckForIncomingEmailReceivedAt".to_string(),
-                    json!(true),
-                );
-            }
-            if let Err(err) = self
-                .evaluator
-                .evaluate_incoming_email(&request, None, now)
-                .await
-            {
-                tracing::warn!(%monitor_id, error = %err, "IncomingEmailMonitor:CheckOnlineStatus evaluation failed");
-                continue;
-            }
-            evaluated = evaluated.saturating_add(1);
-        }
-
-        Ok(JobExecutionResult {
-            records_processed: evaluated,
-            summary: format!(
-                "{}: evaluated {evaluated} incoming email monitor(s)",
-                spec.name
-            ),
-        })
-    }
-}
 
 /// Real `NetworkDeviceMonitor:CheckStalePolls` sweep backed by
 /// [`ou_monitor::network_device_stale::run_stale_poll_sweep`] (`#14428`).
@@ -1826,6 +2100,20 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
             let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
             let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
             let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
+            // What the check carries of the secrets it ran with is hidden before its criteria
+            // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
+            if let (Some(project_id), Some(monitor_steps)) = (project_id, monitor_steps.as_ref()) {
+                response = self
+                    .evaluator
+                    .hide_monitor_test_secret_values(
+                        project_id,
+                        monitor_id,
+                        monitor_steps,
+                        &response,
+                    )
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            }
             if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
                 project_id,
                 monitor_type.filter(|t| !t.trim().is_empty()),
@@ -1996,43 +2284,6 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
     }
 }
 
-fn monitor_step_list(steps: Option<&Value>) -> Vec<&Value> {
-    let Some(root) = steps else {
-        return Vec::new();
-    };
-    let arr = root
-        .get("value")
-        .and_then(|v| v.get("monitorStepsInstanceArray"))
-        .or_else(|| root.get("monitorStepsInstanceArray"))
-        .and_then(Value::as_array);
-    arr.map(|a| a.iter().collect()).unwrap_or_default()
-}
-
-fn steps_check_on(steps: Option<&Value>, target_check_on: &str) -> bool {
-    for step in monitor_step_list(steps) {
-        let step_val = step.get("value").unwrap_or(step);
-        let criteria = step_val
-            .get("monitorCriteria")
-            .and_then(|c| c.get("value").or(Some(c)))
-            .and_then(|c| c.get("monitorCriteriaInstanceArray"))
-            .and_then(Value::as_array);
-        let Some(criteria_list) = criteria else {
-            continue;
-        };
-        for inst in criteria_list {
-            let inst_val = inst.get("value").unwrap_or(inst);
-            if let Some(filters) = inst_val.get("filters").and_then(Value::as_array) {
-                for filter in filters {
-                    if filter.get("checkOn").and_then(Value::as_str) == Some(target_check_on) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 /// Scans PostgreSQL for sleeping `WorkflowLog` rows (`workflowStatus = 'Waiting'`)
 /// that carry persisted `resumeData` but have no active `Workflow:Run` job on
 /// `QueueName::Workflow` (for example after a Node BullMQ → Rust cutover or crash)
@@ -2105,469 +2356,39 @@ pub async fn requeue_waiting_workflows_on_boot(
 }
 
 /// Registers Wave 4 live domain job executors overriding base placeholders on
-/// `executors` (network parity sweeps, workspace messaging summaries/groups/reactions,
+/// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
     pool: PgPool,
-    service: Arc<PgService>,
     env: EnvSource,
+    transcripts: CallTranscripts,
 ) {
-    // 1. Network parity jobs (#14429)
-    let network_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(NetworkParityJobExecutor { pool: pool.clone() });
-    for job_name in [
-        "NetworkAlertPolicy:ReconcilePolicies",
-        "NetworkSite:RecomputeDueRollups",
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        "NetworkDeviceDiscovery:RunDiscoveryImports",
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-    ] {
-        executors.register_job(job_name, Arc::clone(&network_executor));
-    }
+    // 1. The network jobs - alert policies, site rollups, discovery - are
+    // `ou_domain_core::infra_jobs`'s.
 
-    // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
-    let teams_cloud =
-        MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-            .unwrap_or(MicrosoftTeamsCloud::Commercial);
-    let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
-        pool: pool.clone(),
-        service,
-        slack: SlackClient::default(),
-        teams: MicrosoftTeamsClient::new(teams_cloud, true),
-    });
-    for job_name in [
-        "WorkspaceNotificationSummary:SendSummary",
-        "WorkspaceUserGroup:SyncUserGroups",
-        "MicrosoftTeams:SyncReactionNotes",
-    ] {
-        executors.register_job(job_name, Arc::clone(&workspace_executor));
-    }
-
-    // 3. Video call OAuth keepalive & incident transcript polling (#14449)
+    // 2. Video call sign-ins kept alive (#14449), and incidents' call transcripts (#14510).
     let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
-        pool: pool.clone(),
-        env: env.clone(),
+        pool,
+        env,
+        transcripts,
     });
     for job_name in [
         "VideoCall:KeepVideoCallSignInsAlive",
         "VideoCall:GetIncidentCallTranscripts",
+        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
     ] {
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
-
-    // 4. ACME SSL primary host & custom domain ordering/renewal (#14444)
-    let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
-    for job_name in [
-        "CoreSSL:EnsurePrimaryHostCertificate",
-        "StatusPageCerts:OrderSSL",
-        "StatusPageCerts:RenewCerts",
-        "DashboardCerts:OrderSSL",
-        "DashboardCerts:RenewCerts",
-        "FormCerts:OrderSSL",
-        "FormCerts:RenewCerts",
-    ] {
-        executors.register_job(job_name, Arc::clone(&acme_executor));
-    }
 }
 
-#[derive(Debug, Clone)]
-struct NetworkParityJobExecutor {
-    pool: PgPool,
-}
-
-#[async_trait]
-impl DomainJobExecutor for NetworkParityJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "NetworkAlertPolicy:ReconcilePolicies" => reconcile_network_alert_policies(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkSite:RecomputeDueRollups" => recompute_due_network_site_rollups(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:RunDiscoveryImports" => {
-                process_queued_discovery_imports(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:ProcessAutoImportRules" => {
-                process_auto_import_rules(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected network parity job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-struct WorkspaceMessagingJobExecutor {
-    pool: PgPool,
-    service: Arc<PgService>,
-    slack: SlackClient,
-    teams: MicrosoftTeamsClient,
-}
-
-impl std::fmt::Debug for WorkspaceMessagingJobExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkspaceMessagingJobExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let now = Utc::now();
-        let records_processed = match spec.name {
-            "WorkspaceNotificationSummary:SendSummary" => {
-                let ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceNotificationSummary"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND "nextSendAt" IS NOT NULL
-                         AND "nextSendAt" <= $1
-                       ORDER BY "nextSendAt" ASC
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut sent = 0u64;
-                for summary_id in ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    match send_workspace_notification_summary(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &self.teams,
-                        &summary_id.to_string(),
-                    )
-                    .await
-                    {
-                        Ok(count) => sent += count as u64,
-                        Err(err) => {
-                            tracing::warn!(
-                                %summary_id,
-                                error = %err,
-                                "WorkspaceNotificationSummary:SendSummary failed for summary"
-                            );
-                        }
-                    }
-                }
-                sent
-            }
-            "WorkspaceUserGroup:SyncUserGroups" => {
-                let group_ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceUserGroup"
-                       WHERE "deletedAt" IS NULL
-                         AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-                       ORDER BY "nextSyncAt" ASC NULLS FIRST
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut synced = 0u64;
-                for group_id in group_ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    let on_call_users: Vec<Uuid> = sqlx::query_scalar(
-                        r#"SELECT DISTINCT s."currentUserIdOnRoster"
-                           FROM "WorkspaceUserGroupOnCallDutyPolicySchedule" AS j
-                           JOIN "OnCallDutyPolicySchedule" AS s
-                             ON s."_id" = j."onCallDutyPolicyScheduleId"
-                           WHERE j."workspaceUserGroupId" = $1
-                             AND s."deletedAt" IS NULL
-                             AND s."currentUserIdOnRoster" IS NOT NULL"#,
-                    )
-                    .bind(group_id)
-                    .fetch_all(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                    let user_ids: Vec<String> =
-                        on_call_users.into_iter().map(|id| id.to_string()).collect();
-                    match sync_workspace_user_group(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &group_id.to_string(),
-                        &user_ids,
-                    )
-                    .await
-                    {
-                        Ok(_) => synced += 1,
-                        Err(err) => {
-                            tracing::warn!(
-                                %group_id,
-                                error = %err,
-                                "WorkspaceUserGroup:SyncUserGroups failed for group"
-                            );
-                        }
-                    }
-                }
-                synced
-            }
-            "MicrosoftTeams:SyncReactionNotes" => {
-                sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
-                    as u64
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected workspace messaging job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
+/// The video call jobs: the sign-ins kept alive, and the incidents' calls' transcripts got and
+/// taken back ([`CallTranscripts`]).
+#[derive(Debug)]
 struct VideoCallJobExecutor {
     pool: PgPool,
     env: EnvSource,
-}
-
-impl VideoCallJobExecutor {
-    fn token_store(&self) -> VideoCallOAuthTokenStore {
-        let oauth = LiveVideoCallOAuthProvider::from_env(&self.env);
-        VideoCallOAuthTokenStore::new(
-            oauth,
-            crate::keys::encryption_secret(&self.env),
-            self.env.previous_encryption_secret(),
-        )
-    }
-
-    async fn poll_incident_call_transcripts(
-        &self,
-        ctx: &WorkerJobContext,
-    ) -> Result<u64, HandlerError> {
-        let now = Utc::now();
-        let next_attempt = now + ChronoDuration::minutes(15);
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "incidentId", "provider", "title",
-                      "videoCallConnectionId", "externalMeetingId"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptFetchStatus" = 'Waiting'
-                 AND "transcriptSignInRemovedAt" IS NULL
-                 AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
-               ORDER BY "transcriptFetchNextAttemptAt" ASC NULLS FIRST, "createdAt" ASC
-               LIMIT 25"#,
-        )
-        .bind(now)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|err| HandlerError::Failed(err.to_string()))?;
-
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let token_store = self.token_store();
-        let endpoints = VideoCallProviderEndpoints::from_env();
-        let transcript_provider = PgTranscriptProvider::new(
-            self.pool.clone(),
-            crate::keys::encryption_secret(&self.env),
-            self.env.previous_encryption_secret(),
-        );
-
-        let mut fetched = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let call_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let project_id: Uuid = row
-                .try_get("projectId")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
-            let provider: String = row.try_get("provider").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let connection_id: Option<Uuid> = row.try_get("videoCallConnectionId").ok().flatten();
-            let external_meeting_id: Option<String> = row
-                .try_get::<Option<String>, _>("externalMeetingId")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-
-            let normalized_provider = provider
-                .trim()
-                .to_ascii_lowercase()
-                .replace([' ', '-', '_'], "");
-
-            // Refresh OAuth access token when a connection is linked so provider
-            // API calls (Google Meet, Zoom, Microsoft Teams) always use a fresh token.
-            let resolved_token = if let Some(conn_id) = connection_id {
-                match token_store.get_access_token(&self.pool, conn_id, now).await {
-                    Ok(token) => Some(token),
-                    Err(err) => {
-                        tracing::warn!(
-                            %call_id,
-                            %conn_id,
-                            error = %err,
-                            "VideoCall:GetIncidentCallTranscripts token refresh failed"
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let connected_account_id = resolved_token
-                .as_ref()
-                .and_then(|token| token.connected_account_id.clone());
-
-            let fetched_outcome: Result<Option<String>, String> =
-                if matches!(normalized_provider.as_str(), "googlemeet" | "meet") {
-                    match (resolved_token.as_ref(), external_meeting_id.as_deref()) {
-                        (Some(token), Some(space_or_conference)) => {
-                            fetch_google_meet_transcript_text(
-                                &endpoints,
-                                &token.access_token,
-                                space_or_conference,
-                            )
-                            .await
-                        }
-                        _ => Ok(None),
-                    }
-                } else {
-                    let record = IncidentVideoCallRecord {
-                        id: call_id.to_string(),
-                        project_id: project_id.to_string(),
-                        incident_id: incident_id.map(|id| id.to_string()).unwrap_or_default(),
-                        provider: provider.clone(),
-                        title,
-                        transcript: None,
-                        transcript_source: None,
-                        call_summary_status: CallSummaryStatus::NotStarted,
-                        call_summary: None,
-                        call_summary_text: None,
-                        suggested_root_cause: None,
-                        root_cause_suggestion_status: None,
-                        root_cause_suggestion_reviewed_at: None,
-                        root_cause_suggestion_reviewed_by_user_id: None,
-                        posted_channel_names: Vec::new(),
-                        undeletable_channel_names: Vec::new(),
-                    };
-                    match transcript_provider
-                        .fetch_from_provider(&project_id.to_string(), &record)
-                        .await
-                    {
-                        Ok(ProviderTranscriptResult::Found { text, .. }) => Ok(Some(text)),
-                        Ok(ProviderTranscriptResult::Unavailable { reason, .. }) => Err(reason),
-                        Err(err) => Err(err.to_string()),
-                    }
-                };
-
-            match fetched_outcome {
-                Ok(Some(text)) if !text.trim().is_empty() => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcript" = $2,
-                               "transcriptSource" = 'Provider',
-                               "transcriptAddedAt" = $3,
-                               "transcriptFetchStatus" = NULL,
-                               "transcriptFetchReason" = NULL,
-                               "transcriptFetchCheckedAt" = $3,
-                               "transcriptFetchNextAttemptAt" = NULL,
-                               "transcriptSignInAccountId" = COALESCE("transcriptSignInAccountId", $4),
-                               "updatedAt" = $3,
-                               "version" = "version" + 1
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(&text)
-                    .bind(now)
-                    .bind(connected_account_id.as_deref())
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                    fetched += 1;
-                }
-                Ok(_) => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcriptFetchCheckedAt" = $2,
-                               "transcriptFetchNextAttemptAt" = $3,
-                               "transcriptFetchReason" = 'NotReady',
-                               "updatedAt" = $2
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(now)
-                    .bind(next_attempt)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                }
-                Err(reason) => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcriptFetchCheckedAt" = $2,
-                               "transcriptFetchNextAttemptAt" = $3,
-                               "transcriptFetchReason" = $4,
-                               "updatedAt" = $2
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(now)
-                    .bind(next_attempt)
-                    .bind(reason)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                }
-            }
-        }
-        Ok(fetched)
-    }
+    transcripts: CallTranscripts,
 }
 
 #[async_trait]
@@ -2583,17 +2404,29 @@ impl DomainJobExecutor for VideoCallJobExecutor {
                 summary: format!("{} skipped: deadline exceeded", spec.name),
             });
         }
+        let has_time_left = || !ctx.deadline.has_passed();
+        let failed = |error: DomainError| HandlerError::Failed(error.to_string());
         let records_processed = match spec.name {
             "VideoCall:KeepVideoCallSignInsAlive" => {
                 const KEEP_ALIVE_IDLE_DAYS: i64 = 7;
-                self.token_store()
+                crate::call_transcripts::video_call_sign_ins(&self.env)
                     .keep_sign_ins_alive(&self.pool, KEEP_ALIVE_IDLE_DAYS, Utc::now())
                     .await
                     .map_err(HandlerError::Failed)?
             }
             "VideoCall:GetIncidentCallTranscripts" => {
-                self.poll_incident_call_transcripts(ctx).await?
+                let asked = self
+                    .transcripts
+                    .fetch_due(Utc::now(), has_time_left)
+                    .await
+                    .map_err(failed)?;
+                asked.len() as u64
             }
+            "VideoCall:DeleteTranscriptsOfRemovedSignIns" => self
+                .transcripts
+                .remove_for_removed_sign_ins(has_time_left)
+                .await
+                .map_err(failed)?,
             other => {
                 return Err(HandlerError::Failed(format!(
                     "Unexpected video call job '{other}'"
@@ -2603,228 +2436,6 @@ impl DomainJobExecutor for VideoCallJobExecutor {
         Ok(JobExecutionResult {
             records_processed,
             summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-struct AcmeSslJobExecutor {
-    pool: PgPool,
-    env: EnvSource,
-}
-
-impl AcmeSslJobExecutor {
-    async fn ensure_primary_host_certificate(&self) -> Result<u64, HandlerError> {
-        let provision_ssl = self
-            .env
-            .parse_bool("PROVISION_SSL", false, false, &mut Vec::new());
-        if !provision_ssl || self.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some() {
-            return Ok(0);
-        }
-        let Some(host) = self
-            .env
-            .get_non_empty("HOST")
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty() && h != "localhost" && h != "127.0.0.1")
-        else {
-            return Ok(0);
-        };
-        let executor =
-            core_domain::build_acme_executor(&self.env, true).map_err(HandlerError::Failed)?;
-        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
-        let options = AcmeOrderOptions {
-            is_primary_host: true,
-            ..AcmeOrderOptions::default()
-        };
-        let outcome = executor
-            .ensure_certificate_for_domain(
-                &host,
-                &storage,
-                ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                false,
-                Utc::now(),
-                &options,
-            )
-            .await
-            .map_err(|err| HandlerError::Failed(err.real_reason()))?;
-        Ok(match outcome {
-            EnsureCertificateOutcome::StillValid(_) => 0,
-            EnsureCertificateOutcome::Issued(_) | EnsureCertificateOutcome::Renewed(_) => 1,
-        })
-    }
-
-    async fn process_custom_domain_certs(
-        &self,
-        table_name: &'static str,
-        renew_only: bool,
-        ctx: &WorkerJobContext,
-    ) -> Result<u64, HandlerError> {
-        let select_sql = if renew_only {
-            format!(
-                r#"SELECT "_id", "fullDomain", FALSE AS force_reissue
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                     AND "isSslProvisioned" = TRUE
-                   ORDER BY "updatedAt" ASC
-                   LIMIT 50"#
-            )
-        } else {
-            format!(
-                r#"SELECT "_id", "fullDomain", ("certificateReissueRequestedAt" IS NOT NULL) AS force_reissue
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                     AND (COALESCE("isSslProvisioned", FALSE) = FALSE OR "certificateReissueRequestedAt" IS NOT NULL)
-                   ORDER BY "updatedAt" ASC
-                   LIMIT 25"#
-            )
-        };
-        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let executor =
-            core_domain::build_acme_executor(&self.env, false).map_err(HandlerError::Failed)?;
-        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
-        let update_ok_sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "isSslOrdered" = TRUE,
-                   "isSslProvisioned" = TRUE,
-                   "certificateReissueRequestedAt" = NULL,
-                   "certificateNotice" = NULL,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#
-        );
-        let update_notice_sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "certificateNotice" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#
-        );
-
-        let mut processed = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let domain_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let full_domain: String = row
-                .try_get::<Option<String>, _>("fullDomain")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if full_domain.trim().is_empty() {
-                continue;
-            }
-            let force_reissue: bool = row.try_get("force_reissue").unwrap_or(false);
-            match executor
-                .ensure_certificate_for_domain(
-                    &full_domain,
-                    &storage,
-                    ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                    force_reissue,
-                    Utc::now(),
-                    &AcmeOrderOptions::default(),
-                )
-                .await
-            {
-                Ok(outcome) => {
-                    if !renew_only
-                        || matches!(
-                            outcome,
-                            EnsureCertificateOutcome::Issued(_)
-                                | EnsureCertificateOutcome::Renewed(_)
-                        )
-                    {
-                        sqlx::query(sqlx::AssertSqlSafe(update_ok_sql.as_str()))
-                            .bind(domain_id)
-                            .execute(&self.pool)
-                            .await
-                            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                        processed += 1;
-                    }
-                }
-                Err(err) => {
-                    let notice = err.real_reason();
-                    tracing::warn!(
-                        table = table_name,
-                        %domain_id,
-                        domain = %full_domain,
-                        error = %notice,
-                        "ACME custom domain certificate job failed"
-                    );
-                    let _ = sqlx::query(sqlx::AssertSqlSafe(update_notice_sql.as_str()))
-                        .bind(domain_id)
-                        .bind(notice)
-                        .execute(&self.pool)
-                        .await;
-                }
-            }
-        }
-        Ok(processed)
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AcmeSslJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "CoreSSL:EnsurePrimaryHostCertificate" => {
-                self.ensure_primary_host_certificate().await?
-            }
-            "StatusPageCerts:OrderSSL" => {
-                self.process_custom_domain_certs("StatusPageDomain", false, ctx)
-                    .await?
-            }
-            "StatusPageCerts:RenewCerts" => {
-                self.process_custom_domain_certs("StatusPageDomain", true, ctx)
-                    .await?
-            }
-            "DashboardCerts:OrderSSL" => {
-                self.process_custom_domain_certs("DashboardDomain", false, ctx)
-                    .await?
-            }
-            "DashboardCerts:RenewCerts" => {
-                self.process_custom_domain_certs("DashboardDomain", true, ctx)
-                    .await?
-            }
-            "FormCerts:OrderSSL" => {
-                self.process_custom_domain_certs("FormDomain", false, ctx)
-                    .await?
-            }
-            "FormCerts:RenewCerts" => {
-                self.process_custom_domain_certs("FormDomain", true, ctx)
-                    .await?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected ACME SSL job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} certificates", spec.name),
         })
     }
 }

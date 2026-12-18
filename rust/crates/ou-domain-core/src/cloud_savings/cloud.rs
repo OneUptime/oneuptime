@@ -363,6 +363,19 @@ impl Endpoints {
     }
 }
 
+/// What JavaScript's `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()` -
+/// how Node wrote a tenant or a subscription into a URL's path.
+pub const URI_COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
 /// A connection's settings as its cloud's steps read them (Node's
 /// `CloudConnectionSettings`): its project, its settings and its secrets, decrypted.
 #[derive(Clone)]

@@ -253,6 +253,126 @@ map $http_accept $oneuptime_unavailable_answer {
     "~*text/html"   @oneuptime_unavailable_page;
 }
 
+## Control-plane paths and non-read methods blocked on custom domains
+## (status pages, public dashboards, custom-domain forms; #14866).
+##
+## Evaluated at the `server` level of the custom-domain server blocks before
+## location matching so every custom-domain surface is governed by one rule set.
+## Legitimate custom-domain APIs (/status-page-api/, /status-page-identity-api/,
+## /status-page-sso-api/, /status-page-oidc-api/, /public-dashboard-api/,
+## /api/form/custom-domain*, /api/form/private-user/*), ACME (/.well-known),
+## any-host ingest (/otlp, /telemetry, /probe-ingest, /ingestor,
+## /incoming-request-ingest), and credential-bearing calendar/blocklist/on-call
+## links remain allowed, as do GET/HEAD SPA pages and static assets. Every other
+## /api route, every non-GET/HEAD request to catch-all/SPA routes (such as
+## POST /signup, POST /login, POST /forgot-password, POST /status-page/login,
+## POST /reseller/auth/*), and GET/HEAD control-plane routes return 404.
+map "$request_method:$uri" $oneuptime_custom_domain_blocked {
+    default                                                     0;
+
+    # Explicit custom-domain APIs, ACME, any-host ingest, and credential-bearing URLs.
+    "~*^[^:]+:/(status-page-api|status-page-identity-api|status-page-sso-api|status-page-oidc-api|public-dashboard-api)/" 0;
+    "~*^[^:]+:/(otlp|telemetry|probe-ingest|ingestor|incoming-request-ingest|\.well-known)(/|$)" 0;
+    "~*^[^:]+:/api/form/custom-domain(/|$)"                     0;
+    "~*^[^:]+:/api/form/private-user/"                          0;
+    "~*^[^:]+:/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/" 0;
+
+    # Block every other /api or /api/* route on custom domains.
+    "~*^[^:]+:/api(/|$)"                                        1;
+
+    # Block all non-GET/HEAD requests outside the explicit API prefixes above
+    # (closes root-mounted Identity & control-plane routes such as POST /signup,
+    # POST /login, POST /verify-email, POST /forgot-password, POST /first-account,
+    # POST /reseller/auth/*, POST /status-page/login while keeping browser
+    # GET /login, GET /forgot-password, GET /reset-password/*, GET /sso, GET /logout).
+    "~*^(?!GET:|HEAD:)"                                         1;
+
+    # Allow static assets that FormDomainPage loads under /accounts/.
+    "~*^(GET|HEAD):/accounts/(dist|assets)/"                    0;
+    "~*^(GET|HEAD):/accounts/(env\.js|build\.json|rtl\.js)$"    0;
+
+    # Block GET/HEAD control-plane routes that are never custom-domain pages.
+    # Bare GET /sso is a StatusPage SPA route; /sso/<project>/<id> is project SAML.
+    "~*^(GET|HEAD):/sso/.+"                                     1;
+    "~*^(GET|HEAD):/(identity|accounts|dashboard|admin|worker|notification|realtime|file|reseller|google|microsoft|sign-in-methods|project-sign-in-methods|sessions|service-provider-login|service-provider-login-oidc|sso-sign-in-confirmation|saml-signing-certificate|idp-login|idp-logout|oidc|oidc-callback|scim|global-sso|global-oidc|global-oidc-callback|global-idp-login|global-idp-logout|status-page-sso|status-page-oidc|status-page-oidc-callback|dashboard-sso|dashboard-oidc|dashboard-oidc-callback|form-sso|form-oidc|form-oidc-callback|vercel|runner-ingest|runbook-agent-ingest|server-monitor|opamp|kubernetes-cost|security-events|session-replay|pyroscope|source-maps|dsyms|fluentd|syslog|services/collector|mcp|oauth|cli|workflow|reference|docs|api-reference|probe)(/|$)" 1;
+}
+
+## With BILLING_ENABLED=true (the hosted product) the plain-HTTP custom-domain
+## server sends every request to https, as its "location /" always did. A
+## blocked request is redirected there too (1), where the HTTPS server's guard
+## refuses it, rather than answered 404 over plain HTTP.
+map "$oneuptime_custom_domain_blocked:${BILLING_ENABLED}" $oneuptime_custom_domain_http_redirect {
+    default                                                     0;
+    "1:true"                                                    1;
+}
+
+# BEGIN primary-internal-host-guard
+## Internal client addresses allowed to reach the primary server using its
+## internal aliases (`Host: localhost` or `Host: ingress`) when HOST is set to
+## a real domain or address (#14866). Kept only when HOST_SERVER_NAME is
+## non-empty (stripped by envsubst-on-templates.sh when HOST=localhost or
+## HOST=ingress so stock self-hosted installs stay unaffected).
+geo $remote_addr $oneuptime_is_internal_client {
+    default         0;
+    127.0.0.0/8     1;
+    10.0.0.0/8      1;
+    172.16.0.0/12   1;
+    192.168.0.0/16  1;
+    100.64.0.0/10   1;
+    169.254.0.0/16  1;
+    ::1/128         1;
+    fc00::/7        1;
+    fe80::/10       1;
+}
+
+map "$host:$oneuptime_is_internal_client" $oneuptime_reject_internal_host_alias {
+    default             0;
+    "~*^localhost:0$"   1;
+    "~*^ingress:0$"     1;
+}
+# END primary-internal-host-guard
+
+# BEGIN trusted-edge-only
+## HOST only through a trusted edge (NGINX_TRUSTED_EDGE_ONLY "true"), for an
+## install whose HOST a CDN such as Cloudflare proxies, while status pages and
+## dashboards on custom domains reach this ingress directly. The primary
+## server (HOST, localhost and ingress) answers 403 to a connection from
+## anywhere but the edge's addresses (NGINX_TRUSTED_EDGE_ADDRESSES, which
+## envsubst-on-templates.sh writes into the geo below) and the private
+## networks the cluster's own callers come from. The custom-domain servers
+## and the OTLP over gRPC port take every connection as before. Stripped by
+## the script unless the setting is "true".
+##
+## It decides by the address the connection reached this ingress from, never
+## by one a client writes in a header: $realip_remote_addr, the connection's
+## own address, which real_ip_header never rewrites. Behind a load balancer
+## that sends the PROXY protocol (#12980), every connection comes from the
+## load balancer itself, so it decides by the address the load balancer
+## accepted the connection from: $remote_addr, which nginx takes from the
+## PROXY protocol only on a connection from an address set_real_ip_from
+## trusts.
+map $proxy_protocol_addr $oneuptime_peer_address {
+    ""          $realip_remote_addr;
+    default     $remote_addr;
+}
+
+geo $oneuptime_peer_address $oneuptime_peer_trusted {
+    default         0;
+    # This host, the cluster and its private networks.
+    127.0.0.0/8     1;
+    10.0.0.0/8      1;
+    172.16.0.0/12   1;
+    192.168.0.0/16  1;
+    100.64.0.0/10   1;
+    169.254.0.0/16  1;
+    ::1/128         1;
+    fc00::/7        1;
+    fe80::/10       1;
+    # The trusted edge (NGINX_TRUSTED_EDGE_ADDRESSES).
+${NGINX_TRUSTED_EDGE_GEO_ENTRIES}
+}
+# END trusted-edge-only
+
 # Status Pages
 
 server {
@@ -295,6 +415,20 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     proxy_buffer_size   64k;
 
     set $billing_enabled ${BILLING_ENABLED};
+
+    # BEGIN custom-domain-http-guard
+    # Block control-plane APIs and non-read routes on custom domains over HTTP
+    # whenever HOST names a real address (stripped when HOST=localhost/ingress
+    # so stock self-hosted installs reached via LAN IP keep working unchanged).
+    # With BILLING_ENABLED=true a blocked request is sent to https first, as
+    # "location /" always sent it: the HTTPS server's guard then refuses it.
+    if ($oneuptime_custom_domain_http_redirect = 1) {
+        return 301 https://$host$request_uri;
+    }
+    if ($oneuptime_custom_domain_blocked = 1) {
+        return 404;
+    }
+    # END custom-domain-http-guard
 
 
     location / {
@@ -975,6 +1109,12 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     proxy_buffers   8 64k;
     proxy_buffer_size   64k;
 
+    # Always block control-plane APIs and non-read routes on HTTPS custom
+    # domains (which serve only certificates from StatusPageCerts/).
+    if ($oneuptime_custom_domain_blocked = 1) {
+        return 404;
+    }
+
     location / {
 
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
@@ -1505,6 +1645,27 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # listen (#8023). localhost stays first, as it is $server_name, the Host
     # this server hands the app.
     server_name localhost ingress ${HOST_SERVER_NAME}; #All domains
+
+    # BEGIN trusted-edge-only
+    # HOST only through the trusted edge (NGINX_TRUSTED_EDGE_ONLY, at the
+    # top of this file): 403 to a connection from anywhere but the edge's
+    # addresses and the cluster's own, before any location. Status pages and
+    # dashboards on custom domains land in the default servers above, which
+    # keep taking everyone.
+    if ($oneuptime_peer_trusted = 0) {
+        return 403;
+    }
+    # END trusted-edge-only
+
+    # BEGIN primary-internal-host-guard
+    # Refuse external public clients spoofing Host: localhost or Host: ingress
+    # when HOST names a real domain or address (#14866). Internal cluster/LAN/
+    # loopback callers keep full access, and installs with HOST=localhost strip
+    # this guard completely.
+    if ($oneuptime_reject_internal_host_alias = 1) {
+        return 404;
+    }
+    # END primary-internal-host-guard
 
     # OneUptime is temporarily unavailable (#12798). When no App answered -
     # every pod unready, the App restarting, an answer that took too long -

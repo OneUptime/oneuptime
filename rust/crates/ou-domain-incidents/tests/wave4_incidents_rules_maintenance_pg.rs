@@ -63,6 +63,11 @@ fn build_service(pool: &PgPool) -> TestResult<PgService> {
         .with_postgres(pool.clone())
         .with_encryption_secret("wave4-test-secret");
     register_model_hooks(&mut hooks, &inc_deps)?;
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        &mut hooks,
+        Arc::new(LocalCacheBackend::new(1_000)),
+        ou_model_hooks::DashboardUrl::new(false, "localhost"),
+    )?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -424,13 +429,40 @@ async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult
     Ok(lbl_id)
 }
 
+/// The stack these tests run on: their creates run hooks inside hooks four deep - an alert an
+/// alert-to-incident rule declares an incident for, whose monitors take its status, each filed
+/// in its feed - and an unoptimized build's frames outgrow a test thread's 2 MiB there. A release
+/// build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 // ============================================================================
 // #14418: Incident state change side effects, commander, SLA, monitors, alerts
 // ============================================================================
 
-#[tokio::test]
-async fn incident_state_change_side_effects_commander_sla_monitors_and_linked_alerts_pg(
-) -> TestResult {
+#[test]
+fn incident_state_change_side_effects_commander_sla_monitors_and_linked_alerts_pg() -> TestResult {
+    on_a_deep_stack(incident_state_change_side_effects_commander_sla_monitors_and_linked_alerts)
+}
+
+async fn incident_state_change_side_effects_commander_sla_monitors_and_linked_alerts() -> TestResult
+{
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -679,8 +711,12 @@ async fn incident_state_change_side_effects_commander_sla_monitors_and_linked_al
 // #14418: Alert resolve auto-resolves linked Incident
 // ============================================================================
 
-#[tokio::test]
-async fn alert_resolve_auto_resolves_linked_incident_pg() -> TestResult {
+#[test]
+fn alert_resolve_auto_resolves_linked_incident_pg() -> TestResult {
+    on_a_deep_stack(alert_resolve_auto_resolves_linked_incident)
+}
+
+async fn alert_resolve_auto_resolves_linked_incident() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -777,8 +813,12 @@ async fn alert_resolve_auto_resolves_linked_incident_pg() -> TestResult {
 // #14418: Episode cascade, custom-state AutoResolve & ResolveInactiveEpisodes
 // ============================================================================
 
-#[tokio::test]
-async fn episode_cascade_auto_resolve_custom_states_and_inactivity_pg() -> TestResult {
+#[test]
+fn episode_cascade_auto_resolve_custom_states_and_inactivity_pg() -> TestResult {
+    on_a_deep_stack(episode_cascade_auto_resolve_custom_states_and_inactivity)
+}
+
+async fn episode_cascade_auto_resolve_custom_states_and_inactivity() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -996,8 +1036,12 @@ async fn episode_cascade_auto_resolve_custom_states_and_inactivity_pg() -> TestR
 // #14418: Cross-replica PG advisory lock concurrency test
 // ============================================================================
 
-#[tokio::test]
-async fn concurrent_state_transitions_across_two_pools_leave_one_open_row_pg() -> TestResult {
+#[test]
+fn concurrent_state_transitions_across_two_pools_leave_one_open_row_pg() -> TestResult {
+    on_a_deep_stack(concurrent_state_transitions_across_two_pools_leave_one_open_row)
+}
+
+async fn concurrent_state_transitions_across_two_pools_leave_one_open_row() -> TestResult {
     let Some((db, pool_a)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1082,8 +1126,12 @@ async fn concurrent_state_transitions_across_two_pools_leave_one_open_row_pg() -
 // #14419: Label, Owner, Runbook rules + resource inheritance
 // ============================================================================
 
-#[tokio::test]
-async fn label_owner_and_runbook_rules_execute_with_inheritance_pg() -> TestResult {
+#[test]
+fn label_owner_and_runbook_rules_execute_with_inheritance_pg() -> TestResult {
+    on_a_deep_stack(label_owner_and_runbook_rules_execute_with_inheritance)
+}
+
+async fn label_owner_and_runbook_rules_execute_with_inheritance() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1265,11 +1313,139 @@ async fn label_owner_and_runbook_rules_execute_with_inheritance_pg() -> TestResu
 }
 
 // ============================================================================
+// Privacy rules hide a new incident or alert before anything is said of it
+// ============================================================================
+
+/// A new incident or alert that one of the project's enabled privacy rules matches is private at
+/// once - read only by its owners, Project Admins and Project Owners - and its feed names the
+/// rule (`IncidentPrivacyRuleEngineService`, `AlertPrivacyRuleEngineService`). Others stay
+/// public, and a disabled rule hides nothing.
+#[tokio::test]
+async fn privacy_rules_make_new_incidents_and_alerts_private_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    for (table_name, rule_name, title_column, is_enabled) in [
+        (
+            "IncidentPrivacyRule",
+            "Payroll stays private",
+            "incidentTitlePattern",
+            true,
+        ),
+        (
+            "IncidentPrivacyRule",
+            "Switched off",
+            "incidentTitlePattern",
+            false,
+        ),
+        (
+            "AlertPrivacyRule",
+            "Payroll alerts",
+            "alertTitlePattern",
+            true,
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table_name}"
+               ("_id", "version", "projectId", "name", "isEnabled", "{title_column}",
+                "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#
+        )))
+        .bind(Uuid::new_v4())
+        .bind(p.project_id)
+        .bind(rule_name)
+        .bind(is_enabled)
+        .bind(if is_enabled { "Payroll.*" } else { ".*" })
+        .execute(pool)
+        .await?;
+    }
+
+    let mut made = Vec::new();
+    for (title, record_table) in [
+        ("Payroll export failed", "Incident"),
+        ("Disk almost full", "Incident"),
+        ("Payroll batch is late", "Alert"),
+        ("CPU high", "Alert"),
+    ] {
+        let mut data = json!({ "projectId": p.project_id, "title": title });
+        if record_table == "Incident" {
+            data["incidentSeverityId"] = json!(p.sev_high);
+        } else {
+            data["alertSeverityId"] = json!(p.alert_sev_high);
+        }
+        let record = service
+            .create(
+                table(record_table)?,
+                obj(data),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record;
+        made.push((title, record_table, id_of(&record)?, record));
+    }
+
+    for (title, record_table, id, answered) in &made {
+        let expected = title.starts_with("Payroll");
+        let stored: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "isPrivate" FROM "{record_table}" WHERE "_id" = $1"#
+        )))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(stored.unwrap_or(false), expected, "{title}");
+        if expected {
+            assert_eq!(answered.get("isPrivate"), Some(&json!(true)), "{title}");
+        }
+        let feed_table = format!("{record_table}Feed");
+        let feed_fk = if *record_table == "Incident" {
+            "incidentId"
+        } else {
+            "alertId"
+        };
+        let event_column = if *record_table == "Incident" {
+            "incidentFeedEventType"
+        } else {
+            "alertFeedEventType"
+        };
+        let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "{feed_table}"
+               WHERE "{feed_fk}" = $1 AND "{event_column}" = 'PrivacyRuleExecuted'"#
+        )))
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        if expected {
+            assert_eq!(lines.len(), 1, "{title}: {lines:?}");
+            let rule = if *record_table == "Incident" {
+                "Incident Privacy Rule executed:** **Payroll stays private**"
+            } else {
+                "Alert Privacy Rule executed:** **Payroll alerts**"
+            };
+            assert!(lines[0].contains(rule), "{title}: {}", lines[0]);
+            assert!(lines[0].contains("marked **private**"), "{}", lines[0]);
+        } else {
+            assert!(lines.is_empty(), "{title}: {lines:?}");
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
 // #14419: AlertIncidentRule immediate, grouping, and delayed wait
 // ============================================================================
 
-#[tokio::test]
-async fn alert_to_incident_rules_immediate_grouping_and_wait_pg() -> TestResult {
+#[test]
+fn alert_to_incident_rules_immediate_grouping_and_wait_pg() -> TestResult {
+    on_a_deep_stack(alert_to_incident_rules_immediate_grouping_and_wait)
+}
+
+async fn alert_to_incident_rules_immediate_grouping_and_wait() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1399,8 +1575,12 @@ async fn alert_to_incident_rules_immediate_grouping_and_wait_pg() -> TestResult 
 // #14419: SLA recalculation, breach detection, and note reminders via PgService
 // ============================================================================
 
-#[tokio::test]
-async fn incident_sla_recalculation_breach_and_note_reminders_pg() -> TestResult {
+#[test]
+fn incident_sla_recalculation_breach_and_note_reminders_pg() -> TestResult {
+    on_a_deep_stack(incident_sla_recalculation_breach_and_note_reminders)
+}
+
+async fn incident_sla_recalculation_breach_and_note_reminders() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1548,8 +1728,12 @@ async fn incident_sla_recalculation_breach_and_note_reminders_pg() -> TestResult
 // #14419: Reminder rules (schedule, order-based stop state, target & message)
 // ============================================================================
 
-#[tokio::test]
-async fn reminder_rules_schedule_order_stop_state_target_and_message_pg() -> TestResult {
+#[test]
+fn reminder_rules_schedule_order_stop_state_target_and_message_pg() -> TestResult {
+    on_a_deep_stack(reminder_rules_schedule_order_stop_state_target_and_message)
+}
+
+async fn reminder_rules_schedule_order_stop_state_target_and_message() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1676,8 +1860,12 @@ async fn reminder_rules_schedule_order_stop_state_target_and_message_pg() -> Tes
 // #14419: Node-parity grouping (waiting buffer, criteria, suppress) & member hooks
 // ============================================================================
 
-#[tokio::test]
-async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks_pg() -> TestResult {
+#[test]
+fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks_pg() -> TestResult {
+    on_a_deep_stack(node_parity_grouping_waiting_buffer_suppress_and_member_hooks)
+}
+
+async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1879,8 +2067,12 @@ async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks_pg() -> T
 // #14420: Recurring ScheduledMaintenanceTemplate, reminders, auto-start/end
 // ============================================================================
 
-#[tokio::test]
-async fn recurring_scheduled_maintenance_reminders_and_monitor_pause_pg() -> TestResult {
+#[test]
+fn recurring_scheduled_maintenance_reminders_and_monitor_pause_pg() -> TestResult {
+    on_a_deep_stack(recurring_scheduled_maintenance_reminders_and_monitor_pause)
+}
+
+async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -2072,8 +2264,12 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause_pg() -> Tes
 // #14407: Canonical AutoRemediationSuggestion.executionMode & RunnerJob.stepType
 // ============================================================================
 
-#[tokio::test]
-async fn auto_remediation_and_runner_job_write_canonical_enum_literals_pg() -> TestResult {
+#[test]
+fn auto_remediation_and_runner_job_write_canonical_enum_literals_pg() -> TestResult {
+    on_a_deep_stack(auto_remediation_and_runner_job_write_canonical_enum_literals)
+}
+
+async fn auto_remediation_and_runner_job_write_canonical_enum_literals() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };

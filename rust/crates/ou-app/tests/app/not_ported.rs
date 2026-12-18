@@ -38,14 +38,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "a constant nothing reads: the route adds the devices",
     ),
     (
-        "Checking a custom domain's CNAME record is not served by this OneUptime server yet.",
-        "production checks with LiveDomainVerifier",
-    ),
-    (
-        "Checking a custom domain's DNS records is not served by this OneUptime server yet.",
-        "production checks with LiveDnsChecker",
-    ),
-    (
         "Checking a domain's TXT record is not served by this OneUptime server yet.",
         "production checks with LiveDomainVerifier",
     ),
@@ -70,6 +62,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production converts with LiveImportQueryConverter",
     ),
     (
+        "Data product badges are not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Finding the Zoom connections to reconnect is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
@@ -84,14 +80,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     (
         "Mattermost is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
-    ),
-    (
-        "Ordering an SSL certificate is not served by this OneUptime server yet.",
-        "production orders with PgAcmeSslOrderer",
-    ),
-    (
-        "Posting a report in a Microsoft Teams channel is not served by this OneUptime server yet.",
-        "the cost report job's reason for a Microsoft Teams channel it skips, kept in the report's last result (#14598)",
     ),
     (
         "Querying a data source is not served by this OneUptime server yet.",
@@ -112,10 +100,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     (
         "Refreshing a monitor's current status is not served by this OneUptime server yet.",
         "production refreshes with StoreMonitorRefresher",
-    ),
-    (
-        "Reissuing an SSL certificate is not served by this OneUptime server yet.",
-        "production reissues with PgAcmeSslOrderer",
     ),
     (
         "Starting a discovery import is not served by this OneUptime server yet.",
@@ -206,16 +190,32 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-analytics-api created_rows: a created cost row's efficiency weight and weighted efficiency are worked out from its costs",
     ),
     (
+        "KubernetesAiAgent",
+        "ou-runbook server_api: an agent's key is checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
+    ),
+    (
         "Log",
         "ou-analytics-api base_api: picked resources become the entity keys logs carry",
+    ),
+    (
+        "Metric",
+        "ou-analytics-api base_api: a list of metrics that looks for exemplars is kept to the host's or cluster's own rows",
     ),
     (
         "ProfileSample",
         "ou-analytics-api base_api and pprof: stored frames are filled in on read",
     ),
     (
+        "ResourceAiAgent",
+        "ou-runbook server_api: an agent's credentials are checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
+    ),
+    (
         "ScheduledMaintenanceCalendarFeed",
         "ou-domain-platform ical_shortlink_import_ops and pg_ops: one feed per project, its token made by the server",
+    ),
+    (
+        "SecurityEvent",
+        "ou-analytics-api created_rows: an event created through the API names an Azure resource by its ID in lower case, once",
     ),
     (
         "ShortLink",

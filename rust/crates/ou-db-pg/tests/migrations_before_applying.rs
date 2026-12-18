@@ -158,7 +158,7 @@ async fn applied(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
 
 #[tokio::test]
 async fn it_runs_in_the_runs_turn_once_migrations_are_pending_and_before_the_first() -> TestResult {
-    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::baseline_pool().await?);
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
     let baseline = Baseline::embedded()?;
     let seen = Mutex::new(Vec::new());
     let hook = |pending| observing(db.url(), &seen, None, pending);
@@ -211,7 +211,7 @@ async fn it_runs_in_the_runs_turn_once_migrations_are_pending_and_before_the_fir
 
 #[tokio::test]
 async fn what_it_refuses_stops_the_run_with_none_applied_and_the_lock_let_go() -> TestResult {
-    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::baseline_pool().await?);
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
     let baseline = Baseline::embedded()?;
     let seen = Mutex::new(Vec::new());
     let refusal = "No migration ran: the backup an upgrade takes before its migrations did not succeed, as it failed: Disk full.";

@@ -1161,6 +1161,38 @@
                     },
                     "additionalProperties": false
                 },
+                "trustedEdge": {
+                    "type": "object",
+                    "description": "host only through a trusted edge, such as Cloudflare: the gateway answers 403 to a request for host whose connection comes from anywhere but addresses, extraAddresses and the cluster's private networks. Custom domains and the OTLP over gRPC port take every connection.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "addresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "description": "The edge's IP addresses and CIDR ranges: Cloudflare's published ranges unless set. Setting it replaces them.",
+                            "items": {
+                                "type": "string",
+                                "pattern": "^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"
+                            }
+                        },
+                        "extraAddresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "description": "More IP addresses and CIDR ranges host takes connections from, beside addresses.",
+                            "items": {
+                                "type": "string",
+                                "pattern": "^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "serverNamesHash": {
                     "type": "object",
                     "properties": {
@@ -1359,7 +1391,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -3455,7 +3488,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A dedicated Valkey for the queues and the payloads queued jobs read, with persistence on by default; rendered as <release>-valkey-queue. Unset keys take the cache Valkey's settings.",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so the chart runs no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "enabled": {
                             "type": [
@@ -3692,7 +3725,7 @@
                 }
             },
             "additionalProperties": false,
-            "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
+            "description": "The in-cluster cache (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
         "chartDefaultsVersion": {
             "type": "string",
@@ -5904,7 +5937,8 @@
                                 "integer",
                                 "null"
                             ],
-                            "minimum": 1
+                            "minimum": 1,
+                            "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                         }
                     },
                     "additionalProperties": false
@@ -7114,7 +7148,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A separate Valkey/Redis of your own for the queues and the payloads queued jobs read (VALKEY_QUEUE_*).",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "host": {
                             "type": [
@@ -7793,7 +7827,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -8564,7 +8599,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9120,7 +9156,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9353,7 +9390,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": "object"
@@ -10145,7 +10183,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -10696,22 +10735,19 @@
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "serviceName": {
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "usageMetric": {
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "pubSubServiceAccountEmail": {
                             "type": [
@@ -10735,20 +10771,17 @@
                             "type": "object",
                             "properties": {
                                 "name": {
-                                    "type": "string",
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    "type": "string"
                                 },
                                 "serviceAccountKeyKey": {
-                                    "type": "string",
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    "type": "string"
                                 }
                             },
                             "required": [
                                 "name",
                                 "serviceAccountKeyKey"
                             ],
-                            "additionalProperties": false,
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -11281,7 +11314,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "podDisruptionBudget": {
                     "type": "object",
@@ -12319,7 +12353,7 @@
         },
         "highAvailability": {
             "type": "boolean",
-            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",
@@ -12619,7 +12653,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": [

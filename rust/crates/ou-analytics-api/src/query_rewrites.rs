@@ -11,6 +11,7 @@
 use crate::audit_log_access::interaction_props_for_caller;
 use crate::scope::CallerContext;
 use crate::AnalyticsApiError;
+use ou_databases::endpoint::parse_endpoint as parse_database_endpoint;
 use ou_db_ch::{
     compute_entity_key, key_for_host, key_for_k8s_cluster, ParamOptions, Statement,
     BOUND_WATCHLIST_OP_TYPE,
@@ -114,13 +115,30 @@ fn key_for_database_server_row(project_id: &str, row_id: &str) -> String {
     )
 }
 
-fn key_for_database_endpoint(project_id: &str, endpoint: &str, db_system: Option<&str>) -> String {
+/// `keyForDatabaseEndpoint` of a stored endpoint (`host:port@cluster`), read with its row's
+/// engine as Node read it (`parseDatabaseEndpointString`): the key ingest stamps on each
+/// call a service makes to that database. None for a value that is no endpoint.
+fn key_for_database_endpoint(
+    project_id: &str,
+    endpoint: &str,
+    db_system: Option<&str>,
+) -> Option<String> {
+    let endpoint = parse_database_endpoint(endpoint, db_system.unwrap_or(""), None, None)?;
+    let port = endpoint.port.map(|port| port.to_string());
     let mut attrs = BTreeMap::new();
-    attrs.insert("server.address", endpoint);
-    if let Some(sys) = db_system.map(str::trim).filter(|s| !s.is_empty()) {
-        attrs.insert("db.system.name", sys);
+    attrs.insert("server.address", endpoint.host.as_str());
+    if let Some(port) = port.as_deref() {
+        attrs.insert("server.port", port);
     }
-    compute_entity_key(project_id, "database.server", &attrs)
+    if let Some(cluster) = endpoint
+        .kubernetes_cluster_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|cluster| !cluster.is_empty())
+    {
+        attrs.insert("k8s.cluster.name", cluster);
+    }
+    Some(compute_entity_key(project_id, "database.server", &attrs))
 }
 
 struct SimpleFacetSpec {
@@ -403,13 +421,11 @@ async fn resolve_database_server_keys(
         let db_system: Option<String> = row.try_get("dbSystem").ok().flatten();
         keys.insert(key_for_database_server_row(project_id, &rid_str));
         if let Some(eps) = endpoints_by_row.get(&rid) {
-            for ep in eps {
-                keys.insert(key_for_database_endpoint(
-                    project_id,
-                    ep,
-                    db_system.as_deref(),
-                ));
-            }
+            keys.extend(
+                eps.iter().filter_map(|ep| {
+                    key_for_database_endpoint(project_id, ep, db_system.as_deref())
+                }),
+            );
         }
         if let Ok(Some(member_json)) = row.try_get::<Option<Value>, _>("memberEntityKeys") {
             for mk in extract_member_entity_keys(&member_json) {
@@ -870,6 +886,33 @@ fn build_loaded_watchlist(
     }
 }
 
+/// What binding a query's watchlists met.
+#[derive(Debug)]
+pub enum WatchlistBindError {
+    /// The query names lists its project does not have, each once as first written (Node's
+    /// `SecurityWatchlistMissingException`).
+    Missing(Vec<String>),
+    /// Anything else, as the routes answer it.
+    Refused(AnalyticsApiError),
+}
+
+impl From<AnalyticsApiError> for WatchlistBindError {
+    fn from(error: AnalyticsApiError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<WatchlistBindError> for AnalyticsApiError {
+    fn from(error: WatchlistBindError) -> Self {
+        match error {
+            WatchlistBindError::Missing(names) => {
+                Self::BadData(format_missing_watchlists_message(&names))
+            }
+            WatchlistBindError::Refused(error) => error,
+        }
+    }
+}
+
 /// Authorizes and binds all `OnWatchlist` / `NotOnWatchlist` operators in a
 /// `SecurityEventItemV1` query (`SecurityWatchlistQueryBinder.bindQuery`).
 pub async fn bind_security_watchlists(
@@ -877,6 +920,16 @@ pub async fn bind_security_watchlists(
     caller: &CallerContext,
     pg_pool: Option<&PgPool>,
 ) -> Result<(), AnalyticsApiError> {
+    Ok(bind_security_watchlists_naming_missing(query, caller, pg_pool).await?)
+}
+
+/// [`bind_security_watchlists`], saying which lists the project does not have apart from the
+/// other refusals, for a reader that answers them in words of its own (a scheduled hunt's run).
+pub async fn bind_security_watchlists_naming_missing(
+    query: &mut Map<String, Value>,
+    caller: &CallerContext,
+    pg_pool: Option<&PgPool>,
+) -> Result<(), WatchlistBindError> {
     let mut names = Vec::new();
     for v in query.values() {
         collect_watchlist_names(v, &mut names);
@@ -888,7 +941,8 @@ pub async fn bind_security_watchlists(
     if caller.is_multi_tenant_query {
         return Err(AnalyticsApiError::BadData(
             "Watchlists are matched in one project at a time.".into(),
-        ));
+        )
+        .into());
     }
     let project_id = caller
         .tenant_id
@@ -1005,9 +1059,7 @@ pub async fn bind_security_watchlists(
         }
     }
     if !missing.is_empty() {
-        return Err(AnalyticsApiError::BadData(
-            format_missing_watchlists_message(&missing),
-        ));
+        return Err(WatchlistBindError::Missing(missing));
     }
 
     let mut items_by_wl: HashMap<Uuid, Vec<String>> = HashMap::new();
@@ -1064,7 +1116,8 @@ pub async fn bind_security_watchlists(
         return Err(AnalyticsApiError::BadData(format!(
             "The watchlists in this search exceed the maximum parameter size ({} KB).",
             total_bytes.div_ceil(1024)
-        )));
+        ))
+        .into());
     }
 
     for val in query.values_mut() {

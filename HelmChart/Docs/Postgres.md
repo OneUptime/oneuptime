@@ -436,8 +436,13 @@ by the operator:
   `postgresOperator.cnpg.dataDurability: preferred` to keep taking writes while
   standbys are missing, on fewer copies, instead of waiting for them.
 - **Read scaling** — send read-only/reporting traffic to the
-  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app uses
-  the `-rw` (primary) service.
+  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app
+  writes to the `-rw` (primary) service. With more than one instance, the chart
+  also points it at `-ro` (`DATABASE_READ_REPLICA_HOST`; set
+  `postgresOperator.cnpg.readReplica.enabled: false` to keep every read on the
+  primary): the API's counts, and the pages of timelines, feeds and logs, are
+  read there while the replica is at most a second behind and no write of the
+  last 5 seconds could be missed.
 
 Inspect cluster and replication status:
 
@@ -757,7 +762,7 @@ verification, rollback, and cleanup), lives in its own doc:
 
 Every OneUptime process that talks to Postgres (the `app`, the `worker`, and the
 `nginx`/ingress gateway) keeps its own PostgreSQL pool — up to
-`DATABASE_MAX_OPEN_CONNECTIONS` (default **20**) server connections per pod. With
+`DATABASE_MAX_OPEN_CONNECTIONS` (default **50**) server connections per pod. With
 HPA/KEDA autoscaling, the fleet can open far more connections than Postgres's
 `max_connections` (the chart default is **500**). On a **managed/external**
 Postgres (RDS, Cloud SQL, Aurora, Neon, Azure) you usually cannot raise
@@ -840,13 +845,13 @@ the captures to stop, and the probe's running captures still count as heard
 from. What probes report back - results, collections, captures - is never
 held to the bound. A pending count the server cannot make in time is
 the last count made for that probe in the last 15 minutes, never 0, so KEDA
-does not scale probes down for a busy server. A queue job past its bound waits
-without a connection, in arrival order, and fails after
-`DATABASE_CONNECTION_TIMEOUT_MS` as a checkout from a full pool does: a job
-waits for a connection as long as a request does. The Node.js releases let a
-job wait longer (`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing
-reads since 18.8.0): a pod runs far more jobs at once than it has
-connections for them, and a slow database makes them wait their turn. Raise
+does not scale probes down for a busy server. A pod takes no more queue jobs
+than its share has connections for, less the two the queue itself uses: a job
+past that stays in its queue, where another pod may take it. A job that needs
+a second connection asks the pool for it as a request does, and fails after
+`DATABASE_CONNECTION_TIMEOUT_MS`. The Node.js releases let a job wait longer
+(`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing reads since
+18.8.0), as a pod ran far more jobs at once than it had connections for. Raise
 `DATABASE_CONNECTION_TIMEOUT_MS` through `extraEnv` when jobs fail for want
 of a connection.
 
@@ -858,19 +863,25 @@ many monitors" in
 [the production checklist](../Public/oneuptime/docs/production-checklist.md#running-many-monitors).
 
 Worker pods (`worker.enabled: true`) set `RECEIVES_INGRESS_TRAFFIC=false`:
-they serve no requests and no probes, so their jobs keep the whole pool, and
-wait as long for it. That
+they serve no requests and no probes, so their jobs keep the whole pool. That
 split is the answer for a large install; the shares are what keep a single
 `app` deployment usable when its database is slow.
 
-**Troubleshooting — "unsupported startup parameter".** If the app logs
-`Postgres Database Connection Failed` / `error: unsupported startup parameter:
-statement_timeout` and PgBouncer logs `closing because: unsupported startup
-parameter`, the driver is sending a libpq startup parameter PgBouncer isn't
-told to accept. node-postgres sends `statement_timeout` and
-`idle_in_transaction_session_timeout`; both must be in
-`pgbouncer.ignoreStartupParameters` (they are by default). PgBouncer accepts and
-_ignores_ them (does not forward them to the backend), so the backend applies no
+**Troubleshooting — "unsupported startup parameter".** If the app's log says
+PostgreSQL refused it with `unsupported startup parameter: options` and
+PgBouncer logs `closing because: unsupported startup parameter`, the app is
+sending a libpq startup parameter PgBouncer isn't told to accept. The app sends
+its session settings in `options`: `lock_timeout` (`DATABASE_LOCK_TIMEOUT_MS`, 3
+seconds by default), `idle_in_transaction_session_timeout`
+(`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `idle_session_timeout`
+(`DATABASE_IDLE_SESSION_TIMEOUT_MS`, 5 minutes, PostgreSQL 14 or later; the
+queue's listeners and the sessions that hold a job's lock keep theirs open),
+`tcp_keepalives_idle` (`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and
+`jit=off` (`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the
+Node release did, and `statement_timeout` when `DATABASE_STATEMENT_TIMEOUT_MS`
+is set (#14725). `options` must be in
+`pgbouncer.ignoreStartupParameters` (it is by default). PgBouncer accepts and
+_ignores_ it (does not forward it to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see
 [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
@@ -889,25 +900,14 @@ partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
-When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35
-seconds by default) it cancels it on the database - the cancel request `psql`
-sends on Ctrl-C, which PgBouncer passes on to the server connection the
-statement runs on - and closes the connection the statement ran on instead of
-handing it to another request. A transaction the statement was part of is
-rolled back with that connection, so a write the app reported as failed is never
-committed later by the next request to borrow the connection. The app waits up
-to 5 more seconds for the database to answer the cancel; that answer (the
-statement was cancelled) tells it nothing was written.
-
-A cancel cannot reach the database once the connection to it is gone - a
-network partition, a pooler restarting. Only the backend's `statement_timeout`
-(`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default) ends such a statement,
-and the app relies on it then: a change to who can sign in with SSO whose write
-got no answer holds back every other such change until the statement timeout
-would have cancelled it (and 10 seconds more), then lets them go on. Behind
-PgBouncer - the chart's, or a managed pooled endpoint that drops startup
-parameters too - set the timeout on the role the app connects as, to the value
-of `DATABASE_STATEMENT_TIMEOUT_MS`:
+OneUptime does not cut off a long statement on its side yet (#14725): a
+statement runs until it ends, or until the backend's `statement_timeout` ends
+it - even one whose request went away, or whose connection to the database is
+gone (a network partition, a pooler restarting). The app asks for that timeout
+on each connection when `DATABASE_STATEMENT_TIMEOUT_MS` is set (none by
+default). Behind PgBouncer - the chart's, or a managed pooled endpoint that
+drops startup parameters too - the request never reaches the database, so set
+the timeout on the role the app connects as:
 
 ```sql
 -- The role and database the app connects with: postgres and oneuptimedb for
@@ -917,9 +917,10 @@ ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s';
 
 New backend connections pick it up; PgBouncer opens them as it needs them, or
 restart PgBouncer to start over. A connection that sends its own
-`statement_timeout` keeps it: the migration Job connects directly and sends the
-app's, so the role's setting changes nothing for it. A `psql` session for long
-manual work under that role can lift it with `SET statement_timeout = 0`.
+`statement_timeout` keeps it. The migration Job connects directly and sends
+none, so the role's setting holds its statements too, as the app's own timeout
+held them before 18.8.0. A `psql` session for long manual work under that role
+can lift it with `SET statement_timeout = 0`.
 Moving the chart's PostgreSQL onto CloudNativePG keeps the setting: the move
 copies the database's and its roles' settings
 ([MigratePostgresStandaloneToOperator.md](./MigratePostgresStandaloneToOperator.md#what-does-not-come-along)).
@@ -928,25 +929,24 @@ copies the database's and its roles' settings
 
 PgBouncer cannot cancel a statement still waiting in its own queue for a free
 server connection: it drops a cancel for it, and the statement runs once a
-connection comes free - however long after the app stopped waiting for it. So
-the chart's PgBouncer gives up on a queued statement before the app does:
+connection comes free - however long after whoever sent it stopped waiting for
+it. So the chart's PgBouncer gives up on a queued statement first:
 `pgbouncer.queryWaitTimeoutSeconds` (PgBouncer's `query_wait_timeout`, 30
-seconds by default, below the app's 35) answers it with `query_wait_timeout`,
-and it never runs. PgBouncer's own default is 120 seconds. If you raise
-`DATABASE_QUERY_TIMEOUT_MS`, you may raise this with it - keep it a few seconds
-below; `0` lets a statement wait for ever. With your own PgBouncer, or a managed
-pooled endpoint, set its `query_wait_timeout` the same way.
+seconds by default) answers it with `query_wait_timeout`, and it never runs.
+PgBouncer's own default is 120 seconds; `0` lets a statement wait for ever.
+With your own PgBouncer, or a managed pooled endpoint, set its
+`query_wait_timeout` the same way.
 
 ```yaml
 pgbouncer:
   enabled: true
-  queryWaitTimeoutSeconds: 30 # below DATABASE_QUERY_TIMEOUT_MS (35 s by default)
+  queryWaitTimeoutSeconds: 30
 ```
 
 #### Connection lifetime
 
 Every pod replaces each of its Postgres connections once it is 10 minutes old
-(`DATABASE_CONNECTION_MAX_LIFETIME_MS`, `600000` by default; `0` keeps them):
+(`DATABASE_CONNECTION_MAX_LIFETIME_MS`, `600000` by default, as the Node release's; `0` keeps them):
 right away when the connection is idle, otherwise as soon as the statement or
 transaction using it is done - never in the middle of one. Without it, the
 connections a busy pod opens at boot stay open for as long as the pod runs. A
@@ -956,7 +956,10 @@ ties a query to the request that ran it through the connection, and learns a
 connection only when it sees it opened - cannot place the queries of a pod that
 started before the agent attached to it, or that was running when the agent
 restarted. Replacing a connection costs one new connection, once per
-connection every 10 minutes.
+connection every 10 minutes. A connection idle for 30 seconds is closed
+(`DATABASE_IDLE_TIMEOUT_MS`, `30000` by default; `0` keeps it), so a pod
+holds the connections it uses, not the most it ever opened. Releases 18.8.0
+up to this one kept an idle connection 10 minutes and replaced one at 30.
 
 #### JIT compiling behind the pooler
 
@@ -965,12 +968,13 @@ Postgres compiles a statement to machine code once its estimated cost passes
 empty tables: on Postgres 15 each spent 170-270 ms compiling, against 4 ms to
 plan and run it, and seven run for every incident or alert created. Creating
 incidents and alerts kept 3.7 to 4.8 cores of Postgres busy with JIT on, and
-0.7 to 0.8 with it off. So the app turns JIT off on its own connections, with
-`jit=off` in the startup parameter that carries `idle_session_timeout`.
-PgBouncer drops that parameter, so the chart's own Postgres has `jit = off` in
-its configuration too (`postgresql.primary.configuration`,
-`postgresOperator.cnpg.parameters`). For an `externalPostgres` behind
-PgBouncer or a managed pooled endpoint, set it on the database:
+0.7 to 0.8 with it off. The app turns JIT off on its own connections, with
+`jit=off` in the `options` startup parameter, unless `DATABASE_DISABLE_JIT=false`
+(as the Node release did; releases 18.8.0 up to this one sent it only when set
+to `true`). PgBouncer drops that parameter, so the chart's
+own Postgres has `jit = off` in its configuration
+(`postgresql.primary.configuration`, `postgresOperator.cnpg.parameters`). For
+an `externalPostgres`, set it on the database:
 
 ```sql
 ALTER DATABASE "oneuptimedb" SET jit = off;
@@ -1022,8 +1026,9 @@ Notes on the migration Job:
 - **Fresh installs with `migrate.hook: false`:** the pods likewise wait for the
   Job to create the schema, instead of crash-looping on an empty database.
   While the database itself is still starting, each app, worker,
-  telemetry-writer and ingest pod waits for it, and for Valkey and ClickHouse,
-  in its own process, for as long as they take, instead of restarting. It is
+  telemetry-writer and ingest pod waits for it, and for Valkey and ClickHouse
+  (an ingest pod, for Valkey only), in its own process, for as long as they
+  take, instead of restarting. It is
   live meanwhile and not ready, and its log says each round which one it waits
   for, why, and what to check. The nginx pod's certificate sidecar connects
   until the database answers, and nginx serves meanwhile. Set
@@ -1052,10 +1057,8 @@ Notes on the migration Job:
   What the Job adds is one runner per release, with its DDL off the pooled
   runtime connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
-  session mode); the app's client-side `query_timeout` still applies, and the
-  app cancels a statement it stops waiting for - but a cancel cannot reach a
-  database it lost the connection to. Set `statement_timeout` on the app's
-  database role (see
+  session mode), and the app does not cut off a statement on its side yet
+  (#14725). Set `statement_timeout` on the app's database role (see
   [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
 ### New pods and pending schema migrations
@@ -1187,22 +1190,25 @@ it, plain `SELECT`s included. 14.0.13's `ALTER TABLE "Monitor"` did exactly
 that, and monitors stopped being processed while it waited.
 
 The migration Job (and any process with `RUN_DATABASE_MIGRATIONS_ON_BOOT`
-left on) therefore runs schema migrations on a connection of their own where
-a statement waits at most `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` for a lock. A
+left on) therefore runs schema migrations on a connection of their own where,
+with `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` set, a statement of a migration that
+runs in a transaction waits at most that long for a lock. A
 migration that runs out is rolled back - releasing everything it held - and
 retried, backing off from one second to thirty, until it gets through or
 `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` passes for that migration; then the
 Job fails, and its log names the oldest open transactions in the database and
 the tables they hold, which is usually the culprit (a report, a backup, a
-session left idle in a transaction). Meanwhile its log says, whatever
+session left idle in a transaction). A migration that runs outside a
+transaction (`CREATE INDEX CONCURRENTLY`) waits as long as it takes: one cut
+short would leave an invalid index behind. Meanwhile its log says, whatever
 `logLevel` is, each migration as it starts and is done, and every 30 seconds
 while one runs longer, whether it is waiting for a lock: with
 `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` at `0`, which session holds it.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | `2000` | Longest lock wait of one migration statement. Keep it below `DATABASE_LOCK_TIMEOUT_MS` (3000), so app queries queued behind a migration are delayed, not failed. `0` waits without limit (the old behaviour). |
-| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | `600000` | How long one migration keeps being retried. `0` never retries. |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | unset | Longest lock wait of one migration statement; unset or `0` waits without limit. `2000` is the Node release's; keep it below `DATABASE_LOCK_TIMEOUT_MS` (3 seconds by default), so app queries queued behind a migration are delayed, not failed. |
+| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | `600000` | With a lock wait set, how long one migration keeps being retried. `0` never retries. |
 
 Set them for the Job alone with `migrate.extraEnv`. Data migrations still run
 on the app's own pool, as before.

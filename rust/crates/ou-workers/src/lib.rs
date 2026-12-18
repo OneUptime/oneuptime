@@ -13,17 +13,28 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
+pub mod job_failures;
+mod job_metrics;
+pub mod kubernetes_compliance;
+pub mod monitor_destination;
+pub mod network_settings;
+pub mod node_dates;
 pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
+pub mod probe_behind;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
+pub mod rotation;
 pub mod run_history;
+pub mod scheduled_job_records;
 pub mod self_heartbeat;
 pub mod update_check;
 pub mod user_notifications;
+pub mod workspace_summary;
 
 /// The executors of the catalog's jobs, organized by domain under
 /// `src/executors/<domain>.rs`, each registering the jobs it runs in
@@ -31,32 +42,51 @@ pub mod user_notifications;
 /// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
 /// run, whatever is registered for it.
 pub mod executors {
+    pub mod ai_agent_status;
     pub mod ai_and_platform;
     pub mod code_fix_queue;
+    pub mod credentials_at_rest;
+    pub mod data_migration_markers;
     pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod finding_alerts;
     pub mod health_record;
+    pub(crate) mod incident_custom_fields;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;
+    pub mod llm_budgets;
+    pub mod monitor_status_follow_up;
+    pub mod monitor_status_timelines;
     pub mod monitors;
     pub mod on_call;
+    pub mod owner_added;
+    pub mod owner_event_words;
+    pub mod owner_events;
     pub mod owner_notifications;
     pub mod platform_jobs;
+    pub mod probe_major_release;
     pub mod retention;
+    pub mod runner_status;
     pub mod scheduled_maintenance;
     pub mod served_certificate;
+    pub mod server_alert_card;
     pub mod server_alert_destinations;
     pub mod server_alert_subjects;
     pub mod server_alert_test;
     pub mod server_sending_states;
+    pub mod shown_images;
+    pub mod sign_in_settings_cleared;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_app_health;
+    pub mod workspace_reaction_notes;
+    pub mod workspace_summaries;
+    pub mod workspace_user_groups;
 }
 
 pub use crate::backlog::{
@@ -69,7 +99,7 @@ pub use crate::cron::{
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
     BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
-    RecordOnCallPolicyStarter,
+    RecordOnCallPolicyStarter, TelemetryImporter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
@@ -128,7 +158,11 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, EnvSource};
-use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome, PgJobQueue};
+use ou_jobs::{
+    retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobFailure, NackOutcome, PgJobQueue,
+};
+use ou_runtime::app_metrics::worker as worker_metrics;
+pub use ou_runtime::app_metrics::worker::QueueSizes;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -219,6 +253,27 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         max_backoff: Duration,
     ) -> Result<NackOutcome, WorkerError>;
 
+    /// Fails a claimed job as [`Self::nack`] does, keeping what its attempt
+    /// left for the failed-job view ([`JobFailure`]); a backend that keeps
+    /// nothing more keeps its reason.
+    async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, WorkerError> {
+        self.nack(
+            job_id,
+            worker_id,
+            &failure.reason,
+            base_backoff,
+            max_backoff,
+        )
+        .await
+    }
+
     /// Moves a claimed job back to queued state with `delay` WITHOUT consuming an attempt
     /// (used for unknown one-off jobs during rolling upgrades).
     async fn move_to_delayed(
@@ -230,6 +285,12 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
 
     /// Returns waiting + delayed backlog count for `queue`, STRICTLY excluding active/running jobs.
     async fn backlog_size(&self, queue: QueueName) -> Result<u64, WorkerError>;
+
+    /// How many jobs each `ou_jobs.queue` partition holds now, by the states of the Monitor
+    /// OneUptime page's `queue.size`, as Node's `readQueueStats` counted a BullMQ queue's: a
+    /// scheduled job's next run queued ahead of its time is `scheduled`, not `delayed`. A
+    /// partition with no job in any of those states is left out.
+    async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError>;
 
     /// Purges failed/dead-lettered rows on startup UNLESS `queue.keeps_failed_jobs_on_startup()` is `true`
     /// (`AuditLogWrite` NEVER purges failed jobs on startup).
@@ -378,6 +439,20 @@ impl WorkerQueueBackend for PgQueueBackend {
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }
 
+    async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, WorkerError> {
+        self.inner
+            .fail(job_id, worker_id, failure, base_backoff, max_backoff)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
     async fn move_to_delayed(
         &self,
         job_id: i64,
@@ -421,6 +496,48 @@ impl WorkerQueueBackend for PgQueueBackend {
         .map_err(|e| WorkerError::Queue(e.to_string()))?;
         let count: i64 = row.try_get("cnt").unwrap_or(0);
         Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    }
+
+    async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError> {
+        // A scheduled run waiting for its due time is the scheduled job's next run, as BullMQ
+        // kept a repeatable job's; once due it waits for a worker like any job.
+        let rows = sqlx::query(
+            r#"SELECT "queue",
+                      COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" <= NOW()) AS "waiting",
+                      COUNT(*) FILTER (WHERE "status" = 'running') AS "active",
+                      COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" > NOW()
+                                       AND NOT COALESCE(starts_with("idempotency_key", 'repeat:'), FALSE)) AS "delayed",
+                      COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" > NOW()
+                                       AND COALESCE(starts_with("idempotency_key", 'repeat:'), FALSE)) AS "scheduled",
+                      COUNT(*) FILTER (WHERE "status" = 'dead_letter') AS "failed"
+               FROM "ou_jobs"
+               WHERE "status" IN ('queued', 'running', 'dead_letter')
+               GROUP BY "queue""#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| WorkerError::Queue(e.to_string()))?;
+        let count = |row: &sqlx::postgres::PgRow, state: &str| -> Result<u64, WorkerError> {
+            let count: i64 = row
+                .try_get(state)
+                .map_err(|e| WorkerError::Queue(e.to_string()))?;
+            Ok(u64::try_from(count).unwrap_or(0))
+        };
+        let mut sizes = BTreeMap::new();
+        for row in &rows {
+            let queue: String = row
+                .try_get("queue")
+                .map_err(|e| WorkerError::Queue(e.to_string()))?;
+            let of_queue = QueueSizes {
+                waiting: count(row, "waiting")?,
+                active: count(row, "active")?,
+                delayed: count(row, "delayed")?,
+                scheduled: count(row, "scheduled")?,
+                failed: count(row, "failed")?,
+            };
+            sizes.insert(queue, of_queue);
+        }
+        Ok(sizes)
     }
 
     async fn purge_startup_failed_jobs(&self, queue: QueueName) -> Result<u64, WorkerError> {
@@ -541,6 +658,7 @@ pub struct InMemoryQueueBackend {
     next_id: AtomicI64,
     jobs: Mutex<HashMap<i64, InMemoryJobRow>>,
     dead_letters: Mutex<Vec<InMemoryJobRow>>,
+    failures: Mutex<Vec<(i64, JobFailure)>>,
     fail_backlog_reads: AtomicBool,
 }
 
@@ -551,11 +669,13 @@ impl InMemoryQueueBackend {
             next_id: AtomicI64::new(1),
             jobs: Mutex::new(HashMap::new()),
             dead_letters: Mutex::new(Vec::new()),
+            failures: Mutex::new(Vec::new()),
             fail_backlog_reads: AtomicBool::new(false),
         }
     }
 
-    /// Simulates a queue error when querying `backlog_size` (for HTTP 500 testing).
+    /// Simulates a queue error when reading a queue's backlog (`backlog_size`, for HTTP 500
+    /// testing) or the queues' sizes (`queue_sizes`).
     pub fn set_fail_backlog_reads(&self, fail: bool) {
         self.fail_backlog_reads.store(fail, Ordering::SeqCst);
     }
@@ -621,6 +741,12 @@ impl InMemoryQueueBackend {
     /// Returns all dead-lettered rows across queues.
     pub fn dead_letters(&self) -> Vec<InMemoryJobRow> {
         self.dead_letters.lock().clone()
+    }
+
+    /// What each failed attempt left ([`WorkerQueueBackend::fail`]), with its
+    /// job's id, in the order they failed.
+    pub fn failures(&self) -> Vec<(i64, JobFailure)> {
+        self.failures.lock().clone()
     }
 }
 
@@ -713,6 +839,11 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             attempts: row.attempts,
             max_attempts: row.max_attempts,
             lease_expires_at: expires_at,
+            priority: row.priority,
+            idempotency_key: row.idempotency_key.clone(),
+            created_at: None,
+            available_at: Some(row.available_at),
+            processed_at: Some(now),
         }))
     }
 
@@ -765,6 +896,27 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         Ok(NackOutcome::ScheduledRetry { retry_delay })
     }
 
+    async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, WorkerError> {
+        let outcome = self
+            .nack(
+                job_id,
+                worker_id,
+                &failure.reason,
+                base_backoff,
+                max_backoff,
+            )
+            .await?;
+        self.failures.lock().push((job_id, failure.clone()));
+        Ok(outcome)
+    }
+
     async fn move_to_delayed(
         &self,
         job_id: i64,
@@ -801,6 +953,33 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             .filter(|j| !waits_for_its_due_time(j.idempotency_key.as_deref(), j.available_at, now))
             .count();
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError> {
+        if self.fail_backlog_reads.load(Ordering::SeqCst) {
+            return Err(WorkerError::Queue(
+                "simulated backlog query failure".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        let mut sizes: BTreeMap<String, QueueSizes> = BTreeMap::new();
+        for job in self.jobs.lock().values() {
+            if job.status == InMemoryJobStatus::Completed {
+                continue;
+            }
+            let scheduled =
+                waits_for_its_due_time(job.idempotency_key.as_deref(), job.available_at, now);
+            let size = sizes.entry(job.queue.clone()).or_default();
+            match job.status {
+                InMemoryJobStatus::Queued if job.available_at <= now => size.waiting += 1,
+                InMemoryJobStatus::Queued if scheduled => size.scheduled += 1,
+                InMemoryJobStatus::Queued => size.delayed += 1,
+                InMemoryJobStatus::Running => size.active += 1,
+                InMemoryJobStatus::DeadLetter => size.failed += 1,
+                InMemoryJobStatus::Completed => {}
+            }
+        }
+        Ok(sizes)
     }
 
     async fn purge_startup_failed_jobs(&self, queue: QueueName) -> Result<u64, WorkerError> {
@@ -1270,6 +1449,16 @@ pub enum JobProcessOutcome {
         /// Retry/DLQ outcome when failed.
         nack: Option<NackOutcome>,
     },
+    /// Known one-off job whose turn has not come ([`cron::HandlerError::NotItsTurn`]): back on
+    /// its queue, none of its attempts used.
+    WaitsItsTurn {
+        /// Queue job ID.
+        job_id: i64,
+        /// Job name.
+        job_name: String,
+        /// How long until it is run again.
+        wait: Duration,
+    },
     /// Unknown job handled via the rolling-upgrade [`UnknownJobAction`] policy.
     Unknown {
         /// Queue job ID.
@@ -1454,6 +1643,43 @@ impl WorkerRuntime {
     /// Queue backend.
     pub fn queue_backend(&self) -> &Arc<dyn WorkerQueueBackend> {
         &self.queue_backend
+    }
+
+    /// Reads how many jobs each queue holds now, by state, for the Monitor OneUptime page's
+    /// `queue.size`, as Node's queue reported each of its queues (`readQueueStats`). Every
+    /// queue is reported, one with no job at zero. The jobs of a partition drained for a
+    /// queue ([`Self::also_work_raw_queue`]) are that queue's, as they were jobs of one BullMQ
+    /// queue in Node. When the read fails no queue's size is reported until one succeeds, as
+    /// Node observed nothing of a queue it could not read, rather than its last size.
+    pub async fn read_queue_sizes(&self) {
+        let read = match self.queue_backend.queue_sizes().await {
+            Ok(read) => read,
+            Err(err) => {
+                tracing::debug!("Failed to read queue stats: {err}");
+                worker_metrics::set_queue_sizes(BTreeMap::new());
+                return;
+            }
+        };
+        let parents: HashMap<&'static str, QueueName> = self
+            .named_queues
+            .lock()
+            .iter()
+            .map(|binding| (binding.raw_queue, binding.parent_queue))
+            .collect();
+        let mut sizes: BTreeMap<String, QueueSizes> = ALL_QUEUES
+            .iter()
+            .map(|queue| (queue.as_str().to_string(), QueueSizes::default()))
+            .collect();
+        for (partition, of_partition) in &read {
+            let queue = ALL_QUEUES
+                .into_iter()
+                .find(|queue| queue.as_str() == partition.as_str())
+                .or_else(|| parents.get(partition.as_str()).copied());
+            if let Some(size) = queue.and_then(|queue| sizes.get_mut(queue.as_str())) {
+                size.add(of_partition);
+            }
+        }
+        worker_metrics::set_queue_sizes(sizes);
     }
 
     /// Distributed cron lease store.
@@ -1771,11 +1997,11 @@ impl WorkerRuntime {
     pub(crate) async fn process_claimed_job_with_fallback(
         &self,
         queue: QueueName,
-        claimed: ClaimedJob,
+        mut claimed: ClaimedJob,
         fallback_job_name: Option<&str>,
     ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
-        let (base_backoff, max_backoff) = retry_backoff(&policy);
+        let (base_backoff, max_backoff) = retry_backoff_of(&policy, &claimed.payload);
         let explicit_job_name = claimed
             .payload
             .get("jobName")
@@ -1827,6 +2053,7 @@ impl WorkerRuntime {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now);
+        let mut counted = job_metrics::CountedJob::start(queue, &job_name, &claimed);
 
         // 1. Unknown job name -> apply rolling-upgrade UnknownWorkerJob policy,
         // but a run a server of another release schedules (or may) goes back
@@ -1850,6 +2077,13 @@ impl WorkerRuntime {
             )
             .await;
 
+            counted.ended(match &action {
+                UnknownJobAction::SkippedClaimedByOtherRelease { .. }
+                | UnknownJobAction::RetiredOrphanSchedule { .. }
+                | UnknownJobAction::SkippedRegistryUnavailable => worker_metrics::Outcome::Success,
+                UnknownJobAction::DelayedForOtherReplica { .. } => worker_metrics::Outcome::Delayed,
+                UnknownJobAction::FailedUnrecoverable { .. } => worker_metrics::Outcome::Failure,
+            });
             match &action {
                 UnknownJobAction::SkippedClaimedByOtherRelease { .. }
                 | UnknownJobAction::RetiredOrphanSchedule { .. }
@@ -1868,12 +2102,18 @@ impl WorkerRuntime {
                 UnknownJobAction::FailedUnrecoverable { reason } => {
                     let reason = self.no_executor_words(&job_name, reason);
                     say_job_failed(queue, &job_name, claimed.id, &reason);
+                    let failure = job_failures::unrun_failure(
+                        queue,
+                        &claimed,
+                        &reason,
+                        (Duration::ZERO, Duration::ZERO),
+                    );
                     let _ = self
                         .queue_backend
-                        .nack(
+                        .fail(
                             claimed.id,
                             &self.config.worker_id,
-                            &reason,
+                            &failure,
                             Duration::ZERO,
                             Duration::ZERO,
                         )
@@ -1890,6 +2130,14 @@ impl WorkerRuntime {
 
         let timeout = Duration::from_millis(self.dictionary.timeout_ms(&job_name));
         let scheduled_meta = self.dictionary.get_scheduled(&job_name);
+        // The attempt's log, from the line Node's queue worker started a job
+        // with, kept with what the job ran with should it fail.
+        let schedule = scheduled_meta
+            .as_ref()
+            .filter(|_| is_scheduled_run)
+            .map(|meta| meta.effective_schedule.clone());
+        let run = job_failures::AttemptRun::start(&claimed, &job_name, timeout, schedule);
+        let payload = std::mem::take(&mut claimed.payload);
 
         // 2. Scheduled or owner-dispatched job -> run under distributed cron lease + report.
         if let Some(meta) = scheduled_meta {
@@ -1897,7 +2145,7 @@ impl WorkerRuntime {
                 ScheduledExecutionParams {
                     job_name: job_name.clone(),
                     queue,
-                    payload: claimed.payload.clone(),
+                    payload,
                     attempt: claimed.attempts,
                     max_attempts: claimed.max_attempts,
                     timeout,
@@ -1910,6 +2158,9 @@ impl WorkerRuntime {
                 Some(Arc::clone(&self.run_recorder)),
             )
             .await;
+            // As Node's queue job ended: a run that returned succeeded, whatever its record
+            // says of its time limit.
+            counted.ended_with(exec_res.as_ref().err().map(|failure| &failure.error));
 
             let legacy_schedules_retired =
                 if self.dictionary.is_dispatched(&job_name) && is_scheduled_run {
@@ -1942,12 +2193,21 @@ impl WorkerRuntime {
                 Err(failure) => {
                     let error = failure.error.to_string();
                     say_job_failed(queue, &job_name, claimed.id, &error);
+                    let kept = job_failures::failed_attempt(
+                        queue,
+                        &claimed,
+                        &job_name,
+                        &failure.error,
+                        (base_backoff, max_backoff),
+                        self.config.cron_lock.grace_duration,
+                        run,
+                    );
                     let nack = self
                         .queue_backend
-                        .nack(
+                        .fail(
                             claimed.id,
                             &self.config.worker_id,
-                            &error,
+                            &kept,
                             base_backoff,
                             max_backoff,
                         )
@@ -1969,7 +2229,7 @@ impl WorkerRuntime {
         let ctx = WorkerJobContext {
             job_name: job_name.clone(),
             queue,
-            payload: claimed.payload,
+            payload,
             deadline,
             report: report.clone(),
             attempt: claimed.attempts,
@@ -1984,6 +2244,7 @@ impl WorkerRuntime {
             Ok(Err(err)) => Err(err),
             Err(_) => Err(HandlerError::Timeout(format!("{job_name} timed out"))),
         };
+        counted.ended_with(res.as_ref().err());
 
         match res {
             Ok(()) => {
@@ -1998,15 +2259,40 @@ impl WorkerRuntime {
                     nack: None,
                 })
             }
+            Err(HandlerError::NotItsTurn { wait, reason }) => {
+                tracing::debug!(
+                    "Queue job {}/{job_name} (job {}) waits for its turn: {reason}",
+                    queue.as_str(),
+                    claimed.id
+                );
+                let _ = self
+                    .queue_backend
+                    .move_to_delayed(claimed.id, &self.config.worker_id, wait)
+                    .await?;
+                Ok(JobProcessOutcome::WaitsItsTurn {
+                    job_id: claimed.id,
+                    job_name,
+                    wait,
+                })
+            }
             Err(err) => {
                 let error = err.to_string();
                 say_job_failed(queue, &job_name, claimed.id, &error);
+                let kept = job_failures::failed_attempt(
+                    queue,
+                    &claimed,
+                    &job_name,
+                    &err,
+                    (base_backoff, max_backoff),
+                    self.config.cron_lock.grace_duration,
+                    run,
+                );
                 let nack = self
                     .queue_backend
-                    .nack(
+                    .fail(
                         claimed.id,
                         &self.config.worker_id,
-                        &error,
+                        &kept,
                         base_backoff,
                         max_backoff,
                     )
@@ -2090,6 +2376,23 @@ fn retry_backoff(policy: &QueuePolicy) -> (Duration, Duration) {
         (policy.retry.base_backoff, policy.retry.max_backoff)
     } else {
         (Duration::from_secs(5), Duration::MAX)
+    }
+}
+
+/// The field of a job's payload that sets its own wait before its second try, doubled
+/// before each try after (Node's `addJob` option `backoffDelayInMs`).
+pub const JOB_BACKOFF_DELAY_FIELD: &str = "backoffDelayInMs";
+
+/// [`retry_backoff`], or the job's own (`payload`'s [`JOB_BACKOFF_DELAY_FIELD`]) where it
+/// was queued with one: exponential from it, with no ceiling, as BullMQ waits.
+fn retry_backoff_of(policy: &QueuePolicy, payload: &Value) -> (Duration, Duration) {
+    match payload
+        .get(JOB_BACKOFF_DELAY_FIELD)
+        .and_then(Value::as_u64)
+        .filter(|delay| *delay > 0)
+    {
+        Some(delay) => (Duration::from_millis(delay), Duration::MAX),
+        None => retry_backoff(policy),
     }
 }
 

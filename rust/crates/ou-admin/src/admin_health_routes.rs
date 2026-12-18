@@ -37,22 +37,26 @@
 //! - `POST /api/admin/health/actions/{kind}`
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
+use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::admin_health::{build_admin_health_summary, collect_system_metrics};
+use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
+use crate::delivery_ledger;
 use crate::master_admin_auth::MasterAdminPrincipal;
+use crate::read_replica::read_replica_diagnostics;
+use crate::receiving_history;
+use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
 use crate::AdminState;
 
 const ALLOWED_HOST_CHECKS_INTERVALS: &[i64] = &[5, 10, 15, 30, 60, 120, 360, 720, 1440];
@@ -101,17 +105,6 @@ fn parse_u64_json(v: &Value) -> u64 {
     v.as_u64()
         .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
         .unwrap_or(0)
-}
-
-fn truncate_query(raw: &str, max_chars: usize) -> String {
-    let trimmed = raw.trim();
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        trimmed.to_string()
-    } else {
-        let prefix: String = trimmed.chars().take(max_chars).collect();
-        format!("{prefix}...")
-    }
 }
 
 async fn pg_table_exists(pool: &PgPool, table_name: &str) -> bool {
@@ -727,8 +720,6 @@ async fn collect_versions(state: &AdminState) -> Value {
     let now = Utc::now().to_rfc3339();
     let app_version = state.app_version().to_string();
     let install_kind = install_kind_from_state(state);
-    let sys = collect_system_metrics(state);
-    let started_at = (Utc::now() - ChronoDuration::seconds(sys.uptime_seconds as i64)).to_rfc3339();
 
     let mut datastores = Vec::new();
     if let Some(pool) = state.postgres_pool() {
@@ -790,13 +781,23 @@ async fn collect_versions(state: &AdminState) -> Value {
         })
         .unwrap_or_default();
 
-    let processes = vec![json!({
-        "role": "all",
-        "hostname": sys.host,
-        "version": app_version,
-        "build": Value::Null,
-        "startedAt": started_at,
-    })];
+    // Every server process and the release it runs, from the process
+    // registry, as the Node release read them: null while Valkey cannot be read.
+    let processes = read_process_fleet(state).await.map(|fleet| {
+        fleet
+            .running
+            .iter()
+            .map(|process| {
+                json!({
+                    "role": process.view.role,
+                    "hostname": process.view.hostname,
+                    "version": process.view.version,
+                    "build": process.view.build,
+                    "startedAt": process.view.started_at,
+                })
+            })
+            .collect::<Vec<_>>()
+    });
 
     json!({
         "checkedAt": now,
@@ -826,153 +827,69 @@ pub(crate) async fn handle_get_running_processes(State(state): State<AdminState>
     json_ok(collect_running_processes(&state).await)
 }
 
-/// Why `GET /api/admin/health/processes` is refused: the Node release's
-/// `ProcessRegistry` (each process's memory and restarts, and how each of
-/// its runs ended) is not ported, and an answer without the runs would say
-/// that none ended.
-pub(crate) const PROCESSES_REFUSAL: &str = "This OneUptime release does not keep its processes' runs yet, so it cannot say how each run ended, how often a process restarted or how much memory it uses. Running processes, on OneUptime Health > Support Bundle, lists every process that says it runs and the release it runs.";
+/// Every server process, with its release, its memory and its restarts,
+/// and the boots that ended in the last day with how each ended, as the
+/// Node release answered `GET /api/admin/health/processes`
+/// ([`crate::process_registry`]): `{ processes }`, `null` while Valkey cannot
+/// be read, as each process reports to it. The settings' fingerprints are
+/// compared on the server, and never sent.
+pub(crate) async fn collect_processes(state: &AdminState) -> Value {
+    read_process_fleet(state)
+        .await
+        .and_then(|fleet| {
+            serde_json::to_value(crate::process_health::without_fingerprints(fleet)).ok()
+        })
+        .unwrap_or(Value::Null)
+}
 
-pub(crate) async fn handle_get_processes(headers: HeaderMap) -> Response {
-    bad_data(&headers, PROCESSES_REFUSAL)
+/// Every server process as Valkey holds them, this process's own view taken
+/// live (`ProcessRegistry.read`); `None` while Valkey cannot be read.
+pub(crate) async fn read_process_fleet(
+    state: &AdminState,
+) -> Option<crate::process_health::ProcessFleet> {
+    let valkey = state.cache_backend()?.as_valkey()?;
+    let now = Utc::now();
+    let own = crate::process_registry::running().map(|registry| registry.own_view(now));
+    crate::process_registry::read_fleet(
+        valkey,
+        state.process_registry_keys(),
+        own,
+        now,
+        crate::health_catalogue::install_kind_name(state.health_settings().install_kind),
+    )
+    .await
+    .map_err(|err| tracing::debug!("Could not read the server's processes: {err}"))
+    .ok()
+}
+
+pub(crate) async fn handle_get_processes(State(state): State<AdminState>) -> Response {
+    json_ok(json!({ "processes": collect_processes(&state).await }))
 }
 
 // ---------------------------------------------------------------------------
 // 9. Capacity (`GET /api/admin/health/capacity`) & Capacity Plan (`GET /api/admin/health/capacity/plan`)
 // ---------------------------------------------------------------------------
 
-async fn collect_capacity(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let summary = build_admin_health_summary(state).await;
-
-    let pg_reading = if let Some(pool) = state.postgres_pool() {
-        let in_use: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-        let max_str: String = sqlx::query_scalar("SHOW max_connections")
-            .fetch_one(pool)
-            .await
-            .unwrap_or_else(|_| "100".to_string());
-        let max_conn: i64 = max_str.trim().parse().unwrap_or(100);
-        json!({ "inUse": in_use, "max": max_conn })
-    } else {
-        Value::Null
-    };
-
-    let ch_disks: Vec<Value> = summary
-        .clickhouse
-        .disks
-        .iter()
-        .map(|d| {
-            json!({
-                "host": "clickhouse",
-                "diskName": d.name,
-                "usedBytes": d.total_bytes.saturating_sub(d.free_bytes),
-                "totalBytes": d.total_bytes,
-            })
-        })
-        .collect();
-
-    let mut queue_readings = Vec::new();
-    if let Some(pool) = state.postgres_pool() {
-        if pg_table_exists(pool, "ou_jobs").await {
-            if let Ok(rows) = sqlx::query(
-                r#"
-                SELECT "queue",
-                       EXTRACT(EPOCH FROM (NOW() - MIN("available_at")))::float8 * 1000.0 AS oldest_ms
-                FROM "ou_jobs"
-                WHERE "status" = 'queued'
-                GROUP BY "queue"
-                ORDER BY "queue" ASC
-                "#,
-            )
-            .fetch_all(pool)
-            .await
-            {
-                for row in rows {
-                    let q: String = row.try_get("queue").unwrap_or_default();
-                    let oldest_ms: Option<f64> = row.try_get("oldest_ms").ok().flatten();
-                    queue_readings.push(json!({
-                        "queue": q,
-                        "oldestWaitingMs": oldest_ms.map(|v| v.max(0.0).round() as i64),
-                    }));
-                }
-            }
-        }
-    }
-
-    let probes = if summary.probes.global_total > 0 {
-        json!([])
-    } else {
-        Value::Null
-    };
-
-    json!({
-        "checkedAt": now,
-        "status": summary.status,
-        "facts": {
-            "valkey": [],
-            "queues": queue_readings,
-            "postgres": pg_reading,
-            "clickhouseDisks": ch_disks,
-            "probes": probes,
-            "hasGlobalProbes": summary.probes.global_total > 0,
-            "isTelemetryWriterShedding": false,
-        },
-        "checks": [],
-    })
-}
-
+/// What this server is about to run out of (`getInstanceCapacityAnswer`,
+/// #14868): each limit judged now, in the keys the Capacity page parses,
+/// with its last 30 days and when it runs out.
 pub(crate) async fn handle_get_capacity(State(state): State<AdminState>) -> Response {
-    json_ok(collect_capacity(&state).await)
+    let answer = crate::instance_capacity_read::read_capacity_answer(&state).await;
+    json_ok(
+        serde_json::to_value(answer).unwrap_or_else(|_| json!({ "results": [], "checkedAt": "" })),
+    )
 }
 
+/// The capacity plan (`getCapacityPlan`, #14868): which scale profile fits
+/// what this server measures, each resource's fit and the changes to make,
+/// in the keys the Capacity plan page parses.
 pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let install_kind = install_kind_from_state(&state);
-    let summary = build_admin_health_summary(&state).await;
-
-    let monitors: Option<i64> = match state.postgres_pool() {
-        Some(pool) if pg_table_exists(pool, "Monitor").await => {
-            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Monitor" WHERE "deletedAt" IS NULL"#)
-                .fetch_one(pool)
-                .await
-                .ok()
-        }
-        _ => None,
-    };
-
-    let ch_cap = collect_clickhouse_capacity(&state).await;
-    let total_bytes = ch_cap["totalBytes"].as_u64();
-    let used_bytes = ch_cap["usedBytes"].as_u64().unwrap_or(0);
-
-    let recommended_profile = match monitors.unwrap_or(0) {
-        0..=50 => "small",
-        51..=250 => "medium",
-        _ => "large",
-    };
-
-    json_ok(json!({
-        "checkedAt": now,
-        "installKind": install_kind,
-        "measured": {
-            "telemetry": Value::Null,
-            "monitors": monitors,
-            "probes": {
-                "total": summary.probes.global_total + summary.probes.project_total,
-                "connected": summary.probes.global_connected + summary.probes.project_connected,
-            },
-        },
-        "disk": {
-            "steadyStateBytes": used_bytes,
-            "basis": "observed",
-            "totalBytes": total_bytes,
-            "neededBytes": used_bytes.saturating_mul(2),
-        },
-        "currentProfile": recommended_profile,
-        "recommendedProfile": recommended_profile,
-        "recommendations": [],
-    }))
+    let plan = crate::capacity_plan::read_capacity_plan(
+        &crate::instance_capacity_read::CapacitySources::of(&state),
+        &state.health_settings().plan_install,
+    )
+    .await;
+    json_ok(serde_json::to_value(plan).unwrap_or_else(|_| json!({})))
 }
 
 // ---------------------------------------------------------------------------
@@ -1255,282 +1172,156 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
 // 11. Delivery (`GET /api/admin/health/delivery`) & Receiving (`GET /api/admin/health/receiving`)
 // ---------------------------------------------------------------------------
 
-async fn collect_delivery(state: &AdminState) -> Value {
+/// How every project's notifications went in the last hour and the last 24
+/// hours (`getDeliveryAnswer`), from what each sender counted in Valkey:
+/// nothing is said of delivery when Valkey could not be read.
+async fn collect_delivery(state: &AdminState) -> delivery_ledger::DeliveryAnswer {
     let now = Utc::now();
-    let since = now - ChronoDuration::hours(24);
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "isChecked": false,
-            "checkedAt": now.to_rfc3339(),
-            "windowHours": 24,
-            "channels": [],
-            "totals": { "sent": 0, "failed": 0 },
-        });
+    let Some(ledger) = state.delivery_ledger() else {
+        return delivery_ledger::unchecked_answer(now);
     };
-
-    let channel_tables = [
-        ("email", "EmailLog"),
-        ("sms", "SmsLog"),
-        ("call", "CallLog"),
-        ("push", "PushNotificationLog"),
-        ("workspace", "WorkspaceNotificationLog"),
-    ];
-
-    let mut channels = Vec::new();
-    let mut total_sent: i64 = 0;
-    let mut total_failed: i64 = 0;
-
-    for (channel_name, table_name) in channel_tables {
-        if !pg_table_exists(pool, table_name).await {
-            continue;
+    match ledger.read(now).await {
+        Ok(read) => delivery_ledger::summarize(&read, now),
+        Err(err) => {
+            tracing::warn!("Could not read how notifications were delivered: {err}");
+            delivery_ledger::unchecked_answer(now)
         }
-        let sql = format!(
-            r#"
-            SELECT
-                COUNT(*) FILTER (WHERE LOWER("status") IN ('success', 'sent', 'delivered')) AS sent_cnt,
-                COUNT(*) FILTER (WHERE LOWER("status") IN ('error', 'failed')) AS failed_cnt
-            FROM "{table_name}"
-            WHERE "deletedAt" IS NULL AND "createdAt" >= $1
-            "#
-        );
-        let (sent, failed) = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(since)
-            .fetch_one(pool)
-            .await
-        {
-            Ok(row) => (
-                row.try_get::<i64, _>("sent_cnt").unwrap_or(0),
-                row.try_get::<i64, _>("failed_cnt").unwrap_or(0),
-            ),
-            Err(_) => (0, 0),
-        };
-        total_sent += sent;
-        total_failed += failed;
-        channels.push(json!({
-            "channel": channel_name,
-            "sent": sent,
-            "failed": failed,
-        }));
     }
+}
 
-    json!({
-        "isChecked": true,
-        "checkedAt": now.to_rfc3339(),
-        "windowHours": 24,
-        "channels": channels,
-        "totals": {
-            "sent": total_sent,
-            "failed": total_failed,
-        },
-    })
+/// What the support bundle keeps of delivery (`getDeliveryBundle`): the same
+/// answer, and each of the last 24 hours' counts by the hour, the oldest first.
+async fn collect_delivery_bundle(state: &AdminState) -> Value {
+    let now = Utc::now();
+    let read = match state.delivery_ledger() {
+        Some(ledger) => ledger.read(now).await.map_err(|err| {
+            tracing::warn!("Could not read how notifications were delivered: {err}");
+        }),
+        None => Err(()),
+    };
+    let (answer, hours) = match read {
+        Ok(read) => (
+            delivery_ledger::summarize(&read, now),
+            delivery_ledger::hour_buckets(&read, now),
+        ),
+        Err(()) => (delivery_ledger::unchecked_answer(now), Vec::new()),
+    };
+    let mut bundle = serde_json::to_value(answer).unwrap_or(Value::Null);
+    if let Some(fields) = bundle.as_object_mut() {
+        fields.insert(
+            "hours".to_string(),
+            serde_json::to_value(hours).unwrap_or_else(|_| json!([])),
+        );
+    }
+    bundle
 }
 
 pub(crate) async fn handle_get_delivery(State(state): State<AdminState>) -> Response {
-    json_ok(collect_delivery(&state).await)
+    json_ok(serde_json::to_value(collect_delivery(&state).await).unwrap_or(Value::Null))
 }
 
+/// When OneUptime was not receiving data in the last `days`, and the
+/// telemetry it accepted and lost, or that its records could not be read.
 async fn collect_receiving(state: &AdminState, days: i64) -> Value {
-    let clamped_days = days.clamp(1, 90);
-    let now = Utc::now();
-    let starts_at = now - ChronoDuration::days(clamped_days);
     let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "checked": false,
-            "readAt": now.to_rfc3339(),
-            "startsAt": starts_at.to_rfc3339(),
-            "days": clamped_days,
-            "recordStartsAt": Value::Null,
-            "outages": [],
-            "losses": [],
-        });
+        return receiving_history::unchecked_json(days);
     };
-
-    let mut losses = Vec::new();
-    if pg_table_exists(pool, "InstanceIngestLossPeriod").await {
-        if let Ok(rows) = sqlx::query(
-            r#"
-            SELECT "startedAt", "lastLostAt", "lostBatches", "reasons", "lostQueues"
-            FROM "InstanceIngestLossPeriod"
-            WHERE "deletedAt" IS NULL AND "lastLostAt" >= $1
-            ORDER BY "startedAt" DESC
-            LIMIT 200
-            "#,
-        )
-        .bind(starts_at)
-        .fetch_all(pool)
-        .await
-        {
-            for row in rows {
-                let s: DateTime<Utc> = row.try_get("startedAt").unwrap_or(now);
-                let e: DateTime<Utc> = row.try_get("lastLostAt").unwrap_or(now);
-                losses.push(json!({
-                    "startsAt": s.to_rfc3339(),
-                    "endsAt": e.to_rfc3339(),
-                    "lostBatches": row.try_get::<Option<i64>, _>("lostBatches").ok().flatten(),
-                    "reasons": row.try_get::<Option<Value>, _>("reasons").ok().flatten(),
-                    "lostQueues": row.try_get::<Option<Value>, _>("lostQueues").ok().flatten(),
-                }));
-            }
+    match receiving_history::read_receiving_history(pool, days).await {
+        Ok(history) => history.to_json(),
+        Err(err) => {
+            tracing::error!(error = %err, "Could not read when OneUptime was not receiving.");
+            receiving_history::unchecked_json(days)
         }
     }
-
-    let record_starts_at: Option<DateTime<Utc>> =
-        if pg_table_exists(pool, "InstanceReceivingPeriod").await {
-            sqlx::query_scalar(
-            r#"SELECT MIN("startedAt") FROM "InstanceReceivingPeriod" WHERE "deletedAt" IS NULL"#,
-        )
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        } else {
-            None
-        };
-
-    json!({
-        "checked": true,
-        "readAt": now.to_rfc3339(),
-        "startsAt": starts_at.to_rfc3339(),
-        "days": clamped_days,
-        "recordStartsAt": record_starts_at.map(|t| t.to_rfc3339()),
-        "outages": [],
-        "losses": losses,
-    })
 }
 
 pub(crate) async fn handle_get_receiving(
     State(state): State<AdminState>,
     Query(query): Query<DaysQuery>,
 ) -> Response {
-    json_ok(collect_receiving(&state, query.days.unwrap_or(7)).await)
+    json_ok(collect_receiving(&state, receiving_history::read_days(query.days)).await)
 }
 
 // ---------------------------------------------------------------------------
 // 12. PostgreSQL Lock Waits (`GET /api/admin/health/postgres-lock-waits`)
 // ---------------------------------------------------------------------------
 
+/// The sessions that wait for a lock and those that hold it, the longest
+/// waiting first (`getPostgresLockWaits`): not checked when they could not be
+/// read, never none. A statement is shown cut, without the secrets it may hold.
 pub(crate) async fn handle_get_postgres_lock_waits(State(state): State<AdminState>) -> Response {
+    let unchecked = || json_ok(json!({ "checked": false, "waits": [] }));
     let Some(pool) = state.postgres_pool() else {
-        return json_ok(json!({ "checked": false, "waits": [] }));
+        return unchecked();
     };
+    match read_postgres_lock_waits(pool).await {
+        Ok(waits) => json_ok(json!({ "checked": true, "waits": waits })),
+        Err(err) => {
+            tracing::error!(error = %err, "Could not read PostgreSQL's lock waits.");
+            unchecked()
+        }
+    }
+}
 
+async fn read_postgres_lock_waits(pool: &PgPool) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query(
-        r#"
-        SELECT
-            waiting.pid AS waiting_pid,
-            EXTRACT(EPOCH FROM (NOW() - waiting.query_start))::float8 AS waiting_seconds,
-            waiting.wait_event AS wait_event,
-            waiting.query AS waiting_query,
-            blocking.pid AS blocking_pid,
-            blocking.state AS blocking_state,
-            EXTRACT(EPOCH FROM (NOW() - blocking.query_start))::float8 AS blocking_seconds,
-            blocking.query AS blocking_query
-        FROM pg_stat_activity waiting
-        CROSS JOIN LATERAL unnest(pg_blocking_pids(waiting.pid)) AS blocker_pid
-        JOIN pg_stat_activity blocking ON blocking.pid = blocker_pid
-        WHERE waiting.pid <> pg_backend_pid()
-        ORDER BY waiting_seconds DESC NULLS LAST
-        LIMIT 50
-        "#,
+        r#"SELECT w.pid AS waiting_pid,
+                  ROUND(EXTRACT(EPOCH FROM (now() - w.query_start)))::float8 AS waiting_seconds,
+                  concat_ws(': ', w.wait_event_type, w.wait_event) AS wait_event,
+                  LEFT(w.query, 300) AS waiting_query,
+                  b.pid AS blocking_pid,
+                  b.state AS blocking_state,
+                  ROUND(EXTRACT(EPOCH FROM (now() - COALESCE(b.xact_start, b.query_start))))::float8 AS blocking_seconds,
+                  LEFT(b.query, 300) AS blocking_query
+           FROM pg_stat_activity w
+           JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS blocker(pid) ON true
+           JOIN pg_stat_activity b ON b.pid = blocker.pid
+           WHERE w.pid <> pg_backend_pid()
+           ORDER BY waiting_seconds DESC NULLS LAST
+           LIMIT 20"#,
     )
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let waits: Vec<Value> = rows
-        .into_iter()
+    .await?;
+    rows.iter()
         .map(|row| {
-            let wq: Option<String> = row
-                .try_get::<Option<String>, _>("waiting_query")
-                .ok()
-                .flatten()
-                .map(|q| truncate_query(&q, 300));
-            let bq: Option<String> = row
-                .try_get::<Option<String>, _>("blocking_query")
-                .ok()
-                .flatten()
-                .map(|q| truncate_query(&q, 300));
-            json!({
-                "waitingPid": row.try_get::<i32, _>("waiting_pid").unwrap_or(0),
-                "waitingSeconds": row.try_get::<Option<f64>, _>("waiting_seconds").ok().flatten(),
-                "waitEvent": row.try_get::<Option<String>, _>("wait_event").ok().flatten(),
-                "waitingQuery": wq,
-                "blockingPid": row.try_get::<i32, _>("blocking_pid").unwrap_or(0),
-                "blockingState": row.try_get::<Option<String>, _>("blocking_state").ok().flatten(),
-                "blockingSeconds": row.try_get::<Option<f64>, _>("blocking_seconds").ok().flatten(),
-                "blockingQuery": bq,
-            })
+            let text = |name: &str| -> Result<Option<String>, sqlx::Error> {
+                Ok(row
+                    .try_get::<Option<String>, _>(name)?
+                    .filter(|text| !text.trim().is_empty()))
+            };
+            let statement = |name: &str| -> Result<Option<String>, sqlx::Error> {
+                Ok(text(name)?.map(|query| ou_log_redaction::redact_log_string(&query)))
+            };
+            Ok(json!({
+                "waitingPid": row.try_get::<i32, _>("waiting_pid")?,
+                "waitingSeconds": row.try_get::<Option<f64>, _>("waiting_seconds")?,
+                "waitEvent": text("wait_event")?,
+                "waitingQuery": statement("waiting_query")?,
+                "blockingPid": row.try_get::<i32, _>("blocking_pid")?,
+                "blockingState": text("blocking_state")?,
+                "blockingSeconds": row.try_get::<Option<f64>, _>("blocking_seconds")?,
+                "blockingQuery": statement("blocking_query")?,
+            }))
         })
-        .collect();
-
-    json_ok(json!({
-        "checked": true,
-        "waits": waits,
-    }))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
 // 13. Scheduled Jobs (`GET /api/admin/health/scheduled-jobs`)
 // ---------------------------------------------------------------------------
 
+/// Every scheduled job with what its runs say of it, the worst first, or why
+/// they could not be listed.
 async fn collect_scheduled_jobs(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "checked": false,
-            "checkedAt": now,
-            "jobs": [],
-        });
+    let now = Utc::now();
+    let read = match state.scheduled_jobs() {
+        Some(jobs) => jobs.read(now).await,
+        None => Err(ScheduledJobsUnread::NoJobsHere),
     };
-
-    let mut jobs = Vec::new();
-    if pg_table_exists(pool, "ou_cron_leases").await {
-        if let Ok(rows) = sqlx::query(
-            r#"
-            SELECT "job_name", "owner_id", "lease_expires_at", "updated_at"
-            FROM "ou_cron_leases"
-            WHERE NOT starts_with("job_name", 'queue-worker:')
-            ORDER BY "job_name" ASC
-            LIMIT 200
-            "#,
-        )
-        .fetch_all(pool)
-        .await
-        {
-            for row in rows {
-                let job_name: String = row.try_get("job_name").unwrap_or_default();
-                let lease_expires: DateTime<Utc> = row
-                    .try_get("lease_expires_at")
-                    .unwrap_or_else(|_| Utc::now());
-                let updated_at: DateTime<Utc> =
-                    row.try_get("updated_at").unwrap_or_else(|_| Utc::now());
-                let active = lease_expires > Utc::now();
-                jobs.push(json!({
-                    "name": job_name,
-                    "ownerId": row.try_get::<String, _>("owner_id").unwrap_or_default(),
-                    "leaseExpiresAt": lease_expires.to_rfc3339(),
-                    "lastRun": {
-                        "attemptedAt": updated_at.to_rfc3339(),
-                        "outcome": if active { "running" } else { "succeeded" },
-                        "startedAt": updated_at.to_rfc3339(),
-                        "finishedAt": if active { Value::Null } else { Value::String(updated_at.to_rfc3339()) },
-                        "durationMs": Value::Null,
-                        "succeededAt": updated_at.to_rfc3339(),
-                        "failedAt": Value::Null,
-                        "error": Value::Null,
-                        "failuresInARow": 0,
-                        "skipsInARow": 0,
-                    },
-                }));
-            }
-        }
+    if let Err(ScheduledJobsUnread::RecordsUnreadable(err)) = &read {
+        tracing::error!(error = %err, "Could not read when the scheduled jobs last ran.");
     }
-
-    json!({
-        "checked": true,
-        "checkedAt": now,
-        "jobs": jobs,
-    })
+    scheduled_jobs_answer(&read, now)
 }
 
 pub(crate) async fn handle_get_scheduled_jobs(State(state): State<AdminState>) -> Response {
@@ -1551,8 +1342,10 @@ pub(crate) async fn handle_get_visitor_addresses(State(state): State<AdminState>
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(1);
 
+    // The addresses people sign in from are not counted by this release yet:
+    // said as not checked, never as none that several people share.
     json_ok(json!({
-        "checked": true,
+        "checked": false,
         "windowDays": 7,
         "minimumPeople": 3,
         "trustedProxyHops": trusted_hops,
@@ -1565,78 +1358,195 @@ pub(crate) async fn handle_get_visitor_addresses(State(state): State<AdminState>
 // 15. Network (`GET /api/admin/health/network` & `POST /api/admin/health/network`)
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
-    if let Some(cached) = state.last_network_check() {
-        return json_ok(cached);
-    }
-    json_ok(json!({
-        "checked": false,
-        "checkedAt": Utc::now().to_rfc3339(),
-        "result": Value::Null,
-        "findings": [],
-    }))
-}
+/// How long each of the page's reads may take (`NETWORK_PAGE_READ_TIMEOUT_MS`):
+/// one that takes longer is shown as not read, so the page answers within
+/// seconds whatever is slow.
+const NETWORK_PAGE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(crate) async fn handle_post_network(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let host = state.ingress.host.to_string();
-    let start = Instant::now();
-    let mut addresses = Vec::new();
-    let outcome;
-    let mut err_msg: Option<String> = None;
-
-    if host.is_empty() {
-        outcome = "skipped";
-    } else {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            tokio::net::lookup_host((host.as_str(), 443)),
-        )
-        .await
-        {
-            Ok(Ok(addrs)) => {
-                for addr in addrs.take(8) {
-                    addresses.push(addr.ip().to_string());
-                }
-                outcome = "ok";
-            }
-            Ok(Err(e)) => {
-                outcome = "dns-failed";
-                err_msg = Some(e.to_string());
-            }
-            Err(_) => {
-                outcome = "timed-out";
-                err_msg = Some("DNS lookup timed out".to_string());
-            }
+/// One of the page's reads, within [`NETWORK_PAGE_READ_TIMEOUT`] (`readWithin`):
+/// `None` when it fails or takes longer, said in the log.
+async fn read_within<T, E: std::fmt::Display>(
+    read: impl std::future::Future<Output = Result<T, E>>,
+    what: &str,
+) -> Option<T> {
+    match tokio::time::timeout(NETWORK_PAGE_READ_TIMEOUT, read).await {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(err)) => {
+            tracing::error!("Network & domains could not read {what}: {err}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                "Network & domains: {what} took over {} ms to read, and is shown as not read.",
+                NETWORK_PAGE_READ_TIMEOUT.as_millis()
+            );
+            None
         }
     }
-    let latency_ms = start.elapsed().as_millis() as u64;
+}
 
-    let payload = json!({
-        "checked": true,
-        "checkedAt": now,
-        "result": {
-            "checkedAt": now,
-            "resolvers": [],
-            "hosts": [{
-                "service": "host",
-                "host": host,
-                "port": 443,
-                "isTls": true,
-                "usesProxy": false,
-                "outcome": outcome,
-                "via": Value::Null,
-                "latencyMs": latency_ms,
-                "addresses": addresses,
-                "issuer": Value::Null,
-                "error": err_msg,
-            }],
+/// The page around what the Network check found (`readNetworkPage`): HOST's
+/// certificate, the visitor addresses and the custom domains, each within its
+/// time; none runs a check. The address check is not kept by this release
+/// (#14868 lists it), so Your address reads as not checked.
+async fn read_network_page(
+    state: &AdminState,
+    network: Option<crate::network_check::NetworkCheckResult>,
+) -> crate::network_page::NetworkPageAnswer {
+    use crate::network_page::{
+        build, read_custom_domain_certificate_counts, read_custom_domain_counts, NetworkPageFacts,
+        NetworkPageVisitors, VisitorAddress,
+    };
+    let now = Utc::now();
+    let settings = state.health_settings();
+    let tls = &settings.tls_certificates;
+    let pool = state.postgres_pool();
+    let cache = state.cache_backend().map(|cache| cache.as_ref());
+    let unread = || async { Err::<(), String>("PostgreSQL is not attached".to_string()) };
+    let (served, visitors, counts, certificates, issues) = tokio::join!(
+        read_within(
+            async {
+                Ok::<_, String>(
+                    crate::tls_certificates::check_served_certificate(tls, now, false).await,
+                )
+            },
+            "the certificate people get at HOST",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => {
+                        crate::shared_visitor_addresses::read_shared_visitor_addresses(pool, now)
+                            .await
+                            .map(Some)
+                    }
+                    None => Ok(None),
+                }
+            },
+            "the visitor addresses",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => read_custom_domain_counts(pool)
+                        .await
+                        .map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Default::default()),
+                }
+            },
+            "the custom domains",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => read_custom_domain_certificate_counts(pool, cache, tls, now)
+                        .await
+                        .map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Default::default()),
+                }
+            },
+            "the custom domains' certificates",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => {
+                        crate::tls_certificates::read_primary_host_tls_certificate_issues(
+                            pool, cache, tls, now,
+                        )
+                        .await
+                        .map_err(|err| err.to_string())
+                    }
+                    None => unread().await.map(|()| Vec::new()),
+                }
+            },
+            "HOST's certificate",
+        ),
+    );
+    let visitors = NetworkPageVisitors {
+        trusted_proxy_hops: settings.trusted_proxy_hops,
+        window_days: crate::shared_visitor_addresses::WINDOW_DAYS,
+        shared_addresses: visitors.flatten().map(|addresses| {
+            addresses
+                .into_iter()
+                .map(|entry| VisitorAddress {
+                    address: entry.address,
+                    people: entry.people,
+                })
+                .collect()
+        }),
+    };
+    // HTTP_PROTOCOL://HOST, as the server is set up: the address people open
+    // (`AddressCheck.targetOf`), when HOST is one.
+    let public_address = crate::network_page::public_address_of(&state.ingress.host, tls.is_https);
+    build(
+        NetworkPageFacts {
+            install_kind: Some(settings.install_kind),
+            public_address,
+            address: None,
+            served_certificate: served.flatten(),
+            visitors: Some(visitors),
+            custom_domain_counts: counts,
+            custom_domain_certificates: certificates,
+            tls_certificate_issues: issues,
+            network,
         },
-        "findings": [],
-    });
+        now,
+    )
+}
 
-    state.set_last_network_check(payload.clone());
-    json_ok(payload)
+/// `{ result, page }`: what the Network check found, or null when none ran in
+/// the last day, and Network & domains built around it (`answerNetworkCheck`).
+async fn network_answer(
+    state: &AdminState,
+    result: Option<crate::network_check::NetworkCheckResult>,
+) -> Value {
+    let page = read_network_page(state, result.clone()).await;
+    json!({
+        "result": result,
+        "page": page,
+    })
+}
+
+/// `GET /api/admin/health/network`: what the last check found, kept for a day,
+/// never a new one - loading the Health page, the doctor and the support
+/// bundle only read.
+pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
+    let result = state.network_check_store().read(Utc::now()).await;
+    json_ok(network_answer(&state, result).await)
+}
+
+/// `POST /api/admin/health/network`: a Network check now, of the hosts this
+/// server's settings use, kept for a day (`runNetworkCheck`). A body asking for
+/// the address check too (`{ address: true }`) is answered with none: this
+/// release does not run it yet (#14868).
+pub(crate) async fn handle_post_network(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(source) = state.network_settings() else {
+        return server_error(
+            &headers,
+            "The Network check cannot read this server's settings in this process.",
+        );
+    };
+    let settings = match source.read().await {
+        Ok(settings) => settings,
+        Err(err) => {
+            tracing::error!("The Network check could not read this server's settings: {err}");
+            return server_error(
+                &headers,
+                "The Network check could not read this server's settings.",
+            );
+        }
+    };
+    let targets = crate::network_targets::build(&settings);
+    let options = Arc::clone(state.network_check_options());
+    let result = state
+        .network_check_store()
+        .run(async move { crate::network_check::run(targets, &options).await })
+        .await;
+    json_ok(network_answer(&state, Some(result)).await)
 }
 
 // ---------------------------------------------------------------------------
@@ -1650,11 +1560,14 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     let ch_capacity = collect_clickhouse_capacity(state).await;
     let ch_mutations = collect_clickhouse_mutations(state).await;
     let running_processes = collect_running_processes(state).await;
+    // Every server process, and the boots that ended in the last day, without
+    // the settings' fingerprints, which never leave the server.
+    let processes = collect_processes(state).await;
     let fleet = collect_fleet(state).await;
     let versions = collect_versions(state).await;
     let queue_failures = collect_queue_failures(state).await;
     let job_failures = collect_job_failures(state).await;
-    let delivery = collect_delivery(state).await;
+    let delivery = collect_delivery_bundle(state).await;
     let receiving = collect_receiving(state, 30).await;
     // The last 30 days, counted in UTC; whoever saved settings named by their
     // id alone: the bundle leaves the server.
@@ -1669,6 +1582,9 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     .and_then(|answer| serde_json::to_value(answer).ok())
     .unwrap_or(Value::Null);
     let instance_health_logs = collect_instance_health_logs(state, 100).await;
+    // PostgreSQL's read replica: whether it answers, the reads it failed and where the reads it
+    // could serve went (Node's `postgresReadReplica`).
+    let read_replica = read_replica_diagnostics(state.read_replica()).await;
 
     let (backup_last_run, host_checks) = match state.postgres_pool() {
         Some(pool) => {
@@ -1704,7 +1620,9 @@ async fn build_support_bundle(state: &AdminState) -> Value {
         "migrations": migrations,
         "clickhouseCapacity": ch_capacity,
         "clickhouseMutations": ch_mutations,
+        "postgresReadReplica": read_replica,
         "runningProcesses": running_processes,
+        "processes": processes,
         "fleet": fleet,
         "versions": versions,
         "queueFailures": queue_failures,
@@ -3170,6 +3088,7 @@ async fn adopt_encryption_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration as ChronoDuration;
 
     #[test]
     fn backup_run_preserves_verification_and_merges_restore_checks() {

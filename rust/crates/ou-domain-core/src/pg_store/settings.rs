@@ -1,41 +1,37 @@
-//! Stored files, custom fields, custom domains, a project's own domains, ACME
-//! challenges and what GitHub tells the server, in the tables Node keeps
-//! them in: `File`; the custom field definition tables and the `customFields`
-//! of the records holding their values; `StatusPageDomain`,
-//! `DashboardDomain` and `FormDomain`; `Domain`; `AcmeChallenge`; and the
-//! GitHub App installation a `Project` and a `CodeRepository` hold.
+//! Stored files, custom fields, a project's own domains, ACME challenges and
+//! what GitHub tells the server, in the tables Node keeps them in: `File`;
+//! the custom field definition tables and the `customFields` of the records
+//! holding their values; `Domain`; `AcmeChallenge`; and the GitHub App
+//! installation a `Project` and a `CodeRepository` hold. (A custom domain's
+//! row is [`crate::custom_domain_certificates::domains`]'.)
 //!
 //! What Node decides per request, as the person asking, no row says, so the
 //! store says the least it can: whether a record that person may read shows
 //! a private image (Node reads every record showing it as them,
 //! `ShownImageAccess`) reads as no record, and who may read a record's
 //! custom field files (Node reads the record as them) as nobody, so only a
-//! master admin downloads one. Kept in no column, so read as nothing: a
-//! custom domain's certificate status, and its labels (Node's domains carry
-//! none). A GitHub connection someone started Node keeps in its cache,
-//! bound to their browser (`WorkspaceOAuthState`); this store keeps it in
-//! this server's memory, so it is finished on the server that started it.
+//! master admin downloads one. A GitHub connection someone started Node
+//! keeps in its cache, bound to their browser (`WorkspaceOAuthState`); this
+//! store keeps it in this server's memory, so it is finished on the server
+//! that started it.
 
 use super::{
     failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore,
     GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE, SYSTEM_ACTOR,
 };
-use crate::custom_domains;
 use crate::shown_image_access;
 use crate::state::{
-    AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
-    CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
-    GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
-    GitHubPullRequestTrackUpdate, SettingsStore, StoredFileRecord,
+    AcmeChallengeRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
+    CustomFieldRecordEntry, DomainRecord, GitHubCodeRepositoryRecord, GitHubConnectStateRecord,
+    GitHubInstallationRepository, SettingsStore, StoredFileRecord,
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use ou_db_pg::{list_order_spec, InteractionProps};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
-use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -177,13 +173,6 @@ const COUNT_VALUES: &str = r#"SELECT "held"."value" AS "value", COUNT(*)::int AS
   ORDER BY COUNT(*) DESC, "held"."value" ASC
   LIMIT $3"#;
 
-/// A custom domain written as given, but for its project, its page and its
-/// apex domain, which a domain never changes; nothing when nothing changed.
-const UPDATE_CUSTOM_DOMAIN: &str = r#"UPDATE "{table}" AS d SET "fullDomain" = $2,
-    "cnameVerificationToken" = $3, "isCnameVerified" = $4, "isSslProvisioned" = $5,
-    "isCustomCertificate" = $6, "version" = d."version" + 1, "updatedAt" = now()
-    WHERE d."_id" = $1 AND d."deletedAt" IS NULL"#;
-
 /// A project's domain written as given, a new one with Node's slug; nothing
 /// when nothing changed.
 const UPSERT_DOMAIN: &str = r#"
@@ -261,45 +250,6 @@ fn stored_file(row: &PgRow) -> Result<StoredFileRecord, sqlx::Error> {
             .try_get::<Option<Vec<u8>>, _>("file")?
             .unwrap_or_default(),
         readable_record_project_ids: Vec::new(),
-    })
-}
-
-/// Where one kind of custom domain is kept: its table, and the column
-/// naming the page it serves.
-const fn domain_table(kind: CustomDomainKind) -> (&'static str, &'static str) {
-    (
-        match kind {
-            CustomDomainKind::StatusPage => "StatusPageDomain",
-            CustomDomainKind::Dashboard => "DashboardDomain",
-            CustomDomainKind::Form => "FormDomain",
-        },
-        kind.parent_column(),
-    )
-}
-
-/// The custom domains of `kind` the statement `filter` picks.
-fn custom_domains_query(kind: CustomDomainKind, filter: &str) -> String {
-    let (table, parent) = domain_table(kind);
-    format!(
-        r#"SELECT "_id", "projectId", "{parent}" AS "parentId", "fullDomain",
-           "cnameVerificationToken", "isCnameVerified", "isSslProvisioned",
-           "isCustomCertificate" FROM "{table}" WHERE "deletedAt" IS NULL AND {filter}"#
-    )
-}
-
-fn custom_domain(kind: CustomDomainKind, row: &PgRow) -> Result<CustomDomainRecord, sqlx::Error> {
-    Ok(CustomDomainRecord {
-        id: row.try_get::<Uuid, _>("_id")?.to_string(),
-        kind,
-        project_id: uuid_text(row, "projectId")?.unwrap_or_default(),
-        parent_id: uuid_text(row, "parentId")?.unwrap_or_default(),
-        full_domain: text(row, "fullDomain")?,
-        cname_verification_token: text(row, "cnameVerificationToken")?,
-        is_cname_verified: flag(row, "isCnameVerified")?,
-        is_ssl_provisioned: flag(row, "isSslProvisioned")?,
-        is_custom_certificate: flag(row, "isCustomCertificate")?,
-        label_ids: Vec::new(),
-        certificate_status: String::new(),
     })
 }
 
@@ -587,109 +537,6 @@ impl SettingsStore for PgCoreStore {
         .await
         .map_err(failed)?;
         Ok(project.map(|project| project.to_string()))
-    }
-
-    async fn get_custom_domain(
-        &self,
-        kind: CustomDomainKind,
-        id: &str,
-    ) -> Result<Option<CustomDomainRecord>, DomainError> {
-        let Some(id) = id_of(id) else {
-            return Ok(None);
-        };
-        let row = sqlx::query(sqlx::AssertSqlSafe(custom_domains_query(
-            kind,
-            r#""_id" = $1"#,
-        )))
-        .bind(id)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(failed)?;
-        row.map(|row| custom_domain(kind, &row))
-            .transpose()
-            .map_err(failed)
-    }
-
-    async fn list_custom_domains_for_parent(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        let Some(parent) = id_of(parent_id) else {
-            return Ok(Vec::new());
-        };
-        let (_, column) = domain_table(kind);
-        let rows = sqlx::query(sqlx::AssertSqlSafe(custom_domains_query(
-            kind,
-            &format!(r#""{column}" = $1 ORDER BY "createdAt" DESC, "_id""#),
-        )))
-        .bind(parent)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        rows.iter()
-            .map(|row| custom_domain(kind, row))
-            .collect::<Result<_, _>>()
-            .map_err(failed)
-    }
-
-    async fn list_custom_domains_for_parent_as_caller(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-        props: &InteractionProps,
-        billing_enabled: bool,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        custom_domains::list_custom_domains_for_parent_pg(
-            self.pool(),
-            self.encryption_secret.as_deref().unwrap_or_default(),
-            self.previous_encryption_secret.as_deref(),
-            billing_enabled,
-            kind,
-            parent_id,
-            props,
-        )
-        .await
-    }
-
-    async fn get_acme_certificate_expiries(
-        &self,
-        domains: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-        custom_domains::get_acme_certificate_expiries_pg(self.pool(), domains).await
-    }
-
-    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {
-        let (table, _) = domain_table(domain.kind);
-        let sql = format!(
-            r#"{} AND ("fullDomain", "cnameVerificationToken", "isCnameVerified",
-               "isSslProvisioned", "isCustomCertificate") IS DISTINCT FROM ($2, $3, $4, $5, $6)
-               RETURNING 1"#,
-            UPDATE_CUSTOM_DOMAIN.replace("{table}", table)
-        );
-        let changed = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(required_id(&domain.id)?)
-            .bind(&domain.full_domain)
-            .bind(&domain.cname_verification_token)
-            .bind(domain.is_cname_verified)
-            .bind(domain.is_ssl_provisioned)
-            .bind(domain.is_custom_certificate)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
-        if changed.is_some()
-            || self
-                .get_custom_domain(domain.kind, &domain.id)
-                .await?
-                .is_some()
-        {
-            return Ok(());
-        }
-        // A custom domain is made through its CRUD API, under a domain of
-        // its project; this store only changes one.
-        Err(DomainError::NotFound(
-            "Custom domain not found.".to_string(),
-        ))
     }
 
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
@@ -1006,8 +853,7 @@ impl SettingsStore for PgCoreStore {
     ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
         let row = sqlx::query(
             r#"SELECT cr."_id", cr."projectId", cr."name", cr."organizationName",
-                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId",
-                      cr."gitHubTriggerLabel", cr."isGitHubCommandsEnabled"
+                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId"
                FROM "CodeRepository" cr
                INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
                WHERE cr."gitHubAppInstallationId" = $1
@@ -1041,148 +887,7 @@ impl SettingsStore for PgCoreStore {
                 .map_err(failed)?
                 .unwrap_or_else(|| "main".to_string()),
             git_hub_app_installation_id: row.try_get("gitHubAppInstallationId").map_err(failed)?,
-            git_hub_trigger_label: row.try_get("gitHubTriggerLabel").map_err(failed)?,
-            is_github_commands_enabled: row
-                .try_get::<Option<bool>, _>("isGitHubCommandsEnabled")
-                .map_err(failed)?
-                .unwrap_or(true),
         }))
-    }
-
-    async fn enqueue_github_ai_run(
-        &self,
-        project_id: &str,
-        code_repository_id: &str,
-        command_type: &str,
-        surface: &str,
-        conversation_number: u64,
-        instruction: &str,
-    ) -> Result<String, DomainError> {
-        let (Some(pid), Some(repo_id)) = (id_of(project_id), id_of(code_repository_id)) else {
-            return Err(DomainError::BadData(
-                "Invalid project or repository ID.".into(),
-            ));
-        };
-        let task_type = crate::github::github_task_type_for(command_type, surface)?;
-        let number = i64::try_from(conversation_number).map_err(|_| {
-            DomainError::BadData("The issue or pull request number is out of range.".into())
-        })?;
-        let number_key = if surface == "PullRequest" {
-            "pullRequestNumber"
-        } else {
-            "issueNumber"
-        };
-        // The run carries what the person asked, where, and how to answer them
-        // (`taskContext.github`, Node's `GitHubTaskContext`): a Runner takes it by its recipe.
-        let run_id = Uuid::new_v4();
-        let inserted = sqlx::query(
-            r#"INSERT INTO "AIRun"
-               ("_id", "projectId", "codeRepositoryId", "runType", "status", "codeFixTaskType",
-                "taskContext", "attemptCount", "autoRetryCount", "handedBackCount",
-                "needsUserInput", "codeFixRecommendation", "createdByActorType", "version",
-                "createdAt", "updatedAt")
-               SELECT $1, $2, cr."_id", 'CodeFix', 'Queued', $5,
-                      jsonb_build_object('github', jsonb_build_object(
-                          'codeRepositoryId', cr."_id"::text,
-                          'installationId', cr."gitHubAppInstallationId",
-                          'organizationName', cr."organizationName",
-                          'repositoryName', cr."repositoryName",
-                          'commandType', $6::text,
-                          'instruction', $7::text,
-                          $8::text, $9::bigint
-                      )),
-                      0, 0, 0, false, 'NotRecommended', $4, 1, now(), now()
-               FROM "CodeRepository" cr
-               WHERE cr."_id" = $3 AND cr."projectId" = $2 AND cr."deletedAt" IS NULL"#,
-        )
-        .bind(run_id)
-        .bind(pid)
-        .bind(repo_id)
-        .bind(SYSTEM_ACTOR)
-        .bind(task_type)
-        .bind(command_type)
-        .bind(instruction)
-        .bind(number_key)
-        .bind(number)
-        .execute(self.pool())
-        .await
-        .map_err(failed)?;
-        if inserted.rows_affected() == 0 {
-            return Err(DomainError::BadData(
-                "The repository for this task is no longer connected.".into(),
-            ));
-        }
-        Ok(run_id.to_string())
-    }
-
-    async fn update_open_fix_pull_requests(
-        &self,
-        installation_id: &str,
-        org: &str,
-        repo: &str,
-        pr_number: i32,
-        update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        let res = if update.state.eq_ignore_ascii_case("Synchronize") {
-            sqlx::query(
-                r#"UPDATE "AIAgentTaskPullRequest" pr
-                   SET "nextSyncAt" = now(), "version" = pr."version" + 1, "updatedAt" = now()
-                   FROM "CodeRepository" cr
-                   INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
-                   WHERE pr."codeRepositoryId" = cr."_id"
-                     AND pr."pullRequestNumber" = $4
-                     AND pr."pullRequestState" = 'open'
-                     AND pr."deletedAt" IS NULL
-                     AND cr."deletedAt" IS NULL
-                     AND cr."gitHubAppInstallationId" = $1
-                     AND p."gitHubAppInstallationId" = $1
-                     AND LOWER(cr."organizationName") = LOWER($2)
-                     AND LOWER(cr."repositoryName") = LOWER($3)"#,
-            )
-            .bind(installation_id)
-            .bind(org)
-            .bind(repo)
-            .bind(pr_number)
-            .execute(self.pool())
-            .await
-            .map_err(failed)?
-        } else {
-            let new_state = if update.state.eq_ignore_ascii_case("Merged") {
-                "merged"
-            } else {
-                "closed"
-            };
-            sqlx::query(
-                r#"UPDATE "AIAgentTaskPullRequest" pr
-                   SET "pullRequestState" = $5,
-                       "mergeCommitSha" = COALESCE($6, pr."mergeCommitSha"),
-                       "mergedAt" = COALESCE($7, pr."mergedAt"),
-                       "version" = pr."version" + 1,
-                       "updatedAt" = now()
-                   FROM "CodeRepository" cr
-                   INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
-                   WHERE pr."codeRepositoryId" = cr."_id"
-                     AND pr."pullRequestNumber" = $4
-                     AND pr."pullRequestState" = 'open'
-                     AND pr."deletedAt" IS NULL
-                     AND cr."deletedAt" IS NULL
-                     AND cr."gitHubAppInstallationId" = $1
-                     AND p."gitHubAppInstallationId" = $1
-                     AND LOWER(cr."organizationName") = LOWER($2)
-                     AND LOWER(cr."repositoryName") = LOWER($3)"#,
-            )
-            .bind(installation_id)
-            .bind(org)
-            .bind(repo)
-            .bind(pr_number)
-            .bind(new_state)
-            .bind(update.merge_commit_sha)
-            .bind(update.merged_at)
-            .execute(self.pool())
-            .await
-            .map_err(failed)?
-        };
-        Ok(res.rows_affected())
     }
 }
 

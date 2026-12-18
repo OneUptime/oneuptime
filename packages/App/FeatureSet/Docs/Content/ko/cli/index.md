@@ -27,7 +27,7 @@ OneUptime API의 모든 리소스는 명령이며, 450개가 넘습니다. `inci
 ## 시작하기 전에
 
 - **Node.js와 npm**: CLI를 설치할 현재 LTS 릴리스.
-- **CLI가 빌드된 컴퓨터**: glibc 2.38 이상의 x64 또는 arm64 Linux(예: Ubuntu 24.04, Debian 13, Fedora 39, RHEL 10 이후), Intel 또는 Apple 실리콘의 macOS, x64의 Windows. Alpine Linux 등 glibc가 없는 Linux 시스템은 아직 지원하지 않습니다.
+- **CLI가 빌드된 컴퓨터**: 배포판에 관계없이 x64 또는 arm64 Linux(Alpine, Debian 12, Ubuntu 22.04 포함), Intel 또는 Apple 실리콘의 macOS, x64 또는 arm64의 Windows.
 - **프로젝트의 API 키.** **프로젝트 설정 → 고급 → API 키**에서 **API 키 만들기**로 만듭니다. [API 키 만들기](/docs/api-reference/api-reference#api-키-만들기)를 참조하세요.
 - **OneUptime Cloud에서는 Growth 플랜 이상.** 프로젝트의 API 키는 이 플랜에서만 작동합니다. [플랜 미만의 API 키와 SCIM](/docs/api-reference/api-reference#플랜-미만의-api-키와-scim)을 참조하세요.
 

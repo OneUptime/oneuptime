@@ -1,15 +1,16 @@
 //! Wave 1 (`#13739`) — `FileAPI`, `CustomFieldFileAPI`, `GlobalConfigAPI`, `IPWhitelistAPI`,
-//! `CustomFieldDefinitionAPI`, `NotificationAPI`, `CustomDomainRoutes` (`StatusPageDomain`,
-//! `DashboardDomain`, `FormDomain`), `DomainAPI`, `AcmeChallengeAPI`, and `GitHubAPI`.
+//! `CustomFieldDefinitionAPI`, `NotificationAPI`, `DomainAPI`, `AcmeChallengeAPI`, and
+//! `GitHubAPI`.
 
 use crate::custom_domains::{
     self, CustomDomainDnsCheckResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
 };
 use crate::github;
 use crate::reauthentication;
+use crate::sign_in_clearing;
 use crate::state::{
-    CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
-    ServerAlertDestination, StoredFileRecord, UserRecord,
+    CoreDomainState, GitHubConnectStateRecord, GlobalConfigState, ServerAlertDestination,
+    StoredFileRecord, UserRecord,
 };
 use crate::users::iso_millis;
 use crate::{
@@ -26,11 +27,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use ou_admin::server_setup_backups::{
+    evaluate_backups, read_backup_schedule, read_backup_script_run, read_last_backup,
+    read_restore_drills, restore_checks_json, with_restore_checks, BackupFacts, BackupsCheck,
+    BackupsStatus, BACKUPS_FEATURE,
+};
 use ou_auth::HttpProtocol;
 use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, preset_of,
     server_products_off, switchable_products, ProductKey, ServerProductsPreset,
@@ -48,9 +53,18 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
+use ou_notifications::webhook_address::mask_webhook_address;
+use ou_notifications::workspace_app_health::{
+    summarize, workspace_app_statuses, WorkspaceAppState, WorkspaceAppStatus,
+};
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
-use ou_workers::executors::server_alert_destinations::{mask_address, read_destinations};
+use ou_workers::executors::server_alert_card::{
+    destination_from_input, destination_problem, destination_server_problem, destination_to_stored,
+    is_full, is_valid_uuid, problems,
+};
+use ou_workers::executors::server_alert_destinations::{read_destinations, DestinationKind};
 use ou_workers::executors::server_alert_test::test_answer;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -287,81 +301,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
         );
     }
 
-    // Mount shared CustomDomainRoutes for StatusPageDomain, DashboardDomain, and FormDomain.
-    for kind in [
-        CustomDomainKind::StatusPage,
-        CustomDomainKind::Dashboard,
-        CustomDomainKind::Form,
-    ] {
-        let base = kind.crud_path();
-        router = router
-            .route(
-                &format!("{base}/verify-cname/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_verify_cname(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/check-dns/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_check_dns(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/order-ssl/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_order_ssl(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/reissue-ssl/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_reissue_ssl(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/server-readiness"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_server_readiness(st, kind, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/certificates/{{parentId}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(parent_id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_certificates(st, kind, parent_id, headers, qp).await
-                    },
-                ),
-            );
-    }
-
     router
 }
 
@@ -571,7 +510,7 @@ pub fn parse_byte_range(range: Option<&str>, total: usize) -> ByteRange {
 /// is a raster image or a playable video and not asked for as an attachment,
 /// downloaded otherwise; with HTTP `Range` / `206 Partial Content` +
 /// `Accept-Ranges: bytes` support so Safari/iOS play uploaded videos (`#14421` Finding 8).
-fn build_file_response(
+pub(crate) fn build_file_response(
     file: &StoredFileRecord,
     as_attachment: bool,
     is_public: bool,
@@ -965,19 +904,68 @@ async fn global_config_vars(
     })))
 }
 
-/// Whether `user` has any local sign-in setting saved that SSO-only clearing
-/// counts and removes (Node's `hasLocalSignInSettings` in `LocalSignInClearing.ts`).
-fn user_has_saved_local_sign_in(u: &UserRecord) -> bool {
-    u.has_local_sign_in
-        || u.password_hash.is_some()
-        || u.reset_password_token_hash.is_some()
-        || u.enable_two_factor_auth
-        || !u.totp_authenticators.is_empty()
-        || !u.backup_code_hashes.is_empty()
-        || !u.webauthn_credentials.is_empty()
+/// Builds one channel status entry matching Node's `ServerChannelStatus`.
+/// A stored entry's text, when it says something.
+fn entry_text<'a>(entry: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str> {
+    entry
+        .and_then(|entry| entry.get(key))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
 }
 
-/// Builds one channel status entry matching Node's `ServerChannelStatus`.
+/// Since when a channel fails, and why (`ServerSendingStatusUtil.getFailure`): its sends
+/// refused - or, while they go out, its credentials refused when they were last checked
+/// (#12949), or the messages they sent not delivered (#12936), which the words tell apart. A
+/// send refused says more, and is said first.
+struct ChannelFailure<'a> {
+    failing_since: Option<&'a str>,
+    last_failure: Option<&'a str>,
+    is_undelivered: bool,
+    is_credentials_refused: bool,
+}
+
+fn channel_failure(entry: Option<&Map<String, Value>>) -> ChannelFailure<'_> {
+    let failing_since = entry_text(entry, "failingSince");
+    let delivery_failing_since = entry_text(entry, "deliveryFailingSince");
+    let credentials_problem = entry_text(entry, "credentialsProblem");
+    if failing_since.is_some()
+        || (delivery_failing_since.is_none() && credentials_problem.is_none())
+    {
+        return ChannelFailure {
+            failing_since,
+            last_failure: entry_text(entry, "lastFailure"),
+            is_undelivered: false,
+            is_credentials_refused: false,
+        };
+    }
+    if credentials_problem.is_some() {
+        return ChannelFailure {
+            failing_since: entry_text(entry, "credentialsFailingSince")
+                .or_else(|| entry_text(entry, "credentialsCheckedAt")),
+            last_failure: credentials_problem,
+            is_undelivered: false,
+            is_credentials_refused: true,
+        };
+    }
+    ChannelFailure {
+        failing_since: delivery_failing_since,
+        last_failure: entry_text(entry, "lastDeliveryFailure"),
+        is_undelivered: true,
+        is_credentials_refused: false,
+    }
+}
+
+/// Whether a channel fails (`ServerSendingStatusUtil.getState`): its sends fail, the messages
+/// it sent are not delivered, or the provider refused its credentials when they were last
+/// checked.
+fn is_channel_failing(entry: Option<&Map<String, Value>>) -> bool {
+    ["failingSince", "deliveryFailingSince", "credentialsProblem"]
+        .into_iter()
+        .any(|key| entry_text(entry, key).is_some())
+}
+
+/// Where one of the server's channels stands, as a master admin reads it
+/// (`ServerSendingStatusUtil.getStatus`).
 fn build_server_channel_status(
     channel: &str,
     configured: bool,
@@ -987,19 +975,11 @@ fn build_server_channel_status(
     let entry = health
         .and_then(|h| h.get(channel))
         .and_then(Value::as_object);
-    let last_worked_at = entry
-        .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-    let failing_since = entry
-        .and_then(|e| e.get("failingSince"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-    let last_failure = entry
-        .and_then(|e| e.get("lastFailure"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-    let (state, problem) = if !configured || set_up_problem.is_some() {
+    let last_worked_at =
+        entry_text(entry, "lastWorkedAt").or_else(|| entry_text(entry, "lastSucceededAt"));
+    let failure = channel_failure(entry);
+    let is_set_up = configured && set_up_problem.is_none();
+    let (state, problem) = if !is_set_up {
         (
             "not-set-up",
             set_up_problem.or(match channel {
@@ -1010,22 +990,81 @@ fn build_server_channel_status(
                 _ => Some("Not set up."),
             }),
         )
-    } else if failing_since.is_some() {
+    } else if is_channel_failing(entry) {
         ("failing", None)
     } else if last_worked_at.is_some() {
         ("working", None)
     } else {
         ("untested", None)
     };
-    json!({
-        "channel": channel,
-        "state": state,
-        "hasWorked": last_worked_at.is_some(),
-        "lastWorkedAt": last_worked_at,
-        "failingSince": if state == "failing" { failing_since } else { None },
-        "lastFailure": if state == "failing" { last_failure } else { None },
-        "setUpProblem": problem,
-    })
+    let is_failing = state == "failing";
+    let mut status = Map::new();
+    status.insert("channel".to_string(), json!(channel));
+    status.insert("state".to_string(), json!(state));
+    status.insert("hasWorked".to_string(), json!(last_worked_at.is_some()));
+    status.insert("lastWorkedAt".to_string(), json!(last_worked_at));
+    status.insert(
+        "failingSince".to_string(),
+        json!(failure.failing_since.filter(|_| is_failing)),
+    );
+    status.insert(
+        "lastFailure".to_string(),
+        json!(failure.last_failure.filter(|_| is_failing)),
+    );
+    status.insert("setUpProblem".to_string(), json!(problem));
+    if is_failing && failure.is_undelivered {
+        status.insert("isUndelivered".to_string(), json!(true));
+    }
+    // When the credentials were last checked, and what was found (#12949).
+    if let (true, Some(checked_at)) = (is_set_up, entry_text(entry, "credentialsCheckedAt")) {
+        status.insert("credentialsCheckedAt".to_string(), json!(checked_at));
+        if let (Some(unchecked), None) = (
+            entry_text(entry, "credentialsUnchecked"),
+            entry_text(entry, "credentialsProblem"),
+        ) {
+            status.insert("credentialsUnchecked".to_string(), json!(unchecked));
+        }
+    }
+    if is_failing && failure.is_credentials_refused {
+        status.insert("isCredentialsRefused".to_string(), json!(true));
+    }
+    Value::Object(status)
+}
+
+/// Where the server's email, SMS, calls and push stand
+/// (`ServerSendingStatus.getStatusesFrom`), as Settings > Emails and the server
+/// setup checklist both read them.
+struct ServerChannelStatuses {
+    email: Value,
+    sms: Value,
+    call: Value,
+    push: Value,
+}
+
+/// Each of the server's own channels. Whether one is set up follows its
+/// set-up problem alone, as Node's `ServerSendingStatus.getStatusFrom` decided
+/// it: `email_configured` and `twilio_configured` say whether the server can
+/// send, which a channel set up but refused before it ever sent cannot. That
+/// channel is failing, in the provider's words, never "not set up".
+fn server_channel_statuses(cfg: &GlobalConfigState) -> ServerChannelStatuses {
+    let health = cfg.server_sending_health.as_ref();
+    ServerChannelStatuses {
+        email: build_server_channel_status(
+            "email",
+            true,
+            cfg.email_set_up_problem.as_deref(),
+            health,
+        ),
+        sms: build_server_channel_status("sms", true, cfg.sms_set_up_problem.as_deref(), health),
+        call: build_server_channel_status("call", true, cfg.call_set_up_problem.as_deref(), health),
+        push: build_server_channel_status(
+            "push",
+            !cfg.disable_push_notifications,
+            cfg.disable_push_notifications
+                .then_some("Push notifications are turned off on this server."),
+            health,
+        ),
+    }
 }
 
 async fn global_config_sending_status(
@@ -1036,35 +1075,12 @@ async fn global_config_sending_status(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
-    let health = cfg.server_sending_health.as_ref();
-    let email = build_server_channel_status(
-        "email",
-        cfg.email_configured,
-        cfg.email_set_up_problem.as_deref(),
-        health,
-    );
-    let sms = build_server_channel_status(
-        "sms",
-        cfg.twilio_configured && cfg.sms_set_up_problem.is_none(),
-        cfg.sms_set_up_problem.as_deref(),
-        health,
-    );
-    let call = build_server_channel_status(
-        "call",
-        cfg.twilio_configured && cfg.call_set_up_problem.is_none(),
-        cfg.call_set_up_problem.as_deref(),
-        health,
-    );
-    let push = build_server_channel_status(
-        "push",
-        !cfg.disable_push_notifications,
-        if cfg.disable_push_notifications {
-            Some("Push notifications are turned off on this server.")
-        } else {
-            None
-        },
-        health,
-    );
+    let ServerChannelStatuses {
+        email,
+        sms,
+        call,
+        push,
+    } = server_channel_statuses(&cfg);
     Ok(Json(json!({
         "channels": [email, sms, call, push],
         "globalProbes": Value::Null,
@@ -1083,41 +1099,40 @@ async fn global_config_messaging_channel_status(
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
     let health = cfg.server_sending_health.as_ref();
-    let extended = ["whatsapp", "telegram"]
-        .into_iter()
-        .map(|ch| {
-            let entry = health.and_then(|h| h.get(ch)).and_then(Value::as_object);
-            let last_worked = entry
-                .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let failing_since = entry
-                .and_then(|e| e.get("failingSince"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let last_failure = entry
-                .and_then(|e| e.get("lastFailure"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let state_str = if failing_since.is_some() {
-                "failing"
-            } else if last_worked.is_some() {
-                "working"
-            } else {
-                "not-set-up"
-            };
-            json!({
-                "channel": ch,
-                "state": state_str,
-                "lastWorkedAt": last_worked,
-                "failingSince": failing_since,
-                "lastFailure": last_failure,
-                "credentialsCheckedAt": Value::Null,
-                "credentialsUnchecked": Value::Null,
-                "isCredentialsRefused": false,
-            })
+    // `ServerSendingStatus.getExtendedChannelStatusFrom`, as the route answers it.
+    let extended = [
+        ("whatsapp", cfg.whatsapp_set_up),
+        ("telegram", cfg.telegram_set_up),
+    ]
+    .into_iter()
+    .map(|(ch, is_set_up)| {
+        let entry = health.and_then(|h| h.get(ch)).and_then(Value::as_object);
+        let last_worked =
+            entry_text(entry, "lastSucceededAt").or_else(|| entry_text(entry, "lastWorkedAt"));
+        let failure = channel_failure(entry);
+        let state_str = if !is_set_up {
+            "not-set-up"
+        } else if is_channel_failing(entry) {
+            "failing"
+        } else if last_worked.is_some() {
+            "working"
+        } else {
+            "untested"
+        };
+        json!({
+            "channel": ch,
+            "state": state_str,
+            "lastWorkedAt": last_worked,
+            "failingSince": failure.failing_since,
+            "lastFailure": failure.last_failure,
+            // The last check of its credentials (#12949).
+            "credentialsCheckedAt": entry_text(entry, "credentialsCheckedAt").filter(|_| is_set_up),
+            "credentialsUnchecked": entry_text(entry, "credentialsUnchecked")
+                .filter(|_| is_set_up && entry_text(entry, "credentialsProblem").is_none()),
+            "isCredentialsRefused": state_str == "failing" && failure.is_credentials_refused,
         })
-        .collect::<Vec<_>>();
+    })
+    .collect::<Vec<_>>();
     Ok(no_cache_json(json!({
         "channels": extended,
         "email": cfg.email_configured,
@@ -1207,7 +1222,7 @@ async fn global_config_saved_sign_in_settings(
     let users = state.store.list_users().await?;
     let people_count = users
         .iter()
-        .filter(|u| !u.is_master_admin && user_has_saved_local_sign_in(u))
+        .filter(|u| !u.is_master_admin && sign_in_clearing::has_anything_saved(u))
         .count();
     Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
@@ -1226,25 +1241,21 @@ async fn global_config_clear_saved_sign_in_settings(
             CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let users = state.store.list_users().await?;
-    let mut cleared = 0usize;
-    for mut u in users {
-        if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
-            u.has_local_sign_in = false;
-            u.password_hash = None;
-            u.password_salt = None;
-            u.reset_password_token_hash = None;
-            u.reset_password_expires_at_ms = None;
-            u.enable_two_factor_auth = false;
-            u.totp_authenticators.clear();
-            u.backup_code_hashes.clear();
-            u.webauthn_credentials.clear();
-            u.sessions_without_sso = 0;
-            state.store.upsert_user(u).await?;
-            cleared += 1;
-        }
-    }
-    Ok(Json(json!({ "peopleCleared": cleared })))
+    let mut covered: Vec<String> = state
+        .store
+        .list_users()
+        .await?
+        .into_iter()
+        .filter(|user| !user.is_master_admin && sign_in_clearing::has_anything_saved(user))
+        .map(|user| user.id)
+        .collect();
+    covered.sort();
+    let clearer = sign_in_clearing::Clearer {
+        user_id: props.user_id.clone().unwrap_or_default(),
+        by: SignInSettingsClearedBy::ServerAdmin,
+    };
+    let people_cleared = sign_in_clearing::clear_people(&state, &covered, &clearer).await?;
+    Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
 /// Allowed admin choice per setup checklist check ID (`SERVER_SETUP_CHECKS`).
@@ -1263,6 +1274,177 @@ fn allowed_setup_choice(check_id: &str) -> Option<Option<&'static str>> {
         "backups" => Some(Some("confirmed")),
         _ => None,
     }
+}
+
+/// A check's status from where one of the server's channels stands
+/// (`ServerSetupChecklistUtil.channelStatus`).
+fn channel_check_status(channel: &Value) -> &'static str {
+    match channel["state"].as_str() {
+        Some("not-set-up") => "not-set-up",
+        Some("untested") => "untested",
+        Some("failing") => "failing",
+        _ => "done",
+    }
+}
+
+/// The time a failing channel's check says (`getFailingTime`): since when it
+/// fails - or, while it fails because its credentials were refused, when they
+/// were checked (#12949).
+fn failing_time(channel: &Value) -> Value {
+    match channel
+        .get("credentialsCheckedAt")
+        .filter(|at| at.is_string())
+    {
+        Some(checked_at) if channel["isCredentialsRefused"] == json!(true) => checked_at.clone(),
+        _ => channel["failingSince"].clone(),
+    }
+}
+
+/// A channel's status with what takes it, as a check's `channels` hold it.
+fn with_sent_through(channel: &Value, sent_through: Option<&str>) -> Value {
+    let mut channel = channel.clone();
+    if let Some(entry) = channel.as_object_mut() {
+        entry.insert("sentThrough".to_string(), json!(sent_through));
+    }
+    channel
+}
+
+/// What a channel check says beside its status (`ServerSetupChecklistUtil.result`).
+#[derive(Default)]
+struct ChannelCheck {
+    time: Value,
+    sent_through: Option<String>,
+    reason: Option<String>,
+    is_undelivered: bool,
+    is_credentials_refused: bool,
+    channels: Vec<Value>,
+    tests: Vec<&'static str>,
+    /// False when the check's choice would change nothing now: SMS and calls
+    /// once one of them is set up.
+    is_choice_applicable: bool,
+}
+
+/// The email check (`evaluateEmail`): where the server's email stands, with
+/// since when it fails or when it last worked, what takes it, and why it fails
+/// or what its settings miss.
+fn email_check(email: &Value, sent_through: Option<&str>) -> (&'static str, ChannelCheck) {
+    let status = channel_check_status(email);
+    let text = |key: &str| email[key].as_str().map(str::to_string);
+    let check = ChannelCheck {
+        time: if status == "failing" {
+            failing_time(email)
+        } else {
+            email["lastWorkedAt"].clone()
+        },
+        sent_through: sent_through.map(str::to_string),
+        reason: match status {
+            "failing" => text("lastFailure"),
+            "not-set-up" => text("setUpProblem"),
+            _ => None,
+        },
+        is_undelivered: false,
+        is_credentials_refused: email["isCredentialsRefused"] == json!(true),
+        channels: vec![with_sent_through(email, sent_through)],
+        tests: if status == "not-set-up" {
+            Vec::new()
+        } else {
+            vec!["email"]
+        },
+        is_choice_applicable: true,
+    };
+    (status, check)
+}
+
+/// SMS and calls, as one check (`evaluateSmsAndCalls`): each that is set up
+/// has to have worked since its settings were saved. Failing wins, then
+/// untested. Nothing set up is open - unless an admin chose to do without
+/// them, which applies only while nothing is.
+fn sms_and_calls_check(
+    sms: &Value,
+    call: &Value,
+    sent_through: (&str, &str),
+    is_skipped: bool,
+) -> (&'static str, ChannelCheck) {
+    let channels = vec![
+        with_sent_through(sms, Some(sent_through.0)),
+        with_sent_through(call, Some(sent_through.1)),
+    ];
+    let set_up: Vec<&Value> = channels
+        .iter()
+        .filter(|channel| channel["state"] != json!("not-set-up"))
+        .collect();
+    let tests: Vec<&'static str> = set_up
+        .iter()
+        .map(|channel| {
+            if channel["channel"] == json!("sms") {
+                "sms"
+            } else {
+                "call"
+            }
+        })
+        .collect();
+    if set_up.is_empty() {
+        let status = if is_skipped { "skipped" } else { "not-set-up" };
+        return (
+            status,
+            ChannelCheck {
+                channels,
+                is_choice_applicable: true,
+                ..ChannelCheck::default()
+            },
+        );
+    }
+    if let Some(first) = set_up
+        .iter()
+        .find(|channel| channel["state"] == json!("failing"))
+    {
+        let check = ChannelCheck {
+            time: failing_time(first),
+            sent_through: first["sentThrough"].as_str().map(str::to_string),
+            reason: first["lastFailure"].as_str().map(str::to_string),
+            is_undelivered: first["isUndelivered"] == json!(true),
+            is_credentials_refused: first["isCredentialsRefused"] == json!(true),
+            channels: channels.clone(),
+            tests,
+            is_choice_applicable: false,
+        };
+        return ("failing", check);
+    }
+    let is_untested = set_up
+        .iter()
+        .any(|channel| channel["state"] == json!("untested"));
+    (
+        if is_untested { "untested" } else { "done" },
+        ChannelCheck {
+            channels: channels.clone(),
+            tests,
+            is_choice_applicable: false,
+            ..ChannelCheck::default()
+        },
+    )
+}
+
+/// The Slack and Microsoft Teams check (`evaluateWorkspaceApps`): not set
+/// up while neither app is; failing while either is refused, or set up in
+/// part, since the first failure began; done once each that is set up has
+/// worked with the settings it runs with, and not checked yet until then.
+/// Optional: it never brings the Dashboard's card back.
+fn workspace_apps_check(apps: &[WorkspaceAppStatus]) -> (&'static str, ChannelCheck) {
+    let summary = summarize(apps);
+    let status = match summary.state {
+        WorkspaceAppState::NotSetUp => "not-set-up",
+        WorkspaceAppState::Untested => "untested",
+        WorkspaceAppState::Failing => "failing",
+        WorkspaceAppState::Working => "done",
+    };
+    (
+        status,
+        ChannelCheck {
+            time: summary.time.map_or(Value::Null, Value::String),
+            is_choice_applicable: true,
+            ..ChannelCheck::default()
+        },
+    )
 }
 
 /// Builds Node's `ServerSetupChecklistAnswer` (`{ checks, openRequired, isHiddenForReader }`)
@@ -1337,10 +1519,94 @@ async fn build_setup_checklist_answer(
         (row, is_finished)
     };
 
-    let email_done = cfg.email_configured && cfg.email_set_up_problem.is_none();
+    // Email, and SMS and calls, as their channels stand (`evaluateEmail`,
+    // `evaluateSmsAndCalls`): what Settings > Emails says of them.
+    let statuses = server_channel_statuses(&cfg);
+    let (email_status, email_row) = email_check(&statuses.email, cfg.email_sent_through.as_deref());
+    let is_sms_skipped = choice_entry("sms-and-calls")
+        .as_ref()
+        .and_then(|choice| choice.get("kind"))
+        .and_then(Value::as_str)
+        == Some("skipped");
+    let (sms_status, sms_row) = sms_and_calls_check(
+        &statuses.sms,
+        &statuses.call,
+        (
+            cfg.sms_sent_through.as_deref().unwrap_or("Twilio"),
+            cfg.call_sent_through.as_deref().unwrap_or("Twilio"),
+        ),
+        is_sms_skipped,
+    );
+    // The Slack and Microsoft Teams apps the server runs with, each where it
+    // stands (`evaluateWorkspaceApps`, #12944).
+    let workspace_apps = workspace_app_statuses(
+        &state.config.slack_app,
+        &state.config.microsoft_teams_app,
+        cfg.slack_app_health.as_ref(),
+        cfg.microsoft_teams_app_health.as_ref(),
+    );
+    let (apps_status, apps_row) = workspace_apps_check(&workspace_apps);
+    let mut channel_checks = HashMap::from([
+        ("email", (email_status, email_row)),
+        ("sms-and-calls", (sms_status, sms_row)),
+        ("slack-and-microsoft-teams", (apps_status, apps_row)),
+    ]);
+    // A channel check as Node's `ServerSetupChecklistUtil.result` makes one: a
+    // choice is shown only while the check stands on it, and offered while the
+    // check is open and the choice would count, or to undo it.
+    let channel_row = |id: &str, tier: &str, status: &str, check: ChannelCheck| -> (Value, bool) {
+        let is_finished = matches!(status, "done" | "skipped" | "confirmed");
+        let choice = choice_entry(id).filter(|_| matches!(status, "skipped" | "confirmed"));
+        let can_choose = if choice.is_some() || (!is_finished && check.is_choice_applicable) {
+            allowed_setup_choice(id).flatten()
+        } else {
+            None
+        };
+        let mut row = json!({
+            "id": id,
+            "tier": tier,
+            "status": status,
+            "isFinished": is_finished,
+            "time": check.time,
+            "sentThrough": check.sent_through,
+            "reason": check.reason,
+            "channels": check.channels,
+            "choice": choice,
+            "canChoose": can_choose,
+            "tests": check.tests,
+        });
+        if let Some(row) = row.as_object_mut() {
+            if check.is_undelivered && status == "failing" {
+                row.insert("isUndelivered".to_string(), json!(true));
+            }
+            if check.is_credentials_refused && status == "failing" {
+                row.insert("isCredentialsRefused".to_string(), json!(true));
+            }
+        }
+        (row, is_finished)
+    };
+
+    // Backups (`evaluateBackups`), with what restoring them proved
+    // (`withRestoreChecks`); a fact that could not be read is said so.
+    let mut unreadable: Vec<&'static str> = Vec::new();
+    let backups_check_row = {
+        let confirmed_at = choice_entry("backups")
+            .filter(|choice| choice.get("kind").and_then(Value::as_str) == Some("confirmed"))
+            .and_then(|choice| {
+                choice
+                    .get("at")
+                    .and_then(Value::as_str)
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.with_timezone(&Utc))
+            });
+        let facts = backup_facts_of(state, &cfg, confirmed_at, &mut unreadable).await;
+        // The clock the confirmation is dated by.
+        let now = chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+        let check = with_restore_checks(evaluate_backups(&facts, now), &facts, now);
+        backups_row(&check, &facts, &state.config, choice_entry("backups"))
+    };
     let https_done = state.config.http_protocol == HttpProtocol::Https;
     let signups_done = cfg.disable_signup;
-    let sms_done = cfg.twilio_configured;
     let outage_done = !cfg.server_alert_destinations.is_empty();
     let push_done = !cfg.disable_push_notifications;
 
@@ -1348,14 +1614,7 @@ async fn build_setup_checklist_answer(
     let mut open_required = Vec::new();
 
     for (id, tier, done, status_ov, reason, tests) in [
-        (
-            "email",
-            "required",
-            email_done,
-            if email_done { Some("untested") } else { None },
-            cfg.email_set_up_problem.as_deref(),
-            if email_done { vec!["email"] } else { vec![] },
-        ),
+        ("email", "required", false, None, None, vec![]),
         (
             "https",
             "required",
@@ -1369,18 +1628,7 @@ async fn build_setup_checklist_answer(
             vec![],
         ),
         ("signups", "required", signups_done, None, None, vec![]),
-        (
-            "sms-and-calls",
-            "recommended",
-            sms_done,
-            None,
-            cfg.sms_set_up_problem.as_deref(),
-            if sms_done {
-                vec!["sms", "call"]
-            } else {
-                vec![]
-            },
-        ),
+        ("sms-and-calls", "recommended", false, None, None, vec![]),
         ("probes", "recommended", false, None, None, vec![]),
         ("backups", "recommended", false, None, None, vec![]),
         ("update-checks", "recommended", false, None, None, vec![]),
@@ -1411,23 +1659,26 @@ async fn build_setup_checklist_answer(
             vec![],
         ),
     ] {
-        // Email configured & untested counts as done only once tested, or if
-        // serverSendingHealth records lastWorkedAt.
-        let email_worked = id == "email"
-            && email_done
-            && cfg
-                .server_sending_health
-                .as_ref()
-                .and_then(|h| h.get("email"))
-                .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
-                .and_then(Value::as_str)
-                .is_some();
-        let effective_ov = if id == "email" && email_worked {
-            Some("done")
-        } else {
-            status_ov
+        let (mut row, is_finished) = match channel_checks.remove(id) {
+            Some((status, check)) => channel_row(id, tier, status, check),
+            None if id == "backups" => backups_check_row.clone(),
+            None => make_check(id, tier, done, status_ov, reason, tests),
         };
-        let (row, is_finished) = make_check(id, tier, done, effective_ov, reason, tests);
+        // Each app, where it stands and why it fails: what the row says under
+        // it, and OneUptime Health's findings.
+        if id == "slack-and-microsoft-teams" {
+            if let Some(row) = row.as_object_mut() {
+                row.insert(
+                    "workspaceApps".to_string(),
+                    Value::Array(
+                        workspace_apps
+                            .iter()
+                            .map(WorkspaceAppStatus::to_json)
+                            .collect(),
+                    ),
+                );
+            }
+        }
         if tier == "required" && !is_finished {
             open_required.push(id.to_string());
         }
@@ -1453,11 +1704,125 @@ async fn build_setup_checklist_answer(
         None => false,
     };
 
-    Ok(json!({
+    let mut answer = json!({
         "checks": checks,
         "openRequired": open_required,
         "isHiddenForReader": is_hidden_for_reader,
-    }))
+    });
+    // The facts that could not be read, taken as not set up (#12759).
+    if let (false, Some(answer)) = (unreadable.is_empty(), answer.as_object_mut()) {
+        answer.insert("unreadable".to_string(), json!(unreadable));
+    }
+    Ok(answer)
+}
+
+/// What the Backups step reads (`ServerSetupChecklist.readFacts`): the last
+/// run `npm run backup`, or a Kubernetes install's own backups, told the
+/// server of; the last backup the server made, its schedule and its restore
+/// drills, where it keeps them; and a master admin's confirmation. What
+/// could not be read is added to `unreadable` in Node's words, and taken as
+/// none.
+async fn backup_facts_of(
+    state: &CoreDomainState,
+    cfg: &GlobalConfigState,
+    confirmed_at: Option<chrono::DateTime<Utc>>,
+    unreadable: &mut Vec<&'static str>,
+) -> BackupFacts {
+    let is_enterprise = state.enterprise_features.is_enterprise_edition();
+    let is_licensed = state.enterprise_features.is_feature_active(BACKUPS_FEATURE);
+    let mut facts = BackupFacts {
+        last_script_backup: read_backup_script_run(cfg.backup_script_last_run.as_ref()),
+        has_scheduled_backups: is_enterprise,
+        confirmed_at,
+        ..BackupFacts::default()
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return facts;
+    };
+    let (last_backup, schedule, restore_drills) = tokio::join!(
+        read_last_backup(pool),
+        read_backup_schedule(pool, is_enterprise, is_licensed),
+        read_restore_drills(pool, is_enterprise, is_licensed),
+    );
+    facts.last_backup = read_or_none(last_backup, "the last backup", unreadable);
+    facts.schedule = read_or_none(schedule, "the backup schedule", unreadable);
+    facts.restore_drills = read_or_none(restore_drills, "the restore drills", unreadable);
+    facts
+}
+
+/// A fact the checklist read, or none when it could not be read, which
+/// `unreadable` then names (`ServerSetupChecklist.orDefault`, #12759).
+fn read_or_none<T>(
+    read: Result<Option<T>, sqlx::Error>,
+    what: &'static str,
+    unreadable: &mut Vec<&'static str>,
+) -> Option<T> {
+    read.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "Server setup checklist could not read {what}.");
+        unreadable.push(what);
+        None
+    })
+}
+
+/// The Backups step as the checklist answers it (`result` with
+/// `withBackupFacts`): its status, when, why it fails, the choice to confirm
+/// the server is backed up while it would count, and what the Admin
+/// Dashboard's lines under it read.
+fn backups_row(
+    check: &BackupsCheck,
+    facts: &BackupFacts,
+    config: &crate::state::CoreDomainConfig,
+    choice: Option<Value>,
+) -> (Value, bool) {
+    let status = check.status.as_str();
+    let is_finished = check.is_finished();
+    // A choice is shown only while the step stands on it, and offered while
+    // the step is open and the choice would count, or to undo it.
+    let choice = choice.filter(|_| check.status == BackupsStatus::Confirmed);
+    let can_choose =
+        (choice.is_some() || (!is_finished && check.is_choice_applicable)).then_some("confirmed");
+    let mut row = json!({
+        "id": "backups",
+        "tier": "recommended",
+        "status": status,
+        "isFinished": is_finished,
+        "time": check.time.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        "sentThrough": Value::Null,
+        "reason": check.reason.map(str::to_string).or_else(|| check.error.clone()),
+        "channels": [],
+        "choice": choice,
+        "canChoose": can_choose,
+        "tests": [],
+        "hasScheduledBackups": facts.has_scheduled_backups,
+        "installKind": ou_admin::health_catalogue::install_kind_name(config.install_kind),
+    });
+    if let Some(row) = row.as_object_mut() {
+        if let Some(made_by) = check.made_by {
+            row.insert("backupMadeBy".to_string(), json!(made_by.as_str()));
+        }
+        if check.is_refused_for_room {
+            row.insert("backupRefused".to_string(), json!("no-room"));
+        }
+        if let Some(offsite) = check.offsite {
+            row.insert("backupOffsite".to_string(), json!(offsite.as_str()));
+        }
+        if let Some(stop) = check.schedule_stop {
+            row.insert("backupScheduleStop".to_string(), json!(stop.as_str()));
+        }
+        if let Some(next) = check.next_backup_at {
+            row.insert(
+                "nextBackupAt".to_string(),
+                json!(next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
+        }
+        if let Some(said) = check.restore_checks.as_ref().and_then(restore_checks_json) {
+            row.insert("restoreChecks".to_string(), said);
+        }
+        if check.is_restore_unproven {
+            row.insert("isRestoreUnproven".to_string(), json!(true));
+        }
+    }
+    (row, is_finished)
 }
 
 async fn global_config_setup_checklist(
@@ -1707,23 +2072,6 @@ async fn global_config_update_status(
     Ok(Json(status.to_json()))
 }
 
-fn decrypt_server_telephony_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
-        decrypt_with_rotation(
-            trimmed,
-            &state.config.encryption_secret,
-            state.config.previous_encryption_secret.as_deref(),
-        )
-        .ok()
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
 async fn global_config_test_call_sms_gateway(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1772,7 +2120,7 @@ async fn global_config_test_call_sms_gateway(
     let server_cfg = if let Some(pool) = state.store.pg_pool() {
         Some(
             load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| decrypt_server_telephony_secret(&state, &s))
+                raw.and_then(|s| state.config.read_stored_value(&s))
             })
             .await,
         )
@@ -1887,11 +2235,10 @@ async fn global_config_server_alerts(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "destinationCount": cfg.server_alert_destinations.len(),
-        "enabled": !cfg.server_alert_destinations.is_empty(),
-    })))
+    // Whom outage notifications reach now, and what each subject last told
+    // (Node's `ServerAlertReachReader` and `ServerAlertToldReader`): each
+    // `null` when it could not be read.
+    Ok(Json(state.server_alert_tests.read_answer().await))
 }
 
 /// The Outage Notifications card's Send Test (Node's `ServerAlertTest.send`):
@@ -1938,7 +2285,7 @@ fn destination_row(destination: &ServerAlertDestination) -> Value {
             } else {
                 "https://events.pagerduty.com/v2/enqueue"
             };
-            mask_address(url)
+            mask_webhook_address(url)
         }
         "opsgenie" => {
             let url = if destination.region.as_deref() == Some("eu") {
@@ -1946,10 +2293,10 @@ fn destination_row(destination: &ServerAlertDestination) -> Value {
             } else {
                 "https://api.opsgenie.com/v2/alerts"
             };
-            mask_address(url)
+            mask_webhook_address(url)
         }
         "projectOnThisServer" => destination.target.clone(),
-        _ => mask_address(&destination.target),
+        _ => mask_webhook_address(&destination.target),
     };
     json!({
         "id": destination.id,
@@ -1968,14 +2315,39 @@ async fn global_config_list_alert_destinations(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
-    let rows: Vec<Value> = cfg
-        .server_alert_destinations
-        .iter()
-        .map(destination_row)
-        .collect();
+    let rows = destination_rows(&state, &cfg.server_alert_destinations).await;
     Ok(Json(json!({ "destinations": rows })))
 }
 
+/// The destinations as the card is shown them (Node's
+/// `ServerAlertDestinationStore.toRows`): a project on this server by its
+/// name, where it can be read.
+async fn destination_rows(
+    state: &CoreDomainState,
+    destinations: &[ServerAlertDestination],
+) -> Vec<Value> {
+    let mut rows = Vec::with_capacity(destinations.len());
+    for destination in destinations {
+        let mut row = destination_row(destination);
+        if destination.kind == DestinationKind::ProjectOnThisServer.name()
+            && is_valid_uuid(&destination.target)
+        {
+            if let Ok(Some(project)) = state.store.get_project(&destination.target).await {
+                if !project.name.is_empty() {
+                    row["target"] = Value::String(project.name);
+                }
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// Adds what a master admin sent once it is checked, and answers the
+/// destinations (Node's `ServerAlertDestinationStore.add`): the card's
+/// `{ destination }`, refused with why in the card's words - a name, an
+/// address that is a URL, a secret's length, Slack's and Teams' hosts, a
+/// project that is one of this server's.
 async fn global_config_add_alert_destination(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1985,85 +2357,48 @@ async fn global_config_add_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let input = payload
-        .get("destination")
-        .and_then(Value::as_object)
-        .unwrap_or(&payload);
-    let kind = input
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
-    let target = input
-        .get("target")
-        .or_else(|| match kind {
-            "projectOnThisServer" => input.get("projectId"),
-            "pagerDuty" | "opsgenie" => input.get("key"),
-            _ => input.get("url"),
-        })
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("target is required.".to_string()))?;
-    let name = input
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    let secret = input
-        .get("secret")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let key = input
-        .get("key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let region = input
-        .get("region")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| matches!(*s, "us" | "eu"))
-        .map(str::to_string);
-    let on_call_policy_id = input
-        .get("onCallPolicyId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let dest = ServerAlertDestination {
-        id: Uuid::new_v4().to_string(),
-        kind: kind.to_string(),
-        target: target.to_string(),
-        name,
-        secret,
-        key,
-        region,
-        on_call_policy_id,
-        added_at: iso_millis(state.now_ms()),
-    };
     let mut cfg = state.store.get_global_config().await?;
-    if cfg.server_alert_destinations.len() >= 10 {
-        return Err(DomainError::BadData(
-            "This server has 10 alert destinations already. Remove one to add another.".to_string(),
-        ));
+    if is_full(cfg.server_alert_destinations.len()) {
+        return Err(DomainError::BadData(problems::TOO_MANY.to_string()));
     }
-    cfg.server_alert_destinations.push(dest.clone());
-    let rows: Vec<Value> = cfg
-        .server_alert_destinations
-        .iter()
-        .map(destination_row)
-        .collect();
+    let added_at = chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+    let destination = destination_from_input(
+        payload.get("destination"),
+        &Uuid::new_v4().to_string(),
+        added_at,
+    );
+    let problem = match destination.as_ref() {
+        None => Some(problems::KIND),
+        Some(destination) => match destination_problem(Some(destination))
+            .or_else(|| destination_server_problem(destination))
+        {
+            Some(problem) => Some(problem),
+            // A project that is one of this server's.
+            None if destination.kind == DestinationKind::ProjectOnThisServer => state
+                .store
+                .get_project(&destination.project_id)
+                .await?
+                .is_none()
+                .then_some(problems::PROJECT),
+            None => None,
+        },
+    };
+    let destination = match (problem, destination) {
+        (None, Some(destination)) => destination,
+        (problem, _) => {
+            return Err(DomainError::BadData(
+                problem.unwrap_or(problems::KIND).to_string(),
+            ))
+        }
+    };
+    // Kept as Node keeps it (`toStored`).
+    let stored = Value::Array(vec![destination_to_stored(&destination)]).to_string();
+    cfg.server_alert_destinations
+        .extend(crate::pg_store::parse_alert_destinations_json(&stored));
+    let kept = cfg.server_alert_destinations.clone();
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({
-        "destination": destination_row(&dest),
-        "destinations": rows,
-    })))
+    let rows = destination_rows(&state, &kept).await;
+    Ok(Json(json!({ "destinations": rows })))
 }
 
 async fn global_config_remove_alert_destination(
@@ -2080,12 +2415,9 @@ async fn global_config_remove_alert_destination(
     let before = cfg.server_alert_destinations.len();
     cfg.server_alert_destinations.retain(|d| d.id != id);
     let removed = before != cfg.server_alert_destinations.len();
-    let rows: Vec<Value> = cfg
-        .server_alert_destinations
-        .iter()
-        .map(destination_row)
-        .collect();
+    let kept = cfg.server_alert_destinations.clone();
     state.store.set_global_config(cfg).await?;
+    let rows = destination_rows(&state, &kept).await;
     Ok(Json(json!({
         "removed": removed,
         "id": id,
@@ -2635,208 +2967,8 @@ async fn notification_auto_recharge_state(
 }
 
 // ============================================================================
-// CustomDomainRoutes (StatusPageDomain, DashboardDomain, FormDomain) + DomainAPI + ACME
+// DomainAPI + ACME
 // ============================================================================
-
-fn cname_record_for(state: &CoreDomainState, kind: CustomDomainKind) -> &str {
-    match kind {
-        CustomDomainKind::StatusPage => &state.config.status_page_cname_record,
-        CustomDomainKind::Dashboard => &state.config.dashboard_cname_record,
-        CustomDomainKind::Form => &state.config.form_cname_record,
-    }
-}
-
-async fn find_domain_caller_may_change(
-    state: &CoreDomainState,
-    kind: CustomDomainKind,
-    id: &str,
-    headers: &HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<(CustomDomainRecord, String), DomainError> {
-    let cname_target = cname_record_for(state, kind);
-    if cname_target.trim().is_empty() {
-        return Err(DomainError::BadData(
-            CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE.to_string(),
-        ));
-    }
-    let domain_id = parse_uuid(id, "The domain ID is not valid.")?;
-    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
-    assert_credentials_present(&props)?;
-    assert_credential_can_write(&props)?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        kind.update_permissions(),
-        "You do not have permission to update this custom domain.",
-    )?;
-
-    // Uniform message for missing, cross-project, or out-of-scope domains.
-    let Some(domain) = state.store.get_custom_domain(kind, &domain_id).await? else {
-        return Err(DomainError::BadData(
-            DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string(),
-        ));
-    };
-    if !domain.project_id.eq_ignore_ascii_case(&project_id) {
-        return Err(DomainError::BadData(
-            DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string(),
-        ));
-    }
-    Ok((domain, cname_target.to_string()))
-}
-
-async fn handle_verify_cname(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let (mut domain, cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let outcome = state
-        .domain_verifier
-        .verify_cname(&domain.full_domain, &cname_target)
-        .await?;
-    if !outcome.verified {
-        return Err(DomainError::BadData(outcome.message));
-    }
-    domain.is_cname_verified = true;
-    state.store.upsert_custom_domain(domain.clone()).await?;
-    let cert = custom_domains::order_cert_once_cname_is_verified(&state, &mut domain).await?;
-    let body = serde_json::to_value(cert)
-        .map_err(|err| DomainError::Internal(format!("serializing verification result: {err}")))?;
-    Ok(Json(body))
-}
-
-async fn handle_check_dns(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    // Node's check-dns asks what changing the domain asks: verifies CNAME,
-    // writes down `isCnameVerified = true` when found, orders the certificate
-    // (subject to throttling), and answers `{ isVerified, records, certificate? }`.
-    let (mut domain, cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let diag = state
-        .dns_checker
-        .check_dns(&domain.full_domain, &cname_target)
-        .await?;
-    let check = custom_domains::dns_check_from_provider_value(
-        &diag,
-        &domain.full_domain,
-        &cname_target,
-        state.now_ms(),
-    );
-    if !check.is_found() {
-        let result = CustomDomainDnsCheckResult {
-            is_verified: false,
-            records: vec![check],
-            certificate: None,
-        };
-        let body = serde_json::to_value(result)
-            .map_err(|err| DomainError::Internal(format!("serializing check-dns result: {err}")))?;
-        return Ok(Json(body));
-    }
-    domain.is_cname_verified = true;
-    state.store.upsert_custom_domain(domain.clone()).await?;
-    let cert = custom_domains::order_cert_once_cname_is_verified(&state, &mut domain).await?;
-    let result = CustomDomainDnsCheckResult {
-        is_verified: true,
-        records: vec![check],
-        certificate: Some(cert),
-    };
-    let body = serde_json::to_value(result)
-        .map_err(|err| DomainError::Internal(format!("serializing check-dns result: {err}")))?;
-    Ok(Json(body))
-}
-
-async fn handle_order_ssl(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let (mut domain, _cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let cert = custom_domains::order_ssl_on_demand(&state, &mut domain).await?;
-    Ok(Json(cert))
-}
-
-async fn handle_reissue_ssl(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let (mut domain, _cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    if !domain.is_cname_verified {
-        return Err(DomainError::BadData(
-            "Verify the domain's CNAME record before reissuing its SSL certificate.".to_string(),
-        ));
-    }
-    let normalized = custom_domains::normalize_dns_name(&domain.full_domain);
-    match state
-        .ssl_orderer
-        .reissue_certificate(&domain.id, &domain.full_domain)
-        .await
-    {
-        Ok(cert) => {
-            custom_domains::clear_certificate_order_failure(&state, &normalized).await;
-            domain.is_ssl_provisioned = true;
-            domain.certificate_status = "Reissued".to_string();
-            state.store.upsert_custom_domain(domain).await?;
-            Ok(Json(cert))
-        }
-        Err(err) => {
-            custom_domains::record_certificate_order_failure(&state, &normalized, &err.to_string())
-                .await;
-            Err(err)
-        }
-    }
-}
-
-async fn handle_server_readiness(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_credentials_present(&props)?;
-    let cname = cname_record_for(&state, kind);
-    Ok(Json(json!({
-        "ready": !cname.trim().is_empty(),
-        "cnameRecord": cname,
-        "cnameRecordVariable": kind.cname_env_var(),
-        "cnameRecordHelmValue": kind.cname_helm_value(),
-    })))
-}
-
-async fn handle_certificates(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    parent_id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let pid = parse_uuid(&parent_id, "The ID is not valid.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_reads_project_records(&props, &project_id)?;
-    let domains = state
-        .store
-        .list_custom_domains_for_parent_as_caller(kind, &pid, &props, state.config.billing_enabled)
-        .await?;
-    let body = custom_domains::build_certificates_response(&state, &domains).await?;
-    Ok(Json(body))
-}
 
 async fn domain_check_txt(
     State(state): State<Arc<CoreDomainState>>,
@@ -2900,8 +3032,7 @@ async fn domain_check_txt(
         .domain_verifier
         .verify_txt(&domain.domain, &expected_token)
         .await?;
-    let check = custom_domains::dns_check_from_outcome(
-        DnsRecordType::TXT,
+    let check = custom_domains::txt_check_from_outcome(
         &domain.domain,
         &expected_token,
         &outcome,

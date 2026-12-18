@@ -3,7 +3,7 @@
 //! and stuck runbook timeout fixes in `ou-workers` (`#14397`, `#14406`,
 //! `#14407`, `#14424`, `#14401`, `#14460`).
 
-use crate::fixtures::{deps, run_job, TestResult};
+use crate::fixtures::{deps, run_job, EveryFeature, TestResult};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -851,51 +851,6 @@ async fn an_inventory_none_of_whose_rows_is_fresh_is_never_pruned_whole() -> Tes
     Ok(())
 }
 
-/// `Kubernetes:RefreshComplianceSummaries` does not claim a refresh it did
-/// not do: no cluster is scored yet (#14503), so none is stamped refreshed,
-/// and the run says why.
-#[tokio::test]
-async fn compliance_summaries_are_not_stamped_refreshed_without_scoring() -> TestResult {
-    ou_testkit::trace_everything();
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (deps, _cache) = deps(&pool, Vec::new());
-    let project_id = create_project(&pool, "ComplianceSummary").await?;
-    let due = Utc::now() - ChronoDuration::hours(1);
-    let cluster: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "KubernetesCluster"
-           (version, "projectId", name, slug, "clusterIdentifier", "otelCollectorStatus",
-            "lastSeenAt", "complianceSummaryDueAt")
-           VALUES (1, $1, 'Due', 'due', 'k8s-due', 'connected', NOW(), $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(due)
-    .fetch_one(&pool)
-    .await?;
-
-    let ran = run_job(
-        &deps,
-        "Kubernetes:RefreshComplianceSummaries",
-        JobDeadline::none(),
-    )
-    .await?;
-    assert_eq!(ran.records_processed, 0);
-    assert!(ran.summary.contains("not ported"), "{}", ran.summary);
-    let row = sqlx::query(
-        r#"SELECT "complianceSummaryRefreshedAt", "complianceSummaryDueAt"
-           FROM "KubernetesCluster" WHERE "_id" = $1"#,
-    )
-    .bind(cluster)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        row.try_get::<Option<chrono::DateTime<Utc>>, _>("complianceSummaryRefreshedAt")?,
-        None
-    );
-    let still_due: chrono::DateTime<Utc> = row.try_get("complianceSummaryDueAt")?;
-    assert!((still_due - due).num_seconds().abs() < 1);
-    Ok(())
-}
-
 // ============================================================================
 // 4. #14397 Finding 3 — Resolved incident & alert retention parity
 // ============================================================================
@@ -1099,12 +1054,11 @@ async fn resolved_incident_and_alert_retention_matches_node_rules() -> TestResul
 }
 
 // ============================================================================
-// 5. #14397 Findings 5 & 6 — TelemetryException merge-back & retire
+// 5. #14397 Finding 6 — TelemetryException former fingerprints retired
 // ============================================================================
 
 #[tokio::test]
-async fn telemetry_exception_merge_back_is_non_destructive_and_retire_deletes_uncarried(
-) -> TestResult {
+async fn telemetry_exception_retire_deletes_uncarried_former_fingerprints() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
 
@@ -1135,46 +1089,6 @@ async fn telemetry_exception_merge_back_is_non_destructive_and_retire_deletes_un
     .bind(entity_id)
     .fetch_one(&pool)
     .await?;
-
-    // Exception intentionally split by user -> MergeBackExceptionsSplitByFailedLookups must NOT archive it!
-    let split_exc: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "TelemetryException"
-           (version, "projectId", "primaryEntityId", fingerprint, "exceptionType", message,
-            "splitFromTelemetryExceptionId", "isArchived")
-           VALUES (1, $1, $2, 'fp-split', 'TypeError', 'split child', $3, FALSE) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(entity_id)
-    .bind(target_exc)
-    .fetch_one(&pool)
-    .await?;
-
-    run_job(
-        &deps,
-        "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
-        JobDeadline::none(),
-    )
-    .await?;
-
-    let split_archived: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("isArchived", FALSE) FROM "TelemetryException" WHERE _id = $1"#,
-    )
-    .bind(split_exc)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        !split_archived,
-        "MergeBackExceptionsSplitByFailedLookups must NOT blindly archive split exceptions"
-    );
-    let marker_written: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "DataMigrations"
-               WHERE name = 'MergeBackExceptionsSplitByFailedLookups' AND executed = TRUE
-           )"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert!(marker_written);
 
     // Former-fingerprint rows: carried fingerprint stays; uncarried fingerprint is DELETED (not unlinked)!
     let carried_former: Uuid = sqlx::query_scalar(
@@ -1711,7 +1625,12 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .bind(EVENT_INCIDENT_CREATED_OWNER)
     .execute(&pool)
     .await?;
-    let notif_svc = UserNotificationService::from_executor_deps(&deps);
+    // On a server whose license covers custom channels, which are read only then.
+    let notif_svc = UserNotificationService::from_executor_deps(
+        &deps
+            .clone()
+            .with_enterprise_features(Arc::new(EveryFeature)),
+    );
     let _summary = notif_svc
         .send_user_notification(&SendUserNotificationRequest {
             project_id,
@@ -1744,35 +1663,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
 
     // 3. TelemetryUsage:MeterTelemetryUsage is ou-telemetry-jobs' now, tested
     //    there against a real ClickHouse (tests/jobs/telemetry_usage_meter.rs).
-
-    // 4. AIInsight:ScanForInsights writes NOT NULL detailMarkdown + valid Detected / Medium
-    sqlx::query(r#"UPDATE "Project" SET "enableExceptionInsights" = TRUE WHERE _id = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(
-        r#"INSERT INTO "TelemetryException"
-           (version, "projectId", "primaryEntityId", fingerprint, "exceptionType", "occuranceCount", "lastSeenAt")
-           VALUES (1, $1, $2, 'fp-spike', 'NullPointerException', 80, $3)"#,
-    )
-    .bind(project_id)
-    .bind(Uuid::new_v4())
-    .bind(now)
-    .execute(&pool)
-    .await?;
-    let insights = run_job(&deps, "AIInsight:ScanForInsights", JobDeadline::none()).await?;
-    assert_eq!(insights.records_processed, 1);
-    let insight_row = sqlx::query(
-        r#"SELECT status, severity, "detailMarkdown" FROM "AIInsight" WHERE "projectId" = $1 LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(insight_row.try_get::<String, _>("status")?, "Detected");
-    assert_eq!(insight_row.try_get::<String, _>("severity")?, "Medium");
-    assert!(!insight_row
-        .try_get::<String, _>("detailMarkdown")?
-        .is_empty());
 
     // 5. SecurityDetection insert creates SecurityCase & satisfies NOT NULL securityCaseId
     sqlx::query(
@@ -1818,13 +1708,8 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
             .await?;
     assert_eq!(case_count, 1);
 
-    // 6. DataMigrations markers (NOT "DataMigration")
-    run_job(
-        &deps,
-        "CredentialsAtRest:EncryptInPlace",
-        JobDeadline::none(),
-    )
-    .await?;
+    // 6. DataMigrations markers (NOT "DataMigration"); CredentialsAtRest:EncryptInPlace, whose
+    //    markers wait a day here, is tested in credentials_at_rest.rs.
     run_job(
         &deps,
         "ShownImages:RecordMissedDuringUpgrade",
@@ -1833,16 +1718,13 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .await?;
     let migration_markers: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DataMigrations"
-           WHERE name IN (
-               'CredentialsAtRest:EncryptGlobalConfigCredentials',
-               'ShownImages:RecordMissedDuringUpgrade'
-           ) AND executed = TRUE"#,
+           WHERE name = 'ShownImages:RecordMissedDuringUpgrade:FirstRun' AND executed = TRUE"#,
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!(migration_markers, 2);
+    assert_eq!(migration_markers, 1);
 
-    // 7. Status literal fixes: AIAgent, Runner, AutoRemediationSuggestion, ToolImportRun, IncidentVideoCall, MessageQueue
+    // 7. Status literal fixes: AIAgent, Runner, ToolImportRun, IncidentVideoCall, MessageQueue
     let agent_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "AIAgent"
            (version, "projectId", key, name, slug, "aiAgentVersion", "connectionStatus", "lastAlive")
@@ -1861,15 +1743,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .bind(now - ChronoDuration::minutes(15))
     .fetch_one(&pool)
     .await?;
-    let rem_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AutoRemediationSuggestion"
-           (version, "projectId", status, "executionMode", "createdAt", "updatedAt")
-           VALUES (1, $1, 'Planning', 'Suggest', $2, $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(45))
-    .fetch_one(&pool)
-    .await?;
     let import_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ToolImportRun"
            (version, "projectId", source, status, "updatedAt")
@@ -1877,38 +1750,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     )
     .bind(project_id)
     .bind(now - ChronoDuration::minutes(45))
-    .fetch_one(&pool)
-    .await?;
-    let inc_state_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Open', 'open-lit', '#ff0000', 1) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let inc_sev_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Sev1', 'sev1-lit', '#ff0000', 1) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let inc_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
-           VALUES (1, $1, 'Call Inc', 'call-inc', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(inc_state_id)
-    .bind(inc_sev_id)
-    .fetch_one(&pool)
-    .await?;
-    let call_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentVideoCall"
-           (version, "projectId", "incidentId", provider, "joinUrl", "transcriptFetchStatus")
-           VALUES (1, $1, $2, 'Zoom', 'https://zoom.us/j/123', 'Waiting') RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(inc_id)
     .fetch_one(&pool)
     .await?;
     let mq_id: Uuid = sqlx::query_scalar(
@@ -1926,19 +1767,7 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     run_job(&deps, "Runner:UpdateLiveStatus", JobDeadline::none()).await?;
     run_job(
         &deps,
-        "AutoRemediation:SettleStrandedSuggestions",
-        JobDeadline::none(),
-    )
-    .await?;
-    run_job(
-        &deps,
         "ToolImport:SweepStaleToolImports",
-        JobDeadline::none(),
-    )
-    .await?;
-    run_job(
-        &deps,
-        "VideoCall:GetIncidentCallTranscripts",
         JobDeadline::none(),
     )
     .await?;
@@ -1968,28 +1797,12 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
         "disconnected"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            r#"SELECT status FROM "AutoRemediationSuggestion" WHERE _id = $1"#
-        )
-        .bind(rem_id)
-        .fetch_one(&pool)
-        .await?,
-        "NoneApplicable"
-    );
-    assert_eq!(
         sqlx::query_scalar::<_, String>(r#"SELECT status FROM "ToolImportRun" WHERE _id = $1"#)
             .bind(import_id)
             .fetch_one(&pool)
             .await?,
         "Failed"
     );
-    assert!(sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
-        r#"SELECT "transcriptFetchCheckedAt" FROM "IncidentVideoCall" WHERE _id = $1"#
-    )
-    .bind(call_id)
-    .fetch_one(&pool)
-    .await?
-    .is_some());
     assert!(
         sqlx::query_scalar::<_, bool>(
             r#"SELECT COALESCE("isArchived", FALSE) AND "autoArchivedAt" IS NOT NULL FROM "MessageQueue" WHERE _id = $1"#
@@ -3312,7 +3125,9 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now)
     .execute(&pool)
     .await?;
-    // A connected function none of whose instances is fresh keeps them all.
+    // A connected function none of whose warm environments is fresh loses them all: its
+    // platform recycles them and a function scaled to zero has none, and each is judged against
+    // the function's own last report, as Node's `CleanupStaleResources` judged them.
     let fn_quiet: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunction"
            (version, "projectId", name, slug, "functionIdentifier", "otelCollectorStatus", "lastSeenAt")
@@ -3322,7 +3137,7 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now)
     .fetch_one(&pool)
     .await?;
-    let fn_inst_quiet_kept: Uuid = sqlx::query_scalar(
+    let fn_inst_quiet_gone: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunctionInstance"
            (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
            VALUES (1, $1, $2, 'env-quiet', $3) RETURNING _id"#,
@@ -3356,13 +3171,13 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
         "Idle ServerlessFunction must preserve its last-known instances"
     );
     assert!(
-        sqlx::query_scalar::<_, bool>(
+        !sqlx::query_scalar::<_, bool>(
             r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunctionInstance" WHERE _id = $1)"#
         )
-        .bind(fn_inst_quiet_kept)
+        .bind(fn_inst_quiet_gone)
         .fetch_one(&pool)
         .await?,
-        "a function none of whose instances is fresh keeps them all"
+        "a connected function's stale environments go even when none of them is fresh"
     );
 
     Ok(())

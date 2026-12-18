@@ -2,12 +2,13 @@
 //! HA `CacheRateLimitStore` backed by `ou-cache`), dual-tier IPv4 + IPv6 `/64`
 //! accounting, all 8 dedicated OneUptime rate limiters, and `WrongClusterKeyLimit`.
 
-use crate::client_ip::{
-    get_ipv6_network_rate_limit, is_private_network_address, ClientIpResolver, RateLimitClient,
-};
+use crate::client_ip::{get_ipv6_network_rate_limit, ClientIpResolver, RateLimitClient};
 use crate::node_env::{parse_int, parse_whole_number, Least};
 use crate::node_text::{is_hyphenated_uuid, js_trim};
 use crate::valkey_counters;
+use crate::wrong_key_limit::{
+    count_different_wrong_keys, WrongKeyLimitSpec, WrongKeyRefusal, WRONG_KEY_COUNT_TIMEOUT,
+};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
@@ -2158,6 +2159,106 @@ impl OnCallCalendarFeedRateLimit {
 }
 
 // ============================================================================
+// 4b. SecurityBlocklistFeedRateLimit (`blfeed:rl:`, 60s, fail-open)
+// ============================================================================
+
+/// Scopes for `SecurityBlocklistFeedRateLimit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityBlocklistFeedRateLimitScope {
+    /// The feed's counter, per address: what one firewall gets.
+    Feed,
+    /// The address's own counter, across feeds.
+    Ip,
+}
+
+/// What a firewall that fetches a feed too often is told
+/// (`SecurityBlocklistFeedRateLimit.RATE_LIMITED_MESSAGE`).
+pub const SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE: &str = "This feed was fetched too often from your address. Fetch it at most once a minute; the firewall keeps the list it has until then.";
+
+/// Fail-open limiter of the blocklist feed routes, which a firewall reads with no session and
+/// no API key (`SecurityBlocklistFeedRateLimit.ts`): 60 fetches a minute per feed and address,
+/// and 600 a minute per address across feeds, so stepping through feed ids buys no fresh
+/// allowance. Keyed by the feed's id, which is in every feed URL, never by a secret. When the
+/// counters cannot be reached every fetch goes on: the secret still guards the feed.
+#[derive(Debug, Clone)]
+pub struct SecurityBlocklistFeedRateLimit {
+    store: Arc<dyn RateLimitStore>,
+}
+
+impl SecurityBlocklistFeedRateLimit {
+    /// Key prefix (`blfeed:rl:`).
+    pub const KEY_PREFIX: &'static str = "blfeed:rl:";
+    /// The fixed window (`SECURITY_BLOCKLIST_FEED_RATE_LIMIT_WINDOW_SECONDS`).
+    pub const WINDOW_SECONDS: u64 = 60;
+    /// Fetches of one feed from one address per window
+    /// (`SECURITY_BLOCKLIST_FEED_RATE_LIMIT_PER_FEED`).
+    pub const PER_FEED: u64 = 60;
+    /// Fetches from one address per window, across feeds
+    /// (`SECURITY_BLOCKLIST_FEED_RATE_LIMIT_PER_IP`).
+    pub const PER_IP: u64 = 600;
+
+    /// Counts in `store`.
+    pub fn new(store: Arc<dyn RateLimitStore>) -> Self {
+        Self { store }
+    }
+
+    /// The feed a request names, as a key segment (`resolveFeedKey`): its id in lower case,
+    /// or one shared bucket, `invalid`, for a path whose feed id is no UUID.
+    pub fn resolve_feed_key(raw_feed_id: &str) -> String {
+        let trimmed = raw_feed_id.trim();
+        // `ObjectID.isValidUUID`: eight, four, four, four and twelve hex digits, joined by `-`.
+        let is_uuid = trimmed.len() == 36
+            && trimmed.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            });
+        if is_uuid {
+            trimmed.to_ascii_lowercase()
+        } else {
+            "invalid".to_string()
+        }
+    }
+
+    /// Counts one fetch on both counters (`consume`), either of which refuses it.
+    pub async fn consume(
+        &self,
+        feed_key: &str,
+        client_ip: &str,
+    ) -> RateLimitDecision<SecurityBlocklistFeedRateLimitScope> {
+        let now_ms = self.store.now_ms();
+        let win = Self::WINDOW_SECONDS;
+        let idx = window_index_for(now_ms, win);
+        let ttl = win.saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+        let counters = [
+            ClientCounterSpec {
+                scope: SecurityBlocklistFeedRateLimitScope::Feed,
+                limit: Self::PER_FEED,
+                ipv6_network_limit: None,
+                key_prefix: format!("{}f:{feed_key}:", Self::KEY_PREFIX),
+                window_index: idx,
+            },
+            ClientCounterSpec {
+                scope: SecurityBlocklistFeedRateLimitScope::Ip,
+                limit: Self::PER_IP,
+                ipv6_network_limit: None,
+                key_prefix: format!("{}i:", Self::KEY_PREFIX),
+                window_index: idx,
+            },
+        ];
+        match count_client_request(self.store.as_ref(), client_ip, ttl, &[], &counters).await {
+            Ok(None) => RateLimitDecision::Allowed,
+            Ok(Some(refusal)) => RateLimitDecision::RateLimited {
+                scope: refusal.scope,
+                retry_after_seconds: seconds_until_window_end(now_ms, win),
+                ipv6_network_64: refusal.ipv6_network_64,
+                is_first_rejection_in_window: refusal.is_first_refusal_in_window,
+            },
+            Err(_) => RateLimitDecision::CounterUnavailable,
+        }
+    }
+}
+
+// ============================================================================
 // 5. PublicDashboardRateLimit (`pdash:rl:` / `pspage:rl:`)
 // ============================================================================
 
@@ -2931,18 +3032,11 @@ impl VerificationCodeRateLimit {
 // ============================================================================
 
 /// Refusal returned when a client has presented too many distinct wrong cluster keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WrongClusterKeyRefusal {
-    /// Seconds until the current 15-minute window ends (`>= 1`).
-    pub retry_after_seconds: u64,
-    /// Populated when the IPv6 `/64` aggregate limit (100 distinct wrong keys) refused.
-    pub ipv6_network_64: Option<String>,
-    /// `true` only for the request that first crossed the threshold in this window.
-    pub is_first_refusal_in_window: bool,
-}
+pub type WrongClusterKeyRefusal = WrongKeyRefusal;
 
 /// Counts distinct wrong cluster keys presented by non-private client addresses
-/// (`cluster-key:wrong-keys:`, 15m window, 10/IP, 100/IPv6 `/64`, private IPs exempt, fail-open).
+/// (`cluster-key:wrong-keys:`, 15m window, 10/IP, 100/IPv6 `/64`, private IPs exempt, fail-open):
+/// the cluster key's [`crate::wrong_key_limit::WrongKeyLimit`] (`WrongClusterKeyLimit.ts`).
 #[derive(Debug, Clone)]
 pub struct WrongClusterKeyLimit {
     /// Redis/store key prefix (`"cluster-key:wrong-keys:"`).
@@ -2955,6 +3049,7 @@ pub struct WrongClusterKeyLimit {
     /// (`WRONG_KEY_COUNT_TIMEOUT_MS`, 2 s).
     pub count_timeout: Duration,
     store: Arc<dyn RateLimitStore>,
+    count_failed_logged_at_ms: Arc<AtomicU64>,
 }
 
 impl WrongClusterKeyLimit {
@@ -2965,7 +3060,7 @@ impl WrongClusterKeyLimit {
     /// Default distinct wrong keys per IP per window (`10`; IPv6 `/64` = `100`).
     pub const DEFAULT_PER_ADDRESS_LIMIT: u64 = 10;
     /// How long a count may take (`WRONG_KEY_COUNT_TIMEOUT_MS`).
-    pub const DEFAULT_COUNT_TIMEOUT: Duration = Duration::from_millis(2_000);
+    pub const DEFAULT_COUNT_TIMEOUT: Duration = WRONG_KEY_COUNT_TIMEOUT;
     /// Exact refusal message matching `WRONG_CLUSTER_KEYS_MESSAGE`.
     pub const REFUSAL_MESSAGE: &'static str = "This address has sent too many different wrong cluster keys, so its requests are refused for now. Wait for the time in the Retry-After header, then send the ONEUPTIME_SECRET the OneUptime app is set to.";
 
@@ -2977,6 +3072,20 @@ impl WrongClusterKeyLimit {
             per_address_limit: Self::DEFAULT_PER_ADDRESS_LIMIT,
             count_timeout: Self::DEFAULT_COUNT_TIMEOUT,
             store,
+            count_failed_logged_at_ms: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// The limit's words and sets (`WrongClusterKeyLimit.ts`'s `LIMIT`).
+    pub fn spec(&self) -> WrongKeyLimitSpec {
+        WrongKeyLimitSpec {
+            scope: "wrong cluster key",
+            log_source: "ClusterKeyAuthorization",
+            counted_keys: "different wrong cluster keys",
+            key_prefix: self.key_prefix,
+            per_address: self.per_address_limit,
+            window_seconds: self.window_seconds,
+            count_failed_message: "WrongClusterKeyLimit: the wrong cluster key count failed, so cluster keys are compared without it",
         }
     }
 
@@ -2991,53 +3100,17 @@ impl WrongClusterKeyLimit {
         client_ip: &str,
         wrong_key_digest: Option<&str>,
     ) -> Option<WrongClusterKeyRefusal> {
-        if is_private_network_address(client_ip) {
-            return None;
-        }
-
-        let client = RateLimitClient::from_client_ip(client_ip);
-        let now_ms = self.store.now_ms();
-        let idx = window_index_for(now_ms, self.window_seconds);
-        let ttl = self
-            .window_seconds
-            .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
-
-        let address_key = format!("{}{}:{idx}", self.key_prefix, client.address);
-        let network_key = client
-            .ipv6_network_64
-            .as_deref()
-            .map(|net| format!("{}{net}:{idx}", self.key_prefix));
-        let network_limit = get_ipv6_network_rate_limit(self.per_address_limit);
-
-        let counted = tokio::time::timeout(
+        count_different_wrong_keys(
+            self.store.as_ref(),
+            &self.spec(),
             self.count_timeout,
-            self.store.check_and_add_distinct(
-                &address_key,
-                network_key.as_deref(),
-                wrong_key_digest,
-                self.per_address_limit,
-                network_limit,
-                ttl,
-            ),
+            &self.count_failed_logged_at_ms,
+            client_ip,
+            wrong_key_digest,
+            None,
         )
-        .await;
-        let Ok(result) = counted else {
-            return None;
-        };
-
-        match result {
-            Ok(DistinctRefusal::Allowed) | Err(_) => None,
-            Ok(DistinctRefusal::Address { first_in_window }) => Some(WrongClusterKeyRefusal {
-                retry_after_seconds: seconds_until_window_end(now_ms, self.window_seconds),
-                ipv6_network_64: None,
-                is_first_refusal_in_window: first_in_window,
-            }),
-            Ok(DistinctRefusal::Ipv6Network { first_in_window }) => Some(WrongClusterKeyRefusal {
-                retry_after_seconds: seconds_until_window_end(now_ms, self.window_seconds),
-                ipv6_network_64: client.ipv6_network_64,
-                is_first_refusal_in_window: first_in_window,
-            }),
-        }
+        .await
+        .refusal()
     }
 }
 

@@ -336,9 +336,11 @@ OneUptime 记录的关于自身的每个指标，按测量对象分类。名称�
 
 指标在 OneUptime 首次记录它之后才会出现：探测器的指标只出现在探测器中，任务的指标在有任务运行之后才出现。
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP 请求
 
-OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。
+OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ OneUptime 服务器应答的每个请求，以及它向其他服务器发出的�
 
 ### 后台任务和队列
 
-OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。
+OneUptime 在 PostgreSQL 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通�
 | `worker.job.wait.duration` | 直方图 | `ms` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 每个任务在 worker 开始处理之前在队列中等待的时间 |
 | `worker.job.retry.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 一次尝试失败后重新开始的任务 |
 | `worker.job.stalled.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 在完成之前其 worker 停止续期锁的任务 |
-| `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 Valkey 的连接断开 |
+| `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 PostgreSQL 的连接断开 |
 | `queue.enqueue.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`outcome` | 添加到队列的任务，按 `outcome` 区分：`enqueued`、`deduplicated`，或者对于无法添加的任务为 `error`，例如在队列所用的 Valkey 不可用时被拒绝的任务 |
 | `queue.size` | 仪表 | `1` | `messaging.system`、`messaging.destination.name`、`state` | 当前每个队列中的任务，按 `state` 区分：`waiting`、`active`、`delayed`、`failed` 等 |
 
@@ -428,6 +430,8 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 ### 健康检查、日志和故障
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | 计数器 | `1` | — | 对 `/status` 的应答 |
@@ -444,7 +448,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 ### 遥测摄取
 
-OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 是类型，例如 `logs` 或 `traces`，`telemetry.surface` 是数据的来源方式：OTLP、兼容端点或上传。
+OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 是类型，例如 `logs` 或 `traces`，`telemetry.surface` 是数据的来源方式：OTLP、兼容端点或上传。 This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. It does not record yet `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -489,8 +493,6 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 ### 探测器
 
 这些指标由探测器记录，但 `probe.scheduling.*`、`probe.dispatch.lag` 和 `probe.monitor_test.wait` 指标除外，它们由给探测器分派工作的 `app` 服务器记录。
-
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -569,6 +571,8 @@ The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send t
 | `oneuptime.realtime.before_write.decision.skipped.count` | 计数器 | `1` | `oneuptime.realtime.table`、`oneuptime.realtime.event_type` | 无需检查任何人读取权限的更改 |
 
 ### 工作流、运行手册、runner 和 AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |

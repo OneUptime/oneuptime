@@ -263,8 +263,6 @@ Klik op een adres, of zoek het, en de pagina beperkt zich ertoe, met een kaart b
 
 ### DNS-namen van de sonde
 
-De sonde van deze release zoekt adressen nog niet op in DNS: tot die tijd komen de flows zonder DNS-namen binnen, toont een adres dat niets anders een naam geeft geen naam, en hebben de variabelen hieronder geen effect.
-
 DNS-namen worden opgezocht door de sonde die de flows ontving, met de resolver die zijn host gebruikt: binnen je netwerk, waar privéadressen namen hebben. De sonde houdt een naam alleen als de eigen A- of AAAA-records van de naam naar het adres terugwijzen, dus een verouderd of vervalst reverse record benoemt niets, en een naam uit het hosts-bestand van de host van de sonde wordt gebruikt zoals hij is. Ze stuurt de namen mee met de flows, en ze worden ermee bewaard: een periode toont de namen die de adressen toen hadden.
 
 Het opzoeken houdt de flows nooit op. De drukste adressen worden eerst opgezocht, hooguit 300 per minuut en acht tegelijk; een naam blijft een uur bewaard, een adres zonder naam 30 minuten, en een opzoeking die mislukte wordt na 5 minuten opnieuw gedaan. Loopback-, link-local-, multicast- en broadcastadressen worden nooit opgezocht. De globale sondes van een gehoste OneUptime, die alle accounts delen, zoeken alleen openbare adressen op; je eigen sondes, en die van je eigen OneUptime-installatie, zoeken ook privéadressen op.
@@ -305,7 +303,8 @@ Als de Verkeer-pagina nog steeds de installatiestappen toont:
 Als een adres geen naam toont:
 
 - **Geef het er een.** Klik op het adres en daarna op **Dit adres een naam geven** op de kaart boven de getallen.
-- **DNS-namen.** De sonde van deze release zoekt adressen nog niet op in DNS, dus noch een DNS-record noch `PROBE_FLOW_NAME_DNS_SERVERS` geeft een adres een naam: geef het een naam zoals hierboven.
+- **Zijn DNS-namen.** Het eigen A- of AAAA-record van de naam moet naar het adres terugwijzen; een reverse record alleen is niet genoeg. Een naam die aan DNS wordt toegevoegd, benoemt de flows die daarna binnenkomen.
+- **De resolver van de sonde.** Als de host van de sonde je interne DNS niet ziet, stel `PROBE_FLOW_NAME_DNS_SERVERS` dan in op een DNS-server met je reverse zones.
 
 Als een Meraki-koppeling zegt dat ze niet kan lezen:
 

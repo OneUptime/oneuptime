@@ -1,23 +1,28 @@
-//! Executors for Platform, Custom-Domain Certificates, Messaging/Integrations,
+//! Executors for Platform, Messaging/Integrations,
 //! Instance Health/Server Alerts, and AI Autonomy/Insights jobs (`#14021`),
 //! registered over the count-only arms of `ai_and_platform.rs`. Several still
 //! do less than Node's jobs did: `crate::not_ported` names them with what is
 //! missing, and the server neither schedules nor runs those it says are not
 //! run.
 
-use crate::cron::{HandlerError, WorkerJobContext};
+use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
+use crate::executors::server_sending_states::read_server_sending_states;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_config::EnvSource;
+use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
-use ou_i18n::to_reader_language;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::credentials_checks::{
+    check_telegram, check_twilio, check_whatsapp, is_due, record_credentials_check,
+    CredentialsCheckOutcome, CredentialsCheckResult, CredentialsCheckTargets,
+};
+use ou_notifications::email_service::MailService;
+use ou_notifications::email_settings::ServerEmailSettingsRead;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
-use ou_notifications::sending_health::run_real_server_credentials_checks;
+use ou_notifications::sending_health::ServerSendingChannel as HealthChannel;
 use ou_notifications::telegram_polling::run_telegram_polling;
 use ou_notifications::telegram_updates::{
     CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
@@ -30,8 +35,8 @@ use ou_notifications::workspace_app_health::{
 };
 use ou_notifications::TelegramClient;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Map, Value};
-use sqlx::Row;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,9 +44,7 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
 const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
@@ -60,644 +63,13 @@ pub const PRUNABLE_LOCAL_TABLES: [&str; 8] = [
     "ProfileSampleItemV3Local",
 ];
 
-/// Custom-domain table kinds managed by `StatusPageCerts:*`, `DashboardCerts:*`, `FormCerts:*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomDomainKind {
-    StatusPage,
-    Dashboard,
-    Form,
-}
-
-impl CustomDomainKind {
-    const fn table(self) -> &'static str {
-        match self {
-            Self::StatusPage => "StatusPageDomain",
-            Self::Dashboard => "DashboardDomain",
-            Self::Form => "FormDomain",
-        }
-    }
-
-    fn cname_target(self, deps: &ExecutorDeps) -> Option<String> {
-        match self {
-            Self::StatusPage => deps.env.get_non_empty("STATUS_PAGE_CNAME_RECORD"),
-            Self::Dashboard => deps
-                .env
-                .get_non_empty("DASHBOARD_CNAME_RECORD")
-                .or_else(|| deps.env.get_non_empty("STATUS_PAGE_CNAME_RECORD")),
-            Self::Form => deps
-                .env
-                .get_non_empty("FORM_CNAME_RECORD")
-                .or_else(|| deps.env.get_non_empty("STATUS_PAGE_CNAME_RECORD")),
-        }
-    }
-}
-
-/// Custom-domain certificate operations (`#14021`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomDomainCertAction {
-    VerifyCname,
-    OrderSsl,
-    CheckOrderStatus,
-    CheckSslProvisioningStatus,
-    RenewCerts,
-}
-
 // ============================================================================
 // 1. Platform Jobs
 // ============================================================================
 
-/// `CredentialsAtRest:EncryptInPlace` (`run_on_startup: true`): iterates the
-/// credential tables, skips completed `"DataMigrations"` markers, encrypts
-/// plaintext secrets with `ou_crypto::encrypt` (skipping already-encrypted
-/// `U2FsdGVkX1` values), and records completion markers.
-pub async fn encrypt_credentials_at_rest(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(secret) = deps.env.encryption_secret() else {
-        return Ok(0);
-    };
-
-    const GROUPS: [(&str, &str, &[&str]); 7] = [
-        (
-            "CredentialsAtRest:EncryptGlobalConfigCredentials",
-            "GlobalConfig",
-            &[
-                "smtpPassword",
-                "smtpClientSecret",
-                "sendgridApiKey",
-                "amazonSesSecretAccessKey",
-                "postmarkServerToken",
-                "twilioAuthToken",
-                "metaWhatsAppAccessToken",
-                "telegramBotToken",
-                "callAndSmsGatewaySecret",
-            ],
-        ),
-        (
-            "CredentialsAtRest:EncryptLetsEncryptKeys",
-            "AcmeCertificate",
-            &["certificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptProjectCallSMSConfigTwilioAuthToken",
-            "ProjectCallSMSConfig",
-            &["twilioAuthToken"],
-        ),
-        (
-            "CredentialsAtRest:EncryptStatusPageUploadedKeys",
-            "StatusPageDomain",
-            &["customCertificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptDashboardUploadedKeys",
-            "DashboardDomain",
-            &["customCertificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptFormUploadedKeys",
-            "FormDomain",
-            &["customCertificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptSnmpCredentials",
-            "NetworkDevice",
-            &["snmpCommunityString", "snmpV3AuthKey", "snmpV3PrivKey"],
-        ),
-    ];
-
-    let mut encrypted_rows = 0u64;
-    for (marker, table, cols) in GROUPS {
-        if deadline.has_passed() {
-            break;
-        }
-        let already_done: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "DataMigrations"
-                   WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(marker)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if already_done {
-            continue;
-        }
-
-        let mut remaining_plaintext = false;
-        for col in cols {
-            if deadline.has_passed() {
-                remaining_plaintext = true;
-                break;
-            }
-            let select_sql = format!(
-                r#"SELECT "_id", "{col}"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "{col}" IS NOT NULL
-                     AND TRIM("{col}") <> ''
-                     AND "{col}" NOT LIKE $1
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#
-            );
-            let rows = match sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-                .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
-                .bind(BATCH_LIMIT)
-                .fetch_all(&deps.pool)
-                .await
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    tracing::error!(
-                        table,
-                        column = *col,
-                        error = %err,
-                        "CredentialsAtRest:EncryptInPlace failed to select plaintext rows"
-                    );
-                    remaining_plaintext = true;
-                    continue;
-                }
-            };
-            if rows.len() as i64 >= BATCH_LIMIT {
-                remaining_plaintext = true;
-            }
-            for row in rows {
-                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-                    continue;
-                };
-                let Ok(Some(plain)) = row.try_get::<Option<String>, _>(*col) else {
-                    continue;
-                };
-                if plain.starts_with(ENCRYPTED_VALUE_PREFIX) || plain.trim().is_empty() {
-                    continue;
-                }
-                let ciphertext = encrypt(&plain, &secret);
-                let upd = format!(
-                    r#"UPDATE "{table}"
-                       SET "{col}" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "{col}" NOT LIKE $3 AND "deletedAt" IS NULL"#
-                );
-                match sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
-                    .bind(id)
-                    .bind(ciphertext)
-                    .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
-                    .execute(&deps.pool)
-                    .await
-                {
-                    Ok(res) => {
-                        encrypted_rows = encrypted_rows.saturating_add(res.rows_affected());
-                    }
-                    Err(err) => {
-                        remaining_plaintext = true;
-                        tracing::error!(
-                            table,
-                            column = *col,
-                            row_id = %id,
-                            error = %err,
-                            "CredentialsAtRest:EncryptInPlace failed to encrypt row"
-                        );
-                    }
-                }
-            }
-        }
-
-        if !remaining_plaintext {
-            if let Err(err) = sqlx::query(
-                r#"INSERT INTO "DataMigrations"
-                   ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-                   SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW()
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM "DataMigrations"
-                       WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(marker)
-            .execute(&deps.pool)
-            .await
-            {
-                tracing::error!(
-                    marker,
-                    error = %err,
-                    "CredentialsAtRest:EncryptInPlace failed to record DataMigrations marker"
-                );
-            }
-        }
-    }
-
-    Ok(encrypted_rows)
-}
-
-/// Extracts `/file/<uuid>` file IDs referenced inside markdown text.
-pub fn extract_shown_image_file_ids(markdown: &str) -> Vec<Uuid> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut rest = markdown;
-    while let Some(idx) = rest.find("/file/") {
-        let after = &rest[idx + 6..];
-        let token: String = after
-            .chars()
-            .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
-            .collect();
-        if let Ok(uid) = Uuid::parse_str(&token) {
-            if seen.insert(uid) {
-                out.push(uid);
-            }
-        }
-        rest = after;
-    }
-    out
-}
-
-/// Extracts `/file/image/access-token/<hex-token>` image access tokens referenced
-/// inside markdown or JSON text (`SHOWN_IMAGE_TOKEN_PATTERN` / `MarkdownEditor.tsx:1425`).
-pub fn extract_shown_image_access_tokens(markdown: &str) -> Vec<String> {
-    const PREFIX: &str = "/file/image/access-token/";
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut rest = markdown;
-    while let Some(idx) = rest.find(PREFIX) {
-        let after = &rest[idx + PREFIX.len()..];
-        let token: String = after
-            .chars()
-            .take_while(|c| c.is_ascii_hexdigit())
-            .collect();
-        if !token.is_empty() && seen.insert(token.clone()) {
-            out.push(token);
-        }
-        rest = after;
-    }
-    out
-}
-
-/// Tables and columns whose markdown/JSON fields can reference inline images
-/// (`SHOWN_IMAGE_SOURCES` from `1809187821479-BackfillShownImages.ts`).
-const SHOWN_IMAGE_SOURCES: &[(&str, &[&str], &str)] = &[
-    (
-        "Alert",
-        &[
-            "description",
-            "rootCause",
-            "remediationNotes",
-            "customFields",
-        ],
-        "projectId",
-    ),
-    (
-        "AlertEpisode",
-        &["description", "rootCause", "remediationNotes"],
-        "projectId",
-    ),
-    ("AlertEpisodeInternalNote", &["note"], "projectId"),
-    ("AlertInternalNote", &["note"], "projectId"),
-    ("AlertNoteTemplate", &["note"], "projectId"),
-    ("AutoRemediationRule", &["aiContext"], "projectId"),
-    ("DataAsset", &["description"], "projectId"),
-    ("DataPipeline", &["description"], "projectId"),
-    (
-        "DataSecurityAiProposal",
-        &[
-            "changeMarkdown",
-            "reasonMarkdown",
-            "proofMarkdown",
-            "undoMarkdown",
-        ],
-        "projectId",
-    ),
-    ("Form", &["description", "successMessage"], "projectId"),
-    (
-        "Incident",
-        &[
-            "description",
-            "rootCause",
-            "postmortemNote",
-            "remediationNotes",
-            "customFields",
-        ],
-        "projectId",
-    ),
-    (
-        "IncidentEpisode",
-        &[
-            "description",
-            "rootCause",
-            "remediationNotes",
-            "postmortemNote",
-        ],
-        "projectId",
-    ),
-    ("IncidentEpisodeInternalNote", &["note"], "projectId"),
-    (
-        "IncidentEpisodePublicNote",
-        &["note", "pendingNote"],
-        "projectId",
-    ),
-    ("IncidentInternalNote", &["note"], "projectId"),
-    ("IncidentNoteTemplate", &["note"], "projectId"),
-    (
-        "IncidentPostmortemActionItem",
-        &["description"],
-        "projectId",
-    ),
-    (
-        "IncidentPostmortemTemplate",
-        &["postmortemNote"],
-        "projectId",
-    ),
-    ("IncidentPublicNote", &["note", "pendingNote"], "projectId"),
-    (
-        "IncidentSlaRule",
-        &["internalNoteReminderTemplate", "publicNoteReminderTemplate"],
-        "projectId",
-    ),
-    (
-        "IncidentTemplate",
-        &["description", "customFields"],
-        "projectId",
-    ),
-    ("InventoryItem", &["customFields"], "projectId"),
-    ("Monitor", &["monitorSteps", "customFields"], "projectId"),
-    (
-        "MonitorTemplate",
-        &["monitorSteps", "customFields"],
-        "projectId",
-    ),
-    ("OnCallDutyPolicy", &["customFields"], "projectId"),
-    ("Project", &["aiContext"], "_id"),
-    ("ProjectUserProfile", &["customFields"], "projectId"),
-    (
-        "ScheduledMaintenance",
-        &["description", "customFields"],
-        "projectId",
-    ),
-    ("ScheduledMaintenanceInternalNote", &["note"], "projectId"),
-    ("ScheduledMaintenanceNoteTemplate", &["note"], "projectId"),
-    (
-        "ScheduledMaintenancePublicNote",
-        &["note", "pendingNote"],
-        "projectId",
-    ),
-    (
-        "ScheduledMaintenanceTemplate",
-        &["description", "customFields"],
-        "projectId",
-    ),
-    (
-        "SecurityCase",
-        &[
-            "description",
-            "closingNote",
-            "aiTriageReport",
-            "customFields",
-        ],
-        "projectId",
-    ),
-    ("SecurityCaseNote", &["note"], "projectId"),
-    ("SecurityCaseNoteTemplate", &["note"], "projectId"),
-    ("SecurityDetection", &["description"], "projectId"),
-    ("SecurityPlaybook", &["steps"], "projectId"),
-    (
-        "ServiceLevelObjectiveBurnRateRule",
-        &[
-            "alertDescriptionTemplate",
-            "alertRemediationNotes",
-            "incidentDescriptionTemplate",
-            "incidentRemediationNotes",
-        ],
-        "projectId",
-    ),
-    (
-        "ServiceLevelObjectiveErrorBudgetPolicyTier",
-        &[
-            "whatWeDo",
-            "alertDescriptionTemplate",
-            "alertRemediationNotes",
-            "incidentDescriptionTemplate",
-            "incidentRemediationNotes",
-        ],
-        "projectId",
-    ),
-    (
-        "StatusPage",
-        &["overviewPageDescription", "customFields"],
-        "projectId",
-    ),
-    ("StatusPageAnnouncement", &["description"], "projectId"),
-    (
-        "StatusPageAnnouncementTemplate",
-        &["description"],
-        "projectId",
-    ),
-    ("StatusPageGroup", &["description"], "projectId"),
-    ("StatusPageResource", &["displayDescription"], "projectId"),
-    ("StatusPageSubscriber", &["internalNote"], "projectId"),
-    ("Team", &["customFields"], "projectId"),
-];
-
-/// `ShownImages:RecordMissedDuringUpgrade` (`run_on_startup: true`): scans
-/// markdown/JSON content tables for `/file/image/access-token/<token>` and
-/// legacy `/file/<uuid>` links and inserts missing `"ShownImage"` rows idempotently.
-pub async fn record_missed_shown_images(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    const MARKER: &str = "ShownImages:RecordMissedDuringUpgrade";
-    let done: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "DataMigrations"
-               WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(MARKER)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    if done {
-        return Ok(0);
-    }
-
-    let mut recorded = 0u64;
-    let mut had_errors = false;
-    for (table, cols, tenant_col) in SHOWN_IMAGE_SOURCES {
-        if deadline.has_passed() {
-            break;
-        }
-        let col_exprs: Vec<String> = cols.iter().map(|c| format!(r#""{c}"::text"#)).collect();
-        let combined = format!("concat_ws(' ', {})", col_exprs.join(", "));
-        let sql = format!(
-            r#"SELECT "_id", "{tenant_col}" AS "projectId", {combined} AS body
-               FROM "{table}"
-               WHERE "deletedAt" IS NULL
-                 AND "{tenant_col}" IS NOT NULL
-                 AND ({combined} LIKE '%/file/image/access-token/%' OR {combined} LIKE '%/file/%')
-               ORDER BY "_id" ASC
-               LIMIT $1"#
-        );
-        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                had_errors = true;
-                tracing::error!(
-                    table,
-                    error = %err,
-                    "ShownImages:RecordMissedDuringUpgrade failed to read markdown source rows"
-                );
-                continue;
-            }
-        };
-        for row in rows {
-            let Ok(record_id) = row.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
-                continue;
-            };
-            let Ok(Some(body)) = row.try_get::<Option<String>, _>("body") else {
-                continue;
-            };
-
-            let mut resolved_file_ids: Vec<Uuid> = Vec::new();
-            let mut seen_file_ids: HashSet<Uuid> = HashSet::new();
-
-            // 1. Resolve `/file/image/access-token/<token>` links via File.imageAccessToken
-            //    scoped to the record's own project (never cross-project or deleted files).
-            let tokens = extract_shown_image_access_tokens(&body);
-            if !tokens.is_empty() {
-                match sqlx::query_scalar::<_, Uuid>(
-                    r#"SELECT "_id" FROM "File"
-                       WHERE "projectId" = $1
-                         AND "imageAccessToken" = ANY($2)
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(&tokens)
-                .fetch_all(&deps.pool)
-                .await
-                {
-                    Ok(ids) => {
-                        for fid in ids {
-                            if seen_file_ids.insert(fid) {
-                                resolved_file_ids.push(fid);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        had_errors = true;
-                        tracing::error!(
-                            table,
-                            record_id = %record_id,
-                            error = %err,
-                            "ShownImages:RecordMissedDuringUpgrade failed to resolve imageAccessToken files"
-                        );
-                    }
-                }
-            }
-
-            // 2. Also handle legacy `/file/<uuid>` links scoped to the record's own project.
-            let direct_ids = extract_shown_image_file_ids(&body);
-            if !direct_ids.is_empty() {
-                match sqlx::query_scalar::<_, Uuid>(
-                    r#"SELECT "_id" FROM "File"
-                       WHERE "projectId" = $1
-                         AND "_id" = ANY($2)
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(&direct_ids)
-                .fetch_all(&deps.pool)
-                .await
-                {
-                    Ok(ids) => {
-                        for fid in ids {
-                            if seen_file_ids.insert(fid) {
-                                resolved_file_ids.push(fid);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        had_errors = true;
-                        tracing::error!(
-                            table,
-                            record_id = %record_id,
-                            error = %err,
-                            "ShownImages:RecordMissedDuringUpgrade failed to verify direct file IDs"
-                        );
-                    }
-                }
-            }
-
-            for file_id in resolved_file_ids {
-                match sqlx::query(
-                    r#"INSERT INTO "ShownImage"
-                       ("_id", "createdAt", "updatedAt", "version", "projectId",
-                        "fileId", "recordId", "recordTableName")
-                       VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5)
-                       ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(file_id)
-                .bind(record_id)
-                .bind(table)
-                .execute(&deps.pool)
-                .await
-                {
-                    Ok(res) => recorded = recorded.saturating_add(res.rows_affected()),
-                    Err(err) => {
-                        had_errors = true;
-                        tracing::warn!(
-                            table,
-                            record_id = %record_id,
-                            file_id = %file_id,
-                            error = %err,
-                            "ShownImages:RecordMissedDuringUpgrade failed to insert ShownImage"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    if !had_errors && !deadline.has_passed() {
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "DataMigrations"
-               ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-               SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW()
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM "DataMigrations"
-                   WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(MARKER)
-        .execute(&deps.pool)
-        .await
-        {
-            tracing::error!(
-                marker = MARKER,
-                error = %err,
-                "ShownImages:RecordMissedDuringUpgrade failed to record DataMigrations marker"
-            );
-        }
-    }
-
-    Ok(recorded)
-}
-
-/// `ServerSending:CheckServerCredentials`: performs real read-only provider
-/// credential checks (Twilio, Telegram, Meta WhatsApp) and merges genuine
-/// outcomes into `"GlobalConfig"."serverSendingHealth"` (`#14455` Finding 2).
+/// `ServerSending:CheckServerCredentials`: asks each of the server's own sending accounts'
+/// providers whether they still take its credentials, without sending anything, when a check of
+/// them is due (#12949; Node's `Workers/Jobs/ServerSending/CheckServerCredentials`).
 pub async fn check_server_sending_credentials(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -705,12 +77,87 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
-    let previous_secret = deps.env.previous_encryption_secret();
-    let cfg = load_server_telephony_config_with_pool(
-        &deps.pool,
-        &|k| deps.env.get(k).map(str::to_owned),
-        |raw| {
+    let targets = CredentialsCheckTargets::default();
+    let mail = deps.effective_mail_service();
+    let checked =
+        check_due_server_credentials(&deps.pool, &deps.env, &targets, Some(&*mail), Utc::now())
+            .await
+            .map_err(failed)?;
+    Ok(checked.len() as u64)
+}
+
+/// What one check asks with: the credentials, read as a send reads them, and kept in this
+/// process only.
+#[derive(Clone, PartialEq, Eq)]
+enum CredentialsAsk {
+    Twilio {
+        account_sid: String,
+        auth_token: String,
+    },
+    WhatsApp {
+        access_token: String,
+        phone_number_id: String,
+    },
+    Telegram {
+        bot_token: String,
+    },
+    /// The server's email settings, as a send reads them.
+    Email(Box<ServerEmailSettingsRead>),
+}
+
+impl CredentialsAsk {
+    /// What the provider said; `None` when there turned out to be nothing to ask.
+    async fn check(
+        &self,
+        targets: &CredentialsCheckTargets,
+        mail: Option<&MailService>,
+    ) -> Option<CredentialsCheckOutcome> {
+        Some(match self {
+            Self::Twilio {
+                account_sid,
+                auth_token,
+            } => check_twilio(targets, account_sid, auth_token).await,
+            Self::WhatsApp {
+                access_token,
+                phone_number_id,
+            } => check_whatsapp(targets, access_token, phone_number_id).await,
+            Self::Telegram { bot_token } => check_telegram(targets, bot_token).await,
+            Self::Email(read) => return mail?.check_server_credentials(read).await,
+        })
+    }
+}
+
+/// One check the server's settings call for (`ServerCredentialsCheckPlan`): whom it asks, the
+/// channels whose entries its answer speaks for, and what it asks with.
+#[derive(Clone, PartialEq, Eq)]
+struct CredentialsCheckPlan {
+    provider: &'static str,
+    channels: Vec<HealthChannel>,
+    ask: CredentialsAsk,
+}
+
+fn non_empty_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The checks the server's settings call for (`ServerCredentialsCheckService.getPlans`): one per
+/// account the server sends through - Twilio's for SMS and calls, the email provider's,
+/// WhatsApp's and Telegram's - on the channels set up to use it. A server that sends SMS and calls through its own gateway
+/// has no Twilio account to ask about, and push has no credentials of the server's: neither is
+/// checked. Projects' own accounts are not the server's, and are not checked here.
+async fn server_credentials_plans(
+    pool: &PgPool,
+    env: &EnvSource,
+    mail: Option<&MailService>,
+) -> Result<Vec<CredentialsCheckPlan>, sqlx::Error> {
+    let states = read_server_sending_states(pool, env).await?;
+    let encryption_secret = env.encryption_secret_or_default();
+    let previous_secret = env.previous_encryption_secret();
+    let cfg =
+        load_server_telephony_config_with_pool(pool, &|k| env.get(k).map(str::to_owned), |raw| {
             let v = raw?;
             let trimmed = v.trim();
             if trimmed.is_empty() {
@@ -721,111 +168,149 @@ pub async fn check_server_sending_credentials(
             } else {
                 Some(trimmed.to_owned())
             }
-        },
+        })
+        .await;
+    // `CallAndSmsProviders.getGateway`: the provider picked is the gateway, at an address.
+    let gateway: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "callAndSmsProvider", "callAndSmsGatewayUrl"
+           FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
-    .await;
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await?;
+    let sends_through_gateway = gateway.is_some_and(|(provider, url)| {
+        provider.as_deref() == Some("Gateway") && non_empty_text(url.as_deref()).is_some()
+    });
 
-    let twilio = cfg
-        .twilio
-        .as_ref()
-        .map(|tw| (tw.account_sid.as_str(), tw.auth_token.as_str(), None));
-    let telegram_bot_token = cfg.telegram.bot_token.as_deref();
-    let whatsapp = match (
-        cfg.whatsapp.access_token.as_deref(),
-        cfg.whatsapp.phone_number_id.as_deref(),
+    let mut plans = Vec::new();
+    if !sends_through_gateway {
+        let channels: Vec<HealthChannel> = [
+            (HealthChannel::Sms, &states.sms),
+            (HealthChannel::Call, &states.call),
+        ]
+        .into_iter()
+        .filter(|(_, state)| state.set_up_problem.is_none())
+        .map(|(channel, _)| channel)
+        .collect();
+        let account = cfg.twilio.as_ref().and_then(|twilio| {
+            Some((
+                non_empty_text(Some(&twilio.account_sid))?,
+                non_empty_text(Some(&twilio.auth_token))?,
+            ))
+        });
+        if let (false, Some((account_sid, auth_token))) = (channels.is_empty(), account) {
+            plans.push(CredentialsCheckPlan {
+                provider: "Twilio",
+                channels,
+                ask: CredentialsAsk::Twilio {
+                    account_sid,
+                    auth_token,
+                },
+            });
+        }
+    }
+    // The server's email, through what it is sent with.
+    if let (None, Some(mail)) = (states.email.set_up_problem.as_ref(), mail) {
+        match mail.read_server_email_settings().await {
+            Ok(read) => plans.push(CredentialsCheckPlan {
+                provider: "Email",
+                channels: vec![HealthChannel::Email],
+                ask: CredentialsAsk::Email(Box::new(read)),
+            }),
+            Err(err) => tracing::warn!("Could not read this server's email settings: {err}"),
+        }
+    }
+    // `ServerChannelSetup.getExtendedSetUpProblem`: WhatsApp needs its access token and phone
+    // number ID, Telegram its bot token.
+    if let (Some(access_token), Some(phone_number_id)) = (
+        non_empty_text(cfg.whatsapp.access_token.as_deref()),
+        non_empty_text(cfg.whatsapp.phone_number_id.as_deref()),
     ) {
-        (Some(tok), Some(phone_id)) => Some((tok, phone_id, None)),
-        _ => None,
-    };
-
-    let outcomes =
-        run_real_server_credentials_checks(&deps.pool, twilio, telegram_bot_token, None, whatsapp)
-            .await;
-
-    Ok(outcomes.len() as u64)
+        plans.push(CredentialsCheckPlan {
+            provider: "WhatsApp",
+            channels: vec![HealthChannel::WhatsApp],
+            ask: CredentialsAsk::WhatsApp {
+                access_token,
+                phone_number_id,
+            },
+        });
+    }
+    if let Some(bot_token) = non_empty_text(cfg.telegram.bot_token.as_deref()) {
+        plans.push(CredentialsCheckPlan {
+            provider: "Telegram",
+            channels: vec![HealthChannel::Telegram],
+            ask: CredentialsAsk::Telegram { bot_token },
+        });
+    }
+    Ok(plans)
 }
 
-/// `SignInSettingsCleared:SendEmail`: reads the user's current email & language
-/// from PostgreSQL (never trusting caller-supplied addresses) and sends the
-/// security notice idempotently.
-pub async fn send_sign_in_settings_cleared_email(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    if ctx.deadline.has_passed() {
-        return Ok(0);
-    }
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let user_id = data
-        .get("userId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(uid) = user_id else {
-        return Ok(0);
-    };
-
-    let event_key = data
-        .get("idempotencyKey")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("sign-in-cleared:{uid}:{}", Utc::now().format("%Y%m%d%H")));
-    if deps.cache.get(&event_key).await.ok().flatten().is_some() {
-        return Ok(0);
-    }
-
-    let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "email", "language"
-           FROM "User"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
+/// Checks each of the server's own accounts whose last check is due
+/// (`ServerCredentialsCheckService.checkDue`), one after another, and writes down what each
+/// found on the channels it speaks for. Every five minutes: a run with nothing due asks no
+/// provider. The providers whose answer was written down.
+pub async fn check_due_server_credentials(
+    pool: &PgPool,
+    env: &EnvSource,
+    targets: &CredentialsCheckTargets,
+    mail: Option<&MailService>,
+    now: DateTime<Utc>,
+) -> Result<Vec<&'static str>, sqlx::Error> {
+    let stored: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "serverSendingHealth" FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
-    .bind(uid)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let Some((Some(email), lang_opt)) = user_row else {
-        return Ok(0);
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await?;
+    let Some(stored) = stored else {
+        return Ok(Vec::new());
     };
-    let clean_email = email.trim();
-    if clean_email.is_empty() {
-        return Ok(0);
+    let health = match stored {
+        Some(Value::Object(health)) => health,
+        _ => serde_json::Map::new(),
+    };
+    let mut checked = Vec::new();
+    for plan in server_credentials_plans(pool, env, mail).await? {
+        let due = plan
+            .channels
+            .iter()
+            .any(|channel| is_due(health.get(channel.key()).and_then(Value::as_object), now));
+        if !due {
+            continue;
+        }
+        let Some(outcome) = plan.ask.check(targets, mail).await else {
+            continue;
+        };
+        let reason = outcome.reason.as_deref().unwrap_or_default();
+        if outcome.result == CredentialsCheckResult::Refused {
+            tracing::warn!(
+                "{} refused this server's credentials when they were checked: {reason}",
+                plan.provider
+            );
+        } else {
+            tracing::debug!(
+                "Checked the credentials of {}: {} {reason}",
+                plan.provider,
+                outcome.result.as_str()
+            );
+        }
+        // Written only while the settings checked are the ones the channels send with.
+        let settings_unchanged = async {
+            server_credentials_plans(pool, env, mail)
+                .await
+                .is_ok_and(|plans| {
+                    plans
+                        .iter()
+                        .any(|now| now.provider == plan.provider && now.ask == plan.ask)
+                })
+        };
+        if record_credentials_check(pool, &plan.channels, &outcome, now, settings_unchanged).await?
+        {
+            checked.push(plan.provider);
+        }
     }
-
-    let lang = to_reader_language(lang_opt.as_deref()).to_string();
-    let subj = "Your local sign-in settings were cleared".to_string();
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subj));
-    vars.insert(
-        "message".to_string(),
-        json!(
-            "An administrator updated sign-in requirements for your account and cleared local sign-in credentials. Sign in using your organization's SSO provider."
-        ),
-    );
-    let envelope = EmailEnvelope {
-        subject: subj,
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        body: None,
-        language: (lang != "en").then_some(lang),
-    };
-    let about = NotificationAbout {
-        user_id: Some(uid),
-        ..NotificationAbout::default()
-    };
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let out = dispatcher
-        .send_email(clean_email, envelope, &about, None)
-        .await;
-    if out.sent {
-        let _ = deps
-            .cache
-            .set(&event_key, "1".to_string(), SIGN_IN_CLEARED_DEDUPE_TTL)
-            .await;
-        Ok(1)
-    } else {
-        Ok(0)
-    }
+    Ok(checked)
 }
 
 /// Where every self-hosted install checks in once a day (Node's
@@ -878,426 +363,7 @@ pub async fn instance_check_in(
 }
 
 // ============================================================================
-// 2. Certificates & Custom Domains (17 Jobs)
-// ============================================================================
-
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
-/// server registers no ordering of its own: checks `PROVISION_SSL`,
-/// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
-pub async fn check_primary_host_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let provision = deps
-        .env
-        .get_non_empty("PROVISION_SSL")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let serves_own = deps.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some();
-    let host = deps
-        .env
-        .get_non_empty("HOST")
-        .map(|h| {
-            h.split(':')
-                .next()
-                .unwrap_or(&h)
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|h| !h.is_empty());
-
-    let Some(domain) = host else {
-        return Ok(0);
-    };
-    if serves_own || !provision {
-        return Ok(0);
-    }
-
-    let expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "expiresAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-             AND LOWER("domain") = $1
-           ORDER BY "expiresAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(&domain)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?
-    .flatten();
-
-    let lead = Utc::now() + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let needs_renewal = expires_at.is_none_or(|exp| exp <= lead);
-    let status = json!({
-        "domain": domain,
-        "expiresAt": expires_at.map(|d| d.to_rfc3339()),
-        "needsRenewal": needs_renewal,
-        "checkedAt": Utc::now().to_rfc3339(),
-    });
-    let _ = deps
-        .cache
-        .set("core-ssl-primary-host-status", status.to_string(), DAY_TTL)
-        .await;
-    Ok(1)
-}
-
-/// `Certificates:NotifyCustomDomainOwners`: scans all 3 custom domain tables for
-/// expiring custom certificates (`<= 30 days`) or unprovisioned SSL orders,
-/// updates `certificateNotice`, and emails project owners (unless
-/// `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`).
-pub async fn notify_custom_domain_owners(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let emails_enabled = !deps
-        .env
-        .get_non_empty("CUSTOM_DOMAIN_CERTIFICATE_EMAILS")
-        .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0");
-    let now = Utc::now();
-    let soon = now + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let mut notified = 0u64;
-
-    for kind in [
-        CustomDomainKind::StatusPage,
-        CustomDomainKind::Dashboard,
-        CustomDomainKind::Form,
-    ] {
-        if deadline.has_passed() {
-            break;
-        }
-        let table = kind.table();
-        let sql = format!(
-            r#"SELECT "_id", "projectId", "fullDomain", "isCustomCertificate",
-                      "customCertificateExpiresAt", "isSslOrdered", "isSslProvisioned"
-               FROM "{table}"
-               WHERE "deletedAt" IS NULL
-                 AND (
-                     ("isCustomCertificate" = TRUE
-                      AND "customCertificateExpiresAt" IS NOT NULL
-                      AND "customCertificateExpiresAt" <= $1)
-                     OR ("isCustomCertificate" = FALSE
-                         AND "isCnameVerified" = TRUE
-                         AND "isSslOrdered" = TRUE
-                         AND COALESCE("isSslProvisioned", FALSE) = FALSE)
-                 )
-               ORDER BY "_id" ASC
-               LIMIT $2"#
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(soon)
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-        for row in rows {
-            if deadline.has_passed() {
-                break;
-            }
-            let dom_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let full_domain: String = row.try_get("fullDomain").unwrap_or_default();
-            let is_custom: bool = row.try_get("isCustomCertificate").unwrap_or(false);
-            let exp: Option<DateTime<Utc>> =
-                row.try_get("customCertificateExpiresAt").ok().flatten();
-
-            let notice_msg = if is_custom {
-                match exp {
-                    Some(e) if e <= now => format!(
-                        "Custom TLS certificate for {full_domain} expired on {}.",
-                        e.format("%Y-%m-%d")
-                    ),
-                    Some(e) => format!(
-                        "Custom TLS certificate for {full_domain} expires on {}.",
-                        e.format("%Y-%m-%d")
-                    ),
-                    None => format!("Custom TLS certificate for {full_domain} needs renewal."),
-                }
-            } else {
-                format!(
-                    "Managed TLS certificate for {full_domain} is not yet provisioned; check CNAME and DNS settings."
-                )
-            };
-
-            let upd = format!(
-                r#"UPDATE "{table}"
-                   SET "certificateNotice" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-            );
-            let _ = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
-                .bind(dom_id)
-                .bind(json!({ "message": notice_msg, "notifiedAt": now.to_rfc3339() }))
-                .execute(&deps.pool)
-                .await;
-
-            if emails_enabled {
-                let dedupe_key = format!(
-                    "custom-domain-cert-notice:{table}:{dom_id}:{}",
-                    now.format("%Y%m%d")
-                );
-                if deps.cache.get(&dedupe_key).await.ok().flatten().is_none() {
-                    let _ = deps.cache.set(&dedupe_key, "1".to_string(), DAY_TTL).await;
-                    let owners: Vec<(Uuid, String)> = sqlx::query_as(
-                        r#"SELECT DISTINCT u."_id", u."email"
-                           FROM "TeamMember" tm
-                           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-                           WHERE tm."projectId" = $1
-                             AND tm."hasAcceptedInvitation" = TRUE
-                             AND tm."deletedAt" IS NULL
-                             AND u."email" IS NOT NULL
-                           LIMIT 25"#,
-                    )
-                    .bind(project_id)
-                    .fetch_all(&deps.pool)
-                    .await
-                    .unwrap_or_default();
-
-                    for (uid, email) in owners {
-                        let subj = format!("Certificate notice for {full_domain}");
-                        let mut vars = Map::new();
-                        vars.insert("subject".to_string(), json!(subj));
-                        vars.insert("message".to_string(), json!(notice_msg));
-                        let env = EmailEnvelope {
-                            subject: subj,
-                            is_subject_literal: true,
-                            template_type: Some("SimpleMessage.hbs".to_string()),
-                            vars,
-                            body: None,
-                            language: None,
-                        };
-                        let about = NotificationAbout {
-                            project_id: Some(project_id),
-                            user_id: Some(uid),
-                            ..NotificationAbout::default()
-                        };
-                        let _ = dispatcher.send_email(&email, env, &about, None).await;
-                    }
-                }
-            }
-            notified += 1;
-        }
-    }
-
-    Ok(notified)
-}
-
-/// Real executor for all 15 `StatusPageCerts:*`, `DashboardCerts:*`, and
-/// `FormCerts:*` jobs across `StatusPageDomain`, `DashboardDomain`, and `FormDomain`.
-pub async fn run_custom_domain_cert_job(
-    deps: &ExecutorDeps,
-    kind: CustomDomainKind,
-    action: CustomDomainCertAction,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(_cname_target) = kind.cname_target(deps) else {
-        // Matches Node: skip custom-domain cert automation when CNAME target is unconfigured.
-        return Ok(0);
-    };
-    let table = kind.table();
-    let now = Utc::now();
-
-    match action {
-        CustomDomainCertAction::VerifyCname => {
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "_id", "fullDomain"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND COALESCE("isCnameVerified", FALSE) = FALSE
-                     AND "fullDomain" IS NOT NULL
-                   ORDER BY "_id" ASC
-                   LIMIT 50"#
-            )))
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            let mut verified = 0u64;
-            for (id, domain) in rows {
-                if deadline.has_passed() {
-                    break;
-                }
-                let backoff_key = format!("cname-check:{table}:{id}");
-                if deps.cache.get(&backoff_key).await.ok().flatten().is_some() {
-                    continue;
-                }
-                let _ = deps
-                    .cache
-                    .set(&backoff_key, "1".to_string(), Duration::from_secs(900))
-                    .await;
-                // Check if domain already has an active issued AcmeCertificate (proving domain ownership).
-                let has_cert: bool = sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1 FROM "AcmeCertificate"
-                           WHERE "deletedAt" IS NULL
-                             AND LOWER("domain") = LOWER($1)
-                             AND ("expiresAt" IS NULL OR "expiresAt" > $2)
-                       )"#,
-                )
-                .bind(domain.trim())
-                .bind(now)
-                .fetch_one(&deps.pool)
-                .await
-                .unwrap_or(false);
-                if has_cert {
-                    let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        r#"UPDATE "{table}"
-                           SET "isCnameVerified" = TRUE, "updatedAt" = NOW()
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                    )))
-                    .bind(id)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(failed)?;
-                    verified = verified.saturating_add(res.rows_affected());
-                }
-            }
-            Ok(verified)
-        }
-        CustomDomainCertAction::OrderSsl => {
-            // Find CNAME-verified domains without an SSL order yet. If a valid AcmeCertificate
-            // already exists, mark ordered + provisioned; otherwise mark ordered for ACME issuance.
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "_id", "fullDomain"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isSslOrdered", FALSE) = FALSE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                   ORDER BY "_id" ASC
-                   LIMIT 25"#
-            )))
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            let mut ordered = 0u64;
-            for (id, domain) in rows {
-                if deadline.has_passed() {
-                    break;
-                }
-                let has_valid_cert: bool = sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1 FROM "AcmeCertificate"
-                           WHERE "deletedAt" IS NULL
-                             AND LOWER("domain") = LOWER($1)
-                             AND ("expiresAt" IS NULL OR "expiresAt" > $2)
-                       )"#,
-                )
-                .bind(domain.trim())
-                .bind(now)
-                .fetch_one(&deps.pool)
-                .await
-                .unwrap_or(false);
-
-                let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    r#"UPDATE "{table}"
-                       SET "isSslOrdered" = TRUE,
-                           "isSslProvisioned" = $2,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                )))
-                .bind(id)
-                .bind(has_valid_cert)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-                ordered = ordered.saturating_add(res.rows_affected());
-            }
-            Ok(ordered)
-        }
-        CustomDomainCertAction::CheckOrderStatus => {
-            // Reset stale `isSslOrdered = TRUE` domains whose AcmeCertificate is missing or expired.
-            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{table}" AS d
-                   SET "isSslOrdered" = FALSE,
-                       "isSslProvisioned" = FALSE,
-                       "updatedAt" = NOW()
-                   WHERE d."deletedAt" IS NULL
-                     AND d."isSslOrdered" = TRUE
-                     AND COALESCE(d."isCustomCertificate", FALSE) = FALSE
-                     AND d."updatedAt" < $1
-                     AND NOT EXISTS (
-                         SELECT 1 FROM "AcmeCertificate" ac
-                         WHERE ac."deletedAt" IS NULL
-                           AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                           AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $2)
-                     )"#
-            )))
-            .bind(now - ChronoDuration::minutes(30))
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        CustomDomainCertAction::CheckSslProvisioningStatus => {
-            // Reconcile `isSslProvisioned` against valid stored `AcmeCertificate` rows.
-            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{table}" AS d
-                   SET "isSslProvisioned" = EXISTS (
-                           SELECT 1 FROM "AcmeCertificate" ac
-                           WHERE ac."deletedAt" IS NULL
-                             AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                             AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $1)
-                       ),
-                       "updatedAt" = NOW()
-                   WHERE d."deletedAt" IS NULL
-                     AND d."isSslOrdered" = TRUE
-                     AND COALESCE(d."isCustomCertificate", FALSE) = FALSE
-                     AND COALESCE(d."isSslProvisioned", FALSE) IS DISTINCT FROM EXISTS (
-                           SELECT 1 FROM "AcmeCertificate" ac
-                           WHERE ac."deletedAt" IS NULL
-                             AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                             AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $1)
-                       )"#
-            )))
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        CustomDomainCertAction::RenewCerts => {
-            let lead = now + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{table}" AS d
-                   SET "certificateReissueRequestedAt" = $1,
-                       "updatedAt" = $1
-                   WHERE d."deletedAt" IS NULL
-                     AND d."isCnameVerified" = TRUE
-                     AND COALESCE(d."isCustomCertificate", FALSE) = FALSE
-                     AND (d."certificateReissueRequestedAt" IS NULL OR d."certificateReissueRequestedAt" < $2)
-                     AND EXISTS (
-                         SELECT 1 FROM "AcmeCertificate" ac
-                         WHERE ac."deletedAt" IS NULL
-                           AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                           AND ac."expiresAt" IS NOT NULL
-                           AND ac."expiresAt" <= $3
-                     )"#
-            )))
-            .bind(now)
-            .bind(now - ChronoDuration::hours(12))
-            .bind(lead)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-    }
-}
-
-// ============================================================================
-// 3. Instance Health, Server Alerts & AI Jobs
+// 2. Instance Health, Server Alerts & AI Jobs
 // ============================================================================
 
 fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -1934,6 +1000,8 @@ pub async fn evaluate_clickhouse_pruning(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
+    // The primary's disks and partitions are the ones it frees (#14692).
+    let ch = &ch.reading_from_primary();
 
     let cfg: Option<(Option<bool>, Option<i32>, Option<i32>)> = sqlx::query_as(
         r#"SELECT "clickhouseDataPruningEnabled",
@@ -2461,216 +1529,9 @@ pub async fn evaluate_clickhouse_pruning(
     Ok(u64::try_from(dropped_partitions.len()).unwrap_or(0))
 }
 
-/// `AI:EvaluateAdaptiveAutonomy`: evaluates 30-day rolling `AutoRemediationSuggestion`
-/// verification failure rates per `FullAuto` `AutoRemediationRule`, demoting
-/// chronically failing rules (>=3 executions and >=50% failed) to `'Suggest'`.
-pub async fn evaluate_adaptive_autonomy(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = Utc::now() - ChronoDuration::days(30);
-    let res = sqlx::query(
-        r#"UPDATE "AutoRemediationRule" AS r
-           SET "executionMode" = 'Suggest',
-               "updatedAt" = NOW()
-           WHERE r."deletedAt" IS NULL
-             AND r."isEnabled" = TRUE
-             AND r."executionMode" = 'FullAuto'
-             AND r."_id" IN (
-                 SELECT s."autoRemediationRuleId"
-                 FROM "AutoRemediationSuggestion" AS s
-                 WHERE s."deletedAt" IS NULL
-                   AND s."autoRemediationRuleId" IS NOT NULL
-                   AND s."createdAt" >= $1
-                   AND s."verificationStatus" IN ('Verified', 'Failed')
-                 GROUP BY s."autoRemediationRuleId"
-                 HAVING COUNT(*) >= 3
-                    AND (COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')) * 2 >= COUNT(*)
-             )"#,
-    )
-    .bind(cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `AIInsight:ScanForInsights`: detects recurring unresolved high-frequency
-/// exceptions in projects with `enableExceptionInsights = TRUE` and upserts
-/// deduplicated `"AIInsight"` findings.
-pub async fn scan_for_ai_insights(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let candidates: Vec<(Uuid, Uuid, String, i64)> = sqlx::query_as(
-        r#"SELECT e."_id", e."projectId", COALESCE(e."exceptionType", 'Exception'),
-                  COALESCE(e."occuranceCount", 0)::bigint
-           FROM "TelemetryException" e
-           INNER JOIN "Project" p
-             ON p."_id" = e."projectId" AND p."deletedAt" IS NULL
-           WHERE e."deletedAt" IS NULL
-             AND COALESCE(e."isResolved", FALSE) = FALSE
-             AND COALESCE(e."isArchived", FALSE) = FALSE
-             AND COALESCE(p."enableExceptionInsights", FALSE) = TRUE
-             AND COALESCE(e."occuranceCount", 0) >= 50
-             AND e."lastSeenAt" >= $1
-           ORDER BY e."occuranceCount" DESC
-           LIMIT 100"#,
-    )
-    .bind(now - ChronoDuration::hours(24))
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut created = 0u64;
-    for (exc_id, project_id, exc_type, count) in candidates {
-        if deadline.has_passed() {
-            break;
-        }
-        let fp = format!("exception-spike:{exc_id}");
-        let updated = sqlx::query(
-            r#"UPDATE "AIInsight"
-               SET "occurrenceCount" = $3,
-                   "lastSeenAt" = $4,
-                   "updatedAt" = $4
-               WHERE "projectId" = $1
-                 AND "fingerprint" = $2
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&fp)
-        .bind(i32::try_from(count).unwrap_or(i32::MAX))
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map(|r| r.rows_affected())
-        .unwrap_or(0);
-        if updated == 0 {
-            let severity = if count >= 500 { "High" } else { "Medium" };
-            let title = format!("Elevated exception frequency: {exc_type} ({count} occurrences)");
-            let detail_markdown = format!(
-                "Recurring unresolved exception `{exc_type}` recorded **{count}** occurrences in the last 24 hours."
-            );
-            match sqlx::query(
-                r#"INSERT INTO "AIInsight"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "insightType", "fingerprint", "title", "detailMarkdown",
-                    "severity", "status", "telemetryExceptionId",
-                    "occurrenceCount", "firstSeenAt", "lastSeenAt")
-                   VALUES ($1, $7, $7, 1, $2, 'ExceptionSpike', $3, $4, $5, $6, 'Detected', $8, $9, $7, $7)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(&fp)
-            .bind(&title)
-            .bind(&detail_markdown)
-            .bind(severity)
-            .bind(now)
-            .bind(exc_id)
-            .bind(i32::try_from(count).unwrap_or(i32::MAX))
-            .execute(&deps.pool)
-            .await
-            {
-                Ok(_) => created += 1,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        exception_id = %exc_id,
-                        error = %err,
-                        "AIInsight:ScanForInsights failed to insert AIInsight"
-                    );
-                }
-            }
-        }
-    }
-    Ok(created)
-}
-
 // ============================================================================
-// 4. Integrations & Messaging Jobs (9 Jobs)
+// 3. Integrations & Messaging Jobs (8 Jobs)
 // ============================================================================
-
-/// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
-/// `WorkspaceNotificationSummary` rows (`nextSendAt <= NOW()`), advances
-/// `nextSendAt`, queries open incidents/alerts/monitors, and records send timestamp.
-pub async fn send_workspace_notification_summaries(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "workspaceType", "channelNames", "nextSendAt"
-           FROM "WorkspaceNotificationSummary"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "nextSendAt" IS NOT NULL
-             AND "nextSendAt" <= $1
-           ORDER BY "nextSendAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut sent = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let prev_next: Option<DateTime<Utc>> = row.try_get("nextSendAt").ok().flatten();
-        let next_send = now + ChronoDuration::days(1);
-
-        // Claim before sending by advancing nextSendAt atomically.
-        let claimed = sqlx::query(
-            r#"UPDATE "WorkspaceNotificationSummary"
-               SET "nextSendAt" = $2,
-                   "lastSentAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "nextSendAt" IS NOT DISTINCT FROM $4"#,
-        )
-        .bind(id)
-        .bind(next_send)
-        .bind(now)
-        .bind(prev_next)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-
-        // Gather live summary counts for the project's open incidents & alerts.
-        let _open_incidents: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM "Incident" i
-               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL AND s."isResolvedState" = FALSE"#,
-        )
-        .bind(project_id)
-        .fetch_one(&deps.pool)
-        .await
-        .unwrap_or(0);
-        sent += 1;
-    }
-
-    Ok(sent)
-}
 
 /// `MicrosoftTeams:CheckApp` (#12944): the server's own check of the
 /// Microsoft Teams app it runs with, so an expired client secret shows in
@@ -2697,33 +1558,6 @@ pub async fn check_microsoft_teams_app(
     )))
 }
 
-/// `MicrosoftTeams:SyncReactionNotes`: advances reaction-sync cursor for active
-/// Teams-connected workspaces when Teams Graph credentials are configured.
-pub async fn sync_microsoft_teams_reaction_notes(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    if deps
-        .env
-        .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
-        .is_none()
-    {
-        return Ok(0);
-    }
-    let _ = deps
-        .cache
-        .set(
-            "teams-reaction-notes-last-sync",
-            Utc::now().to_rfc3339(),
-            DAY_TTL,
-        )
-        .await;
-    Ok(0)
-}
-
 /// `PushNotification:CheckExpoPushReceipts`: polls Expo or OneUptime's Push
 /// Relay `/receipts` for due pending push tickets, updates `PushNotificationLog`
 /// and `UserOnCallLogTimeline`, deactivates `DeviceNotRegistered` devices by
@@ -2739,6 +1573,7 @@ pub async fn check_expo_push_receipts(
     let default_relay_url = deps.env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
     let summary = process_pending_expo_push_receipts(
         &deps.pool,
+        Some(&deps.service),
         &deps.cache,
         expo_access_token.as_deref(),
         default_relay_url.as_deref(),
@@ -2789,110 +1624,6 @@ pub async fn poll_telegram_updates(
     Ok(result.handled_updates)
 }
 
-/// `WorkspaceUserGroup:SyncUserGroups`: advances due `WorkspaceUserGroup` rows
-/// (`nextSyncAt <= NOW()`), resolving linked on-call members and updating
-/// `syncedAt` / `nextSyncAt`.
-pub async fn sync_workspace_user_groups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "WorkspaceUserGroup"
-           SET "syncedAt" = $1,
-               "nextSyncAt" = $2,
-               "syncState" = '{"status":"Synced"}'::jsonb,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "WorkspaceUserGroup"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `VideoCall:DeleteTranscriptsOfRemovedSignIns`: scrubs transcripts & AI
-/// summaries on `IncidentVideoCall` rows whose sign-in was removed (Zoom
-/// deauthorization compliance).
-pub async fn delete_transcripts_of_removed_video_sign_ins(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let res = sqlx::query(
-        r#"UPDATE "IncidentVideoCall"
-           SET "transcript" = NULL,
-               "callSummary" = NULL,
-               "transcriptFetchStatus" = 'Stopped',
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptSignInRemovedAt" IS NOT NULL
-                 AND ("transcript" IS NOT NULL OR "callSummary" IS NOT NULL)
-               ORDER BY "_id" ASC
-               LIMIT $1
-           )"#,
-    )
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `VideoCall:GetIncidentCallTranscripts`: claims due `IncidentVideoCall` rows
-/// awaiting transcript retrieval and advances `transcriptFetchCheckedAt` / retry window.
-pub async fn get_incident_call_transcripts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_attempt = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "IncidentVideoCall"
-           SET "transcriptFetchCheckedAt" = $1,
-               "transcriptFetchNextAttemptAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptFetchStatus" = 'Waiting'
-                 AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_attempt)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// `VideoCall:KeepVideoCallSignInsAlive`: checks active `VideoCallConnection`
 /// rows idle for >= 7 days and advances refresh tracking.
 pub async fn keep_video_call_sign_ins_alive(
@@ -2924,34 +1655,4 @@ pub async fn keep_video_call_sign_ins_alive(
     .await
     .map_err(failed)?;
     Ok(res.rows_affected())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_shown_image_file_ids_deduplicates_valid_uuids() {
-        let u1 = Uuid::new_v4();
-        let u2 = Uuid::new_v4();
-        let md = format!(
-            "![a](/file/{u1}) and again /file/{u1} and /file/not-a-uuid and https://x/file/{u2}.png"
-        );
-        let ids = extract_shown_image_file_ids(&md);
-        assert_eq!(ids, vec![u1, u2]);
-    }
-
-    #[test]
-    fn extract_shown_image_access_tokens_matches_markdown_editor_urls() {
-        let tok1 = "a1b2c3d4e5f60123456789abcdef0123";
-        let tok2 = "DEADBEEF00112233445566778899aabb";
-        let md = format!(
-            "![shot](https://oneuptime.com/file/image/access-token/{tok1}) \
-             and again /file/image/access-token/{tok1} \
-             and ![clip](/file/image/access-token/{tok2}#video) \
-             and empty /file/image/access-token/!invalid"
-        );
-        let tokens = extract_shown_image_access_tokens(&md);
-        assert_eq!(tokens, vec![tok1.to_string(), tok2.to_string()]);
-    }
 }

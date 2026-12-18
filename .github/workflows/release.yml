@@ -3744,17 +3744,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The Linux builds need the glibc of the image they are built on, or
-          # an older one: Ubuntu 24.04 for both, named rather than latest, so
-          # the glibc the npm package says they need (MIN_GLIBC_VERSION in
-          # rust/bins/oneuptime-cli/npm/lib/platform.cjs) holds, and the step
-          # after the build checks it.
-          - target: x86_64-unknown-linux-gnu
+          # The Linux builds are static (musl, with everything they need
+          # linked in), so each starts on any Linux of its CPU, whatever its C
+          # library and its age: Alpine, Debian 12 and Ubuntu 22.04 included,
+          # as the npm package's README and the CLI docs say. The step after
+          # the build checks that they need nothing from the system.
+          - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
             archive_ext: tar.gz
             bin_name: oneuptime-cli
             native_smoke: "true"
-          - target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
             archive_ext: tar.gz
             bin_name: oneuptime-cli
@@ -3774,6 +3774,13 @@ jobs:
             archive_ext: zip
             bin_name: oneuptime-cli.exe
             native_smoke: "true"
+          # Built for Arm on the x64 runner, as oneuptime-agent-build builds
+          # oneuptime-agent: it cannot start there, so only its build is checked.
+          - target: aarch64-pc-windows-msvc
+            runner: windows-latest
+            archive_ext: zip
+            bin_name: oneuptime-cli.exe
+            native_smoke: "false"
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -3798,31 +3805,36 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-cli-
 
+      # musl-gcc compiles the C code of the CLI's dependencies (aws-lc-sys,
+      # ring) for the static Linux builds.
+      - name: Install musl toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - name: Build native oneuptime-cli binary
         working-directory: rust
         run: cargo build --release --locked --bin oneuptime-cli --target ${{ matrix.target }}
 
-      # The npm package refuses a Linux whose glibc is older than
-      # MIN_GLIBC_VERSION, and its README and the CLI docs name that version:
-      # a binary that needs a newer one (a version it requires, not one it
-      # only looks up weakly) would not start where they say it does.
-      - name: Check the glibc the Linux binary needs
+      # The npm package installs the Linux builds on any Linux, and its README
+      # and the CLI docs say they run on Alpine, Debian 12 and Ubuntu 22.04: a
+      # binary that asks for a loader or a shared library would not start
+      # where the one it was built against is not there.
+      - name: Check the Linux binary is static
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           bin="rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
-          min="$(node -p 'require("./rust/bins/oneuptime-cli/npm/lib/platform.cjs").MIN_GLIBC_VERSION')"
-          needed="$(readelf --version-info --wide "$bin" | awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9.]+$/ && $5 == "none" { sub(/^GLIBC_/, "", $3); print $3 }' | sort -V | tail -n 1)"
-          if [ -z "$needed" ]; then
-            echo "::error::readelf found no glibc version that $bin needs"
+          if readelf --program-headers --wide "$bin" | grep -q "Requesting program interpreter"; then
+            echo "::error::$bin asks for a program interpreter, so it is not static: it would not start on a Linux without that loader. Build it for the musl target."
             exit 1
           fi
-          if [ "$(printf '%s\n%s\n' "$needed" "$min" | sort -V | tail -n 1)" != "$min" ]; then
-            echo "::error::$bin needs glibc $needed, newer than MIN_GLIBC_VERSION ($min) in rust/bins/oneuptime-cli/npm/lib/platform.cjs. Build it on an older image, or raise MIN_GLIBC_VERSION and the glibc the CLI docs and the package README name."
+          needed="$(readelf --dynamic --wide "$bin" | awk '/\(NEEDED\)/ { gsub(/[][]/, "", $NF); print $NF }' | paste -sd, -)"
+          if [ -n "$needed" ]; then
+            echo "::error::$bin needs shared libraries ($needed), so it is not static: it would not start on a Linux without them. Build it for the musl target."
             exit 1
           fi
-          echo "$bin needs glibc $needed; the npm package says $min or newer."
+          echo "$bin is static: it needs no loader and no shared library."
 
       - name: Verify built binary version (Unix)
         if: runner.os != 'Windows' && matrix.native_smoke == 'true'
@@ -3935,6 +3947,18 @@ jobs:
             --tarball "$tarball" \
             --assets-dir "$assets_dir" \
             --version "$VERSION"
+
+      # The package installs and starts on the Linux systems its README and
+      # the CLI docs name, not only on this runner's Ubuntu.
+      - name: Smoke-test @oneuptime/cli on Alpine, Debian 12 and Ubuntu 22.04
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bash rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh \
+            "$(ls "$RUNNER_TEMP"/cli-npm-tarball/oneuptime-cli-*.tgz)" \
+            "$RUNNER_TEMP/release-oneuptime-cli" \
+            "$VERSION"
 
       - name: Keep the CLI binaries and checksums for the GitHub release
         uses: actions/upload-artifact@v4

@@ -13,9 +13,10 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, ServerMonitorRecord};
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
 use ou_ingest::probe_work::PgProbeWorkStore;
@@ -692,6 +693,122 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     Ok(())
 }
 
+/// A network device's deprecated `snmpV3Auth` object and a discovery scan's credential sets,
+/// saved through the service as the API saves them, are kept encrypted inside their JSON, and
+/// their probe is handed the credentials themselves (#14798).
+#[tokio::test]
+async fn snmp_credentials_kept_encrypted_inside_json_reach_their_probe_decrypted() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: test_secret(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let save = |table: &'static str, row: Value| {
+        let service = &service;
+        async move {
+            let table = find_table(table).ok_or("table")?;
+            let row = row.as_object().cloned().ok_or("row")?;
+            let saved = service
+                .create(table, row, &InteractionProps::root(), Vec::new())
+                .await?;
+            let id = saved.record["_id"].as_str().ok_or("_id")?.to_string();
+            Ok::<String, Box<dyn Error + Send + Sync>>(id)
+        }
+    };
+    let device_id = save(
+        "NetworkDevice",
+        json!({
+            "projectId": project_id.to_string(),
+            "probeId": probe_id.to_string(),
+            "name": "old-core",
+            "slug": "old-core",
+            "hostname": "10.20.0.1",
+            "snmpVersion": "V3",
+            "snmpV3Auth": {
+                "username": "netops",
+                "securityLevel": "authPriv",
+                "authProtocol": "SHA256",
+                "authKey": "legacy-auth-key",
+                "privProtocol": "AES128",
+                "privKey": "legacy-priv-key",
+            },
+            "isPollingEnabled": true,
+            "pollingIntervalInMinutes": 5,
+        }),
+    )
+    .await?;
+    let scan_id = save(
+        "NetworkDeviceDiscoveryScan",
+        json!({
+            "projectId": project_id.to_string(),
+            "probeId": probe_id.to_string(),
+            "name": "Branch",
+            "cidr": "10.20.0.0/30",
+            "status": "Pending",
+            "isSnmpEnabled": true,
+            "snmpConfigs": [
+                { "id": "a", "name": "Read only", "snmpVersion": "V2c", "snmpCommunityString": "branch-ro" },
+                { "id": "b", "name": "v3", "snmpVersion": "V3", "snmpV3Username": "netops", "snmpV3AuthKey": "scan-auth", "snmpV3PrivKey": "scan-priv" },
+            ],
+        }),
+    )
+    .await?;
+
+    let is_ciphertext = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|text| text.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX))
+    };
+    let (auth, configs): (Value, Value) = sqlx::query_as(
+        r#"SELECT d."snmpV3Auth", s."snmpConfigs"
+           FROM "NetworkDevice" d, "NetworkDeviceDiscoveryScan" s"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(auth["username"], "netops");
+    assert!(is_ciphertext(&auth["authKey"]) && is_ciphertext(&auth["privKey"]));
+    assert_eq!(configs[0]["name"], "Read only");
+    assert!(is_ciphertext(&configs[0]["snmpCommunityString"]));
+    assert!(is_ciphertext(&configs[1]["snmpV3AuthKey"]));
+
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "nextPollAt" = now() - interval '1 minute'"#)
+        .execute(&pool)
+        .await?;
+    let asks = json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 10 });
+    let (status, listed) = post_json(&router, "/probe/network-device/list", asks.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    let device = &listed["devices"][0];
+    assert_eq!(device["networkDeviceId"], device_id);
+    assert_eq!(
+        device["snmpMonitor"]["snmpV3Auth"],
+        json!({
+            "username": "netops",
+            "securityLevel": "authPriv",
+            "authProtocol": "SHA256",
+            "authKey": "legacy-auth-key",
+            "privProtocol": "AES128",
+            "privKey": "legacy-priv-key",
+        })
+    );
+
+    let (status, scans) = post_json(&router, "/probe/discovery-scan/list", asks).await?;
+    assert_eq!(status, StatusCode::OK);
+    let scan = &scans["scans"][0];
+    assert_eq!(scan["_id"], scan_id);
+    assert_eq!(scan["snmpConfigs"][0]["snmpCommunityString"], "branch-ro");
+    assert_eq!(scan["snmpConfigs"][1]["snmpV3AuthKey"], "scan-auth");
+    assert_eq!(scan["snmpConfigs"][1]["snmpV3PrivKey"], "scan-priv");
+    Ok(())
+}
+
 #[tokio::test]
 async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres() -> TestResult {
     let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
@@ -762,9 +879,9 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     let vc_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "VMwareVCenter"
-             ("_id", "version", "projectId", "name", "slug", "collectionProbeId",
+             ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
               "vcenterUrl", "vcenterUsername", "vcenterPassword")
-           VALUES ($1, 1, $2, 'vc-1', $3, $4, 'https://vc.internal', 'admin', $5)"#,
+           VALUES ($1, 1, $2, 'vc-1', $3, $4, 'Probe', 'https://vc.internal', 'admin', $5)"#,
     )
     .bind(vc_id)
     .bind(project_id)
@@ -844,9 +961,9 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     let os_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OpenStackCloud"
-             ("_id", "version", "projectId", "name", "slug", "collectionProbeId",
+             ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
               "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret")
-           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5)"#,
+           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5)"#,
     )
     .bind(os_id)
     .bind(project_id)
@@ -950,5 +1067,256 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     let db_name: Option<String> = updated_row.try_get("tableHealthDatabaseName")?;
     assert_eq!(db_name.as_deref(), Some("analytics"));
 
+    Ok(())
+}
+
+/// A collection whose login was refused has no due time until somebody edits it: claiming it
+/// again would try the same password at every poll, and could lock the account. Neither is one
+/// its own agent reports now, though it still names the probe that used to collect it.
+#[tokio::test]
+async fn a_refused_login_and_an_agents_connection_are_not_claimed_again() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("halt-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let ask = |path: &'static str| {
+        let (router, probe_key) = (router.clone(), probe_key.clone());
+        async move {
+            let body = json!({ "probeId": probe_id.to_string(), "probeKey": probe_key });
+            let (status, work) = post_json(&router, path, body).await?;
+            assert_eq!(status, StatusCode::OK);
+            Ok::<Vec<Value>, Box<dyn Error + Send + Sync>>(
+                work["collections"].as_array().cloned().unwrap_or_default(),
+            )
+        }
+    };
+    let insert_vcenter = |name: &'static str,
+                          method: &'static str,
+                          status: Option<&'static str>| {
+        let id = Uuid::new_v4();
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "VMwareVCenter"
+                     ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
+                      "collectionStatus", "vcenterUrl", "vcenterUsername")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'https://vc.internal', 'admin')"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("vc-{}", id.simple()))
+            .bind(probe_id)
+            .bind(method)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .map(|_| id.to_string())
+        }
+    };
+    insert_vcenter("Agent's", "Agent", None).await?;
+    insert_vcenter("Refused", "Probe", Some("AuthFailed")).await?;
+    let new = insert_vcenter("New", "Probe", None).await?;
+    let claimed = ask("/probe/vmware/work").await?;
+    let ids: Vec<&str> = claimed
+        .iter()
+        .filter_map(|collection| collection["vmwareVCenterId"].as_str())
+        .collect();
+    assert_eq!(ids, [new.as_str()]);
+
+    for (name, status, next) in [
+        ("refused", Some("AuthFailed"), None),
+        ("untrusted", Some("UntrustedIdentity"), Some(Utc::now())),
+        ("waiting", Some("Pending"), Some(Utc::now())),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Host"
+                 ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "collectionProbeId",
+                  "collectionMethod", "collectionStatus", "nextCollectionAt")
+               VALUES ($1, 1, $2, $3, $4, $3, $5, 'Probe', $6, $7)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("h-{}", id.simple()))
+        .bind(probe_id)
+        .bind(status)
+        .bind(next)
+        .execute(&pool)
+        .await?;
+    }
+    let claimed = ask("/probe/host/work").await?;
+    let names: Vec<&str> = claimed
+        .iter()
+        .filter_map(|collection| collection["name"].as_str())
+        .collect();
+    assert_eq!(names, ["waiting"]);
+    Ok(())
+}
+
+/// A test's secret is handed to its probe once, and no longer kept: a probe that never reports
+/// leaves none behind.
+#[tokio::test]
+async fn a_tests_secret_is_wiped_as_it_is_handed_out() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("wipe-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    for (path, table, columns, values, secrets) in [
+        (
+            "/probe/vmware/work",
+            "VMwareVCenterConnectionTest",
+            r#""vcenterUrl", "vcenterUsername""#,
+            "'https://vc.internal', 'admin'",
+            &["vcenterPassword"][..],
+        ),
+        (
+            "/probe/xcp-ng/work",
+            "XcpNgConnectionTest",
+            r#""connectionType", "address", "username""#,
+            "'Xapi', 'https://10.0.0.10', 'root'",
+            &["password", "apiToken", "openMetricsSecret"],
+        ),
+        (
+            "/probe/storage-array/work",
+            "StorageArrayConnectionTest",
+            r#""storageSystem", "address", "username""#,
+            "'dell.powermax', 'https://unisphere.internal:8443', 'monitor'",
+            &["password"],
+        ),
+        (
+            "/probe/openstack/work",
+            "OpenStackCloudConnectionTest",
+            r#""authUrl", "credentialKind", "applicationCredentialId""#,
+            "'https://keystone.internal:5000', 'applicationCredential', 'app-1'",
+            &["credentialSecret"],
+        ),
+        (
+            "/probe/host/work",
+            "HostConnectionTest",
+            r#""protocol", "address", "authMethod", "username""#,
+            "'SSH', '10.0.1.5', 'SshPassword', 'ops'",
+            &[
+                "password",
+                "sshPrivateKey",
+                "sshPassphrase",
+                "snmpCommunity",
+            ],
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        let secret_columns: String = secrets.iter().map(|c| format!(r#", "{c}""#)).collect();
+        let secret_values: String = secrets.iter().map(|_| ", $4").collect();
+        let insert = format!(
+            r#"INSERT INTO "{table}" ("_id", "version", "projectId", "probeId", "status", {columns}{secret_columns})
+               VALUES ($1, 1, $2, $3, 'Pending', {values}{secret_values})"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(insert.as_str()))
+            .bind(id)
+            .bind(project_id)
+            .bind(probe_id)
+            .bind(ou_crypto::encrypt("typed-secret", &test_secret()))
+            .execute(&pool)
+            .await?;
+        let body = json!({ "probeId": probe_id.to_string(), "probeKey": probe_key });
+        let (status, work) = post_json(&router, path, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{table}");
+        assert_eq!(work["tests"][0]["id"], id.to_string(), "{table}");
+        let held = secrets
+            .iter()
+            .map(|column| format!(r#""{column}""#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let left = format!(r#"SELECT "status", COALESCE({held}) FROM "{table}" WHERE "_id" = $1"#);
+        let (status, left): (String, Option<String>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(left.as_str()))
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!((status.as_str(), left), ("Running", None), "{table}");
+        for secret in secrets {
+            assert_eq!(
+                work["tests"][0][*secret], "typed-secret",
+                "{table} {secret}"
+            );
+        }
+        // Once: the next poll finds nothing.
+        let (_, work) = post_json(&router, path, body).await?;
+        assert_eq!(work["tests"], json!([]), "{table}");
+    }
+    Ok(())
+}
+
+/// A host test that types no secret is run with its credential profile's, which it never holds;
+/// one whose profile is gone fails, saying so, rather than waiting on a probe with nothing to log
+/// in with.
+#[tokio::test]
+async fn a_host_test_is_handed_its_credential_profiles_credentials() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("profile-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let (kept, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, deleted_at) in [(kept, None), (gone, Some(Utc::now()))] {
+        sqlx::query(
+            r#"INSERT INTO "HostCredentialProfile"
+                 ("_id", "version", "projectId", "name", "protocol", "authMethod", "username", "sshPrivateKey", "deletedAt")
+               VALUES ($1, 1, $2, $3, 'SSH', 'SshKey', 'ops', $4, $5)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(format!("profile {id}"))
+        .bind(ou_crypto::encrypt("a-private-key", &test_secret()))
+        .bind(deleted_at)
+        .execute(&pool)
+        .await?;
+    }
+    let mut tests = Vec::new();
+    for profile in [kept, gone] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "HostConnectionTest"
+                 ("_id", "version", "projectId", "probeId", "address", "port", "protocol", "status", "hostCredentialProfileId")
+               VALUES ($1, 1, $2, $3, '10.0.1.5', 22, 'SSH', 'Pending', $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(probe_id)
+        .bind(profile)
+        .execute(&pool)
+        .await?;
+        tests.push(id);
+    }
+    let (status, work) = post_json(
+        &router,
+        "/probe/host/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let handed = work["tests"].as_array().cloned().unwrap_or_default();
+    assert_eq!(handed.len(), 1, "{work}");
+    assert_eq!(handed[0]["id"], tests[0].to_string());
+    assert_eq!(handed[0]["authMethod"], "SshKey");
+    assert_eq!(handed[0]["username"], "ops");
+    assert_eq!(handed[0]["sshPrivateKey"], "a-private-key");
+    let (status, why): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "errorMessage" FROM "HostConnectionTest" WHERE "_id" = $1"#,
+    )
+    .bind(tests[1])
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Failed");
+    assert_eq!(
+        why.as_deref(),
+        Some("Credentials for this test are missing or the credential profile was deleted.")
+    );
     Ok(())
 }

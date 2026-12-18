@@ -8,9 +8,11 @@
 //! BrowserRecorder build the image carries (`replay_artifacts`).
 
 use crate::auth::{
-    authenticate_telemetry_token, read_oneuptime_token, stamp_key_use, thrown_refusal, KeyType,
-    TelemetryIngestSurface, TelemetryKeyStore,
+    authenticate_telemetry_token, ingestion_disabled_ok_response, read_oneuptime_token,
+    stamp_key_use, thrown_refusal, KeyType, TelemetryIngestSurface, TelemetryKeyPolicy,
+    TelemetryKeyStore,
 };
+use crate::product_analytics::product_analytics_events;
 use crate::replay_artifacts::{
     not_found_no_store, requested_recorder_hash, send_artifact, RecorderArtifacts,
     DEFAULT_RECORDER_PUBLIC_DIR, IMMUTABLE_RECORDER_CACHE_CONTROL, LOADER_CACHE_CONTROL,
@@ -23,8 +25,16 @@ use crate::replay_policy::{
     SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
 };
 use crate::replay_valkey::{
-    consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
-    monthly_application_byte_key, parse_counter_value, read_byte_counter, ReplayValkey,
+    consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
+    is_usable_user_ref, monthly_application_byte_key, read_byte_counter, ChargeError,
+    InMemoryReplayValkey, ReplayCounter, ReplayValkey,
+};
+use crate::rum_metrics::{
+    Application, Counted, IngestRumMetricStore, RumMetrics, SIGNAL_ID_ATTRIBUTE,
+    SIGNAL_NAME_ATTRIBUTE, SIGNAL_SESSIONS,
+};
+use crate::session_replay_scrub::{
+    scrub_replay_events, scrub_replay_tags, ReplayFormFieldNames, ReplayScrubRules,
 };
 use crate::wire::{capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::{Body, Bytes};
@@ -41,6 +51,8 @@ use http_body_util::BodyExt;
 use ou_blob::{BlobError, BlobStore};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::IngestBuffer;
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::{
     extract_ingestion_token, is_mobile_key_pinned_to_app, parse_session_replay_recorder_kind,
     resolve_telemetry_client_origin, OriginAllowList, DISABLED_INGESTION_KEY_MESSAGE,
@@ -48,13 +60,20 @@ use ou_telemetry::auth::{
     HEADER_SESSION_REPLAY_MOBILE_APP_ID, HEADER_SESSION_REPLAY_RECORDER_KIND,
     MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
 };
+use ou_telemetry::pipelines::{
+    replay_scrub_rules, CompiledScrubRule, LogScrubRuleService, ScrubRuleStore,
+    ScrubRulesUnreadableError,
+};
 use ou_telemetry::ttl_cache::SystemClock;
+use ou_tz::later;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 use uuid::Uuid;
 
@@ -92,6 +111,12 @@ const MAX_USER_REF_LEN: usize = 512;
 const PROVISIONAL_HEADER_MAX_ROUTES: usize = 100;
 /// Maximum trace IDs carried on provisional session headers.
 const PROVISIONAL_HEADER_MAX_TRACE_IDS: usize = 100;
+/// The signals a session has counted: project and session follow
+/// (`SESSION_REPLAY_SIGNAL_SET_KEY_PREFIX`).
+const COUNTED_SIGNALS_KEY_PREFIX: &str = "replay:signals:";
+/// How long they are kept after the session's last chunk that named one
+/// (`SESSION_REPLAY_SIGNAL_SET_TTL_SECONDS`).
+const COUNTED_SIGNALS_TTL_SECONDS: u64 = 24 * 60 * 60;
 /// Maximum custom signal names carried on a session.
 const MAX_CUSTOM_SIGNAL_NAMES: usize = 32;
 /// Maximum remembered sessions in the in-process header carry & form field caches.
@@ -711,7 +736,8 @@ fn read_sanitized_string_map(
     out
 }
 
-fn is_valid_visitor_id(s: &str) -> bool {
+/// A visitor's id as a recorder makes one (`SESSION_REPLAY_VISITOR_ID_PATTERN`).
+pub(crate) fn is_valid_visitor_id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -908,11 +934,79 @@ fn should_redact_segment(segment: &str) -> bool {
     false
 }
 
-fn scrub_path(pathname: &str) -> String {
+/// A path in the one spelling the URL parser writes for its words
+/// (`UrlScrubber.normalizePathSpelling`): escapes in upper-case hex, and
+/// escaped characters beyond ASCII composed (NFC), so "/caf%c3%a9",
+/// "/cafe%CC%81" and "/café" are all "/caf%C3%A9", one page. Every other
+/// escape keeps its place: "/a%2Fb" is not "/a/b". Running it over its own
+/// result changes nothing.
+fn normalize_path_spelling(path: &str) -> String {
+    let bytes = path.as_bytes();
+    if !bytes.iter().any(|b| *b == b'%' || !b.is_ascii()) {
+        return path.to_string();
+    }
+    let escaped = |at: usize| -> Option<u8> {
+        let hex = path.get(at + 1..at + 3)?;
+        (bytes.get(at) == Some(&b'%') && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u8::from_str_radix(hex, 16).ok())
+            .flatten()
+    };
+    let escape = |into: &mut String, byte: u8| into.push_str(&format!("%{byte:02X}"));
+    let spell = |words: &str, into: &mut String| {
+        for ch in words.nfc() {
+            if ch.is_ascii() {
+                into.push(ch);
+            } else {
+                ch.encode_utf8(&mut [0; 4])
+                    .bytes()
+                    .for_each(|byte| escape(into, byte));
+            }
+        }
+    };
+    let mut spelled = String::new();
+    // The words since the last escape kept as written, decoded.
+    let mut words = String::new();
+    let mut at = 0;
+    while let Some(ch) = path.get(at..).and_then(|rest| rest.chars().next()) {
+        let Some(lead) = escaped(at) else {
+            words.push(ch);
+            at += ch.len_utf8();
+            continue;
+        };
+        // A character's escapes: 2 to 4 bytes, as many as its first says.
+        let width = match lead {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => 0,
+        };
+        let character = (0..width)
+            .map(|byte| escaped(at + 3 * byte))
+            .collect::<Option<Vec<u8>>>()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            // One that would be composed into ASCII stays escaped.
+            .filter(|text| !text.is_empty() && text.nfc().all(|c| !c.is_ascii()));
+        if let Some(character) = character {
+            words.push_str(&character);
+            at += 3 * width;
+            continue;
+        }
+        spell(&words, &mut spelled);
+        words.clear();
+        escape(&mut spelled, lead);
+        at += 3;
+    }
+    spell(&words, &mut spelled);
+    spelled
+}
+
+/// A path with its identifier-shaped segments redacted, in its one spelling
+/// (`UrlScrubber.scrubPath`).
+pub(crate) fn scrub_path(pathname: &str) -> String {
     if pathname.is_empty() || pathname == "/" {
         return "/".to_string();
     }
-    pathname
+    normalize_path_spelling(pathname)
         .split('/')
         .map(|seg| {
             if seg.is_empty() {
@@ -927,7 +1021,20 @@ fn scrub_path(pathname: &str) -> String {
         .join("/")
 }
 
-fn scrub_hash_route(fragment: Option<&str>) -> String {
+/// The path of a hash router's route, without the query a route can carry:
+/// "#/orders/42?tab=open" and "#!/orders/42" are "/orders/42"; none when the
+/// fragment is no route (`UrlScrubber.getHashRoute`).
+pub(crate) fn hash_route(hash: &str) -> Option<&str> {
+    let fragment = hash.strip_prefix('#')?;
+    let route = fragment.strip_prefix('!').unwrap_or(fragment);
+    route
+        .starts_with('/')
+        .then(|| route.split('?').next().unwrap_or(route))
+}
+
+/// A hash router's route scrubbed as a path is, after its "#"; empty for any
+/// other fragment, given without its "#" (`UrlScrubber.scrubHashRoute`).
+pub(crate) fn scrub_hash_route(fragment: Option<&str>) -> String {
     let Some(frag) = fragment else {
         return String::new();
     };
@@ -955,7 +1062,11 @@ pub fn scrub_replay_url(raw_url: &str) -> String {
     let (parsed, is_relative) = match Url::parse(trimmed) {
         Ok(u) => (u, false),
         Err(_) => match Url::parse(sentinel).and_then(|base| base.join(trimmed)) {
-            Ok(u) => (u, true),
+            // One without its scheme ("//cdn.example.com/a") names a site too.
+            Ok(u) => {
+                let is_relative = u.host_str() == Some("redacted.invalid");
+                (u, is_relative)
+            }
             Err(_) => return REDACTED.to_string(),
         },
     };
@@ -1318,18 +1429,12 @@ struct SessionHeaderCarry {
 }
 
 #[derive(Debug, Default)]
-struct FixedWindowCounter {
-    bucket: i64,
-    count: i64,
-}
-
-#[derive(Debug, Default)]
 struct SessionReplayRuntimeMemo {
     carries: HashMap<String, SessionHeaderCarry>,
     form_fields: HashMap<String, HashSet<i64>>,
-    minute_chunk_counts: HashMap<String, FixedWindowCounter>,
-    daily_project_bytes: HashMap<String, FixedWindowCounter>,
-    monthly_app_bytes: HashMap<String, FixedWindowCounter>,
+    /// Each session's form fields and the names their values are read under by the project's
+    /// scrub rules (`SessionReplayFormFields`, #11563).
+    rule_form_fields: HashMap<String, ReplayFormFieldNames>,
 }
 
 // ============================================================================
@@ -1396,6 +1501,13 @@ impl std::fmt::Debug for SessionReplayChunkStorage {
 }
 
 impl SessionReplayChunkStorage {
+    /// Writes rows of another table the recorders fill.
+    pub(crate) async fn write_rows(&self, table: &str, rows: &[Value]) -> Result<(), String> {
+        write_ch_rows(self.ingest_buffer.as_ref(), table, rows)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Creates a `SessionReplayChunkStorage` offloading chunks `> 64 KiB` (or all
     /// chunks when `offload_all_chunks` is true).
     pub fn new(
@@ -1447,23 +1559,57 @@ impl SessionReplayChunkStorage {
             true,
             100.0,
             "",
+            "",
+            &Arc::new(Vec::new()),
             frame,
         )
-        .await
+        .await?
+        .ok_or_else(|| "chunk dropped".to_string())
     }
 
     /// Stores a parsed frame using the resolved `RumApplication` policy:
     /// decompresses gzip payloads, scrubs URLs and sensitive form inputs,
     /// offloads large frames to tab-scoped `ou-blob` keys, and writes both the
     /// real `RumSessionChunkV1` row and provisional `RumSessionV1` header row
-    /// with valid `retentionDate` and `primaryEntityId`.
+    /// with valid `retentionDate` and `primaryEntityId`. The header's
+    /// `countryCode` is `country_code` where the application captures the
+    /// visitor's country (`captureGeo`), else empty.
     pub async fn store_frame_with_policy(
         &self,
         project_id: &str,
         policy: &SessionReplayGatePolicy,
         encryption_secret: &str,
+        country_code: &str,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<StoredChunkRecord, String> {
+        self.store_frame_scrubbed(
+            project_id,
+            policy,
+            encryption_secret,
+            country_code,
+            &Arc::new(Vec::new()),
+            frame,
+        )
+        .await?
+        .ok_or_else(|| "chunk dropped".to_string())
+    }
+
+    /// [`Self::store_frame_with_policy`], with the project's log scrub rules for the
+    /// application, `rules` ([`replay_scrub_rules`]), run over the recording before anything of
+    /// it is kept (`SessionReplayScrubService`): every text a person may have written, a value
+    /// under a key that looks secret, and the session's tags. A chunk the rules could not read
+    /// whole - past the walk's depth or node ceiling, or no event array at all - is dropped,
+    /// `None`, rather than stored with part of it never read.
+    pub async fn store_frame_scrubbed(
+        &self,
+        project_id: &str,
+        policy: &SessionReplayGatePolicy,
+        encryption_secret: &str,
+        country_code: &str,
+        rules: &Arc<Vec<CompiledScrubRule>>,
+        frame: &ParsedSessionReplayFrame,
+    ) -> Result<Option<StoredChunkRecord>, String> {
+        let country_code = if policy.capture_geo { country_code } else { "" };
         self.store_frame_inner(
             project_id,
             &policy.rum_application_id,
@@ -1472,6 +1618,8 @@ impl SessionReplayChunkStorage {
             policy.capture_user_identity,
             policy.sample_percentage,
             encryption_secret,
+            country_code,
+            rules,
             frame,
         )
         .await
@@ -1487,10 +1635,18 @@ impl SessionReplayChunkStorage {
         capture_user_identity: bool,
         sample_percentage: f64,
         encryption_secret: &str,
+        country_code: &str,
+        rules: &Arc<Vec<CompiledScrubRule>>,
         frame: &ParsedSessionReplayFrame,
-    ) -> Result<StoredChunkRecord, String> {
+    ) -> Result<Option<StoredChunkRecord>, String> {
         let env = &frame.envelope;
         let now = Utc::now();
+        let scrub = ReplayScrubRules {
+            rules: rules.as_slice(),
+            project_id,
+            rum_application_id,
+            secret: encryption_secret,
+        };
 
         // 1. Decompress wire payload if gzipped, then scrub rrweb JSON events.
         let raw_bytes: Vec<u8> = if env.payload_encoding == "gzip" && !frame.payload.is_empty() {
@@ -1510,30 +1666,61 @@ impl SessionReplayChunkStorage {
                     {
                         guard.form_fields.clear();
                     }
-                    let sensitive = guard.form_fields.entry(form_key).or_default();
+                    let sensitive = guard.form_fields.entry(form_key.clone()).or_default();
                     scrub_rrweb_events(&mut events, masking_mode, sensitive);
+                }
+                if !rules.is_empty()
+                    && !self
+                        .scrub_with_rules(&mut events, rules, scrub, &form_key)
+                        .await
+                {
+                    tracing::warn!(
+                        project_id,
+                        session_id = %env.session_id,
+                        chunk_index = env.chunk_index,
+                        "Dropped a session replay chunk: the project's scrub rules could not read all of it."
+                    );
+                    return Ok(None);
                 }
                 serde_json::to_string(&events)
                     .map_err(|e| format!("chunk payload serialization failed: {e}"))?
+            }
+            // A chunk that is no event array cannot be read by the rules, so it is dropped
+            // rather than stored as it came (`payload-undecodable`, `payload-not-an-event-array`).
+            Ok(_) | Err(_) if !rules.is_empty() => {
+                tracing::warn!(
+                    project_id,
+                    session_id = %env.session_id,
+                    chunk_index = env.chunk_index,
+                    "Dropped a session replay chunk that is no event array the project's scrub rules can read."
+                );
+                return Ok(None);
             }
             Ok(other) => other.to_string(),
             Err(_) => String::from_utf8(raw_bytes.clone())
                 .unwrap_or_else(|_| BASE64_STD.encode(&raw_bytes)),
         };
 
-        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks.
+        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks: of the
+        // recording as it is kept - masked, and scrubbed by the project's rules - never the
+        // payload as it came.
         let should_offload =
             self.offload_all_chunks || frame.payload.len() > self.offload_threshold_bytes;
+        let kept_payload = if rules.is_empty() {
+            frame.payload.clone()
+        } else {
+            scrubbed_payload_text.clone().into_bytes()
+        };
         let (blob_key, legacy_payload_base64) = if should_offload {
             let key =
                 session_replay_blob_key(project_id, &env.session_id, &env.tab_id, env.chunk_index);
             self.blob_store
-                .put(&key, Bytes::copy_from_slice(&frame.payload))
+                .put(&key, Bytes::from(kept_payload))
                 .await
                 .map_err(|e| format!("blob offload failed: {e}"))?;
             (Some(key), None)
         } else {
-            (None, Some(BASE64_STD.encode(&frame.payload)))
+            (None, Some(BASE64_STD.encode(&kept_payload)))
         };
 
         // 3. Compute server-clamped timestamps and valid retentionDate (never 1970).
@@ -1563,8 +1750,14 @@ impl SessionReplayChunkStorage {
         };
         let chunk_start_ms = i64::try_from(env.chunk_start_offset_ms).unwrap_or(0);
         let chunk_end_ms = i64::try_from(env.chunk_end_offset_ms).unwrap_or(chunk_start_ms);
-        let chunk_start_dt = session_start_dt + ChronoDuration::milliseconds(chunk_start_ms);
-        let chunk_end_dt = session_start_dt + ChronoDuration::milliseconds(chunk_end_ms);
+        let chunk_start_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(chunk_start_ms),
+        );
+        let chunk_end_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(chunk_end_ms),
+        );
         let retention_days_clamped = retention_days.clamp(1, 365);
         let retention_dt = now + ChronoDuration::days(retention_days_clamped);
         let version = u64::try_from(now_ms.max(1)).unwrap_or(1);
@@ -1669,12 +1862,20 @@ impl SessionReplayChunkStorage {
         .map_err(|e| format!("chunk metadata write failed: {e}"))?;
 
         // 5. Update monotonic SessionHeaderCarry and write provisional RumSessionV1 header row.
+        // The session's tags as the project's rules leave them, before they reach the carry
+        // or a row (#11458).
+        let scrubbed_tags = env
+            .meta
+            .as_ref()
+            .map(|meta| scrub_replay_tags(&meta.tags, scrub));
         let header_row = self.build_and_update_provisional_header(
             project_id,
             rum_application_id,
+            scrubbed_tags.as_ref(),
             capture_user_identity,
             sample_percentage,
             encryption_secret,
+            country_code,
             env,
             &chunk_url,
             &chunk_routes,
@@ -1689,7 +1890,7 @@ impl SessionReplayChunkStorage {
             .await
             .map_err(|e| format!("session header write failed: {e}"))?;
 
-        Ok(StoredChunkRecord {
+        Ok(Some(StoredChunkRecord {
             project_id: project_id.to_string(),
             session_id: env.session_id.clone(),
             tab_id: env.tab_id.clone(),
@@ -1698,7 +1899,50 @@ impl SessionReplayChunkStorage {
             payload_bytes: env.payload_bytes,
             blob_key,
             legacy_payload_base64,
+        }))
+    }
+
+    /// Runs the project's rules over `events` off the request's thread, with the session's form
+    /// fields (#11563): whether the walk read the whole chunk.
+    async fn scrub_with_rules(
+        &self,
+        events: &mut Vec<Value>,
+        rules: &Arc<Vec<CompiledScrubRule>>,
+        scrub: ReplayScrubRules<'_>,
+        form_key: &str,
+    ) -> bool {
+        let mut fields = self
+            .memo
+            .lock()
+            .rule_form_fields
+            .remove(form_key)
+            .unwrap_or_default();
+        let rules = Arc::clone(rules);
+        let project_id = scrub.project_id.to_string();
+        let rum_application_id = scrub.rum_application_id.to_string();
+        let secret = scrub.secret.to_string();
+        let mut owned = std::mem::take(events);
+        let walked = tokio::task::spawn_blocking(move || {
+            let rules = ReplayScrubRules {
+                rules: &rules,
+                project_id: &project_id,
+                rum_application_id: &rum_application_id,
+                secret: &secret,
+            };
+            let result = scrub_replay_events(&mut owned, rules, &mut fields);
+            (owned, fields, result)
         })
+        .await;
+        let Ok((walked_events, fields, result)) = walked else {
+            return false;
+        };
+        *events = walked_events;
+        let mut guard = self.memo.lock();
+        if guard.rule_form_fields.len() >= MAX_IN_PROCESS_SESSIONS {
+            guard.rule_form_fields.clear();
+        }
+        guard.rule_form_fields.insert(form_key.to_string(), fields);
+        result.is_complete
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1706,9 +1950,11 @@ impl SessionReplayChunkStorage {
         &self,
         project_id: &str,
         rum_application_id: &str,
+        scrubbed_tags: Option<&BTreeMap<String, String>>,
         capture_user_identity: bool,
         sample_percentage: f64,
         encryption_secret: &str,
+        country_code: &str,
         env: &SessionReplayChunkEnvelope,
         chunk_url: &str,
         chunk_routes: &[String],
@@ -1836,7 +2082,7 @@ impl SessionReplayChunkStorage {
                     c.visitor_id = vid.clone();
                 }
                 if !meta.tags.is_empty() {
-                    c.tags = meta.tags.clone();
+                    c.tags = scrubbed_tags.cloned().unwrap_or_else(|| meta.tags.clone());
                 }
                 if capture_user_identity {
                     if let Some(ref user_ref) = meta.identified_user_ref {
@@ -1876,7 +2122,7 @@ impl SessionReplayChunkStorage {
 
         let start_dt = carry.session_start.unwrap_or(session_start_dt);
         let duration_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
-        let end_dt = start_dt + ChronoDuration::milliseconds(duration_ms);
+        let end_dt = later(start_dt, ChronoDuration::try_milliseconds(duration_ms));
         let mut attributes = Map::new();
         if !carry.capabilities.is_empty() {
             if let Ok(caps_json) = serde_json::to_string(&carry.capabilities) {
@@ -1957,7 +2203,7 @@ impl SessionReplayChunkStorage {
         hm.insert("recorderVersion".into(), json!(env.recorder_version));
         hm.insert("rrwebVersion".into(), json!(env.rrweb_version));
         hm.insert("appVersion".into(), json!(carry.app_version));
-        hm.insert("countryCode".into(), json!(""));
+        hm.insert("countryCode".into(), json!(country_code));
         hm.insert("identifiedUserKey".into(), json!(carry.identified_user_key));
         hm.insert(
             "identifiedUserLabel".into(),
@@ -1987,10 +2233,11 @@ impl SessionReplayChunkStorage {
         Value::Object(hm)
     }
 
-    /// Charges chunk count (20k/min per project) and daily/monthly byte budgets,
-    /// mirroring `SessionReplayRateLimiter.consumeChunk` and keeping Valkey keys
-    /// (`daily_project_byte_key`, `monthly_application_byte_key`) in sync with
-    /// `/config`'s budget pause check.
+    /// Charges a request to its project's chunks this minute and bytes today,
+    /// and to its application's bytes this month where it has a budget of its
+    /// own (`SessionReplayRateLimiter.consumeChunk`), before anything is
+    /// stored: the answer to one a limit refuses. Without the counters no
+    /// limit can be kept, so the recorder is told to try again.
     #[allow(clippy::too_many_arguments)]
     async fn consume_chunk_limits(
         &self,
@@ -2002,166 +2249,86 @@ impl SessionReplayChunkStorage {
         max_daily_bytes: i64,
         now: DateTime<Utc>,
     ) -> Result<(), GateDecision> {
-        let minute_bucket = now.timestamp() / 60;
-        let seconds_until_next_min = (60 - (now.timestamp().rem_euclid(60))).clamp(1, 60) as u64;
-        let rate_key = format!(
-            "{CHUNK_RATE_KEY_PREFIX}{project_id}:{}",
-            now.format("%Y-%m-%dT%H:%M")
-        );
-
-        // 1. Per-project per-minute chunk rate limit (20,000 chunks/min -> 429).
-        let minute_total = self
-            .increment_window_counter(
-                valkey,
-                &rate_key,
-                CHUNK_RATE_TTL_SECONDS,
-                minute_bucket,
-                chunk_count,
-                CounterKind::MinuteChunks,
-            )
-            .await;
-        if minute_total > self.max_chunks_per_minute {
-            return Err(GateDecision {
-                outcome: GateOutcome::RateLimited,
-                directive: "throttle",
-                config_epoch: policy.config_epoch,
-                retry_after_seconds: Some(seconds_until_next_min),
-                reason: "rate-limited",
-                policy: Some(Arc::new(policy.clone())),
+        let mut counters = vec![
+            ReplayCounter {
+                key: format!(
+                    "{CHUNK_RATE_KEY_PREFIX}{project_id}:{}",
+                    now.timestamp().div_euclid(60)
+                ),
+                amount: chunk_count,
+                seconds: CHUNK_RATE_TTL_SECONDS,
+                most: self.max_chunks_per_minute,
+                is_budget: false,
+            },
+            ReplayCounter {
+                key: daily_project_byte_key(project_id, now),
+                amount: bytes,
+                seconds: DAILY_BYTE_BUDGET_TTL_SECONDS,
+                most: max_daily_bytes,
+                is_budget: true,
+            },
+        ];
+        if let Some(monthly_gb) = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0) {
+            counters.push(ReplayCounter {
+                key: monthly_application_byte_key(project_id, &policy.rum_application_id, now),
+                amount: bytes,
+                seconds: MONTHLY_BYTE_BUDGET_TTL_SECONDS,
+                most: (monthly_gb * 1024.0 * 1024.0 * 1024.0).floor() as i64,
+                is_budget: true,
             });
         }
-
-        // 2. Per-project daily byte budget (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY -> 204 stop).
-        let day_bucket = now.num_days_from_ce() as i64;
-        let daily_key = daily_project_byte_key(project_id, now);
-        let daily_total = self
-            .increment_window_counter(
-                valkey,
-                &daily_key,
-                DAILY_BYTE_BUDGET_TTL_SECONDS,
-                day_bucket,
-                bytes,
-                CounterKind::DailyBytes,
-            )
-            .await;
-        if daily_total > max_daily_bytes {
-            // Pin at crossing value: refund any subsequent request once already >= limit.
-            if daily_total - bytes >= max_daily_bytes && bytes > 0 {
-                let _ = self
-                    .increment_window_counter(
-                        valkey,
-                        &daily_key,
-                        DAILY_BYTE_BUDGET_TTL_SECONDS,
-                        day_bucket,
-                        -bytes,
-                        CounterKind::DailyBytes,
-                    )
-                    .await;
+        let throttled = |outcome, reason, seconds| GateDecision {
+            outcome,
+            directive: "throttle",
+            config_epoch: policy.config_epoch,
+            retry_after_seconds: Some(seconds),
+            reason,
+            policy: Some(Arc::new(policy.clone())),
+            policy_refusal: None,
+        };
+        let charged = match valkey {
+            Some(valkey) => valkey.charge(&counters).await,
+            None => Err(ChargeError {
+                place: 0,
+                error: "there is no Valkey".to_string(),
+            }),
+        };
+        match charged {
+            Ok(None) => Ok(()),
+            Ok(Some(0)) => {
+                // The rest of the minute, and a few seconds more, not the same
+                // for all: every recorder would come back on the minute.
+                let rest = u64::try_from(60 - now.timestamp().rem_euclid(60)).unwrap_or(60);
+                let spread = rand::random::<u64>() % 15;
+                Err(throttled(
+                    GateOutcome::RateLimited,
+                    "rate-limited",
+                    rest + spread,
+                ))
             }
-            return Err(GateDecision::stop(
-                BUDGET_EXHAUSTED_DISABLED_REASON,
+            Ok(Some(place)) => Err(GateDecision::stop(
+                if place == 1 {
+                    BUDGET_EXHAUSTED_DISABLED_REASON
+                } else {
+                    "app-monthly-budget-exhausted"
+                },
                 Some(Arc::new(policy.clone())),
-            ));
-        }
-
-        // 3. Per-application monthly byte budget (when configured -> 204 stop + refund daily).
-        if let Some(monthly_gb) = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0) {
-            let monthly_limit = (monthly_gb * 1024.0 * 1024.0 * 1024.0).floor() as i64;
-            let month_bucket = i64::from(now.year()) * 12 + i64::from(now.month0());
-            let monthly_key =
-                monthly_application_byte_key(project_id, &policy.rum_application_id, now);
-            let monthly_total = self
-                .increment_window_counter(
-                    valkey,
-                    &monthly_key,
-                    MONTHLY_BYTE_BUDGET_TTL_SECONDS,
-                    month_bucket,
-                    bytes,
-                    CounterKind::MonthlyBytes,
-                )
-                .await;
-            if monthly_total > monthly_limit {
-                if monthly_total - bytes >= monthly_limit && bytes > 0 {
-                    let _ = self
-                        .increment_window_counter(
-                            valkey,
-                            &monthly_key,
-                            MONTHLY_BYTE_BUDGET_TTL_SECONDS,
-                            month_bucket,
-                            -bytes,
-                            CounterKind::MonthlyBytes,
-                        )
-                        .await;
-                }
-                if bytes > 0 {
-                    let _ = self
-                        .increment_window_counter(
-                            valkey,
-                            &daily_key,
-                            DAILY_BYTE_BUDGET_TTL_SECONDS,
-                            day_bucket,
-                            -bytes,
-                            CounterKind::DailyBytes,
-                        )
-                        .await;
-                }
-                return Err(GateDecision::stop(
-                    "app-monthly-budget-exhausted",
-                    Some(Arc::new(policy.clone())),
-                ));
+            )),
+            Err(err) => {
+                tracing::warn!(
+                    "SessionReplayRateLimiter: could not charge the replay counters of project {project_id}: {err}"
+                );
+                Err(throttled(
+                    GateOutcome::StorageUnavailable,
+                    if err.place == 0 {
+                        "rate-counter-unavailable"
+                    } else {
+                        "budget-counter-unavailable"
+                    },
+                    30,
+                ))
             }
         }
-
-        Ok(())
-    }
-
-    async fn increment_window_counter(
-        &self,
-        valkey: Option<&dyn ReplayValkey>,
-        key: &str,
-        ttl_seconds: u64,
-        bucket: i64,
-        delta: i64,
-        kind: CounterKind,
-    ) -> i64 {
-        let remote_base = match valkey {
-            Some(v) => v
-                .get(key)
-                .await
-                .ok()
-                .flatten()
-                .map(|raw| parse_counter_value(Some(raw.as_str()))),
-            None => None,
-        };
-        let next = {
-            let mut guard = self.memo.lock();
-            let map = match kind {
-                CounterKind::MinuteChunks => &mut guard.minute_chunk_counts,
-                CounterKind::DailyBytes => &mut guard.daily_project_bytes,
-                CounterKind::MonthlyBytes => &mut guard.monthly_app_bytes,
-            };
-            if map.len() >= MAX_IN_PROCESS_SESSIONS && !map.contains_key(key) {
-                map.retain(|_, v| v.bucket == bucket);
-            }
-            let entry = map.entry(key.to_string()).or_default();
-            if entry.bucket != bucket {
-                entry.bucket = bucket;
-                entry.count = 0;
-            }
-            let base = match remote_base {
-                Some(r) if delta >= 0 => entry.count.max(r),
-                Some(r) => r,
-                None => entry.count,
-            };
-            entry.count = base.saturating_add(delta).max(0);
-            entry.count
-        };
-        if let Some(v) = valkey {
-            let value_str = next.to_string();
-            let _ = v.delete(key).await;
-            let _ = v.set_if_absent(key, &value_str, ttl_seconds).await;
-        }
-        next
     }
 
     /// Reads chunk payload bytes transparently from `ou-blob`, falling back to
@@ -2196,13 +2363,6 @@ impl SessionReplayChunkStorage {
     }
 }
 
-#[derive(Clone, Copy)]
-enum CounterKind {
-    MinuteChunks,
-    DailyBytes,
-    MonthlyBytes,
-}
-
 // ============================================================================
 // 3. Settings, State & Axum Router
 // ============================================================================
@@ -2210,6 +2370,9 @@ enum CounterKind {
 /// A project's daily replay bytes when the instance sets none
 /// (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
 pub const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: i64 = 1024 * 1024 * 1024;
+/// How long a product analytics batch's id is remembered when the instance
+/// sets nothing else (`DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`).
+pub const DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS: u64 = 10 * 60;
 /// The header a recorder names its user by (`SESSION_REPLAY_USER_REF_HEADER`).
 pub const SESSION_REPLAY_USER_REF_HEADER: &str = "x-oneuptime-user-ref";
 /// A config a browser may keep (`SESSION_REPLAY_CONFIG_CACHE_CONTROL`).
@@ -2218,6 +2381,11 @@ pub const SESSION_REPLAY_CONFIG_CACHE_CONTROL: &str = "private, max-age=60";
 pub const SESSION_REPLAY_CONFIG_NO_STORE: &str = "no-store";
 /// The config's pause for a spent budget (`SESSION_REPLAY_BUDGET_EXHAUSTED_DISABLED_REASON`).
 const BUDGET_EXHAUSTED_DISABLED_REASON: &str = "budget-exhausted";
+/// A session's seal hint: project and session follow (`SEAL_HINT_KEY_PREFIX`).
+/// The finalizers read the reason the gate cut a session off for there.
+pub const SEAL_HINT_KEY_PREFIX: &str = "replay:seal:";
+/// How long a session's sidecar keys are kept (`SESSION_SIDECAR_TTL_SECONDS`).
+const SESSION_SIDECAR_TTL_SECONDS: u64 = 6 * 60 * 60;
 /// JavaScript's largest exact integer: a setting past it is not taken.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -2238,6 +2406,14 @@ pub struct SessionReplaySettings {
     pub max_bytes_per_project_per_day: i64,
     /// `ENCRYPTION_SECRET`: what targets' keys are signed with.
     pub encryption_secret: String,
+    /// `SESSION_REPLAY_TRUSTED_GEO_HEADER`: the one request header, lowercased,
+    /// whose two-letter country code a session is recorded from (a CDN's
+    /// `cf-ipcountry`); none records no country.
+    pub trusted_geo_header: Option<String>,
+    /// `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`: how long a product
+    /// analytics batch's id is remembered, so a batch whose answer its
+    /// recorder lost is filed once.
+    pub product_analytics_batch_claim_ttl_seconds: u64,
 }
 
 impl std::fmt::Debug for SessionReplaySettings {
@@ -2254,13 +2430,18 @@ impl std::fmt::Debug for SessionReplaySettings {
                 "max_bytes_per_project_per_day",
                 &self.max_bytes_per_project_per_day,
             )
+            .field("trusted_geo_header", &self.trusted_geo_header)
+            .field(
+                "product_analytics_batch_claim_ttl_seconds",
+                &self.product_analytics_batch_claim_ttl_seconds,
+            )
             .finish_non_exhaustive()
     }
 }
 
 impl Default for SessionReplaySettings {
     /// Node's defaults: ingest on, replay not offered, no debug, 1 GiB a
-    /// project a day, and no secret.
+    /// project a day, no secret, and a batch remembered 10 minutes.
     fn default() -> Self {
         Self {
             telemetry_ingestion_disabled: false,
@@ -2269,6 +2450,9 @@ impl Default for SessionReplaySettings {
             debug: false,
             max_bytes_per_project_per_day: DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
             encryption_secret: String::new(),
+            trusted_geo_header: None,
+            product_analytics_batch_claim_ttl_seconds:
+                DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS,
         }
     }
 }
@@ -2309,7 +2493,44 @@ impl SessionReplaySettings {
                 warnings,
             ),
             encryption_secret: encryption_secret.to_string(),
+            trusted_geo_header: env
+                .get_non_empty("SESSION_REPLAY_TRUSTED_GEO_HEADER")
+                .map(|header| header.to_ascii_lowercase()),
+            // A whole number of seconds of 1 or more (Node's
+            // `getProductAnalyticsBatchClaimTtlSeconds`).
+            product_analytics_batch_claim_ttl_seconds: u64::try_from(
+                env.parse_int(
+                    "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
+                    i64::try_from(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS)
+                        .unwrap_or(i64::MAX),
+                    Some(1),
+                    None,
+                    warnings,
+                ),
+            )
+            .unwrap_or(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS),
         }
+    }
+}
+
+/// The visitor's country as the trusted proxy's header `trusted_header`
+/// says it (Node's `readCountryCode`): its value, trimmed and in capitals,
+/// when it is two letters and not Cloudflare's `XX` (unknown) or `T1` (Tor);
+/// else empty, as it is without a header named.
+pub fn trusted_country_code(headers: &HeaderMap, trusted_header: Option<&str>) -> String {
+    let Some(name) = trusted_header.filter(|name| !name.is_empty()) else {
+        return String::new();
+    };
+    let value = headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+    let is_country = value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase());
+    if is_country && value != "XX" && value != "T1" {
+        value
+    } else {
+        String::new()
     }
 }
 
@@ -2330,6 +2551,21 @@ pub struct SessionReplayState {
     pub artifacts: Arc<RecorderArtifacts>,
     /// The instance's settings.
     pub settings: Arc<SessionReplaySettings>,
+    /// What is written to the metric store of the applications.
+    pub rum_metrics: Arc<RumMetrics>,
+    /// Where the projects' log scrub rules are read, which every recording is run through
+    /// before it is kept (`SessionReplayScrubService`). None: no rules are read.
+    pub scrub_rules: Option<ReplayScrubRuleSource>,
+}
+
+/// Where the projects' log scrub rules are read for the recordings.
+#[derive(Clone)]
+pub struct ReplayScrubRuleSource(pub Arc<dyn ScrubRuleStore>);
+
+impl std::fmt::Debug for ReplayScrubRuleSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReplayScrubRuleSource")
+    }
 }
 
 impl SessionReplayState {
@@ -2353,6 +2589,7 @@ impl SessionReplayState {
         artifacts: RecorderArtifacts,
         settings: SessionReplaySettings,
     ) -> Self {
+        let metric_store = IngestRumMetricStore::new(chunk_storage.ingest_buffer.clone(), None);
         Self {
             key_store,
             chunk_storage,
@@ -2361,11 +2598,48 @@ impl SessionReplayState {
             valkey,
             artifacts: Arc::new(artifacts),
             settings: Arc::new(settings),
+            rum_metrics: Arc::new(RumMetrics::new(Arc::new(metric_store))),
+            scrub_rules: None,
         }
     }
 
-    /// The routes over in-memory policies and liveness, with Node's default
-    /// settings, no Valkey, and the recorder where the image puts it; the
+    /// The same routes, running every recording through the projects' log scrub rules read in
+    /// `scrub_rules` before it is kept.
+    pub fn with_scrub_rules(self, scrub_rules: Arc<dyn ScrubRuleStore>) -> Self {
+        Self {
+            scrub_rules: Some(ReplayScrubRuleSource(scrub_rules)),
+            ..self
+        }
+    }
+
+    /// The project's log scrub rules for the application `rum_application_id`, compiled
+    /// (`SessionReplayScrubService.loadRules`): none without a store. A failure to read them is
+    /// handed back, never taken as no rules - a recording of a real person is not kept unscrubbed
+    /// because PostgreSQL was briefly unreachable.
+    async fn replay_scrub_rules(
+        &self,
+        project_id: &str,
+        rum_application_id: &str,
+    ) -> Result<Arc<Vec<CompiledScrubRule>>, ScrubRulesUnreadableError> {
+        let Some(ReplayScrubRuleSource(store)) = self.scrub_rules.as_ref() else {
+            return Ok(Arc::new(Vec::new()));
+        };
+        let rules = LogScrubRuleService::load_compiled(store.as_ref(), project_id).await?;
+        Ok(Arc::new(replay_scrub_rules(rules, rum_application_id)))
+    }
+
+    /// The same routes, the applications' metrics written through
+    /// `rum_metrics`, whose minutes the server writes as they end
+    /// ([`RumMetrics::run`]).
+    pub fn with_rum_metrics(self, rum_metrics: Arc<RumMetrics>) -> Self {
+        Self {
+            rum_metrics,
+            ..self
+        }
+    }
+
+    /// The routes over in-memory policies, liveness and Valkey, with Node's
+    /// default settings, and the recorder where the image puts it; the
     /// policies and liveness are returned to be filled and read.
     pub fn in_memory(
         key_store: Arc<dyn TelemetryKeyStore>,
@@ -2382,7 +2656,7 @@ impl SessionReplayState {
             chunk_storage,
             SessionReplayGate::new(policies.clone(), None, Arc::new(SystemClock)),
             liveness.clone(),
-            None,
+            Some(Arc::new(InMemoryReplayValkey::default())),
             RecorderArtifacts::new(DEFAULT_RECORDER_PUBLIC_DIR),
             SessionReplaySettings::default(),
         );
@@ -2409,6 +2683,7 @@ impl SessionReplayState {
 pub fn router(state: SessionReplayState) -> Router {
     let prefixed = Router::new()
         .route("/session-replay/v1/chunk", post(session_replay_chunk))
+        .route("/session-replay/v1/events", post(product_analytics_events))
         .route("/session-replay/v1/config", get(session_replay_config))
         .route("/session-replay/v1/validate", get(session_replay_validate))
         .route(
@@ -2429,6 +2704,100 @@ pub fn router(state: SessionReplayState) -> Router {
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            session_replay_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
+}
+
+/// Product analytics events are counted in the telemetry ingestion metrics as Node counted them
+/// (`ingestMetricsMiddleware("events", SessionReplay)`). A replay chunk is counted by its route
+/// itself, by the replay's own outcomes ([`record_replay_answer`]).
+fn session_replay_ingest_route(method: &axum::http::Method, path: &str) -> Option<IngestRoute> {
+    if method != axum::http::Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[(
+            "/session-replay/v1/events",
+            IngestRoute::new("events", TelemetryIngestSurface::SessionReplay.as_slug()),
+        )],
+    )
+}
+
+/// The route a replay chunk is counted under.
+fn replay_chunk_route() -> IngestRoute {
+    IngestRoute::new(
+        "session-replay",
+        TelemetryIngestSurface::SessionReplay.as_slug(),
+    )
+}
+
+/// Why a chunk request was answered as it was, for its metrics (Node's
+/// `res.locals.replayGateReason` and `replayGateReasonDetail`): the gate's reason, or the code
+/// of the refusal, and which "not enabled" switch it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplayGateReason {
+    reason: String,
+    detail: Option<&'static str>,
+}
+
+/// A replay chunk request's outcome, by the replay's own vocabulary: 202 `accepted`, 204
+/// `refused` (the gate chose not to record it: no failure, and no stored chunk either), 4xx
+/// `rejected`, 5xx `error`, and anything else `other`.
+fn replay_outcome(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        202 => "accepted",
+        204 => "refused",
+        400..=499 => "rejected",
+        500..=599 => "error",
+        _ => "other",
+    }
+}
+
+/// Counts one chunk request, answered with `response`, as Node's replay metrics counted it:
+/// by outcome, with the gate's reason and the switch that refused it.
+fn record_replay_answer(response: &Response, started: Instant) {
+    let found = response.extensions().get::<ReplayGateReason>();
+    let mut more: Vec<(&str, &str)> = Vec::new();
+    if let Some(found) = found.filter(|found| !found.reason.is_empty()) {
+        more.push(("reason", found.reason.as_str()));
+    }
+    if let Some(detail) = found.and_then(|found| found.detail) {
+        more.push(("reason.detail", detail));
+    }
+    telemetry_ingest::record_answer(
+        replay_chunk_route(),
+        replay_outcome(response.status()),
+        started.elapsed().as_secs_f64() * 1000.0,
+        &more,
+    );
+}
+
+/// Counts a chunk taken in and then dropped, with why (`SessionReplayIngestService.recordDrop`).
+fn record_replay_drop(reason: &str) {
+    telemetry_ingest::REQUEST_COUNT.add(
+        1.0,
+        &[
+            ("telemetry.signal", "session-replay"),
+            ("outcome", "dropped"),
+            ("drop.reason", reason),
+        ],
+    );
+}
+
+/// `response` with why it was given, for its metrics.
+fn with_gate_reason(
+    mut response: Response,
+    reason: &str,
+    detail: Option<&'static str>,
+) -> Response {
+    response.extensions_mut().insert(ReplayGateReason {
+        reason: reason.to_string(),
+        detail,
+    });
+    response
 }
 
 // ============================================================================
@@ -2455,6 +2824,8 @@ struct GateDecision {
     retry_after_seconds: Option<u64>,
     reason: &'static str,
     policy: Option<Arc<SessionReplayGatePolicy>>,
+    /// Which switch refused replay, when it is not enabled (`policyRefusal`).
+    policy_refusal: Option<&'static str>,
 }
 
 impl GateDecision {
@@ -2466,6 +2837,7 @@ impl GateDecision {
             retry_after_seconds: None,
             reason,
             policy,
+            policy_refusal: None,
         }
     }
 }
@@ -2508,11 +2880,20 @@ async fn decide_chunk_request(state: &SessionReplayState, input: &GateInput<'_>)
                 retry_after_seconds: Some(30),
                 reason: "policy-unavailable",
                 policy: None,
+                policy_refusal: None,
             };
         }
     };
     let Some(policy) = resolution.policy else {
-        return GateDecision::stop("not-enabled", None);
+        return GateDecision {
+            policy_refusal: Some(
+                resolution
+                    .refusal
+                    .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown)
+                    .as_str(),
+            ),
+            ..GateDecision::stop("not-enabled", None)
+        };
     };
     if !is_origin_allowed(&policy, input.origin.as_deref()) {
         return GateDecision {
@@ -2602,7 +2983,7 @@ fn send_chunk_directive(status: StatusCode, decision: &GateDecision) -> Response
             .headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
     }
-    response
+    with_gate_reason(response, decision.reason, decision.policy_refusal)
 }
 
 /// A chunk request too big to take (`rejectTooLarge`).
@@ -2703,36 +3084,64 @@ fn parse_int_prefix(value: &str) -> Option<u64> {
     (!digits.is_empty()).then(|| digits.parse::<u64>().unwrap_or(u64::MAX))
 }
 
-async fn session_replay_chunk(
-    State(state): State<SessionReplayState>,
-    headers: HeaderMap,
+/// A recorder's request past what every one is held to: its key, checked
+/// before its body is read. Without one, the answer it gets.
+pub(crate) async fn admit_recorder(
+    state: &SessionReplayState,
+    headers: &HeaderMap,
     body: Body,
-) -> Response {
+) -> Result<(TelemetryKeyPolicy, Vec<u8>), Box<Response>> {
     if state.settings.telemetry_ingestion_disabled {
         drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
-        return (StatusCode::OK, Json(json!({}))).into_response();
+        return Err(Box::new(ingestion_disabled_ok_response()));
     }
-    let token = read_oneuptime_token(&headers);
-    let key_policy = match authenticate_telemetry_token(
+    let token = read_oneuptime_token(headers);
+    let key = match authenticate_telemetry_token(
         state.key_store.as_ref(),
-        &headers,
+        headers,
         token.as_deref(),
         TelemetryIngestSurface::SessionReplay,
     )
     .await
     {
-        Ok(p) => p,
+        Ok(key) => key,
         Err(refusal) => {
             drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
-            return refusal.into_response();
+            return Err(Box::new(refusal.into_response()));
         }
     };
-    let body = match read_replay_body(&headers, body).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = read_replay_body(headers, body).await.map_err(Box::new)?;
+    Ok((key, body))
+}
 
-    let (app_id, recorder_kind) = match read_replay_headers(&headers) {
+async fn session_replay_chunk(
+    State(state): State<SessionReplayState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (key_policy, body) = match admit_recorder(&state, &headers, body).await {
+        Ok(admitted) => admitted,
+        Err(response) => return *response,
+    };
+    // Counted from here, as Node mounted the replay's metrics after the key check and the body
+    // read: the payload as it came, and the answer by the replay's own outcomes.
+    let started = Instant::now();
+    telemetry_ingest::record_payload(replay_chunk_route(), body.len() as u64);
+    let response = answer_chunk(&state, &headers, key_policy, body).await;
+    record_replay_answer(&response, started);
+    response
+}
+
+/// The answer to a chunk request a recorder was admitted with (`body`, as read).
+async fn answer_chunk(
+    state: &SessionReplayState,
+    headers: &HeaderMap,
+    key_policy: TelemetryKeyPolicy,
+    body: Vec<u8>,
+) -> Response {
+    let received_at = Utc::now();
+
+    let (app_id, recorder_kind) = match read_replay_headers(headers) {
         Ok(read) => read,
         Err((error, message)) => return deterministic_rejection(error, &message),
     };
@@ -2741,11 +3150,12 @@ async fn session_replay_chunk(
         Ok(ok) => ok,
         // One chunk too big, or placed past any session: the next is fine.
         Err(err) if err.error.status_code() == StatusCode::UNPROCESSABLE_ENTITY => {
-            return (
+            let response = (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({ "error": err.error.as_code(), "message": err.message })),
             )
                 .into_response();
+            return with_gate_reason(response, err.error.as_code(), None);
         }
         Err(err) => return deterministic_rejection(err.error.as_code(), &err.message),
     };
@@ -2785,12 +3195,12 @@ async fn session_replay_chunk(
     // Node falls back to the Origin header when no origin was resolved;
     // one is resolved whenever there is an Origin header.
     let origin = resolve_telemetry_client_origin(
-        &headers,
+        headers,
         TelemetryIngestSurface::SessionReplay,
         key_policy.key_type != KeyType::Server,
     );
     let decision = decide_chunk_request(
-        &state,
+        state,
         &GateInput {
             project_id: &key_policy.project_id,
             app_identifier: app_id,
@@ -2849,6 +3259,36 @@ async fn session_replay_chunk(
             )
             .await
         {
+            // A session cut off by a byte budget is sealed "budget" by the
+            // finalizer, which cannot see budgets: leave it a hint. Best effort.
+            if matches!(
+                limit_decision.reason,
+                BUDGET_EXHAUSTED_DISABLED_REASON | "app-monthly-budget-exhausted"
+            ) {
+                if let Some(valkey) = state.valkey.as_deref() {
+                    let mut hinted: Vec<&str> = Vec::new();
+                    for frame in &staged {
+                        let session_id = frame.envelope.session_id.as_str();
+                        if session_id.is_empty() || hinted.contains(&session_id) {
+                            continue;
+                        }
+                        hinted.push(session_id);
+                        let key = format!(
+                            "{SEAL_HINT_KEY_PREFIX}{}:{session_id}",
+                            key_policy.project_id
+                        );
+                        if let Err(err) = valkey
+                            .set_if_absent(&key, "budget", SESSION_SIDECAR_TTL_SECONDS)
+                            .await
+                        {
+                            tracing::warn!(
+                                "SessionReplayIngestService: could not record the budget seal hint for project {}: {err}",
+                                key_policy.project_id
+                            );
+                        }
+                    }
+                }
+            }
             return match limit_decision.outcome {
                 GateOutcome::RateLimited => {
                     send_chunk_directive(StatusCode::TOO_MANY_REQUESTS, &limit_decision)
@@ -2861,18 +3301,67 @@ async fn session_replay_chunk(
         }
     }
 
+    let country_code = trusted_country_code(headers, state.settings.trusted_geo_header.as_deref());
+    // The project's scrub rules for the application, read once for the request: rules that
+    // cannot be read keep every chunk unwritten, and the recorder sends them again.
+    let Ok(scrub_rules) = state
+        .replay_scrub_rules(&key_policy.project_id, &accepted.rum_application_id)
+        .await
+    else {
+        return send_chunk_directive(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &GateDecision {
+                outcome: GateOutcome::StorageUnavailable,
+                directive: "throttle",
+                retry_after_seconds: Some(30),
+                reason: "staging-failed",
+                ..decision.clone()
+            },
+        );
+    };
     for frame in &staged {
-        if state
+        // A chunk of a session erasure took is dropped, never written: it
+        // would bring part of an erased recording back (`isSessionErased`).
+        if let Some(valkey) = state.valkey.as_deref() {
+            match is_session_erased(valkey, &key_policy.project_id, &frame.envelope.session_id)
+                .await
+            {
+                Ok(false) => {}
+                Ok(true) => {
+                    record_replay_drop("session-erased");
+                    continue;
+                }
+                Err(_) => {
+                    return send_chunk_directive(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        &GateDecision {
+                            outcome: GateOutcome::StorageUnavailable,
+                            directive: "throttle",
+                            retry_after_seconds: Some(30),
+                            reason: "staging-failed",
+                            ..decision.clone()
+                        },
+                    );
+                }
+            }
+        }
+        let stored = state
             .chunk_storage
-            .store_frame_with_policy(
+            .store_frame_scrubbed(
                 &key_policy.project_id,
                 &accepted,
                 &state.settings.encryption_secret,
+                &country_code,
+                &scrub_rules,
                 frame,
             )
-            .await
-            .is_err()
-        {
+            .await;
+        // A chunk the rules could not read whole is dropped, and counts nothing.
+        if matches!(stored, Ok(None)) {
+            record_replay_drop("scrub-incomplete");
+            continue;
+        }
+        if stored.is_err() {
             return send_chunk_directive(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &GateDecision {
@@ -2884,10 +3373,78 @@ async fn session_replay_chunk(
                 },
             );
         }
+        // Only now that it is stored: a chunk sent again counts nothing twice.
+        count_signals(state, &accepted, &frame.envelope, received_at).await;
     }
 
     state.mark_application_alive(&accepted.rum_application_id);
     send_chunk_directive(StatusCode::ACCEPTED, &decision)
+}
+
+/// Counts the session in each of the application's own signals the chunk
+/// names that it had not counted yet (`SessionReplaySignalMetrics.countChunk`):
+/// once a signal, whatever its chunks and tabs, in the minute the chunk
+/// arrived. The session's counted signals are a set in Valkey; when that
+/// cannot be read nothing is counted, since a gap in the series only resolves
+/// its alerts, and a session counted for every chunk would open them.
+async fn count_signals(
+    state: &SessionReplayState,
+    policy: &SessionReplayGatePolicy,
+    envelope: &SessionReplayChunkEnvelope,
+    received_at: DateTime<Utc>,
+) {
+    let mut names: Vec<&str> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for name in &envelope.signals.custom_signal_names {
+        let key = name.to_lowercase();
+        if !keys.contains(&key) {
+            names.push(name);
+            keys.push(key);
+        }
+    }
+    let Some(valkey) = state.valkey.as_deref().filter(|_| !keys.is_empty()) else {
+        return;
+    };
+    let set = format!(
+        "{COUNTED_SIGNALS_KEY_PREFIX}{}:{}",
+        policy.project_id, envelope.session_id
+    );
+    let is_new = match valkey
+        .add_members(&set, &keys, COUNTED_SIGNALS_TTL_SECONDS)
+        .await
+    {
+        Ok(is_new) => is_new,
+        Err(error) => {
+            tracing::warn!(%error, "could not read which signals session {} has counted", envelope.session_id);
+            return;
+        }
+    };
+    let application = Application {
+        project_id: policy.project_id.clone(),
+        id: policy.rum_application_id.clone(),
+    };
+    let counted: Vec<Counted> = names
+        .into_iter()
+        .zip(&keys)
+        .zip(is_new)
+        .filter(|(_, is_new)| *is_new)
+        .map(|((name, key), _)| {
+            let id = policy.custom_signal_ids.get(key).cloned();
+            let attributes = [
+                (SIGNAL_NAME_ATTRIBUTE, Some(name.to_string())),
+                (SIGNAL_ID_ATTRIBUTE, id),
+            ];
+            Counted::new(
+                &application,
+                SIGNAL_SESSIONS,
+                attributes
+                    .into_iter()
+                    .filter_map(|(attribute, value)| Some((attribute, value?))),
+                received_at,
+            )
+        })
+        .collect();
+    state.rum_metrics.count(counted).await;
 }
 
 // ============================================================================
@@ -3417,7 +3974,7 @@ fn deterministic_rejection(error: &str, message: &str) -> Response {
         reason: &'a str,
         config_epoch: i64,
     }
-    (
+    let response = (
         StatusCode::BAD_REQUEST,
         Json(Rejection {
             error,
@@ -3428,7 +3985,8 @@ fn deterministic_rejection(error: &str, message: &str) -> Response {
             config_epoch: 0,
         }),
     )
-        .into_response()
+        .into_response();
+    with_gate_reason(response, error, None)
 }
 
 /// The application and recorder a replay request names, as Node's chunk

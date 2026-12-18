@@ -13,8 +13,9 @@ use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::find_table;
+use ou_db_pg::session_audit::SessionAuditEvent;
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
@@ -702,73 +703,36 @@ pub fn limit_audit_value(value: Value) -> Value {
     }
 }
 
-/// Structured details for non-model session / authentication audit entries
-/// (`AuditLogSessionEvent.ts`).
-#[derive(Debug, Clone, Default)]
-pub struct SessionAuditDetails {
-    /// Human-readable reason (why a session ended or a sign-in failed).
-    pub reason: Option<String>,
-    /// Failed attempt count when aggregating rate-limited failed sign-ins.
-    pub failed_attempts: Option<u64>,
-    /// Sign-in method label (`Password`, `SAML single sign-on`, etc.).
-    pub sign_in_method: Option<String>,
-    /// SSO provider display name.
-    pub sso_provider: Option<String>,
-    /// Second factor label (`Authenticator app`, `Security key`, etc.).
-    pub second_factor: Option<String>,
-    /// Device description (`Chrome 130 on macOS`).
-    pub device: Option<String>,
-    /// Client IP address.
-    pub ip_address: Option<String>,
-    /// Approximate location derived from CDN headers.
-    pub location: Option<String>,
-    /// ISO-8601 timestamp of the first failed attempt in an aggregated window.
-    pub first_failed_at: Option<DateTime<Utc>>,
-    /// ISO-8601 timestamp when the session originally signed in.
-    pub signed_in_at: Option<DateTime<Utc>>,
-}
-
-/// Formats [`SessionAuditDetails`] into Node's exact `AuditLogSessionField` changes array.
-pub fn build_session_audit_changes(details: &SessionAuditDetails) -> Vec<Value> {
-    let mut changes = Vec::new();
-    let mut push_opt = |field: &str, value: Option<String>| {
-        if let Some(v) = value
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            changes.push(json!({ "field": field, "newValue": v }));
-        }
+/// The fields of `project_id`'s entry about a session event, in Node's order
+/// (`AuditLogSessionEntries.getSessionEntryChanges`, `getStatusPageSessionEntryChanges`): each
+/// only when it is known. A project's own single sign-on provider is named in that project's
+/// audit log alone.
+pub fn build_session_audit_changes(event: &SessionAuditEvent, project_id: Uuid) -> Vec<Value> {
+    let provider = event
+        .sso_provider
+        .as_ref()
+        .filter(|_| event.sso_project_id.is_none_or(|owner| owner == project_id));
+    let at = |moment: Option<DateTime<Utc>>| {
+        moment.map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
     };
-    push_opt("reason", details.reason.clone());
-    push_opt(
-        "failedAttempts",
-        details
-            .failed_attempts
-            .filter(|&n| n > 1)
-            .map(|n| n.to_string()),
-    );
-    push_opt("signInMethod", details.sign_in_method.clone());
-    push_opt("ssoProvider", details.sso_provider.clone());
-    push_opt("secondFactor", details.second_factor.clone());
-    push_opt("device", details.device.clone());
-    push_opt("ipAddress", details.ip_address.clone());
-    push_opt("location", details.location.clone());
-    push_opt(
-        "firstFailedAt",
-        details.first_failed_at.map(|d| d.to_rfc3339()),
-    );
-    push_opt("signedInAt", details.signed_in_at.map(|d| d.to_rfc3339()));
-    changes
-}
-
-/// Maps a `UserSession.revokedReason` into Node's `SESSION_END_CAUSE_DESCRIPTIONS` text.
-pub fn describe_session_timeout_reason(revoked_reason: &str) -> String {
-    match revoked_reason {
-        "Refresh token expired" => "Not used for 30 days".to_string(),
-        "Session length reached" => "Session length reached".to_string(),
-        "Idle timeout reached" => "Idle timeout reached".to_string(),
-        other => other.to_string(),
-    }
+    [
+        ("reason", event.reason.clone()),
+        ("signInMethod", event.sign_in_method.clone()),
+        ("ssoProvider", provider.cloned()),
+        ("secondFactor", event.second_factor.clone()),
+        ("device", event.device.clone()),
+        ("ipAddress", event.ip_address.clone()),
+        ("location", event.location.clone()),
+        ("signedInAt", at(event.signed_in_at)),
+        ("lastActiveAt", at(event.last_active_at)),
+        ("endedAt", at(event.ended_at)),
+    ]
+    .into_iter()
+    .filter_map(|(field, value)| {
+        let value = value?.trim().to_string();
+        (!value.is_empty()).then(|| json!({ "field": field, "newValue": value }))
+    })
+    .collect()
 }
 
 // ============================================================================
@@ -1141,52 +1105,98 @@ fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
     hmac::sign(&k, data).as_ref().to_vec()
 }
 
-/// Resolves AWS SigV4 authorization headers (`x-amz-date`, `x-amz-content-sha256`, `Authorization`)
-/// for an S3 HTTP request (`PUT` / `GET` / `DELETE`).
-#[allow(clippy::too_many_arguments)]
-pub fn sign_s3_request_headers(
-    method: &str,
-    canonical_uri: &str,
-    canonical_query: &str,
-    host: &str,
-    region: &str,
-    access_key_id: &str,
-    secret_access_key: &str,
-    payload_sha256_hex: &str,
-    now: DateTime<Utc>,
-) -> Vec<(String, String)> {
-    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let date_stamp = now.format("%Y%m%d").to_string();
-    let canonical_headers =
-        format!("host:{host}\nx-amz-content-sha256:{payload_sha256_hex}\nx-amz-date:{amz_date}\n");
-    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
-    let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_sha256_hex}"
-    );
-    let scope = format!("{date_stamp}/{region}/s3/aws4_request");
-    let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-    let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_hash}");
+/// Whose request to an S3 API it is, and where.
+#[derive(Clone, Copy)]
+pub struct S3SigningKey<'a> {
+    /// The bucket's region.
+    pub region: &'a str,
+    /// The access key's ID.
+    pub access_key_id: &'a str,
+    /// The access key's secret.
+    pub secret_access_key: &'a str,
+}
 
-    let k_date = hmac_sha256_bytes(
-        format!("AWS4{secret_access_key}").as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256_bytes(&k_date, region.as_bytes());
-    let k_service = hmac_sha256_bytes(&k_region, b"s3");
-    let k_signing = hmac_sha256_bytes(&k_service, b"aws4_request");
-    let signature = hex::encode(hmac_sha256_bytes(&k_signing, string_to_sign.as_bytes()));
+/// Never prints the secret.
+impl fmt::Debug for S3SigningKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3SigningKey")
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
 
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={access_key_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
-    vec![
-        ("x-amz-date".to_string(), amz_date),
-        (
-            "x-amz-content-sha256".to_string(),
-            payload_sha256_hex.to_string(),
-        ),
-        ("Authorization".to_string(), authorization),
-    ]
+/// A request to an S3 API, as its signature covers it.
+#[derive(Debug, Clone, Copy)]
+pub struct S3Request<'a> {
+    /// Its HTTP method.
+    pub method: &'a str,
+    /// Its path, encoded.
+    pub path: &'a str,
+    /// Its query, encoded and in order.
+    pub query: &'a str,
+    /// Its `Host` header.
+    pub host: &'a str,
+    /// Its own `x-amz-*` headers, beside the ones the signature adds.
+    pub headers: &'a [(&'a str, &'a str)],
+    /// The SHA-256 of its body, in hexadecimal.
+    pub payload_sha256: &'a str,
+}
+
+impl S3SigningKey<'_> {
+    /// The headers that sign a request (AWS Signature Version 4): `x-amz-date`,
+    /// `x-amz-content-sha256` and `Authorization`.
+    pub fn sign(&self, request: &S3Request<'_>, now: DateTime<Utc>) -> Vec<(String, String)> {
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let mut headers = vec![
+            ("host", request.host),
+            ("x-amz-content-sha256", request.payload_sha256),
+            ("x-amz-date", &amz_date),
+        ];
+        headers.extend_from_slice(request.headers);
+        headers.sort_unstable();
+        let canonical_headers: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}:{value}\n"))
+            .collect();
+        let names: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
+        let signed_headers = names.join(";");
+        let S3Request {
+            method,
+            path,
+            query,
+            payload_sha256,
+            ..
+        } = request;
+        let canonical_request = format!(
+            "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
+        );
+        let scope = format!("{date_stamp}/{}/s3/aws4_request", self.region);
+        let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+        let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_hash}");
+
+        let k_date = hmac_sha256_bytes(
+            format!("AWS4{}", self.secret_access_key).as_bytes(),
+            date_stamp.as_bytes(),
+        );
+        let k_region = hmac_sha256_bytes(&k_date, self.region.as_bytes());
+        let k_service = hmac_sha256_bytes(&k_region, b"s3");
+        let k_signing = hmac_sha256_bytes(&k_service, b"aws4_request");
+        let signature = hex::encode(hmac_sha256_bytes(&k_signing, string_to_sign.as_bytes()));
+
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
+            self.access_key_id
+        );
+        vec![
+            ("x-amz-date".to_string(), amz_date),
+            (
+                "x-amz-content-sha256".to_string(),
+                payload_sha256.to_string(),
+            ),
+            ("Authorization".to_string(), authorization),
+        ]
+    }
 }
 
 /// Resolves the Azure Blob Storage host for `account_name` and `cloud` (`public`/`usgov`/`china`).
@@ -1728,15 +1738,20 @@ async fn deliver_s3_batch(
 
     let body = records_to_ndjson(records);
     let payload_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
-    let signed = sign_s3_request_headers(
-        "PUT",
-        &canonical_uri,
-        "",
-        &host,
+    let key_of_bucket = S3SigningKey {
         region,
-        access_key,
-        secret_key,
-        &payload_sha256,
+        access_key_id: access_key,
+        secret_access_key: secret_key,
+    };
+    let signed = key_of_bucket.sign(
+        &S3Request {
+            method: "PUT",
+            path: &canonical_uri,
+            query: "",
+            host: &host,
+            headers: &[],
+            payload_sha256: &payload_sha256,
+        },
         now,
     );
     let mut headers = HeaderMap::new();
@@ -1989,6 +2004,7 @@ mod tests {
     use axum::http::StatusCode;
     use axum::routing::{post, put};
     use axum::Router;
+    use ou_db_pg::session_audit::{SessionAuditAction, SessionOwner};
     use ou_http_kit::AllowlistEntry;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -2003,6 +2019,18 @@ mod tests {
                 .collect(),
             ..SsrfPolicy::default()
         }
+    }
+
+    #[test]
+    fn an_s3_signing_key_prints_its_region_and_never_its_secret() {
+        let key = S3SigningKey {
+            region: "eu-west-1",
+            access_key_id: "AKIATEST",
+            secret_access_key: "the-secret-key",
+        };
+        let printed = format!("{key:?}");
+        assert!(printed.contains("eu-west-1"), "{printed}");
+        assert!(!printed.contains("the-secret-key"), "{printed}");
     }
 
     #[test]
@@ -2123,31 +2151,53 @@ mod tests {
         assert_eq!(limit_audit_value(json!(42)), json!(42));
 
         let now = Utc::now();
-        let changes = build_session_audit_changes(&SessionAuditDetails {
-            reason: Some(describe_session_timeout_reason("Refresh token expired")),
-            failed_attempts: Some(5),
+        // A session entry says what is known, in Node's order, and a project's own provider only
+        // in that project's audit log.
+        let (project, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+        let signed_in_at = DateTime::from_timestamp(1_790_000_000, 5_000_000).unwrap_or_default();
+        let owner = SessionOwner::User {
+            user_id: Uuid::new_v4(),
+        };
+        let nothing_known =
+            SessionAuditEvent::new(SessionAuditAction::SignIn, Uuid::new_v4(), owner.clone());
+        assert!(build_session_audit_changes(&nothing_known, project).is_empty());
+        let ended = SessionAuditEvent {
+            reason: Some("Not used for 30 days".to_string()),
             sign_in_method: Some("SAML single sign-on".to_string()),
             sso_provider: Some("Okta".to_string()),
+            sso_project_id: Some(project),
             second_factor: Some("Authenticator app".to_string()),
-            device: Some("Chrome on Linux".to_string()),
+            device: Some("Chrome 130 on Linux".to_string()),
             ip_address: Some("203.0.113.5".to_string()),
-            location: Some("US".to_string()),
-            first_failed_at: Some(now),
-            signed_in_at: Some(now),
-        });
-        assert_eq!(changes.len(), 10);
-        assert_eq!(changes[0]["field"], "reason");
-        assert_eq!(changes[0]["newValue"], "Not used for 30 days");
+            location: Some(" ".to_string()),
+            signed_in_at: Some(signed_in_at),
+            last_active_at: Some(signed_in_at),
+            ended_at: Some(signed_in_at),
+            ..SessionAuditEvent::new(SessionAuditAction::SessionTimeout, Uuid::new_v4(), owner)
+        };
+        let fields = |project: Uuid| -> Vec<String> {
+            build_session_audit_changes(&ended, project)
+                .iter()
+                .map(|change| format!("{}={}", change["field"], change["newValue"]))
+                .collect()
+        };
         assert_eq!(
-            describe_session_timeout_reason("Session length reached"),
-            "Session length reached"
+            fields(project),
+            [
+                r#""reason"="Not used for 30 days""#,
+                r#""signInMethod"="SAML single sign-on""#,
+                r#""ssoProvider"="Okta""#,
+                r#""secondFactor"="Authenticator app""#,
+                r#""device"="Chrome 130 on Linux""#,
+                r#""ipAddress"="203.0.113.5""#,
+                r#""signedInAt"="2026-09-21T14:13:20.005Z""#,
+                r#""lastActiveAt"="2026-09-21T14:13:20.005Z""#,
+                r#""endedAt"="2026-09-21T14:13:20.005Z""#,
+            ]
         );
-        assert_eq!(
-            describe_session_timeout_reason("Idle timeout reached"),
-            "Idle timeout reached"
-        );
-        assert_eq!(describe_session_timeout_reason("Custom"), "Custom");
-        assert!(build_session_audit_changes(&SessionAuditDetails::default()).is_empty());
+        assert!(!fields(elsewhere)
+            .iter()
+            .any(|field| field.contains("ssoProvider")));
 
         // Secret decryption (plaintext, empty, non-object JSON, OpenSSL ciphertext with primary & previous key) + merge.
         assert!(decrypt_json_secrets(None, "sec", None).is_ok());

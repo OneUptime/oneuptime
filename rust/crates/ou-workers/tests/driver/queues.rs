@@ -6,7 +6,9 @@ use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on,
     schedule, Probe, TestResult, WITHIN,
 };
-use ou_jobs::EnqueueJob;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::app_metrics::{prometheus_text, worker};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{
     CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
@@ -18,7 +20,7 @@ use ou_workers::{
     DriverSettings, InMemoryQueueBackend, NamedJobRequest, PgQueueBackend, WorkerQueueBackend,
 };
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,6 +111,114 @@ async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
     assert_eq!(probe.runs(), 3);
     let report = driving.stop(Duration::from_secs(10)).await?;
     assert_eq!(report.jobs_taken, 3);
+    Ok(())
+}
+
+/// What a webhook's request failed for, its password in its words.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("connection refused (password=hunter2)")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A request that was not sent, caused by [`Refused`].
+#[derive(Debug)]
+struct Unsent(Refused);
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("error sending request")
+    }
+}
+
+impl std::error::Error for Unsent {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// A job that fails keeps what Node's queue kept of it: each attempt's
+/// error with the error that caused it, and the lines the worker wrote of
+/// each attempt, kept on the job while it is retried; then, in its dead
+/// letter, those with the options it ran with, the worker that ran it and
+/// when it was queued and last started - and the password its error said
+/// in none of them.
+#[tokio::test]
+async fn a_failed_job_keeps_its_causes_its_log_and_its_options() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let unsent: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:Unsent", |_| {
+        std::future::ready(Err(HandlerError::caused_by(&Unsent(Refused))))
+    });
+    runtime
+        .dictionary()
+        .register_handler("Test:Unsent", Some(30_000), unsent);
+    let id = queue_job(&pool, "Test:Unsent", 2).await?;
+
+    runtime
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the first attempt")?;
+    let (stack, logs): (Option<Value>, Option<Value>) =
+        sqlx::query_as(r#"SELECT "stack_trace", "logs" FROM "ou_jobs" WHERE "id" = $1"#)
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stack.as_ref().and_then(Value::as_array).map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        logs.as_ref().and_then(Value::as_array).map(Vec::len),
+        Some(2)
+    );
+    hurry(&pool, id).await?;
+    runtime
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the second attempt")?;
+
+    let letter = PgJobQueue::new(pool.clone())
+        .latest_dead_letters("Worker", 1)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("a dead letter")?;
+    assert_eq!(letter.original_job_id, id);
+    assert_eq!(
+        letter.last_error.as_deref(),
+        Some("job failed: error sending request")
+    );
+    assert_eq!(letter.stack_trace.len(), 2);
+    for (attempt, stack) in letter.stack_trace.iter().enumerate() {
+        assert!(
+            stack.starts_with(&format!(
+                "Attempt {}: job failed: error sending request\nCaused by: connection refused (password=",
+                attempt + 1
+            )),
+            "{stack}"
+        );
+        assert!(!stack.contains("hunter2"), "{stack}");
+    }
+    assert_eq!(letter.logs.len(), 4, "{:?}", letter.logs);
+    assert!(letter.logs[0].contains("] Started \"Test:Unsent\" (timeout: 30s"));
+    assert!(letter.logs[1].ends_with("] Failed with error: error sending request"));
+    assert!(letter.logs.iter().all(|line| !line.contains("hunter2")));
+    assert_eq!(letter.processed_by.as_deref(), Some("worker-a"));
+    assert!(letter.created_at.is_some() && letter.processed_at.is_some());
+    let options = letter.options.ok_or("options")?;
+    assert_eq!(options["attempts"], 2);
+    assert_eq!(options["timeout"], 30_000);
+    assert_eq!(
+        options["backoff"],
+        json!({ "type": "exponential", "delay": 5000 })
+    );
     Ok(())
 }
 
@@ -267,6 +377,22 @@ async fn a_stalled_job_goes_back_and_one_that_stalls_too_often_fails() -> TestRe
     assert_eq!(probe.runs(), 1);
     assert_eq!(probe.payloads()[0]["stalledCounter"], 1);
     assert_eq!(job_row(&pool, orphan).await?, ("completed".to_string(), 1));
+    // Counted as Node's queue worker counted them: a stalled job of its queue that went back,
+    // and its run once it did.
+    let of_the_queue = [
+        ("messaging.system", "bullmq"),
+        ("messaging.destination.name", "Worker"),
+    ];
+    assert!(worker::JOB_STALLED_COUNT.sum_of(&of_the_queue) >= 1.0);
+    assert_eq!(
+        worker::JOB_COUNT.sum_of(&[
+            ("messaging.system", "bullmq"),
+            ("messaging.destination.name", "Worker"),
+            ("messaging.operation.name", "Test:Orphan"),
+            ("outcome", "success"),
+        ]),
+        1.0
+    );
     assert_eq!(job_row(&pool, stalled_before).await?.0, "dead_letter");
     let why: String = sqlx::query_scalar(
         r#"SELECT "last_error" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
@@ -275,6 +401,14 @@ async fn a_stalled_job_goes_back_and_one_that_stalls_too_often_fails() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(why, STALLED_TOO_OFTEN);
+    // Its dead letter names the worker that died running it.
+    let who: Option<String> = sqlx::query_scalar(
+        r#"SELECT "processed_by" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
+    )
+    .bind(stalled_before)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(who.as_deref(), Some("worker-that-died"));
     // A payload that is no object counts no stalls, and goes back each time.
     assert_ne!(job_row(&pool, not_an_object).await?.0, "dead_letter");
     Ok(())
@@ -599,5 +733,172 @@ async fn a_queue_runs_no_more_jobs_at_once_than_its_concurrency() -> TestResult 
     let report = driving.stop(Duration::from_secs(10)).await?;
     assert_eq!(report.jobs_taken, 2);
     assert!(report.unfinished.is_empty());
+    Ok(())
+}
+
+/// `queue.size` as `/metrics` serves it, for `queue` in `state`.
+fn queue_size_line(queue: &str, state: &str, count: u64) -> String {
+    format!(
+        "queue_size{{messaging_destination_name=\"{queue}\",messaging_system=\"bullmq\",state=\"{state}\"}} {count}\n"
+    )
+}
+
+/// A job row of `queue` in `status`, due `due_in_secs` from now, keyed `key`.
+async fn job_in(
+    pool: &PgPool,
+    queue: &str,
+    status: &str,
+    due_in_secs: i64,
+    key: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+           VALUES ($1, '{"jobName":"Test:Sized"}'::jsonb, $2, $3, NOW() + make_interval(secs => $4))"#,
+    )
+    .bind(queue)
+    .bind(status)
+    .bind(key)
+    .bind(due_in_secs as f64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Each queue's jobs are counted by state in `queue.size`, as Node's `readQueueStats` counted
+/// a BullMQ queue's: ready ones waiting, a running one active, one waiting for its time
+/// delayed, a scheduled job's next run scheduled until it falls due, one that failed for good
+/// failed, and a finished one not at all. A partition drained for a queue counts as that
+/// queue, and a queue with no job is reported at zero.
+#[tokio::test]
+async fn each_queue_is_counted_by_state_in_queue_size() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    runtime.also_work_raw_queue(
+        "probe-monitor-test",
+        QueueName::MonitorIngest,
+        "probe-monitor-test",
+    );
+    job_in(&pool, "Worker", "queued", -1, None).await?;
+    job_in(&pool, "Worker", "queued", -1, Some("repeat:Test:Sized:1")).await?;
+    job_in(&pool, "Worker", "queued", 3600, None).await?;
+    job_in(&pool, "Worker", "queued", 3600, Some("repeat:Test:Sized:2")).await?;
+    job_in(&pool, "Worker", "running", -60, None).await?;
+    job_in(&pool, "Worker", "dead_letter", -60, None).await?;
+    job_in(&pool, "Worker", "completed", -60, None).await?;
+    job_in(&pool, "MonitorIngest", "queued", -1, None).await?;
+    job_in(&pool, "probe-monitor-test", "queued", -1, None).await?;
+    job_in(&pool, "probe-monitor-test", "running", -1, None).await?;
+    job_in(&pool, "a-partition-no-queue-drains", "queued", -1, None).await?;
+
+    let read = PgQueueBackend::new(pool.clone()).queue_sizes().await?;
+    assert_eq!(
+        read.get("Worker").map(|sizes| sizes.by_state()),
+        Some([
+            ("waiting", 2),
+            ("active", 1),
+            ("delayed", 1),
+            ("scheduled", 1),
+            ("failed", 1)
+        ])
+    );
+
+    runtime.read_queue_sizes().await;
+    let text = prometheus_text();
+    for (state, count) in [
+        ("waiting", 2),
+        ("active", 1),
+        ("delayed", 1),
+        ("scheduled", 1),
+        ("failed", 1),
+    ] {
+        assert!(
+            text.contains(&queue_size_line("Worker", state, count)),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains(&queue_size_line("MonitorIngest", "waiting", 2)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&queue_size_line("MonitorIngest", "active", 1)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&queue_size_line("Telemetry", "waiting", 0)),
+        "{text}"
+    );
+    assert!(!text.contains("probe-monitor-test"), "{text}");
+    assert!(!text.contains("a-partition-no-queue-drains"), "{text}");
+    Ok(())
+}
+
+/// The driver reads the queues' sizes as it starts, in memory as on PostgreSQL, and a read
+/// that fails reports no queue's size rather than its last one.
+#[tokio::test]
+async fn the_driver_reports_the_queues_sizes_and_nothing_when_it_cannot_read_them() -> TestResult {
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config("worker-a", &[]),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    // The Runbook queue, which no worker here takes: what is in it stays as it is.
+    assert!(!runtime.driven_queues().contains(&QueueName::Runbook));
+    let mut delayed = EnqueueJob::new("Runbook", json!({"jobName": "Test:Sized"}));
+    delayed.delay = Duration::from_secs(3600);
+    queue.enqueue(&delayed).await?;
+    for _ in 0..2 {
+        queue
+            .enqueue(&EnqueueJob::new(
+                "Runbook",
+                json!({"jobName": "Test:Sized"}),
+            ))
+            .await?;
+    }
+    queue
+        .claim_next(QueueName::Runbook, "worker-b", Duration::from_secs(60))
+        .await?
+        .ok_or("a job to claim")?;
+    let due = Utc::now() + ChronoDuration::hours(1);
+    assert!(
+        queue
+            .enqueue_due_run(QueueName::Runbook, "Test:Scheduled", due)
+            .await?
+    );
+    queue.seed_dead_letter(
+        QueueName::Runbook,
+        json!({"jobName": "Test:Sized"}),
+        "failed",
+    );
+
+    let driving = drive(&runtime, quick());
+    eventually(
+        "report the Runbook queue",
+        Duration::from_secs(10),
+        || async { Ok(prometheus_text().contains(&queue_size_line("Runbook", "waiting", 1))) },
+    )
+    .await?;
+    let text = prometheus_text();
+    for (state, count) in [
+        ("active", 1),
+        ("delayed", 1),
+        ("scheduled", 1),
+        ("failed", 1),
+    ] {
+        assert!(
+            text.contains(&queue_size_line("Runbook", state, count)),
+            "{text}"
+        );
+    }
+    driving.stop(Duration::from_secs(10)).await?;
+
+    queue.set_fail_backlog_reads(true);
+    runtime.read_queue_sizes().await;
+    assert!(
+        !prometheus_text().contains("queue_size{"),
+        "a read that failed reports nothing"
+    );
     Ok(())
 }

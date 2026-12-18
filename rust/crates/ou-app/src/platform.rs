@@ -21,14 +21,40 @@ use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_model_hooks::monitor_rules::slos::SloMonitors;
+use ou_model_hooks::DashboardUrl;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
+use ou_workers::executors::workspace_summaries::workspace_bot_posts_with;
+use ou_workers::executors::workspace_user_groups::workspace_user_groups_with;
+use ou_workers::{BrandingSource, ExecutorDeps, OneUptimeBranding};
 
+use crate::enterprise::EnterpriseBranding;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::rule_runs::RecordRuleRuns;
+
+/// What keeps the on-call user groups in step for the schedule page's card:
+/// the records' service with every table's hooks, Slack, the server's
+/// Microsoft Teams app, the groups' locks in Valkey, and the product's name.
+pub(crate) fn workspace_user_groups(context: &Context<'_>) -> WorkspaceUserGroupSync {
+    let branding: Arc<dyn BrandingSource> = match context.edition.module() {
+        Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
+        None => Arc::new(OneUptimeBranding),
+    };
+    workspace_user_groups_with(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        context.env,
+        context.datastores.cache.as_deref(),
+        branding,
+    )
+}
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
 /// with their rate limits counted and their connect flows' OAuth states kept
@@ -61,7 +87,26 @@ where
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
-    let workspace_cache: Arc<dyn CacheBackend> = cache.clone();
+    let workspace_cache = Arc::clone(&cache);
+    // A connection's test asks its product, the worker queue and ClickHouse from here, and a run
+    // it queues is one a worker carries out: both with what the workers' own runs have.
+    let mut stores = ExecutorDeps::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        cache.clone(),
+    )
+    .with_clickhouse(context.datastores.clickhouse.clone())
+    .with_env(env.clone())
+    .with_billing_enabled(crate::billing_enabled(env))
+    .with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(env),
+        context.database.licensing(),
+    ))
+    .with_trial_gate(context.database.trial_gate());
+    if let Some(valkey) = &context.datastores.cache {
+        stores = stores.with_valkey(Arc::clone(valkey));
+    }
     // Records a route saves as its caller go through the tables' own checks
     // and hooks, as the CRUD routes' do.
     let state = PlatformDomainState::for_server(
@@ -73,7 +118,26 @@ where
         env,
     )
     .with_workspace_cache(workspace_cache)
-    .with_hooked_service(context.database.service());
+    .with_hooked_service(context.database.service())
+    .with_trial_gate(context.database.trial_gate())
+    .with_rule_runs(Arc::new(RecordRuleRuns::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        SloMonitors::new(
+            Some(context.datastores.postgres.clone()),
+            DashboardUrl::from_env(env),
+        ),
+        DashboardUrl::from_env(env),
+    )))
+    .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
+    .with_workspace_bot_posts(workspace_bot_posts_with(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        env,
+    ))
+    .with_security_connections(SecurityConnections::new(stores))
+    // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {

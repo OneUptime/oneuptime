@@ -27,7 +27,7 @@ Chaque ressource de l'API de OneUptime est une commande, 450 et plus, de `incide
 ## Avant de commencer
 
 - **Node.js et npm**, dans une version LTS actuelle, pour installer la CLI.
-- **Un ordinateur pour lequel la CLI est compilée** : Linux sur x64 ou arm64 avec glibc 2.38 ou plus récente (comme Ubuntu 24.04, Debian 13, Fedora 39 ou RHEL 10 et suivantes), macOS sur Intel ou Apple silicon, ou Windows sur x64. Alpine Linux et les autres systèmes Linux sans glibc ne sont pas encore pris en charge.
+- **Un ordinateur pour lequel la CLI est compilée** : Linux sur x64 ou arm64, quelle que soit la distribution (Alpine, Debian 12 et Ubuntu 22.04 compris), macOS sur Intel ou Apple silicon, ou Windows sur x64 ou arm64.
 - **Une clé API de votre projet.** Créez-en une dans **Paramètres du projet → Avancé → Clés API** avec **Créer : Clé API** : voir [Créer une clé API](/docs/api-reference/api-reference#créer-une-clé-api).
 - **Sur OneUptime Cloud, l'offre Growth ou supérieure.** Les clés API d'un projet ne fonctionnent qu'avec elle : voir [Clés API et SCIM sous leur offre](/docs/api-reference/api-reference#clés-api-et-scim-sous-leur-offre).
 

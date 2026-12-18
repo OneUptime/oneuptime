@@ -8,18 +8,36 @@
 
 use crate::otlp_codec::{
     compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
-    SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
+    SpanItemV3,
 };
+use crate::scrub_built_in_patterns::{does_key_name, utf16_ranges_to_bytes, BuiltInFinder};
+use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
 use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::{CacheBackend, PubSubBackend};
+use ou_data_classifier::data_type_catalog::built_in_data_type;
+use ou_data_classifier::detector::digits_only;
+use ou_data_classifier::digit_readings::fold_digits;
+use ou_data_classifier::digit_readings::has_digit_beyond_ascii;
+use ou_data_classifier::field_name_hints::{hinted_data_type_ids, MAX_FIELD_PATH_LENGTH};
+use ou_data_classifier::fullwidth_forms::{fold_fullwidth_forms, fold_fullwidth_letters};
+use ou_data_classifier::fullwidth_forms::{
+    holds_fullwidth_form_of_a_number, holds_fullwidth_letters_of_a_value,
+};
+use ou_data_classifier::js::JsString;
+use ou_data_classifier::percent_decoded_text::PercentDecodedText;
+use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
+use ou_data_classifier::text_readings::{merge_ranges, ReadingNeeds, TextReadings};
+use ou_data_classifier::text_scanner::{find_sensitive_values_with, TextScanOptions};
+use ou_data_classifier::{classify_field, FieldValue, Scanner};
 use parking_lot::Mutex;
 use regex_automata::meta::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
@@ -108,7 +126,9 @@ pub enum FilterOp {
     LikeSubstring(String),
     /// `LIKE` whose pattern has a `%`: the whole value must match, `%` any run
     /// and `_` any one character, neither crossing a line break, case aside.
-    LikeRegex(Regex),
+    /// The compiled pattern, and its text, which ClickHouse's `match` reads the
+    /// same way when a drop filter's matches are counted.
+    LikeRegex(Regex, String),
     /// Membership (`IN (...)`).
     In(HashSet<String>),
 }
@@ -241,12 +261,36 @@ fn tokenize_filter(query: &str) -> Option<Vec<Tok>> {
     Some(toks)
 }
 
+/// How deep a filter may nest in parentheses and `NOT`s.
+const MAX_FILTER_DEPTH: usize = 128;
+
+/// How many comparisons a filter may chain with `AND` and `OR`.
+const MAX_FILTER_COMPARISONS: usize = 1_000;
+
+/// Reads a filter one level at a time, as it is then evaluated and freed: one nested past
+/// [`MAX_FILTER_DEPTH`] or chained past [`MAX_FILTER_COMPARISONS`] would exhaust the stack, which
+/// ends the process. It is no filter, as where Node's parser throws.
 struct FilterParser {
     toks: Vec<Tok>,
     pos: usize,
+    depth: usize,
+    comparisons: usize,
 }
 
 impl FilterParser {
+    fn nested(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Option<CompiledFilter>,
+    ) -> Option<CompiledFilter> {
+        if self.depth >= MAX_FILTER_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let filter = read(self);
+        self.depth -= 1;
+        filter
+    }
+
     fn next_is(&self, tok: &Tok) -> bool {
         self.toks.get(self.pos) == Some(tok)
     }
@@ -274,7 +318,7 @@ impl FilterParser {
     fn parse_not(&mut self) -> Option<CompiledFilter> {
         if self.next_is(&Tok::Not) {
             self.pos += 1;
-            let inner = self.parse_not()?;
+            let inner = self.nested(Self::parse_not)?;
             return Some(CompiledFilter::Not(Box::new(inner)));
         }
         self.parse_primary()
@@ -285,7 +329,7 @@ impl FilterParser {
     fn parse_primary(&mut self) -> Option<CompiledFilter> {
         if self.next_is(&Tok::LParen) {
             self.pos += 1;
-            let inner = self.parse_or()?;
+            let inner = self.nested(Self::parse_or)?;
             if self.next_is(&Tok::RParen) {
                 self.pos += 1;
             }
@@ -298,6 +342,10 @@ impl FilterParser {
         };
         let (field, operator) = (field.clone(), *operator);
         self.pos += 2;
+        self.comparisons += 1;
+        if self.comparisons > MAX_FILTER_COMPARISONS {
+            return None;
+        }
         let op = match operator {
             FilterOperator::In => FilterOp::In(self.parse_in_values()),
             FilterOperator::Eq => FilterOp::Eq(self.take_value()?),
@@ -359,7 +407,8 @@ fn like_op(raw: String) -> Option<FilterOp> {
         }
     }
     pat.push('$');
-    Regex::new(&pat).ok().map(FilterOp::LikeRegex)
+    let regex = Regex::new(&pat).ok()?;
+    Some(FilterOp::LikeRegex(regex, pat))
 }
 
 fn push_regex_escaped(out: &mut String, ch: char) {
@@ -386,7 +435,12 @@ pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter 
             CompiledFilter::AlwaysFalse
         };
     }
-    let mut parser = FilterParser { toks, pos: 0 };
+    let mut parser = FilterParser {
+        toks,
+        pos: 0,
+        depth: 0,
+        comparisons: 0,
+    };
     parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
 }
 
@@ -456,7 +510,7 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
                 FilterOp::Eq(target) => &val == target,
                 FilterOp::Ne(target) => &val != target,
                 FilterOp::LikeSubstring(sub) => val.to_lowercase().contains(sub.as_str()),
-                FilterOp::LikeRegex(re) => re.is_match(&val),
+                FilterOp::LikeRegex(re, _) => re.is_match(&val),
                 FilterOp::In(set) => set.contains(&val),
             }
         }
@@ -475,6 +529,16 @@ pub enum DropFilterAction {
     Drop,
     /// Keep `sample_percentage`% of matching records and drop the rest.
     Sample,
+}
+
+impl DropFilterAction {
+    /// The action as Node names it (`LogDropFilterAction`): `drop` or `sample`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drop => "drop",
+            Self::Sample => "sample",
+        }
+    }
 }
 
 /// Configured log or trace drop filter rule.
@@ -509,7 +573,7 @@ pub struct CompiledDropFilter {
 
 const OPENSTACK_DEFAULT_QUERIES: &[&str] = &[
     "openstack.log.level = 'DEBUG'",
-    "openstack.log.noise = 'health_check'",
+    "openstack.log.noise = 'health-check'",
     "openstack.event.importance = 'routine'",
 ];
 
@@ -589,14 +653,24 @@ impl LogDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
-        Self::should_drop_log_with(log, filters, &mut random_unit_fn)
+        Self::dropping_filter_with(log, filters, &mut random_unit_fn).is_some()
     }
 
-    fn should_drop_log_with(
+    /// The filter that drops `log`, if one does: what a drop is counted under, by project and
+    /// filter (`recordDrop`).
+    pub fn dropping_filter<'a, F: FnMut() -> f64>(
         log: &LogItemV3,
-        filters: &[CompiledDropFilter],
+        filters: &'a [CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> Option<&'a CompiledDropFilter> {
+        Self::dropping_filter_with(log, filters, &mut random_unit_fn)
+    }
+
+    fn dropping_filter_with<'a>(
+        log: &LogItemV3,
+        filters: &'a [CompiledDropFilter],
         random_unit_fn: &mut dyn FnMut() -> f64,
-    ) -> bool {
+    ) -> Option<&'a CompiledDropFilter> {
         for f in filters {
             if !evaluate_filter(log, &f.compiled) {
                 continue;
@@ -607,15 +681,15 @@ impl LogDropFilterService {
                 continue;
             }
             match f.rule.action {
-                DropFilterAction::Drop => return true,
+                DropFilterAction::Drop => return Some(f),
                 DropFilterAction::Sample => {
                     if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
-                        return true;
+                        return Some(f);
                     }
                 }
             }
         }
-        false
+        None
     }
 }
 
@@ -646,28 +720,38 @@ impl TraceDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
-        Self::should_drop_span_with(span, filters, &mut random_unit_fn)
+        Self::dropping_filter_with(span, filters, &mut random_unit_fn).is_some()
     }
 
-    fn should_drop_span_with(
+    /// The filter that drops `span`, if one does: what a drop is counted under, by project and
+    /// filter (`recordDrop`).
+    pub fn dropping_filter<'a, F: FnMut() -> f64>(
         span: &SpanItemV3,
-        filters: &[CompiledDropFilter],
+        filters: &'a [CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> Option<&'a CompiledDropFilter> {
+        Self::dropping_filter_with(span, filters, &mut random_unit_fn)
+    }
+
+    fn dropping_filter_with<'a>(
+        span: &SpanItemV3,
+        filters: &'a [CompiledDropFilter],
         random_unit_fn: &mut dyn FnMut() -> f64,
-    ) -> bool {
+    ) -> Option<&'a CompiledDropFilter> {
         for f in filters {
             if !evaluate_filter(span, &f.compiled) {
                 continue;
             }
             match f.rule.action {
-                DropFilterAction::Drop => return true,
+                DropFilterAction::Drop => return Some(f),
                 DropFilterAction::Sample => {
                     if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
-                        return true;
+                        return Some(f);
                     }
                 }
             }
         }
-        false
+        None
     }
 }
 
@@ -852,12 +936,15 @@ impl ScrubRuleStore for InMemoryScrubRuleStore {
 }
 
 /// Sidecar records accumulated during scrubbing of a batch.
+///
+/// A Hash rule keeps nothing of what it hid. Node kept a hidden address or user beside its token
+/// in Security Events' vaults (`SecurityAddressVaultV1`, `SecurityUserVaultV1`) only for its
+/// scans to look tokens up, only when Security Events reads the project's logs or traces, and
+/// never for a person erased on request (`SecurityAddressVaultWriter`,
+/// `SecurityUserVaultWriter`). Nothing here looks a token up, so nothing is kept: a scan that
+/// comes to read the vaults brings those writers, with their conditions.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScrubSidecars {
-    /// Hashed IP addresses for `SecurityAddressVaultV1`.
-    pub address_vault: Vec<SecurityAddressVaultV1>,
-    /// Hashed user values for `SecurityUserVaultV1`.
-    pub user_vault: Vec<SecurityUserVaultV1>,
     /// Per-rule value change counts for `ScrubRuleValueCountV1`.
     pub value_counts: Vec<ScrubRuleValueCountV1>,
 }
@@ -867,11 +954,19 @@ pub struct ScrubSidecars {
 pub struct CompiledScrubRule {
     /// Original rule config.
     pub rule: ScrubRule,
-    /// Linear-time `regex-automata` matcher (`None` for `NamedKeys`).
+    /// Linear-time `regex-automata` matcher: a custom pattern's, a Sensitive Attribute Keys
+    /// rule's key denylist. `None` for `NamedKeys` and for the built-in patterns
+    /// `scrub_built_in_patterns` finds.
     pub regex: Option<Regex>,
     /// The attributes the rule names: those a Named Attributes rule hides,
     /// or the only ones a pattern rule reads (none: it reads every one).
     pub keys: ScrubRuleKeyMatcher,
+    /// A Custom Regex rule's pattern with a look-ahead or a look-behind, which the linear-time
+    /// matcher has not and Node's `LinearRegExp` ran (see [`LookAroundScrubPattern`]).
+    pub look_around: Option<LookAroundScrubPattern>,
+    /// A Custom Regex rule whose pattern no matcher here runs: it hides every value it reads
+    /// whole, rather than letting through what it was saved to hide.
+    pub hides_whole_values: bool,
 }
 
 /// A rule's keys, compiled once for every attribute a record holds
@@ -948,14 +1043,10 @@ pub fn is_js_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
+/// The pattern a rule's own regular expression holds: the key denylist of a Sensitive Attribute
+/// Keys rule. The built-in patterns are found by `scrub_built_in_patterns`, with Data Security's
+/// detectors.
 struct BuiltInScrubRegexes {
-    email: Option<Regex>,
-    credit_card: Option<Regex>,
-    ssn: Option<Regex>,
-    phone: Option<Regex>,
-    ip: Option<Regex>,
-    postal_code: Option<Regex>,
-    coordinates: Option<Regex>,
     sensitive_keys: Option<Regex>,
 }
 
@@ -966,19 +1057,6 @@ fn compile_static_regex(pat: &str) -> Option<Regex> {
 fn builtin_scrub_regexes() -> &'static BuiltInScrubRegexes {
     static RE: OnceLock<BuiltInScrubRegexes> = OnceLock::new();
     RE.get_or_init(|| BuiltInScrubRegexes {
-        email: compile_static_regex(r"[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}"),
-        credit_card: compile_static_regex(r"\b(?:(?:\d{4}[-\s]?){3}\d{4}|\d{4}[-\s]?\d{6}[-\s]?\d{5})\b"),
-        ssn: compile_static_regex(r"\b\d{3}-\d{2}-\d{4}\b"),
-        phone: compile_static_regex(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"),
-        ip: compile_static_regex(
-            r"\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}|::ffff:\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}",
-        ),
-        postal_code: compile_static_regex(
-            r"\b(?:\d{5}(?:-\d{4})?|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d)\b",
-        ),
-        coordinates: compile_static_regex(
-            r"-?(?:[1-8]?\d(?:\.\d{3,})|90(?:\.0{3,})),\s*-?(?:1[0-7]\d(?:\.\d{3,})|[1-9]?\d(?:\.\d{3,})|180(?:\.0{3,}))",
-        ),
         sensitive_keys: compile_static_regex(
             r"(?i)(password|passwd|pwd|secret|token|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?secret|authorization|auth[._-]?header|cookie|session[._-]?id|credit[._-]?card|card[._-]?number|ssn|csrf|xsrf)",
         ),
@@ -1004,17 +1082,20 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                         rule,
                         regex: None,
                         keys,
+                        look_around: None,
+                        hides_whole_values: false,
                     });
                 }
                 continue;
             }
-            ScrubPatternType::Email => builtins.email.clone(),
-            ScrubPatternType::CreditCard => builtins.credit_card.clone(),
-            ScrubPatternType::Ssn => builtins.ssn.clone(),
-            ScrubPatternType::PhoneNumber => builtins.phone.clone(),
-            ScrubPatternType::IpAddress => builtins.ip.clone(),
-            ScrubPatternType::PostalCode => builtins.postal_code.clone(),
-            ScrubPatternType::Coordinates => builtins.coordinates.clone(),
+            // Found by `scrub_built_in_patterns`, with Data Security's detectors.
+            ScrubPatternType::Email
+            | ScrubPatternType::CreditCard
+            | ScrubPatternType::Ssn
+            | ScrubPatternType::PhoneNumber
+            | ScrubPatternType::PostalCode
+            | ScrubPatternType::Coordinates
+            | ScrubPatternType::IpAddress => None,
             ScrubPatternType::SensitiveKeys => builtins.sensitive_keys.clone(),
             ScrubPatternType::Custom => {
                 // Compiled as stored, as Node's compileScrubRuleCustomRegex
@@ -1025,33 +1106,177 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                 }
                 // One that matches empty text still scrubs: the API refuses
                 // to save it, but ingest scrubs with one saved before.
-                let Ok(re) = Regex::new(pat) else {
-                    continue;
-                };
-                Some(re)
+                match Regex::new(pat) {
+                    Ok(re) => Some(re),
+                    Err(_) => {
+                        // A look-ahead or a look-behind, which Node's LinearRegExp ran and
+                        // the linear-time matcher has not, runs on the bounded backtracking
+                        // matcher. A pattern neither runs hides each value it reads whole.
+                        let look_around =
+                            compile_look_around_scrub_pattern(pat).map(LookAroundScrubPattern::new);
+                        let hides_whole_values = look_around.is_none();
+                        out.push(CompiledScrubRule {
+                            rule,
+                            regex: None,
+                            keys,
+                            look_around,
+                            hides_whole_values,
+                        });
+                        continue;
+                    }
+                }
             }
         };
 
-        out.push(CompiledScrubRule { rule, regex, keys });
+        out.push(CompiledScrubRule {
+            rule,
+            regex,
+            keys,
+            look_around: None,
+            hides_whole_values: false,
+        });
     }
     out
 }
 
-/// Canonicalizes an IP address string (`::ffff:203.0.113.7` -> `203.0.113.7`, IPv6 lowercased).
-pub fn canonicalize_ip(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        match ip {
-            IpAddr::V4(v4) => return v4.to_string(),
-            IpAddr::V6(v6) => {
-                if let Some(mapped) = v6.to_ipv4_mapped() {
-                    return mapped.to_string();
-                }
-                return v6.to_string();
-            }
+/// How many steps one search of a look-around scrub pattern may backtrack: past it the value
+/// is hidden whole, as Node hid a value its `LinearRegExp` could not finish reading
+/// (`PatternWorkLimitError`: "a scrub rule scrubs the whole value").
+pub const LOOK_AROUND_SCRUB_BACKTRACK_LIMIT: usize = 100_000;
+
+/// How many searches of one compiled look-around pattern may run past their limit: after them
+/// the pattern hides every value it reads whole without being run again, so one pattern takes
+/// a batch's work no further (Node's `PatternWork` allowance for a batch).
+pub const LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH: u32 = 8;
+
+/// A Custom Regex rule's pattern with a look-ahead or a look-behind, compiled for one batch of
+/// records: run by a backtracking matcher held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a
+/// search and [`LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH`] searches past it.
+#[derive(Debug)]
+pub struct LookAroundScrubPattern {
+    regex: fancy_regex::Regex,
+    overruns: AtomicU32,
+}
+
+impl LookAroundScrubPattern {
+    /// The pattern, with none of its batch's work spent.
+    pub fn new(regex: fancy_regex::Regex) -> Self {
+        Self {
+            regex,
+            overruns: AtomicU32::new(0),
         }
     }
-    trimmed.to_ascii_lowercase()
+
+    /// Every match in `input`, as a global JavaScript pattern finds them (see
+    /// [`js_global_matches`]), the text before each search read by its look-behinds. The whole
+    /// value when a search cannot be finished within its limit, and once the batch's overruns
+    /// are spent.
+    fn ranges(&self, input: &str) -> Vec<(usize, usize)> {
+        if self.overruns.load(Ordering::Relaxed) >= LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH {
+            return whole_value_range(input);
+        }
+        let mut ranges = Vec::new();
+        let mut from = 0usize;
+        while from <= input.len() {
+            match self.regex.find_from_pos(input, from) {
+                Ok(Some(m)) => {
+                    let (start, end) = (m.start(), m.end());
+                    ranges.push((start, end));
+                    from = if start == end {
+                        match input[end..].chars().next() {
+                            Some(c) => end + c.len_utf8(),
+                            None => break,
+                        }
+                    } else {
+                        end
+                    };
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    self.overruns.fetch_add(1, Ordering::Relaxed);
+                    return whole_value_range(input);
+                }
+            }
+        }
+        ranges
+    }
+}
+
+/// A Custom Regex pattern that the linear-time matcher cannot compile, compiled for the matcher
+/// that runs look-aheads and look-behinds (JavaScript's `(?=`, `(?!`, `(?<=`, `(?<!`, as Node's
+/// `LinearRegExp` ran them), held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a search.
+/// `None` for one that does not compile there either, and for one that refers back to what a
+/// group matched (`\1`, `\k<name>`), which Node's matcher refused as well.
+pub fn compile_look_around_scrub_pattern(pattern: &str) -> Option<fancy_regex::Regex> {
+    if refers_back_to_a_group(pattern) {
+        return None;
+    }
+    fancy_regex::RegexBuilder::new(pattern)
+        .backtrack_limit(LOOK_AROUND_SCRUB_BACKTRACK_LIMIT)
+        .build()
+        .ok()
+}
+
+/// Whether a pattern refers back to what an earlier group matched (`\1` to `\9`, `\k<name>`)
+/// outside a character class: Node's `LinearRegExp` refused such a pattern (`BackReference`).
+pub fn refers_back_to_a_group(pattern: &str) -> bool {
+    let mut chars = pattern.chars().peekable();
+    let mut in_class = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('1'..='9') if !in_class => return true,
+                Some('k') if !in_class && chars.peek() == Some(&'<') => return true,
+                _ => {}
+            },
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The whole of `input` as one range: none for an empty value.
+fn whole_value_range(input: &str) -> Vec<(usize, usize)> {
+    if input.is_empty() {
+        Vec::new()
+    } else {
+        vec![(0, input.len())]
+    }
+}
+
+/// Whether an address is written plainly - ASCII, no escape - and so reads as it is written
+/// (`isPlainAsciiAddress`).
+fn is_plain_ascii_address(address: &str) -> bool {
+    !address.bytes().any(|byte| byte >= 0x80 || byte == b'%')
+}
+
+/// An address as one spelling for every way it is written (`ScrubIpAddress.canonicalize`), so the
+/// same address always makes the same Hash token and the address vault keeps it once: an IPv4
+/// address as it is, the IPv4 address an IPv4-mapped one stands for (`::ffff:203.0.113.7` and
+/// `::ffff:cb00:7107` are `203.0.113.7`), any other IPv6 address in RFC 5952's form
+/// (`2001:DB8:0:0:0:0:0:1` is `2001:db8::1`). One written in a percent-encoded URL is read with its
+/// escapes read (`2001%3Adb8%3A%3A1` is `2001:db8::1`, #10467), and one typed in another script's
+/// digits or wholly in fullwidth as the detectors read it (#11340). Text that is no address comes
+/// back as it is.
+pub fn canonicalize_ip(raw: &str) -> String {
+    let read = if is_plain_ascii_address(raw) {
+        raw.to_string()
+    } else {
+        let units = JsString::from(raw);
+        JsString::from(fold_fullwidth_letters(&fold_digits(
+            PercentDecodedText::readable_of(units.as_js()).units(),
+        )))
+        .to_string()
+    };
+    match trim_js(&read).parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Ok(IpAddr::V6(v6)) => v6
+            .to_ipv4_mapped()
+            .map_or_else(|| v6.to_string(), |mapped| mapped.to_string()),
+        Err(_) => raw.to_string(),
+    }
 }
 
 /// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so the
@@ -1088,88 +1313,142 @@ pub fn scrub_hash_token(secret: &str, project_id: &str, value: &str) -> String {
     format!("[HASHED:{hex_part}]")
 }
 
-/// Masks a matched value according to its `ScrubPatternType`.
+/// Whether a match is written plainly - ASCII, no escape, and for a number no "+" a URL's query
+/// string writes a space as - and so reads as it is written (`isPlainAsciiMatch`).
+fn is_plain_ascii_match(text: &str, disallows_plus: bool) -> bool {
+    !text
+        .bytes()
+        .any(|byte| byte >= 0x80 || byte == b'%' || (disallows_plus && byte == b'+'))
+}
+
+/// A match as the value it reads as, for its Hash token and its mask (`ScrubAction.asItReads`),
+/// so it makes the token and the mask the value written plainly makes: an email address in a
+/// percent-encoded URL with its escapes read (`jane.doe%40acmecorp.io`, #10935) and one typed in
+/// fullwidth in ASCII (#11385); a card, a phone number and a Social Security number in another
+/// script's digits or typed wholly in fullwidth in ASCII digits and signs (#10960, #11030, #11115),
+/// with another dash between its groups as a hyphen (#11385), and in a URL as its query string
+/// reads it (`card=4539+1488+0343+6467` is `4539 1488 0343 6467`, #11199); a postal code so too, its
+/// letters typed in fullwidth among them (#11502); a custom pattern's match with its escapes read,
+/// in ASCII digits and letters (#11031, #11115). Anything else, and a value written plainly, as it
+/// is.
+pub fn scrub_match_as_it_reads(matched: &str, pattern_type: ScrubPatternType) -> String {
+    let units = JsString::from(matched);
+    let read = match pattern_type {
+        ScrubPatternType::Email if !is_plain_ascii_match(matched, false) => {
+            fold_fullwidth_letters(PercentDecodedText::readable_of(units.as_js()).units())
+        }
+        ScrubPatternType::CreditCard | ScrubPatternType::Ssn | ScrubPatternType::PhoneNumber
+            if !is_plain_ascii_match(matched, true) =>
+        {
+            fold_fullwidth_forms(&fold_digits(
+                PlusAsSpaceText::readable_of(units.as_js()).units(),
+            ))
+        }
+        ScrubPatternType::PostalCode if !is_plain_ascii_match(matched, true) => {
+            fold_fullwidth_letters(&fold_fullwidth_forms(&fold_digits(
+                PlusAsSpaceText::readable_of(units.as_js()).units(),
+            )))
+        }
+        ScrubPatternType::Custom if !is_plain_ascii_match(matched, false) => {
+            fold_fullwidth_letters(&fold_digits(
+                PercentDecodedText::readable_of(units.as_js()).units(),
+            ))
+        }
+        _ => return matched.to_string(),
+    };
+    JsString::from(read).to_string()
+}
+
+/// What Mask leaves of an IPv6 address: its eight groups, and none of its digits.
+const IPV6_ADDRESS_MASK: &str = "****:****:****:****:****:****:****:****";
+
+/// What Mask leaves of an IPv4 address: its four parts, and none of its digits.
+const IPV4_ADDRESS_MASK: &str = "***.***.***.***";
+
+/// A value's first and last characters, whole, and at least three stars between them: three stars
+/// for a value of two characters or fewer, which keeping both ends would keep whole
+/// (`maskKeepingEnds`). The stars are as many as the UTF-16 code units between the ends.
+fn mask_keeping_ends(value: &str) -> String {
+    let (Some(first), Some(last)) = (value.chars().next(), value.chars().next_back()) else {
+        return "***".to_string();
+    };
+    let length = value.encode_utf16().count();
+    let ends = first.len_utf16() + last.len_utf16();
+    if ends >= length {
+        return "***".to_string();
+    }
+    format!("{first}{}{last}", "*".repeat((length - ends).max(3)))
+}
+
+/// The last four digits of a match as it reads, in ASCII whatever their script, and none of an
+/// escape's (`digitsOnly`): none when it holds fewer.
+fn last_four_digits(value: &str, pattern_type: ScrubPatternType) -> Option<String> {
+    let read = scrub_match_as_it_reads(value, pattern_type);
+    let digits = digits_only(JsString::from(read.as_str()).as_js()).to_string();
+    (digits.len() >= 4).then(|| digits[digits.len() - 4..].to_string())
+}
+
+/// What Mask leaves of a match of a pattern type (`ScrubAction.mask`): an email's first character
+/// and domain ending, a card's, phone number's or Social Security number's last four digits, an IP
+/// address's shape and none of its digits, anything else its first and last characters - each of
+/// the value as it reads ([`scrub_match_as_it_reads`]).
 pub fn scrub_mask_value(value: &str, pattern_type: ScrubPatternType) -> String {
     match pattern_type {
         ScrubPatternType::Email => {
-            if let Some(at) = value.find('@') {
-                let local = &value[..at];
-                let domain = &value[at + 1..];
-                let first = local.chars().next().unwrap_or('*');
-                let tld = domain.rsplit('.').next().unwrap_or("");
-                if !tld.is_empty() {
-                    return format!("{first}***@***.{tld}");
-                }
-            }
-            "***@***".to_string()
+            let address = scrub_match_as_it_reads(value, pattern_type);
+            let masked = address
+                .find('@')
+                .filter(|&at| at > 0)
+                .and_then(|at| address.rfind('.').filter(|&dot| dot > at))
+                .and_then(|dot| {
+                    let first = address.chars().next()?;
+                    Some(format!("{first}***@***{}", &address[dot..]))
+                });
+            masked.unwrap_or_else(|| "***@***.***".to_string())
         }
-        ScrubPatternType::CreditCard => {
-            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
-            let last4 = digits
-                .get(digits.len().saturating_sub(4)..)
-                .unwrap_or("****");
-            format!("****-****-****-{last4}")
-        }
-        ScrubPatternType::Ssn => {
-            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
-            let last4 = digits
-                .get(digits.len().saturating_sub(4)..)
-                .unwrap_or("****");
-            format!("***-**-{last4}")
-        }
-        ScrubPatternType::PhoneNumber => {
-            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
-            let last4 = digits
-                .get(digits.len().saturating_sub(4)..)
-                .unwrap_or("****");
-            format!("***-***-{last4}")
-        }
+        ScrubPatternType::CreditCard => last_four_digits(value, pattern_type).map_or_else(
+            || "****-****-****-****".to_string(),
+            |last| format!("****-****-****-{last}"),
+        ),
+        ScrubPatternType::Ssn => last_four_digits(value, pattern_type).map_or_else(
+            || "***-**-****".to_string(),
+            |last| format!("***-**-{last}"),
+        ),
+        ScrubPatternType::PhoneNumber => last_four_digits(value, pattern_type).map_or_else(
+            || "***-***-****".to_string(),
+            |last| format!("***-***-{last}"),
+        ),
+        // Its shape and none of its digits: an IPv4 address's four parts, an IPv6 address's eight
+        // groups; an IPv4-mapped address is an IPv4 address (`ScrubIpAddress.mask`).
         ScrubPatternType::IpAddress => {
-            if value.contains(':') && !canonicalize_ip(value).contains('.') {
-                "****:****:****:****".to_string()
+            if (is_plain_ascii_address(value) && !value.contains(':'))
+                || !canonicalize_ip(value).contains(':')
+            {
+                IPV4_ADDRESS_MASK.to_string()
             } else {
-                "***.***.***.***".to_string()
+                IPV6_ADDRESS_MASK.to_string()
             }
         }
-        _ => {
-            let chars: Vec<char> = value.chars().collect();
-            if chars.len() <= 2 {
-                "***".to_string()
-            } else {
-                let first = chars[0];
-                let last = chars[chars.len() - 1];
-                let stars = "*".repeat((chars.len() - 2).clamp(3, 8));
-                format!("{first}{stars}{last}")
-            }
+        ScrubPatternType::Custom | ScrubPatternType::PostalCode => {
+            mask_keeping_ends(&scrub_match_as_it_reads(value, pattern_type))
         }
+        _ => mask_keeping_ends(value),
     }
 }
 
-fn apply_scrub_action(
-    matched: &str,
-    rule: &ScrubRule,
-    project_id: &str,
-    secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
-) -> String {
+fn apply_scrub_action(matched: &str, rule: &ScrubRule, project_id: &str, secret: &str) -> String {
     match rule.scrub_action {
         ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
         ScrubActionType::Mask => scrub_mask_value(matched, rule.pattern_type),
         ScrubActionType::Hash => {
             if rule.pattern_type == ScrubPatternType::IpAddress {
-                let canonical = canonicalize_ip(matched);
-                let token = scrub_hash_token(secret, project_id, &canonical);
-                sidecars.address_vault.push(SecurityAddressVaultV1 {
-                    project_id: project_id.to_string(),
-                    token: token.clone(),
-                    address: canonical,
-                    first_seen_at: now_str.to_string(),
-                    last_seen_at: now_str.to_string(),
-                });
-                token
+                scrub_hash_token(secret, project_id, &canonicalize_ip(matched))
             } else {
-                scrub_hash_token(secret, project_id, matched)
+                scrub_hash_token(
+                    secret,
+                    project_id,
+                    &scrub_match_as_it_reads(matched, rule.pattern_type),
+                )
             }
         }
     }
@@ -1200,333 +1479,849 @@ fn js_global_matches<'a>(
     })
 }
 
-fn is_public_or_doc_ipv4(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    // Unspecified (0.0.0.0/8), Loopback (127.0.0.0/8), Private (10/8, 172.16/12, 192.168/16),
-    // Link-local (169.254/16), CGNAT (100.64/10), Multicast/Reserved (>= 224.0.0.0)
-    !(o[0] == 0
-        || o[0] == 10
-        || o[0] == 127
-        || (o[0] == 169 && o[1] == 254)
-        || (o[0] == 172 && (16..=31).contains(&o[1]))
-        || (o[0] == 192 && o[1] == 168)
-        || (o[0] == 100 && (64..=127).contains(&o[1]))
-        || o[0] >= 224)
+/// The finder of a built-in pattern type, built on Data Security's detectors
+/// (`compileBuiltInScrubPattern`): Email Address, Credit Card, Phone Number, SSN, Postal Code,
+/// Coordinates and IP Address. None for a custom pattern and a rule of keys.
+pub fn built_in_finder(pattern_type: ScrubPatternType) -> Option<BuiltInFinder> {
+    match pattern_type {
+        ScrubPatternType::Email => Some(BuiltInFinder::Email),
+        ScrubPatternType::CreditCard => Some(BuiltInFinder::CreditCard),
+        ScrubPatternType::PhoneNumber => Some(BuiltInFinder::PhoneNumber),
+        ScrubPatternType::Ssn => Some(BuiltInFinder::Ssn),
+        ScrubPatternType::PostalCode => Some(BuiltInFinder::PostalCode),
+        ScrubPatternType::Coordinates => Some(BuiltInFinder::Coordinates),
+        ScrubPatternType::IpAddress => Some(BuiltInFinder::IpAddress),
+        ScrubPatternType::SensitiveKeys
+        | ScrubPatternType::NamedKeys
+        | ScrubPatternType::Custom => None,
+    }
 }
 
-fn is_public_or_doc_ipv6(v6: Ipv6Addr) -> bool {
-    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+/// Where a rule that reads values finds what it hides in `input`, as byte ranges, left to right:
+/// a built-in pattern's matches and what Data Security's detectors find of its type
+/// (`scrub_built_in_patterns`) - an IP Address rule's public and documentation addresses among
+/// them - and a custom pattern's matches.
+fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)> {
+    if let Some(finder) = built_in_finder(compiled.rule.pattern_type) {
+        return finder.find(input, false);
+    }
+    if compiled.hides_whole_values {
+        return whole_value_range(input);
+    }
+    if compiled.rule.pattern_type == ScrubPatternType::Custom {
+        return custom_ranges(input, compiled);
+    }
+    match compiled.look_around.as_ref() {
+        Some(pattern) => pattern.ranges(input),
+        None => compiled
+            .regex
+            .iter()
+            .flat_map(|re| js_global_matches(re, input))
+            .map(|m| (m.start(), m.end()))
+            .collect(),
+    }
+}
+
+/// What a custom rule's pattern finds in a text as it is written: its look-around matcher's
+/// matches, or its linear-time one's.
+fn custom_matches_in(compiled: &CompiledScrubRule, text: &str) -> Vec<(usize, usize)> {
+    match (compiled.look_around.as_ref(), compiled.regex.as_ref()) {
+        (Some(pattern), _) => pattern.ranges(text),
+        (None, Some(re)) => js_global_matches(re, text)
+            .map(|m| (m.start(), m.end()))
+            .collect(),
+        (None, None) => Vec::new(),
+    }
+}
+
+/// Whether a text may read otherwise than as written, in a way a custom pattern reads it
+/// (`mayReadOtherwise`): an escape, a "+", a digit beyond ASCII, a number's fullwidth sign or
+/// separator or another dash between two digits, or some of a value typed in fullwidth letters.
+/// Nearly no text does, and is read as written alone.
+fn may_read_otherwise(text: &str) -> bool {
+    if text.as_bytes().contains(&b'%') || text.as_bytes().contains(&b'+') {
+        return true;
+    }
+    if !text.chars().any(|character| u32::from(character) >= 0x0660) {
         return false;
     }
-    if let Some(mapped) = v6.to_ipv4_mapped() {
-        return is_public_or_doc_ipv4(mapped);
-    }
-    let segs = v6.segments();
-    // Link-local fe80::/10 or Unique Local fc00::/7
-    !((segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xfe00) == 0xfc00)
+    let units: Vec<u16> = text.encode_utf16().collect();
+    has_digit_beyond_ascii(&units)
+        || holds_fullwidth_form_of_a_number(&units)
+        || holds_fullwidth_letters_of_a_value(&units)
 }
 
-fn merge_byte_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    if ranges.is_empty() {
-        return ranges;
-    }
-    ranges.sort_unstable_by_key(|&(s, e)| (s, e));
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (s, e) in ranges {
-        if let Some(last) = merged.last_mut() {
-            if s <= last.1 {
-                if e > last.1 {
-                    last.1 = e;
-                }
-                continue;
-            }
-        }
-        merged.push((s, e));
-    }
-    merged
+/// Byte ranges of `text` as ranges of its UTF-16 code units.
+fn byte_ranges_to_utf16(text: &str, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let unit_at = |byte: usize| text.get(..byte).map(|before| before.encode_utf16().count());
+    ranges
+        .iter()
+        .filter_map(|&(start, end)| Some((unit_at(start)?, unit_at(end)?)))
+        .collect()
 }
 
-/// Finds public/documentation IPv4 and IPv6 byte ranges without matching times
-/// (`10:20:30`), MAC addresses (`00:1b:44:11:3a:b7`), version strings (`1.2.3.4.5`),
-/// or private/loopback/link-local addresses (`10.*`, `127.*`, `169.254.*`, `192.168.*`, `::1`).
-fn find_ip_scrub_ranges(input: &str) -> Vec<(usize, usize)> {
-    let bytes = input.as_bytes();
-    let mut ranges = Vec::new();
-
-    // 1. Scan for IPv4 quads and IPv6 tokens (including `key:2001:db8::1` and `::ffff:203.0.113.7`)
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_hexdigit() || b == b':' {
-            let start = i;
-            let mut end = i;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_hexdigit() || bytes[end] == b':' || bytes[end] == b'.')
-            {
-                end += 1;
-            }
-            let token = &input[start..end];
-            // Strip leading/trailing dots/colons carefully while preserving `::`
-            let mut sub_start = start;
-            let mut sub_end = end;
-            while sub_end > sub_start && bytes[sub_end - 1] == b'.' {
-                sub_end -= 1;
-            }
-            while sub_start < sub_end && bytes[sub_start] == b'.' {
-                sub_start += 1;
-            }
-            let cand = &input[sub_start..sub_end];
-
-            // Try whole token as IPv6 first (covers `::ffff:203.0.113.7` and `2001:db8::1`).
-            // Note: `10:20:30` and `00:1b:44:11:3a:b7` both fail `Ipv6Addr::from_str`!
-            let mut matched_v6 = false;
-            if cand.contains(':') {
-                // Also handle `key:2001:db8::1` or `ip:2001:db8::1` by trying after single leading `:`
-                let candidates: Vec<(usize, usize)> = {
-                    let mut v = vec![(sub_start, sub_end)];
-                    // If token ends with `:port` (e.g. `203.0.113.5:8080`), don't treat as v6;
-                    // if token starts with `hex:` followed by `::` or valid v6 after first colon, try both.
-                    if let Some(rel_colon) = cand.find(':') {
-                        let after = sub_start + rel_colon + 1;
-                        if after < sub_end && !cand[rel_colon..].starts_with("::") {
-                            v.push((after, sub_end));
-                        }
-                    }
-                    // Also handle trailing `:port` on bracketless? No, IPv6 without brackets cannot have port.
-                    v
-                };
-                for (cs, ce) in candidates {
-                    let slice = &input[cs..ce];
-                    if slice.contains(':') {
-                        if let Ok(v6) = slice.parse::<Ipv6Addr>() {
-                            if is_public_or_doc_ipv6(v6) {
-                                // Ensure not adjacent to alphanumeric/hex before/after
-                                let prev_ok = cs == 0
-                                    || !(bytes[cs - 1].is_ascii_alphanumeric()
-                                        || bytes[cs - 1] == b'_');
-                                let next_ok = ce == bytes.len()
-                                    || !(bytes[ce].is_ascii_alphanumeric() || bytes[ce] == b'_');
-                                // Allow `key:2001:db8::1` where bytes[cs-1] == b':'
-                                let prev_ok = prev_ok || (cs > 0 && bytes[cs - 1] == b':');
-                                if prev_ok && next_ok {
-                                    ranges.push((cs, ce));
-                                    matched_v6 = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !matched_v6 && token.contains('.') {
-                // Scan sub-segments split on `:` (handles `ip:203.0.113.5:8080`)
-                let mut seg_off = start;
-                for part in token.split(':') {
-                    let ps = seg_off;
-                    let pe = seg_off + part.len();
-                    seg_off = pe + 1;
-                    if part.bytes().filter(|&c| c == b'.').count() == 3 {
-                        if let Ok(v4) = part.parse::<Ipv4Addr>() {
-                            if is_public_or_doc_ipv4(v4) {
-                                let prev_ok = ps == 0
-                                    || !(bytes[ps - 1].is_ascii_alphanumeric()
-                                        || bytes[ps - 1] == b'.'
-                                        || bytes[ps - 1] == b'_');
-                                let next_ok = pe == bytes.len()
-                                    || !(bytes[pe].is_ascii_alphanumeric()
-                                        || bytes[pe] == b'.'
-                                        || bytes[pe] == b'_');
-                                if prev_ok && next_ok {
-                                    ranges.push((ps, pe));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            i = end;
-            continue;
-        }
-        i += 1;
+/// Where a custom pattern finds its matches in `input`, as byte ranges, left to right
+/// (`ReadingsScrubRegExp.matchRanges`, #11031, #11033, #11199, #11115, #11385): as written, and in
+/// every reading Data Security's detectors read a value in - with its percent-escapes read, as a
+/// URL's query string reads it, with every script's digits read by their values, with its
+/// fullwidth forms and letters read - each match placed on the characters the text writes it with,
+/// escapes and "+"s and fullwidth forms and all; what two readings share is one match. A text that
+/// reads only as written is read as before, an empty match kept; in another reading a match of no
+/// text hides nothing.
+fn custom_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)> {
+    if !may_read_otherwise(input) {
+        return custom_matches_in(compiled, input);
     }
-
-    // 2. Percent-encoded IPv6 in URLs (`2001%3Adb8%3A%3A1`)
-    if input.contains("%3A") || input.contains("%3a") {
-        let mut idx = 0usize;
-        while idx < bytes.len() {
-            if bytes[idx].is_ascii_hexdigit()
-                || input[idx..].starts_with("%3A")
-                || input[idx..].starts_with("%3a")
-            {
-                let start = idx;
-                let mut decoded = String::new();
-                while idx < bytes.len() {
-                    if input[idx..].starts_with("%3A") || input[idx..].starts_with("%3a") {
-                        decoded.push(':');
-                        idx += 3;
-                    } else if bytes[idx].is_ascii_hexdigit() || bytes[idx] == b'.' {
-                        decoded.push(bytes[idx] as char);
-                        idx += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if decoded.contains(':') {
-                    if let Ok(v6) = decoded.parse::<Ipv6Addr>() {
-                        if is_public_or_doc_ipv6(v6) {
-                            ranges.push((start, idx));
-                        }
-                    }
-                }
-            } else {
-                idx += 1;
-            }
+    let units = JsString::from(input);
+    let readings = TextReadings::new(units.as_js());
+    let every = readings.readings_for(ReadingNeeds::EVERY);
+    if every.len() <= 1 {
+        return custom_matches_in(compiled, input);
+    }
+    let mut found = Vec::new();
+    for reading in every {
+        let text = reading.text().to_string();
+        let matches: Vec<(usize, usize)> = custom_matches_in(compiled, &text)
+            .into_iter()
+            .filter(|(start, end)| end > start)
+            .collect();
+        for (start, end) in byte_ranges_to_utf16(&text, &matches) {
+            found.push((reading.to_written(start), reading.to_written(end)));
         }
     }
-
-    merge_byte_ranges(ranges)
+    utf16_ranges_to_bytes(input, &merge_ranges(found))
 }
 
-fn is_valid_luhn(digits: &[u8]) -> bool {
-    let mut sum = 0u32;
-    let mut double = false;
-    for &d in digits.iter().rev() {
-        let mut n = u32::from(d - b'0');
-        if double {
-            n *= 2;
-            if n > 9 {
-                n -= 9;
-            }
-        }
-        sum += n;
-        double = !double;
-    }
-    sum.is_multiple_of(10)
+/// Whether a custom pattern, as written, finds the whole of a text as one match.
+fn custom_matches_whole(compiled: &CompiledScrubRule, text: &str) -> bool {
+    custom_matches_in(compiled, text)
+        .iter()
+        .any(|&(start, end)| start == 0 && end == text.len())
 }
 
-fn find_credit_card_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize)> {
-    let Some(re) = re else {
-        return Vec::new();
+/// A custom pattern's match as the reading it was found in reads it, for Mask and Hash
+/// (`ReadingsScrubRegExp.readMatch`, #11199): as written - Mask and Hash read its escapes and
+/// every script's digits, as they always have - unless the pattern finds it whole only with its
+/// "+"s read as the spaces a query string writes them for: then as it reads so, `DE44+5001+0517`
+/// as `DE44 5001 0517`, so its mask is the value's and its token the one the value written
+/// plainly has. A "+" the pattern matches as written - a base64 key's, `jane+news@example.com`'s -
+/// is the value's own, and stays.
+fn custom_read_match(compiled: &CompiledScrubRule, matched: &str) -> String {
+    let units = JsString::from(matched);
+    let decoded = PercentDecodedText::readable_of(units.as_js()).to_string();
+    if !decoded.contains('+') {
+        return matched.to_string();
+    }
+    let folded = |text: &str| JsString::from(fold_digits(JsString::from(text).units())).to_string();
+    let forms = |text: &str| {
+        JsString::from(fold_fullwidth_forms(&fold_digits(
+            JsString::from(text).units(),
+        )))
+        .to_string()
     };
-    let bytes = input.as_bytes();
-    let mut ranges = Vec::new();
-    for m in js_global_matches(re, input) {
-        let s = m.start();
-        let e = m.end();
-        let prev_ok = s == 0 || !bytes[s - 1].is_ascii_alphanumeric();
-        let next_ok = e == bytes.len() || !bytes[e].is_ascii_alphanumeric();
-        if !prev_ok || !next_ok {
-            continue;
-        }
-        let slice = &input[s..e];
-        let digits: Vec<u8> = slice.bytes().filter(u8::is_ascii_digit).collect();
-        if !(13..=19).contains(&digits.len()) {
-            continue;
-        }
-        let has_sep = slice.contains('-') || slice.contains(' ');
-        // Formatted 4-4-4-4 / 4-6-5 matches Node's built-in card pattern directly;
-        // unformatted bare 13-19 digit runs MUST pass Luhn + known card prefix so
-        // order/trace IDs are never redacted as cards.
-        if has_sep || (is_valid_luhn(&digits) && matches!(digits[0], b'3' | b'4' | b'5' | b'6')) {
-            ranges.push((s, e));
-        }
+    let as_written = [
+        matched.to_string(),
+        decoded.clone(),
+        folded(matched),
+        folded(&decoded),
+        forms(matched),
+        forms(&decoded),
+    ];
+    if as_written
+        .iter()
+        .any(|reading| custom_matches_whole(compiled, reading))
+    {
+        return matched.to_string();
     }
-    merge_byte_ranges(ranges)
+    let spaced = PlusAsSpaceText::readable_of(units.as_js()).to_string();
+    if spaced == decoded {
+        return matched.to_string();
+    }
+    if [spaced.clone(), folded(&spaced), forms(&spaced)]
+        .iter()
+        .any(|reading| custom_matches_whole(compiled, reading))
+    {
+        return spaced;
+    }
+    matched.to_string()
 }
 
-fn find_ssn_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize)> {
-    let Some(re) = re else {
-        return Vec::new();
-    };
-    let bytes = input.as_bytes();
-    let mut ranges = Vec::new();
-    for m in js_global_matches(re, input) {
-        let s = m.start();
-        let e = m.end();
-        let prev_ok = s == 0 || !(bytes[s - 1].is_ascii_alphanumeric() || bytes[s - 1] == b'-');
-        let next_ok = e == bytes.len() || !(bytes[e].is_ascii_alphanumeric() || bytes[e] == b'-');
-        if !prev_ok || !next_ok {
-            continue;
-        }
-        let digits: String = input[s..e].chars().filter(char::is_ascii_digit).collect();
-        if digits.len() != 9 {
-            continue;
-        }
-        let area: u32 = digits[0..3].parse().unwrap_or(0);
-        let group: u32 = digits[3..5].parse().unwrap_or(0);
-        let serial: u32 = digits[5..9].parse().unwrap_or(0);
-        if area == 0 || area == 666 || area >= 900 || group == 0 || serial == 0 {
-            continue;
-        }
-        ranges.push((s, e));
-    }
-    merge_byte_ranges(ranges)
-}
-
-fn find_phone_scrub_ranges(input: &str) -> Vec<(usize, usize)> {
-    static PHONE_RE: OnceLock<Option<Regex>> = OnceLock::new();
-    let re = PHONE_RE.get_or_init(|| {
-        // Formatted North American OR formatted international (`+CC ...`) phone numbers.
-        // Never matches bare unformatted 10-13 digit timestamps/order IDs like `ts=1734220800000`!
-        Regex::new(
-            r"(?:\+\d{1,3}[-.\s](?:\(?\d{1,4}\)?[-.\s]?){2,4}\d{2,4})|(?:\+?1[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]\d{4}",
+/// What a rule leaves in place of a match it found: its action on the match as the match reads - a
+/// custom pattern's as the reading it was found in reads it ([`custom_read_match`]).
+fn apply_rule_action(
+    matched: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> String {
+    let reads_as = matches!(
+        compiled.rule.scrub_action,
+        ScrubActionType::Mask | ScrubActionType::Hash
+    ) && compiled.rule.pattern_type == ScrubPatternType::Custom;
+    if reads_as {
+        apply_scrub_action(
+            &custom_read_match(compiled, matched),
+            &compiled.rule,
+            project_id,
+            secret,
         )
-        .ok()
-    });
-    let Some(re) = re.as_ref() else {
-        return Vec::new();
-    };
-    let bytes = input.as_bytes();
-    let mut ranges = Vec::new();
-    for m in js_global_matches(re, input) {
-        let s = m.start();
-        let e = m.end();
-        let prev_ok = s == 0
-            || !(bytes[s - 1].is_ascii_alphanumeric() || matches!(bytes[s - 1], b'.' | b'_'));
-        let next_ok = e == bytes.len()
-            || !(bytes[e].is_ascii_alphanumeric() || matches!(bytes[e], b'.' | b'_'));
-        if !prev_ok || !next_ok {
-            continue;
-        }
-        let slice = &input[s..e];
-        // Reject dot-separated IP-like or version-like strings (e.g. `192.168.0199` / `2026-12-15`)
-        if slice.bytes().filter(|&b| b == b'.').count() >= 3 {
-            continue;
-        }
-        let digit_count = slice.bytes().filter(u8::is_ascii_digit).count();
-        if !(7..=15).contains(&digit_count) {
-            continue;
-        }
-        // Reject ISO dates `YYYY-MM-DD`
-        if slice.len() == 10 && slice.as_bytes()[4] == b'-' && slice.as_bytes()[7] == b'-' {
-            continue;
-        }
-        ranges.push((s, e));
+    } else {
+        apply_scrub_action(matched, &compiled.rule, project_id, secret)
     }
-    merge_byte_ranges(ranges)
 }
 
-fn find_email_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize)> {
-    static PCT_EMAIL_RE: OnceLock<Option<Regex>> = OnceLock::new();
-    let mut ranges = Vec::new();
-    if let Some(re) = re {
-        for m in js_global_matches(re, input) {
-            ranges.push((m.start(), m.end()));
+/// Whether a rule finds what it hides in `text`, as ingest finds it when it scrubs a value
+/// (`ScrubRegExp.matchRanges` holds a match): an IP Address rule a public or documentation
+/// address, a built-in pattern its own pattern's matches and what Data Security's detectors find
+/// of its type, a Custom rule a match of its pattern. False for a rule that reads keys rather than
+/// values (Sensitive Attribute Keys, Named Attributes): what it hides is told by the key.
+pub fn does_scrub_rule_find(compiled: &CompiledScrubRule, text: &str) -> bool {
+    does_scrub_rule_find_under_key(compiled, None, text)
+}
+
+/// Whether a rule finds what it hides in `text` held under `key`, as ingest reads an attribute's
+/// value there (`scrubRegExpUnderKey`, #11383): a Phone Number rule a national number alone under
+/// `user.phone`, an SSN rule nine digits under `customer.ssn`, a Postal Code rule a ZIP code under
+/// `address.zip`, and in a list or a map what its own words name (#11500). No key, or a key that
+/// names nothing, reads a text as [`does_scrub_rule_find`].
+pub fn does_scrub_rule_find_under_key(
+    compiled: &CompiledScrubRule,
+    key: Option<&str>,
+    text: &str,
+) -> bool {
+    !matches!(
+        compiled.rule.pattern_type,
+        ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+    ) && !found_under_key(text, key, HeldValue::Text, compiled)
+        .ranges
+        .is_empty()
+}
+
+/// What a value a rule reads under a key is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldValue {
+    /// A text: an attribute's value as the table stores it, a list's or a map's JSON text among
+    /// them.
+    Text,
+    /// A number sent as one, as an event's or a link's attributes keep it.
+    Number,
+    /// A list or a map sent as one, as an event's or a link's attributes keep it, read as its JSON
+    /// text: every rule reads its texts one by one, and never a key.
+    Nested,
+}
+
+/// What a text, a key or a number of a list or a map stored as its JSON text is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonTextPartKind {
+    /// A text of the value, and the escapes written in it.
+    Text(Vec<(usize, usize)>),
+    /// A map's key, which a rule never changes.
+    Key,
+    /// A number, as JSON writes it (#11500).
+    Number,
+}
+
+/// A text, a key or a number of a list or a map stored as its JSON text, and where it is written:
+/// `[start, end)` of the JSON text, between a text's quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JsonTextPart {
+    start: usize,
+    end: usize,
+    kind: JsonTextPartKind,
+}
+
+/// The texts, keys and numbers of `text`, left to right, when it is the JSON text of a list or a
+/// map - as ingest stores an attribute's list, or a map it does not spread into keys of its own
+/// (`readStoredText`) - and none for any other text.
+fn json_text_parts(text: &str) -> Option<Vec<JsonTextPart>> {
+    let trimmed = text.trim_start();
+    if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
+        || !serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|value| value.is_array() || value.is_object())
+    {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut index = 0usize;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'"' {
+            let start = index + 1;
+            let mut escapes = Vec::new();
+            index = start;
+            while let Some(&byte) = bytes.get(index) {
+                match byte {
+                    b'"' => break,
+                    b'\\' => {
+                        let length = if bytes.get(index + 1) == Some(&b'u') {
+                            6
+                        } else {
+                            2
+                        };
+                        escapes.push((index, index + length));
+                        index += length;
+                    }
+                    _ => index += 1,
+                }
+            }
+            let end = index;
+            index += 1;
+            // A key is followed by its colon.
+            let is_key = bytes
+                .get(index..)
+                .unwrap_or_default()
+                .iter()
+                .find(|byte| !byte.is_ascii_whitespace())
+                == Some(&b':');
+            let kind = if is_key {
+                JsonTextPartKind::Key
+            } else {
+                JsonTextPartKind::Text(escapes)
+            };
+            parts.push(JsonTextPart { start, end, kind });
+        } else if byte == b'-' || byte.is_ascii_digit() {
+            let start = index;
+            while bytes.get(index).is_some_and(|byte| {
+                byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E')
+            }) {
+                index += 1;
+            }
+            parts.push(JsonTextPart {
+                start,
+                end: index,
+                kind: JsonTextPartKind::Number,
+            });
+        } else {
+            index += 1;
         }
     }
-    if input.contains("%40") {
-        let pct = PCT_EMAIL_RE.get_or_init(|| {
-            Regex::new(r"[a-zA-Z0-9._+-]{1,64}%40[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}").ok()
-        });
-        if let Some(pct_re) = pct.as_ref() {
-            for m in js_global_matches(pct_re, input) {
-                ranges.push((m.start(), m.end()));
+    Some(parts)
+}
+
+/// The parts of `ranges` - left to right, none overlapping - inside `[start, end)`.
+fn ranges_inside(
+    ranges: &[(usize, usize)],
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let first = ranges.partition_point(|&(_, range_end)| range_end <= start);
+    ranges
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(move |&&(range_start, _)| range_start < end)
+        .map(move |&(range_start, range_end)| (range_start.max(start), range_end.min(end)))
+        .filter(|(range_start, range_end)| range_start < range_end)
+}
+
+/// What a rule hides in a value held under a key.
+#[derive(Debug, Default)]
+struct FoundUnderKey {
+    /// Byte ranges, left to right, none overlapping.
+    ranges: Vec<(usize, usize)>,
+    /// The numbers of a list or a map stored as its JSON text that a range is on (#11500).
+    numbers: Vec<(usize, usize)>,
+}
+
+/// What a rule hides in a value held under `key` (`scrubRegExpUnderKey`, `readsUnderKey`, #11383,
+/// #11500, #11502). A rule whose type Data Security also finds by a field's name or a word beside
+/// a value - Credit Card, Phone Number, SSN, Postal Code, Coordinates - reads a value as Data
+/// Security reads it:
+///
+/// - a text under a key whose name names the type is read with the name for the word every
+///   candidate needs, and whole by the type's shape: a national number alone under `user.phone`,
+///   nine digits under `customer.ssn`, `020 1234 5678` under `phone_number`; under any other key, or
+///   none, a text is read alone;
+/// - a list or a map stored as its JSON text is read as that text too, with its own words - a map's
+///   key is a word right beside its value, `[{"system":"phone","value":"02012345678"}]` - and with
+///   the key's name when it names the type. What the type's detectors find there is placed on the
+///   texts and the numbers that hold it, never on a key or on what JSON writes around them
+///   (`placeRangesOnStrings`, `placeRangesOnNumbers`), and each text is read alone as well;
+/// - a number sent as one is read as its text under a key that names the type, and under any other
+///   key only where the type's detectors find a value in its digits alone, a card number's
+///   (`readsNumberAlone`, #11565): a timestamp, a count or an id stays the number it is.
+///
+/// Every other rule reads a text alone, the texts of a list or a map sent as one one by one, and
+/// no number.
+fn found_under_key(
+    input: &str,
+    key: Option<&str>,
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+) -> FoundUnderKey {
+    found_under_keys(input, key.as_slice(), held, compiled)
+}
+
+/// [`found_under_key`], for a value held under every one of `keys` at once
+/// (`scrubRegExpUnderKeys`): the rule reads it as any of them names its type.
+fn found_under_keys(
+    input: &str,
+    keys: &[&str],
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+) -> FoundUnderKey {
+    let finder =
+        built_in_finder(compiled.rule.pattern_type).filter(|finder| finder.reads_under_key());
+    let is_custom = compiled.rule.pattern_type == ScrubPatternType::Custom;
+    let hinted = finder.is_some_and(|finder| {
+        keys.iter()
+            .any(|key| does_key_name(key, finder.data_type_id()))
+    });
+    // A text alone, as the rule reads one held anywhere.
+    let read_alone = |text: &str| match finder {
+        Some(finder) => finder.find(text, false),
+        None => scrub_ranges(text, compiled),
+    };
+    match (held, finder) {
+        // A custom pattern reads a number under an attribute it names as its text
+        // (`readsNumbersOfNamed`); no other rule without a finder reads a number.
+        (HeldValue::Number, None) => {
+            return FoundUnderKey {
+                ranges: if is_custom {
+                    scrub_ranges(input, compiled)
+                } else {
+                    Vec::new()
+                },
+                numbers: Vec::new(),
+            };
+        }
+        (HeldValue::Number, Some(finder)) => {
+            return FoundUnderKey {
+                ranges: if hinted {
+                    finder.find(input, true)
+                } else {
+                    finder.find_by_detectors(input, false)
+                },
+                numbers: Vec::new(),
+            };
+        }
+        (HeldValue::Text, None) if !is_custom => {
+            return FoundUnderKey {
+                ranges: scrub_ranges(input, compiled),
+                numbers: Vec::new(),
+            };
+        }
+        (HeldValue::Text | HeldValue::Nested, _) => {}
+    }
+    let Some(parts) = json_text_parts(input) else {
+        return FoundUnderKey {
+            ranges: match finder {
+                Some(finder) => finder.find(input, hinted),
+                None => scrub_ranges(input, compiled),
+            },
+            numbers: Vec::new(),
+        };
+    };
+    // What the type's detectors find in the whole JSON text, by its own words and the key's name.
+    // A custom pattern's matches in the whole JSON text, which Data Security reads, placed on the
+    // texts and numbers that hold them as the type's detectors' are (`underKey`, #11502).
+    let found = match finder {
+        Some(finder) => finder.find_by_detectors(input, hinted),
+        None if is_custom => scrub_ranges(input, compiled),
+        None => Vec::new(),
+    };
+    let mut placed = FoundUnderKey::default();
+    for part in parts {
+        match part.kind {
+            JsonTextPartKind::Key => {}
+            JsonTextPartKind::Number => {
+                let before = placed.ranges.len();
+                placed
+                    .ranges
+                    .extend(ranges_inside(&found, part.start, part.end));
+                if placed.ranges.len() > before {
+                    placed.numbers.push((part.start, part.end));
+                }
+            }
+            JsonTextPartKind::Text(escapes) => {
+                // The text read alone, and what the detectors found on it in the whole value.
+                let mut ranges: Vec<(usize, usize)> = read_alone(&input[part.start..part.end])
+                    .into_iter()
+                    .map(|(start, end)| (part.start + start, part.start + end))
+                    .collect();
+                ranges.extend(ranges_inside(&found, part.start, part.end));
+                // A range that starts or ends inside an escape is left out: no escape is cut.
+                let cuts_an_escape =
+                    |at: usize| escapes.iter().any(|&(start, end)| start < at && at < end);
+                placed.ranges.extend(
+                    merge_ranges(ranges)
+                        .into_iter()
+                        .filter(|&(start, end)| !cuts_an_escape(start) && !cuts_an_escape(end)),
+                );
             }
         }
     }
-    merge_byte_ranges(ranges)
+    placed
+}
+
+/// `input`, a value held under `key` - a text, or a number's text (`held`) - with what `compiled`
+/// hides in it replaced, and how many pieces it replaced: as [`scrub_string_with_rule`], read under
+/// its key ([`found_under_key`]). A
+/// number of a list or a map stored as its JSON text that the rule hides anything in is written as
+/// a text - the number with what the rule hides replaced, the rule's text where it hides it all -
+/// as Node wrote one (#11500), so the JSON stays JSON.
+#[allow(clippy::too_many_arguments)]
+fn scrub_value_under_key(
+    input: &str,
+    key: Option<&str>,
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> (String, u64) {
+    scrub_value_under_keys(input, key.as_slice(), held, compiled, project_id, secret)
+}
+
+/// [`scrub_value_under_key`], for a value held under every one of `keys` at once.
+fn scrub_value_under_keys(
+    input: &str,
+    keys: &[&str],
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> (String, u64) {
+    let FoundUnderKey { ranges, numbers } = found_under_keys(input, keys, held, compiled);
+    if ranges.is_empty() {
+        return (input.to_string(), 0);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0usize;
+    let mut count = 0u64;
+    let mut pending = ranges.as_slice();
+    for (number_start, number_end) in numbers {
+        while let Some((&(start, end), rest)) = pending
+            .split_first()
+            .filter(|(&(start, _), _)| start < number_start)
+        {
+            out.push_str(&input[last..start]);
+            out.push_str(&apply_rule_action(
+                &input[start..end],
+                compiled,
+                project_id,
+                secret,
+            ));
+            last = end;
+            count += 1;
+            pending = rest;
+        }
+        let mut text = String::with_capacity(number_end - number_start);
+        let mut in_number = number_start;
+        while let Some((&(start, end), rest)) = pending
+            .split_first()
+            .filter(|(&(start, _), _)| start < number_end)
+        {
+            text.push_str(&input[in_number..start]);
+            text.push_str(&apply_rule_action(
+                &input[start..end],
+                compiled,
+                project_id,
+                secret,
+            ));
+            in_number = end;
+            count += 1;
+            pending = rest;
+        }
+        text.push_str(&input[in_number..number_end]);
+        out.push_str(&input[last..number_start]);
+        out.push_str(&serde_json::Value::String(text).to_string());
+        last = number_end;
+    }
+    for &(start, end) in pending {
+        out.push_str(&input[last..start]);
+        out.push_str(&apply_rule_action(
+            &input[start..end],
+            compiled,
+            project_id,
+            secret,
+        ));
+        last = end;
+        count += 1;
+    }
+    out.push_str(&input[last..]);
+    (out, count)
+}
+
+/// The longest text of a session replay recording the rules read, in UTF-16 code units
+/// (`MAX_SCANNED_STRING_LENGTH`): an inlined stylesheet of megabytes is no place a person's text
+/// sits, and reading it with every rule of the project is a real cost. Longer ones are counted
+/// as skipped, never silently passed over.
+pub const MAX_REPLAY_SCANNED_TEXT_UNITS: usize = 64 * 1024;
+
+/// What the rules did to one value of a session replay recording.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayValueScrub {
+    /// What the rules left of the value, when they changed it.
+    pub scrubbed: Option<String>,
+    /// How many times a rule changed it (`stringsScrubbed`).
+    pub changes: u64,
+    /// Whether it was too long to be read (`skippedOversizedStrings`).
+    pub is_oversized: bool,
+}
+
+/// The rules of `rules` that apply to a session replay of the RUM application
+/// `rum_application_id` (`getScrubRulesOfRecord`, #10433): those for every service and
+/// application, and the application's own - a rule that names another service scrubs that
+/// service's logs alone, and a replay is no service's.
+pub fn replay_scrub_rules(
+    rules: Vec<CompiledScrubRule>,
+    rum_application_id: &str,
+) -> Vec<CompiledScrubRule> {
+    rules
+        .into_iter()
+        .filter(|compiled| {
+            compiled
+                .rule
+                .service_id
+                .as_deref()
+                .map(trim_js)
+                .is_none_or(|service| service.is_empty() || service == rum_application_id)
+        })
+        .collect()
+}
+
+/// The keys a value is read under, one for each set of types they name (`keysReadApart`,
+/// #11501): a pattern rule reads a value under a key by the types the key names, and a Custom
+/// rule alike under any, so a field's `name="phone"` and `type="tel"` read it alike - once.
+fn replay_keys_read_apart<'a>(keys: &[&'a str]) -> Vec<&'a str> {
+    const READ_UNDER_KEY: [BuiltInFinder; 5] = [
+        BuiltInFinder::PhoneNumber,
+        BuiltInFinder::Ssn,
+        BuiltInFinder::CreditCard,
+        BuiltInFinder::PostalCode,
+        BuiltInFinder::Coordinates,
+    ];
+    let mut named: HashSet<Vec<bool>> = HashSet::new();
+    let mut apart = Vec::new();
+    for key in keys.iter().filter(|key| !key.is_empty()) {
+        let types: Vec<bool> = READ_UNDER_KEY
+            .iter()
+            .map(|finder| does_key_name(key, finder.data_type_id()))
+            .collect();
+        if named.insert(types) {
+            apart.push(*key);
+        }
+    }
+    apart
+}
+
+/// The value rules over one text of a session replay recording
+/// (`SessionReplayScrubService.scrubString`): `key` is the property or DOM attribute it is the
+/// value of, when it is one, and `also_keys` what else names it - a form field's name, id,
+/// autocomplete and type (#11501) - and a pattern rule reads it as those keys say
+/// (`scrubRegExpUnderKeys`, #11383): a Phone Number rule hides `02012345678` under `data-phone`.
+/// A rule of keys finds nothing in free text: a Sensitive Attribute Keys rule is told by the key
+/// ([`scrub_replay_value_for_key`]), a Named Attributes rule reads no value of a recording.
+pub fn scrub_replay_text(
+    value: &str,
+    key: Option<&str>,
+    also_keys: &[String],
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    secret: &str,
+) -> ReplayValueScrub {
+    let mut outcome = ReplayValueScrub::default();
+    if value.is_empty() {
+        return outcome;
+    }
+    if utf16_len(value) > MAX_REPLAY_SCANNED_TEXT_UNITS {
+        outcome.is_oversized = true;
+        return outcome;
+    }
+    let keys: Vec<&str> = key
+        .into_iter()
+        .chain(also_keys.iter().map(String::as_str))
+        .collect();
+    let read_under = replay_keys_read_apart(&keys);
+    let mut result = value.to_string();
+    for compiled in rules.iter().filter(|compiled| {
+        !matches!(
+            compiled.rule.pattern_type,
+            ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+        )
+    }) {
+        let (scrubbed, changed) = scrub_value_under_keys(
+            &result,
+            &read_under,
+            HeldValue::Text,
+            compiled,
+            project_id,
+            secret,
+        );
+        if changed > 0 && scrubbed != result {
+            outcome.changes += 1;
+            result = scrubbed;
+        }
+    }
+    if result != value {
+        outcome.scrubbed = Some(result);
+    }
+    outcome
+}
+
+/// What the rules leave of a text held under `key` in a session replay recording
+/// (`SessionReplayScrubService.scrubValueForKey`): a Sensitive Attribute Keys rule whose key
+/// pattern `key` - or what else names the value, `also_keys` - matches hides the whole value,
+/// which is what catches a secret of no shape (a random password, an opaque token) under
+/// `attributes.value` or `attributes["data-token"]`; else the value rules read it under them
+/// ([`scrub_replay_text`]).
+pub fn scrub_replay_value_for_key(
+    key: &str,
+    value: &str,
+    also_keys: &[String],
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    secret: &str,
+) -> ReplayValueScrub {
+    for compiled in rules
+        .iter()
+        .filter(|compiled| compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys)
+    {
+        let Some(regex) = compiled.regex.as_ref() else {
+            continue;
+        };
+        if regex.is_match(key) || also_keys.iter().any(|naming| regex.is_match(naming)) {
+            return ReplayValueScrub {
+                scrubbed: Some(apply_scrub_action(
+                    value,
+                    &compiled.rule,
+                    project_id,
+                    secret,
+                )),
+                changes: 1,
+                is_oversized: false,
+            };
+        }
+    }
+    scrub_replay_text(value, Some(key), also_keys, rules, project_id, secret)
+}
+
+/// A number under `key` in a session replay recording, as a log rule reads one
+/// (`SessionReplayScrubService.scrubNumberForKey`, #11383, #11500): kept, unless a pattern rule
+/// reads a number under that key - a Phone Number rule under `phone` - or finds a value of its
+/// type in its digits alone (a card number, #11565), and hides some of its text: then the rule's
+/// text, as a string. Under a key that looks secret, a Sensitive Attribute Keys rule hides a
+/// number Data Security finds sensitive data in, and keeps every other. `None` when it stays the
+/// number it is; with how many times a rule changed it.
+pub fn scrub_replay_number(
+    key: &str,
+    number: &serde_json::Number,
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    secret: &str,
+) -> (Option<String>, u64) {
+    if number.as_f64().is_none_or(|value| !value.is_finite()) {
+        return (None, 0);
+    }
+    let text = number.to_string();
+    let mut result = text.clone();
+    let mut changes = 0u64;
+    for compiled in rules {
+        match compiled.rule.pattern_type {
+            ScrubPatternType::NamedKeys => {}
+            ScrubPatternType::SensitiveKeys => {
+                let names_secret = compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
+                let hides = names_secret
+                    && matches!(
+                        sensitive_key_numbers(key, &serde_json::Value::Number(number.clone())),
+                        HiddenNumbers::Written(ref written) if written.contains(&text)
+                    );
+                if hides {
+                    return (
+                        Some(apply_scrub_action(
+                            &text,
+                            &compiled.rule,
+                            project_id,
+                            secret,
+                        )),
+                        1,
+                    );
+                }
+            }
+            _ => {
+                // A custom pattern reads a number only under a key it names, as a log rule does.
+                if compiled.rule.pattern_type == ScrubPatternType::Custom
+                    && !compiled.keys.matches(key)
+                {
+                    continue;
+                }
+                let (scrubbed, changed) = scrub_value_under_keys(
+                    &result,
+                    &[key],
+                    HeldValue::Number,
+                    compiled,
+                    project_id,
+                    secret,
+                );
+                if changed > 0 && scrubbed != result {
+                    changes += 1;
+                    result = scrubbed;
+                }
+            }
+        }
+    }
+    if result == text {
+        (None, changes)
+    } else {
+        (Some(result), changes)
+    }
+}
+
+/// A session's tags as the project's rules leave them (`SessionReplayScrubService.scrubTags`,
+/// #11458): read as a log record's attributes are, by the log engine - a pattern rule finds its
+/// matches in their values, a Sensitive Attribute Keys rule hides every tag under a key that
+/// looks secret, a Named Attributes rule the whole value of each tag it names. The keys stay as
+/// the page wrote them; nothing is counted as a log's.
+pub fn scrub_replay_tags(
+    tags: &BTreeMap<String, String>,
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    rum_application_id: &str,
+    secret: &str,
+) -> BTreeMap<String, String> {
+    if rules.is_empty() || tags.is_empty() {
+        return tags.clone();
+    }
+    let mut record = LogItemV3 {
+        id: String::new(),
+        created_at: String::new(),
+        project_id: project_id.to_string(),
+        primary_entity_id: rum_application_id.to_string(),
+        primary_entity_type: None,
+        time: String::new(),
+        time_unix_nano: 0,
+        severity_text: String::new(),
+        severity_number: 0,
+        attributes: tags.clone(),
+        attribute_keys: Vec::new(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: crate::otlp_codec::ScalarEntityKeys::default(),
+        trace_id: None,
+        span_id: None,
+        session_id: String::new(),
+        body: None,
+        observed_time_unix_nano: None,
+        dropped_attributes_count: None,
+        flags: None,
+        retention_date: String::new(),
+    };
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut record, rules, secret, Utc::now(), &mut sidecars);
+    tags.iter()
+        .map(|(key, value)| {
+            let left = record.attributes.get(key).unwrap_or(value);
+            (key.clone(), left.clone())
+        })
+        .collect()
+}
+
+/// Whether a Sensitive Attribute Keys rule's denylist names an attribute's key, as ingest reads
+/// the key (`SCRUB_RULE_SENSITIVE_KEY_REGEX`, case aside).
+pub fn is_sensitive_attribute_key(key: &str) -> bool {
+    builtin_scrub_regexes()
+        .sensitive_keys
+        .as_ref()
+        .is_some_and(|re| re.is_match(key))
 }
 
 fn scrub_string_with_rule(
@@ -1534,24 +2329,8 @@ fn scrub_string_with_rule(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
-    let matched_ranges: Vec<(usize, usize)> = match compiled.rule.pattern_type {
-        ScrubPatternType::IpAddress => find_ip_scrub_ranges(input),
-        ScrubPatternType::PhoneNumber => find_phone_scrub_ranges(input),
-        ScrubPatternType::CreditCard => {
-            find_credit_card_scrub_ranges(input, compiled.regex.as_ref())
-        }
-        ScrubPatternType::Ssn => find_ssn_scrub_ranges(input, compiled.regex.as_ref()),
-        ScrubPatternType::Email => find_email_scrub_ranges(input, compiled.regex.as_ref()),
-        _ => compiled
-            .regex
-            .iter()
-            .flat_map(|re| js_global_matches(re, input))
-            .map(|m| (m.start(), m.end()))
-            .collect(),
-    };
+    let matched_ranges = scrub_ranges(input, compiled);
 
     if matched_ranges.is_empty() {
         return (input.to_string(), 0);
@@ -1565,14 +2344,7 @@ fn scrub_string_with_rule(
             continue;
         }
         out.push_str(&input[last..start]);
-        let rep = apply_scrub_action(
-            &input[start..end],
-            &compiled.rule,
-            project_id,
-            secret,
-            now_str,
-            sidecars,
-        );
+        let rep = apply_rule_action(&input[start..end], compiled, project_id, secret);
         out.push_str(&rep);
         last = end;
         count += 1;
@@ -1582,18 +2354,6 @@ fn scrub_string_with_rule(
     }
     out.push_str(&input[last..]);
     (out, count)
-}
-
-fn is_user_vault_attr(key: &str) -> bool {
-    matches!(
-        key,
-        "user.id"
-            | "enduser.id"
-            | "user.email"
-            | "user.name"
-            | "resource.user.id"
-            | "resource.user.email"
-    )
 }
 
 fn truncate_hour_str(dt: DateTime<Utc>) -> String {
@@ -1635,6 +2395,58 @@ fn flush_value_counts(
     }
 }
 
+/// The attributes the session replay recorders write a record's session id in
+/// (`SESSION_ID_ATTRIBUTE_KEYS`): the id a recording is filed under, which the browser and mobile
+/// recorders hand the page's own telemetry, and which its `sessionId` column keeps.
+pub const SESSION_ID_ATTRIBUTE_KEYS: [&str; 2] = ["session.id", "resource.session.id"];
+
+/// Where an AI call's conversation id is read from (`LlmConversationIdAttributeKeys`), as
+/// [`LlmModelPriceService::enrich_span`] reads it.
+pub const LLM_CONVERSATION_ID_ATTRIBUTE_KEYS: [&str; 5] = [
+    "gen_ai.conversation.id",
+    "session.id",
+    "langfuse.session.id",
+    "traceloop.association.properties.session_id",
+    "ai.telemetry.metadata.sessionId",
+];
+
+/// The attribute keys of a record that hold its own session id or AI conversation id - the
+/// very value its `sessionId` or `llmConversationId` column stores (`correlationIdAttributeKeys`,
+/// #8924). They are correlation ids, as a trace id is, not secrets: a Sensitive Attribute Keys
+/// or Named Attributes rule keeps them, since the record keeps the same id in its column and
+/// hiding it in one field protects nothing while unlinking the record from its recording, its
+/// erasure and what reads the attribute. Every other value under such a key is hidden as before.
+/// Read before any rule changes them.
+pub fn correlation_id_attribute_keys(
+    attributes: &BTreeMap<String, String>,
+    session_id: &str,
+    llm_conversation_id: &str,
+) -> HashSet<&'static str> {
+    let mut kept = HashSet::new();
+    // Each read as its column reads it: the text, trimmed (`extract_session_id`).
+    if !session_id.is_empty() {
+        for key in SESSION_ID_ATTRIBUTE_KEYS {
+            if attributes
+                .get(key)
+                .is_some_and(|value| value.trim() == session_id)
+            {
+                kept.insert(key);
+            }
+        }
+    }
+    if !llm_conversation_id.is_empty() {
+        for key in LLM_CONVERSATION_ID_ATTRIBUTE_KEYS {
+            if attributes
+                .get(key)
+                .is_some_and(|value| value.trim() == llm_conversation_id)
+            {
+                kept.insert(key);
+            }
+        }
+    }
+    kept
+}
+
 /// Fail-closed log scrubbing service.
 #[derive(Debug, Default)]
 pub struct LogScrubRuleService;
@@ -1649,7 +2461,7 @@ impl LogScrubRuleService {
         Ok(compile_scrub_rules(rules))
     }
 
-    /// Scrubs a `LogItemV3` in place and records vault & value-count sidecars.
+    /// Scrubs a `LogItemV3` in place and records value-count sidecars.
     pub fn scrub_log(
         log: &mut LogItemV3,
         rules: &[CompiledScrubRule],
@@ -1660,13 +2472,36 @@ impl LogScrubRuleService {
         if rules.is_empty() {
             return;
         }
-        let now_str = format_ch_datetime(now);
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = log
             .attributes
             .get("resource.service.version")
             .cloned()
             .unwrap_or_default();
+        // The attributes holding the log's own session id, which its column keeps (#8924).
+        let correlation_keys = correlation_id_attribute_keys(&log.attributes, &log.session_id, "");
+
+        // The Sensitive Attribute Keys rules read the keys of a body that is the JSON text of a
+        // list or a map before any rule changes its text, whatever their scope says (#6513): every
+        // text under a key that looks secret is hidden, inside a JSON text a string of it holds
+        // too (#8993).
+        for compiled in
+            rules.iter().filter(|compiled| {
+                compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys
+                    && compiled.rule.service_id.as_ref().is_none_or(|service| {
+                        service.is_empty() || service == &log.primary_entity_id
+                    })
+            })
+        {
+            if let Some(body) = log.body.as_mut() {
+                let (scrubbed, n) =
+                    hide_json_secrets(body, compiled, &log.project_id, encryption_secret);
+                if n > 0 {
+                    *body = scrubbed;
+                    record_value_count(&mut counts, &compiled.rule.id, n);
+                }
+            }
+        }
 
         for compiled in rules {
             if let Some(svc_scope) = &compiled.rule.service_id {
@@ -1688,14 +2523,8 @@ impl LogScrubRuleService {
                 )
             {
                 if let Some(body) = log.body.as_mut() {
-                    let (scrubbed, n) = scrub_string_with_rule(
-                        body,
-                        compiled,
-                        &log.project_id,
-                        encryption_secret,
-                        &now_str,
-                        sidecars,
-                    );
+                    let (scrubbed, n) =
+                        scrub_string_with_rule(body, compiled, &log.project_id, encryption_secret);
                     if n > 0 {
                         *body = scrubbed;
                         record_value_count(&mut counts, &compiled.rule.id, n);
@@ -1711,7 +2540,9 @@ impl LogScrubRuleService {
                 )
             {
                 for (k, v) in &mut log.attributes {
-                    let before = v.clone();
+                    if is_key_targeted && correlation_keys.contains(k.as_str()) {
+                        continue;
+                    }
                     let changed_n: u64 = if compiled.rule.pattern_type
                         == ScrubPatternType::NamedKeys
                     {
@@ -1721,8 +2552,6 @@ impl LogScrubRuleService {
                                 &compiled.rule,
                                 &log.project_id,
                                 encryption_secret,
-                                &now_str,
-                                sidecars,
                             );
                             1
                         } else {
@@ -1736,24 +2565,28 @@ impl LogScrubRuleService {
                                 &compiled.rule,
                                 &log.project_id,
                                 encryption_secret,
-                                &now_str,
-                                sidecars,
                             );
                             1
                         } else {
-                            0
+                            // The secrets under the keys of a JSON text it holds (#8993).
+                            let (scrubbed, n) =
+                                hide_json_secrets(v, compiled, &log.project_id, encryption_secret);
+                            if n > 0 {
+                                *v = scrubbed;
+                            }
+                            n
                         }
                     } else {
                         if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                             continue;
                         }
-                        let (scrubbed, n) = scrub_string_with_rule(
+                        let (scrubbed, n) = scrub_value_under_key(
                             v,
+                            Some(k.as_str()),
+                            HeldValue::Text,
                             compiled,
                             &log.project_id,
                             encryption_secret,
-                            &now_str,
-                            sidecars,
                         );
                         if n > 0 {
                             *v = scrubbed;
@@ -1763,18 +2596,6 @@ impl LogScrubRuleService {
 
                     if changed_n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, changed_n);
-                        if is_user_vault_attr(k)
-                            && compiled.rule.scrub_action == ScrubActionType::Hash
-                            && v.starts_with("[HASHED:")
-                        {
-                            sidecars.user_vault.push(SecurityUserVaultV1 {
-                                project_id: log.project_id.clone(),
-                                token: v.clone(),
-                                user_value: before,
-                                first_seen_at: now_str.clone(),
-                                last_seen_at: now_str.clone(),
-                            });
-                        }
                     }
                 }
             }
@@ -1817,13 +2638,22 @@ impl TraceScrubRuleService {
         if rules.is_empty() {
             return;
         }
-        let now_str = format_ch_datetime(now);
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = span
             .attributes
             .get("resource.service.version")
             .cloned()
             .unwrap_or_default();
+        // The span's own attributes holding its session id or, on an AI call, its conversation
+        // id: what its columns keep (#8924). The conversation id column is read once the span is
+        // scrubbed, from what this keeps, so it is read here as it will be.
+        let conversation_id = if span.llm_conversation_id.is_empty() {
+            llm_conversation_id_of(&span.attributes)
+        } else {
+            span.llm_conversation_id.clone()
+        };
+        let correlation_keys =
+            correlation_id_attribute_keys(&span.attributes, &span.session_id, &conversation_id);
 
         for compiled in rules {
             if let Some(svc_scope) = &compiled.rule.service_id {
@@ -1837,15 +2667,9 @@ impl TraceScrubRuleService {
                 compiled.rule.pattern_type,
                 ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
             );
-            let mut scrub_text = |text: &mut String, sidecars: &mut ScrubSidecars| {
-                let (scrubbed, n) = scrub_string_with_rule(
-                    text,
-                    compiled,
-                    &span.project_id,
-                    encryption_secret,
-                    &now_str,
-                    sidecars,
-                );
+            let mut scrub_text = |text: &mut String| {
+                let (scrubbed, n) =
+                    scrub_string_with_rule(text, compiled, &span.project_id, encryption_secret);
                 if n > 0 {
                     *text = scrubbed;
                     record_value_count(&mut counts, &compiled.rule.id, n);
@@ -1855,14 +2679,14 @@ impl TraceScrubRuleService {
             // Span name
             if reads.name && reads_text {
                 if let Some(name) = span.name.as_mut() {
-                    scrub_text(name, sidecars);
+                    scrub_text(name);
                 }
             }
 
             // The status message: free text a span sets on itself, which only All reaches.
             if reads.all && reads_text {
                 if let Some(message) = span.status_message.as_mut().filter(|m| !m.is_empty()) {
-                    scrub_text(message, sidecars);
+                    scrub_text(message);
                 }
             }
 
@@ -1870,7 +2694,7 @@ impl TraceScrubRuleService {
             if reads.all && reads_text {
                 for ev in &mut span.events {
                     if let Some(serde_json::Value::String(name)) = ev.get_mut("name") {
-                        scrub_text(name, sidecars);
+                        scrub_text(name);
                     }
                 }
             }
@@ -1878,70 +2702,159 @@ impl TraceScrubRuleService {
             // Span attributes
             if reads.attributes {
                 for (k, v) in &mut span.attributes {
-                    let before = v.clone();
+                    if !reads_text && correlation_keys.contains(k.as_str()) {
+                        continue;
+                    }
                     let n = scrub_kv_value(
                         k,
+                        k,
+                        HeldValue::Text,
                         v,
                         compiled,
                         &span.project_id,
                         encryption_secret,
-                        &now_str,
-                        sidecars,
                     );
                     if n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, n);
-                        if is_user_vault_attr(k)
-                            && compiled.rule.scrub_action == ScrubActionType::Hash
-                            && v.starts_with("[HASHED:")
-                        {
-                            sidecars.user_vault.push(SecurityUserVaultV1 {
-                                project_id: span.project_id.clone(),
-                                token: v.clone(),
-                                user_value: before,
-                                first_seen_at: now_str.clone(),
-                                last_seen_at: now_str.clone(),
-                            });
-                        }
                     }
                 }
             }
 
-            // A link's attributes are the span's, about the span it points at.
-            let mut maps: Vec<&mut serde_json::Map<String, serde_json::Value>> = Vec::new();
+            // A link's attributes are the span's, about the span it points at, each read under its
+            // key; an event's are read under the name Data Security gives them, its event's name
+            // before its key (#11383): the `number` of an event named `phone` is a phone's.
+            let reads_under_key = built_in_finder(compiled.rule.pattern_type)
+                .is_some_and(BuiltInFinder::reads_under_key);
+            let reads_values = !matches!(
+                compiled.rule.pattern_type,
+                ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+            );
+            let mut maps: Vec<(String, &mut serde_json::Map<String, serde_json::Value>)> =
+                Vec::new();
             if reads.attributes {
                 maps.extend(
                     span.links
                         .iter_mut()
                         .filter_map(|link| link.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut),
+                        .filter_map(serde_json::Value::as_object_mut)
+                        .map(|attributes| (String::new(), attributes)),
                 );
             }
             // Event attributes (e.g. exception.message / exception.stacktrace)
             if reads.events {
-                maps.extend(
-                    span.events
-                        .iter_mut()
-                        .filter_map(|ev| ev.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut),
-                );
+                for event in &mut span.events {
+                    let prefix = format!(
+                        "{}.",
+                        event
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                    );
+                    if let Some(attributes) = event
+                        .get_mut("attributes")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        maps.push((prefix, attributes));
+                    }
+                }
             }
-            for attrs_obj in maps {
+            for (prefix, attrs_obj) in maps {
                 for (k, val) in attrs_obj.iter_mut() {
-                    if let Some(s) = val.as_str() {
-                        let mut owned = s.to_string();
-                        let n = scrub_kv_value(
-                            k,
-                            &mut owned,
-                            compiled,
-                            &span.project_id,
-                            encryption_secret,
-                            &now_str,
-                            sidecars,
-                        );
-                        if n > 0 {
-                            *val = serde_json::Value::String(owned);
-                            record_value_count(&mut counts, &compiled.rule.id, n);
+                    let prefixed;
+                    let read_under: &str = if reads_under_key && !prefix.is_empty() {
+                        prefixed = format!("{prefix}{k}");
+                        &prefixed
+                    } else {
+                        k
+                    };
+                    // A number is read by a rule whose type Data Security finds in one: under a key
+                    // that names the type, or by its digits alone (#11383, #11565) - a timestamp or
+                    // an id stays the number it is. A list's or a map's texts are read by every
+                    // rule that reads values, and its numbers as the type's detectors find a value
+                    // on them in its JSON text (#11500).
+                    let nested = val.is_array() || val.is_object();
+                    // A rule of keys over a number, a list or a map (#11383, #11565): a Named
+                    // Attributes rule hides the whole value of what it names, every text and number;
+                    // a Sensitive Attribute Keys rule every text under a key that looks secret, and
+                    // a number there only where Data Security finds sensitive data in it.
+                    if !reads_values && (nested || val.is_number()) {
+                        let numbers = match compiled.rule.pattern_type {
+                            ScrubPatternType::NamedKeys if compiled.keys.matches(k) => {
+                                Some(HiddenNumbers::All)
+                            }
+                            ScrubPatternType::SensitiveKeys
+                                if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) =>
+                            {
+                                Some(sensitive_key_numbers(k, val))
+                            }
+                            // A list or a map under a key that names no secret: the texts under
+                            // the secret keys inside it (#8993), read as its JSON text.
+                            ScrubPatternType::SensitiveKeys if nested => {
+                                let (scrubbed, n) = hide_json_secrets(
+                                    &val.to_string(),
+                                    compiled,
+                                    &span.project_id,
+                                    encryption_secret,
+                                );
+                                if let Some(read) = (n > 0)
+                                    .then(|| serde_json::from_str(&scrubbed).ok())
+                                    .flatten()
+                                {
+                                    *val = read;
+                                    record_value_count(&mut counts, &compiled.rule.id, n);
+                                }
+                                None
+                            }
+                            _ => None,
+                        };
+                        if let Some(numbers) = numbers {
+                            let n = hide_texts_of_value(
+                                val,
+                                &numbers,
+                                &compiled.rule,
+                                &span.project_id,
+                                encryption_secret,
+                            );
+                            if n > 0 {
+                                record_value_count(&mut counts, &compiled.rule.id, n);
+                            }
                         }
+                        continue;
+                    }
+                    let (mut owned, held) = match val {
+                        serde_json::Value::String(text) => (text.clone(), HeldValue::Text),
+                        serde_json::Value::Number(number)
+                            if reads_under_key
+                                || (compiled.rule.pattern_type == ScrubPatternType::Custom
+                                    && compiled.keys.matches(k)) =>
+                        {
+                            (number.to_string(), HeldValue::Number)
+                        }
+                        serde_json::Value::Array(_) | serde_json::Value::Object(_)
+                            if reads_values =>
+                        {
+                            (val.to_string(), HeldValue::Nested)
+                        }
+                        _ => continue,
+                    };
+                    let n = scrub_kv_value(
+                        k,
+                        read_under,
+                        held,
+                        &mut owned,
+                        compiled,
+                        &span.project_id,
+                        encryption_secret,
+                    );
+                    if n > 0 {
+                        // A list or a map keeps its shape: what the rule hides is replaced in its
+                        // texts, and a number it hides is the rule's text.
+                        *val = if nested {
+                            serde_json::from_str(&owned).unwrap_or(serde_json::Value::String(owned))
+                        } else {
+                            serde_json::Value::String(owned)
+                        };
+                        record_value_count(&mut counts, &compiled.rule.id, n);
                     }
                 }
             }
@@ -1990,14 +2903,164 @@ impl SpanFieldsRead {
     }
 }
 
+/// What a Sensitive Attribute Keys rule hides of a text no secret key names - an attribute's
+/// value, an event's text, a log body - and how many texts it hid: when the text is the JSON text
+/// of a list or a map, the texts under each key inside it that names a secret, a key inside an OTLP
+/// `{key, value}` pair naming its value, and the JSON texts its strings hold read the same way
+/// (`hideUnderSensitiveKeys`, #8993, #6513). Any other text is kept as it is.
+fn hide_json_secrets(
+    text: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> (String, u64) {
+    let is_sensitive_key = |key: &str| compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
+    let mut hide_text = |text: &str| apply_scrub_action(text, &compiled.rule, project_id, secret);
+    let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text);
+    let scrubbed = hide_under_sensitive_keys(text, &mut rule);
+    let hidden = rule.hidden();
+    (scrubbed, hidden)
+}
+
+/// Which numbers of a value a rule of keys hides.
+#[derive(Debug, PartialEq, Eq)]
+enum HiddenNumbers {
+    /// Every one: a Named Attributes rule hides the whole value of what it names.
+    All,
+    /// Those written as one of these: what Data Security finds sensitive data in (#11565).
+    Written(HashSet<String>),
+}
+
+/// The longest JSON text of a list or a map read for the numbers in it: what a scan reads of a
+/// value (`MAX_STORED_TEXT_LENGTH`), in UTF-16 code units.
+const MAX_STORED_TEXT_LENGTH: usize = 64 * 1024;
+
+/// `text`'s first `units` UTF-16 code units, a character never cut.
+fn first_utf16_units(text: &str, units: usize) -> &str {
+    let mut counted = 0usize;
+    for (byte, character) in text.char_indices() {
+        counted += character.len_utf16();
+        if counted > units {
+            return &text[..byte];
+        }
+    }
+    text
+}
+
+/// The numbers of a value under a key that looks secret a Sensitive Attribute Keys rule hides
+/// (`findSensitiveKeyNumbers`, #11565): a number Data Security finds sensitive data in, read as
+/// the field it classifies - a card's or an SSN's digits - and in a list or a map the numbers a
+/// finding in its JSON text is on, or every one of them under a key that names a type found by its
+/// name alone. An AI call's token counts, a count, a timestamp stay the numbers they are.
+fn sensitive_key_numbers(key: &str, value: &serde_json::Value) -> HiddenNumbers {
+    let read_key = first_utf16_units(key, MAX_FIELD_PATH_LENGTH);
+    let mut written = HashSet::new();
+    match value {
+        serde_json::Value::Number(number) => {
+            let is_sensitive = number
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .is_some_and(|value| {
+                    !classify_field(read_key, &[FieldValue::Number(value)], Scanner::built_in())
+                        .is_empty()
+                });
+            if is_sensitive {
+                written.insert(number.to_string());
+            }
+        }
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            let stored = value.to_string();
+            let numbers: Vec<(usize, usize)> = json_text_parts(&stored)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|part| part.kind == JsonTextPartKind::Number)
+                .map(|part| (part.start, part.end))
+                .collect();
+            if numbers.is_empty() {
+                return HiddenNumbers::Written(written);
+            }
+            let hinted = hinted_data_type_ids(JsString::from(read_key).as_js(), &[]);
+            if hinted
+                .iter()
+                .any(|id| built_in_data_type(id).is_some_and(|info| info.is_found_by_name))
+            {
+                return HiddenNumbers::All;
+            }
+            let text = first_utf16_units(&stored, MAX_STORED_TEXT_LENGTH);
+            let options = TextScanOptions {
+                hinted_data_type_ids: &hinted,
+                recognized: &[],
+            };
+            let found: Vec<(usize, usize)> =
+                find_sensitive_values_with(text, Scanner::built_in(), &options)
+                    .into_iter()
+                    .map(|found| (found.start, found.end))
+                    .collect();
+            for (start, end) in utf16_ranges_to_bytes(text, &found) {
+                for &(number_start, number_end) in &numbers {
+                    if start < number_end && number_start < end {
+                        written.insert(stored[number_start..number_end].to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    HiddenNumbers::Written(written)
+}
+
+/// Every text of `value` hidden with the rule's action - a map's keys as they are - and each
+/// number `numbers` names written as the rule's text, in place; how many pieces it hid.
+fn hide_texts_of_value(
+    value: &mut serde_json::Value,
+    numbers: &HiddenNumbers,
+    rule: &ScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> u64 {
+    match value {
+        serde_json::Value::String(text) if !text.is_empty() => {
+            *text = apply_scrub_action(text, rule, project_id, secret);
+            1
+        }
+        serde_json::Value::Number(number) => {
+            let written = number.to_string();
+            let hides = match numbers {
+                HiddenNumbers::All => true,
+                HiddenNumbers::Written(texts) => texts.contains(&written),
+            };
+            if !hides {
+                return 0;
+            }
+            *value =
+                serde_json::Value::String(apply_scrub_action(&written, rule, project_id, secret));
+            1
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .map(|item| hide_texts_of_value(item, numbers, rule, project_id, secret))
+            .sum(),
+        serde_json::Value::Object(map) => map
+            .values_mut()
+            .map(|item| hide_texts_of_value(item, numbers, rule, project_id, secret))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// One rule over an attribute's value `v`, in place, and how many pieces it hid: a key-targeted
+/// rule reads the key `k`, a pattern rule the value - a text, a number's text or a list's or a
+/// map's JSON text (`held`) - as the key it is read under says (`read_under`: `k`, or an event's
+/// name before it, #11383).
+#[allow(clippy::too_many_arguments)]
 fn scrub_kv_value(
     k: &str,
+    read_under: &str,
+    held: HeldValue,
     v: &mut String,
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
 ) -> u64 {
     if v.is_empty() {
         return 0;
@@ -2005,7 +3068,7 @@ fn scrub_kv_value(
     match compiled.rule.pattern_type {
         ScrubPatternType::NamedKeys => {
             if compiled.keys.matches(k) {
-                *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
+                *v = apply_scrub_action(v, &compiled.rule, project_id, secret);
                 1
             } else {
                 0
@@ -2013,10 +3076,15 @@ fn scrub_kv_value(
         }
         ScrubPatternType::SensitiveKeys => {
             if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) {
-                *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
+                *v = apply_scrub_action(v, &compiled.rule, project_id, secret);
                 1
             } else {
-                0
+                // The secrets under the keys of a JSON text it holds (#8993).
+                let (scrubbed, n) = hide_json_secrets(v, compiled, project_id, secret);
+                if n > 0 {
+                    *v = scrubbed;
+                }
+                n
             }
         }
         _ => {
@@ -2024,7 +3092,7 @@ fn scrub_kv_value(
                 return 0;
             }
             let (scrubbed, n) =
-                scrub_string_with_rule(v, compiled, project_id, secret, now_str, sidecars);
+                scrub_value_under_key(v, Some(read_under), held, compiled, project_id, secret);
             if n > 0 {
                 *v = scrubbed;
             }
@@ -2524,293 +3592,13 @@ fn grok_macro_pattern(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The key-value delimiter a processor that names none uses (`DEFAULT_KEY_VALUE_DELIMITER`).
-pub const DEFAULT_KEY_VALUE_DELIMITER: &str = "=";
-/// The longest line parsed into pairs, in UTF-16 units (`MAX_KEY_VALUE_INPUT_LENGTH`).
-pub const MAX_KEY_VALUE_INPUT_LENGTH: usize = 32_768;
-/// The most pairs one line adds (`MAX_KEY_VALUE_PAIRS`).
-pub const MAX_KEY_VALUE_PAIRS: usize = 100;
-/// The longest key kept; a longer one is skipped (`MAX_KEY_VALUE_KEY_LENGTH`).
-pub const MAX_KEY_VALUE_KEY_LENGTH: usize = 256;
-/// The longest value kept whole, in UTF-16 units; a longer one is cut
-/// (`MAX_KEY_VALUE_VALUE_LENGTH`).
-pub const MAX_KEY_VALUE_VALUE_LENGTH: usize = 4096;
-/// The longest delimiter a processor takes, in UTF-16 units
-/// (`MAX_KEY_VALUE_DELIMITER_LENGTH`).
-pub const MAX_KEY_VALUE_DELIMITER_LENGTH: usize = 8;
-
-/// A key=value processor's delimiter as Node takes it (`readDelimiter`):
-/// none, or text of 1 to 8 characters with no quote or backslash; anything
-/// else is refused with what Node tells the person who configured it.
-fn read_delimiter(value: Option<&str>, name: &str) -> Result<Option<String>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.is_empty() {
-        return Err(format!("{name} cannot be empty."));
-    }
-    if value.encode_utf16().count() > MAX_KEY_VALUE_DELIMITER_LENGTH {
-        return Err(format!(
-            "{name} cannot be longer than {MAX_KEY_VALUE_DELIMITER_LENGTH} characters."
-        ));
-    }
-    if value.contains(['"', '\'', '\\']) {
-        return Err(format!(
-            "{name} cannot contain quotes or backslashes - those mark quoted values."
-        ));
-    }
-    Ok(Some(value.to_string()))
-}
-
-/// A key=value processor's delimiters, checked and filled in as Node's
-/// `resolveKeyValueParserOptions` does: the pair delimiter (none splits on
-/// any run of white space) and the key-value delimiter (`=` by default).
-/// Delimiters that do not validate are refused with Node's words, and the
-/// processor does not run.
-pub fn resolve_key_value_parser_options(
-    pair_delimiter: Option<&str>,
-    key_value_delimiter: Option<&str>,
-) -> Result<(Option<String>, String), String> {
-    let pair = read_delimiter(pair_delimiter, "Pair delimiter")?;
-    let key_value = read_delimiter(key_value_delimiter, "Key-value delimiter")?
-        .unwrap_or_else(|| DEFAULT_KEY_VALUE_DELIMITER.to_string());
-    if key_value.chars().all(is_js_whitespace) {
-        return Err(
-            "Key-value delimiter must contain a visible character, such as = or :.".to_string(),
-        );
-    }
-    if let Some(pair) = &pair {
-        if *pair == key_value {
-            return Err("Pair delimiter and key-value delimiter must be different.".to_string());
-        }
-        if pair.contains(key_value.as_str()) || key_value.contains(pair.as_str()) {
-            return Err(
-                "Pair delimiter and key-value delimiter cannot contain one another.".to_string(),
-            );
-        }
-    }
-    Ok((pair, key_value))
-}
-
-/// Whether a UTF-16 unit is white space as JavaScript's `\s` reads it.
-fn is_js_whitespace_unit(unit: u16) -> bool {
-    char::from_u32(u32::from(unit)).is_some_and(is_js_whitespace)
-}
-
-/// Whether `text` holds `needle` at `at`, in UTF-16 units (`startsWith`).
-fn starts_with_at(text: &[u16], needle: &[u16], at: usize) -> bool {
-    text.get(at..at + needle.len()) == Some(needle)
-}
-
-/// Whether a character may be in a key (`KEY_CHARACTER_REGEX`).
-fn is_key_character(unit: u16) -> bool {
-    u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte))
-}
-
-/// Whether text is a whole key (`KEY_REGEX`): a letter or underscore, then
-/// letters, digits and `. _ - @`.
-fn is_key(text: &[u16]) -> bool {
-    let Some((&first, rest)) = text.split_first() else {
-        return false;
-    };
-    u8::try_from(first).is_ok_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && rest.iter().all(|unit| is_key_character(*unit))
-}
-
-/// The key a token stands for, or none (`toKey`): the token, or the key it
-/// ends in once what is glued to its front is let go (`<30>device_name`).
-fn to_key(raw_key: &[u16]) -> Option<String> {
-    let mut key = raw_key;
-    if !is_key(key) {
-        let start = key
-            .iter()
-            .rposition(|unit| !is_key_character(*unit))
-            .map_or(0, |at| at + 1);
-        key = &key[start..];
-        if !is_key(key) {
-            return None;
-        }
-    }
-    (key.len() <= MAX_KEY_VALUE_KEY_LENGTH).then(|| String::from_utf16_lossy(key))
-}
-
-/// A value cut to [`MAX_KEY_VALUE_VALUE_LENGTH`] units, never between the
-/// halves of a surrogate pair (`capValue`).
-fn cap_value(value: &[u16]) -> String {
-    if value.len() <= MAX_KEY_VALUE_VALUE_LENGTH {
-        return String::from_utf16_lossy(value);
-    }
-    let mut end = MAX_KEY_VALUE_VALUE_LENGTH;
-    if (0xd800..=0xdbff).contains(&value[end - 1]) {
-        end -= 1;
-    }
-    String::from_utf16_lossy(&value[..end])
-}
-
-/// A quoted value whose opening quote is read, unescaped (`\"` and `\\`),
-/// and where it ends: past its closing quote, or at the end of a line cut
-/// off before one (`readQuotedValue`).
-fn read_quoted_value(text: &[u16], start: usize, quote: u16) -> (Vec<u16>, usize) {
-    let backslash = u16::from(b'\\');
-    let mut value = Vec::new();
-    let mut index = start;
-    while index < text.len() {
-        let unit = text[index];
-        if unit == backslash {
-            if let Some(&next) = text.get(index + 1) {
-                if next == quote || next == backslash {
-                    value.push(next);
-                    index += 2;
-                    continue;
-                }
-            }
-        }
-        if unit == quote {
-            return (value, index + 1);
-        }
-        value.push(unit);
-        index += 1;
-    }
-    (value, index)
-}
-
-/// Trims JavaScript white space off UTF-16 text (`trim`).
-fn trim_js_units(text: &[u16]) -> &[u16] {
-    let start = text
-        .iter()
-        .position(|unit| !is_js_whitespace_unit(*unit))
-        .unwrap_or(text.len());
-    let end = text
-        .iter()
-        .rposition(|unit| !is_js_whitespace_unit(*unit))
-        .map_or(start, |at| at + 1);
-    &text[start..end]
-}
-
-/// A line's key=value pairs in the order they come, as Node's
-/// `parseKeyValuePairs` reads them: pairs between runs of white space or
-/// the pair delimiter, a key's first value, quoted values unescaped, at most
-/// [`MAX_KEY_VALUE_PAIRS`]; none for a line too long, or delimiters that do
-/// not validate ([`resolve_key_value_parser_options`]).
-pub fn parse_key_value_pairs(
-    text: &str,
-    pair_delimiter: Option<&str>,
-    kv_delimiter: Option<&str>,
-) -> Vec<(String, String)> {
-    let Ok((pair_delimiter, key_value_delimiter)) =
-        resolve_key_value_parser_options(pair_delimiter, kv_delimiter)
-    else {
-        return Vec::new();
-    };
-    let input: Vec<u16> = text.encode_utf16().collect();
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    if input.is_empty() || input.len() > MAX_KEY_VALUE_INPUT_LENGTH {
-        return pairs;
-    }
-    let pair: Option<Vec<u16>> = pair_delimiter.map(|pair| pair.encode_utf16().collect());
-    let key_value: Vec<u16> = key_value_delimiter.encode_utf16().collect();
-    let length = input.len();
-    let pair_delimiter_length_at = |at: usize| -> usize {
-        match &pair {
-            None => usize::from(
-                input
-                    .get(at)
-                    .is_some_and(|unit| is_js_whitespace_unit(*unit)),
-            ),
-            Some(pair) if starts_with_at(&input, pair, at) => pair.len(),
-            Some(_) => 0,
-        }
-    };
-    let is_whitespace_at = |at: usize| {
-        input
-            .get(at)
-            .is_some_and(|unit| is_js_whitespace_unit(*unit))
-    };
-    let quotes = [u16::from(b'"'), u16::from(b'\'')];
-
-    let mut index = 0;
-    while index < length && pairs.len() < MAX_KEY_VALUE_PAIRS {
-        // Past separators, and with a delimiter the white space around it.
-        loop {
-            let delimiter_length = pair_delimiter_length_at(index);
-            if delimiter_length > 0 {
-                index += delimiter_length;
-            } else if pair.is_some() && is_whitespace_at(index) {
-                index += 1;
-            } else {
-                break;
-            }
-        }
-        if index >= length {
-            break;
-        }
-
-        // The key runs to the key-value delimiter, unless the token ends first.
-        let key_start = index;
-        let mut key_value_at = None;
-        while index < length {
-            if starts_with_at(&input, &key_value, index) {
-                key_value_at = Some(index);
-                break;
-            }
-            if pair_delimiter_length_at(index) > 0 {
-                break;
-            }
-            index += 1;
-        }
-        // A token with no key-value delimiter: free text, skipped.
-        let Some(key_value_at) = key_value_at else {
-            continue;
-        };
-        let raw_key = &input[key_start..key_value_at];
-        index = key_value_at + key_value.len();
-        if pair.is_some() {
-            while index < length && pair_delimiter_length_at(index) == 0 && is_whitespace_at(index)
-            {
-                index += 1;
-            }
-        }
-
-        let value = match input.get(index) {
-            Some(quote) if quotes.contains(quote) => {
-                let (value, end) = read_quoted_value(&input, index + 1, *quote);
-                index = end;
-                // What is glued to the closing quote is not part of it.
-                while index < length && pair_delimiter_length_at(index) == 0 {
-                    index += 1;
-                }
-                value
-            }
-            _ => {
-                let value_start = index;
-                while index < length && pair_delimiter_length_at(index) == 0 {
-                    index += 1;
-                }
-                let value = &input[value_start..index];
-                if pair.is_some() {
-                    trim_js_units(value).to_vec()
-                } else {
-                    value.to_vec()
-                }
-            }
-        };
-
-        let raw_key = if pair.is_some() {
-            trim_js_units(raw_key)
-        } else {
-            raw_key
-        };
-        let Some(key) = to_key(raw_key) else {
-            continue;
-        };
-        // A key's first value: a later one never replaces it.
-        if pairs.iter().any(|(seen, _)| *seen == key) {
-            continue;
-        }
-        pairs.push((key, cap_value(&value)));
-    }
-    pairs
-}
+// A line's key=value pairs (`Utils/Log/KeyValueParser.ts`) are read in `ou-network-events`, which
+// the syslog normalizer of the probe and of ingest share with the Key=Value Parser processor.
+pub use ou_network_events::syslog::key_value::{
+    parse_key_value_pairs, resolve_key_value_parser_options, DEFAULT_KEY_VALUE_DELIMITER,
+    MAX_KEY_VALUE_DELIMITER_LENGTH, MAX_KEY_VALUE_INPUT_LENGTH, MAX_KEY_VALUE_KEY_LENGTH,
+    MAX_KEY_VALUE_PAIRS, MAX_KEY_VALUE_VALUE_LENGTH,
+};
 
 /// Log pipeline execution engine.
 #[derive(Debug, Default)]
@@ -3572,8 +4360,9 @@ impl MetricPipelineRuleService {
     /// Whether a filter holds for a row, as Node's `evaluateFilter` asks it.
     fn eval_condition(row: &MetricItemV3, filter: &MetricRuleFilter) -> bool {
         use MetricFilterConditionType as Condition;
-        let val = match filter.check_on {
-            MetricFilterCheckOn::MetricName => row.name.as_str(),
+        // The value asked of, and the key of the attribute holding it.
+        let (val, key) = match filter.check_on {
+            MetricFilterCheckOn::MetricName => (row.name.as_str(), None),
             MetricFilterCheckOn::Attribute => {
                 let Some(key) = filter
                     .attribute_key
@@ -3594,7 +4383,7 @@ impl MetricPipelineRuleService {
                 let Some(value) = value else {
                     return false;
                 };
-                value.as_str()
+                (value.as_str(), Some(key))
             }
         };
         let target = filter.value.as_deref().unwrap_or("");
@@ -3607,7 +4396,7 @@ impl MetricPipelineRuleService {
             Condition::EndsWith => val.ends_with(target),
             Condition::MatchesRegex => Regex::new(target).is_ok_and(|re| re.is_match(val)),
             Condition::DoesNotMatchRegex => Regex::new(target).is_ok_and(|re| !re.is_match(val)),
-            Condition::MatchesPatternType => builtin_pattern_holds(target, val),
+            Condition::MatchesPatternType => builtin_pattern_holds(target, val, key),
             // Asked of a metric's name, which is always there, Node compares
             // none of these.
             Condition::IsPresent
@@ -3619,22 +4408,33 @@ impl MetricPipelineRuleService {
     }
 }
 
-/// Whether the built-in scrub pattern `pattern_type` names finds something
-/// in `value` (`holdsPatternType`): only those that find a value's own
-/// shape, never in empty text.
-fn builtin_pattern_holds(pattern_type: &str, value: &str) -> bool {
-    let builtins = builtin_scrub_regexes();
-    let regex = match pattern_type {
-        "email" => &builtins.email,
-        "creditCard" => &builtins.credit_card,
-        "ssn" => &builtins.ssn,
-        "phoneNumber" => &builtins.phone,
-        "ipAddress" => &builtins.ip,
-        "postalCode" => &builtins.postal_code,
-        "coordinates" => &builtins.coordinates,
+/// Whether a value holds what the built-in scrub pattern `pattern_type` names finds
+/// (`holdsPatternType`): the very finder a log or trace scrub rule of that type runs - what Data
+/// Security calls an IP address, an email address, a card number, a phone number, a Social
+/// Security number, a postal code or a precise location, found by its own detectors in every
+/// reading they read (#10934, #10935, #10936, #10960, #11112, #11502) - a national number or nine
+/// digits beside the word that names them (#11114), or under an attribute whose key names them, as
+/// a log or trace rule reads one (`key`, #11383): `02012345678` under `user.phone`. A value that
+/// names no such pattern type, and an empty value, match nothing.
+fn builtin_pattern_holds(pattern_type: &str, value: &str, key: Option<&str>) -> bool {
+    let pattern_type = match pattern_type {
+        "email" => ScrubPatternType::Email,
+        "creditCard" => ScrubPatternType::CreditCard,
+        "ssn" => ScrubPatternType::Ssn,
+        "phoneNumber" => ScrubPatternType::PhoneNumber,
+        "ipAddress" => ScrubPatternType::IpAddress,
+        "postalCode" => ScrubPatternType::PostalCode,
+        "coordinates" => ScrubPatternType::Coordinates,
         _ => return false,
     };
-    !value.is_empty() && regex.as_ref().is_some_and(|re| re.is_match(value))
+    if value.is_empty() {
+        return false;
+    }
+    built_in_finder(pattern_type).is_some_and(|finder| {
+        let hinted = finder.reads_under_key()
+            && key.is_some_and(|key| does_key_name(key, finder.data_type_id()));
+        !finder.find(value, hinted).is_empty()
+    })
 }
 
 // ============================================================================
@@ -4194,20 +4994,7 @@ impl LlmModelPriceService {
         let agent_name = first_attr(attrs, &["gen_ai.agent.name", "agent.name"]);
         let tool_name = first_attr(attrs, &["gen_ai.tool.name", "tool.name"]);
 
-        let has_llm_namespace = attrs.keys().any(|k| {
-            k.starts_with("gen_ai.")
-                || k.starts_with("llm.")
-                || k.starts_with("traceloop.")
-                || k.starts_with("openinference.")
-        });
-        let is_llm = has_llm_namespace
-            || !raw_system.is_empty()
-            || !req_model.is_empty()
-            || !operation.is_empty()
-            || !agent_name.is_empty()
-            || !tool_name.is_empty();
-
-        if !is_llm {
+        if !is_llm_span_attributes(attrs) {
             span.is_llm_span = false;
             return;
         }
@@ -4358,16 +5145,7 @@ impl LlmModelPriceService {
             .unwrap_or(0.0),
         };
 
-        let conversation_id = first_attr(
-            attrs,
-            &[
-                "gen_ai.conversation.id",
-                "session.id",
-                "langfuse.session.id",
-                "traceloop.association.properties.session_id",
-                "ai.telemetry.metadata.sessionId",
-            ],
-        );
+        let conversation_id = first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS);
         // Employee identity ONLY (never gen_ai.user / llm.user / end_user_id!)
         let user_id = first_attr(
             attrs,
@@ -4445,6 +5223,48 @@ impl LlmModelPriceService {
         span.llm_issues = issues;
         span.llm_user_message_preview = user_preview;
     }
+}
+
+/// Whether a span's attributes say it is an AI call: an attribute of an AI namespace, or a
+/// provider, a model, an operation, an agent or a tool named.
+fn is_llm_span_attributes(attrs: &BTreeMap<String, String>) -> bool {
+    let has_llm_namespace = attrs.keys().any(|k| {
+        k.starts_with("gen_ai.")
+            || k.starts_with("llm.")
+            || k.starts_with("traceloop.")
+            || k.starts_with("openinference.")
+    });
+    let named = |keys: &[&str]| !first_attr(attrs, keys).is_empty();
+    has_llm_namespace
+        || named(&[
+            "gen_ai.system",
+            "gen_ai.provider.name",
+            "llm.system",
+            "llm.provider",
+        ])
+        || named(&[
+            "gen_ai.request.model",
+            "llm.model_name",
+            "llm.request.model",
+            "gen_ai.response.model",
+            "llm.response.model",
+        ])
+        || named(&[
+            "gen_ai.operation.name",
+            "llm.request.type",
+            "openinference.span.kind",
+        ])
+        || named(&["gen_ai.agent.name", "agent.name"])
+        || named(&["gen_ai.tool.name", "tool.name"])
+}
+
+/// An AI call's conversation id, as [`LlmModelPriceService::enrich_span`] reads it once the span
+/// is scrubbed; none for a span that is no AI call.
+fn llm_conversation_id_of(attrs: &BTreeMap<String, String>) -> String {
+    if !is_llm_span_attributes(attrs) {
+        return String::new();
+    }
+    first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS)
 }
 
 fn first_attr(attrs: &BTreeMap<String, String>, keys: &[&str]) -> String {

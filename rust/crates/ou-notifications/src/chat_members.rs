@@ -1,0 +1,797 @@
+//! Who acts on what somebody does in Slack or Microsoft Teams - a button pressed, a form
+//! submitted, a message reacted to or pinned, a command typed - and with what they may do in
+//! OneUptime (Node's `WorkspaceActionAuthorization` and `WorkspaceMemberActions`).
+//!
+//! A workspace signs what it sends, but says nothing of what its person may do in OneUptime.
+//! The only link from a chat account to a OneUptime person is the account they connected
+//! (`WorkspaceUserAuthToken`), in a project connected to the same workspace. So:
+//!
+//! - an account that is not connected in the project is refused, and asked to connect;
+//! - a connected account acts as the member it belongs to in the project now: an accepted
+//!   membership read from the database rather than from anything kept of it, neither the
+//!   project nor the person blocked, with what their teams grant them there and the project's
+//!   plan - what the dashboard reads for a request of theirs;
+//! - what they change, they change through `PgService` with those props, so it is held to the
+//!   rules the API holds them to: their permissions, labels and owners, private records, the
+//!   plan, the approval of public notes and the tables' own hooks;
+//! - what they are shown - a list, a count, the choices of a form - is read with the same
+//!   props, so nobody is shown a record they could not open in OneUptime.
+//!
+//! A refusal says what is wrong, in words the chat shows the person.
+
+use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_base_api::AuthResolver;
+use ou_db_pg::record_privacy::{kind_of, should_bypass_record_privacy};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, PLAN_UNKNOWN_MESSAGE};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::blocked_projects::PROJECT_BLOCKED_MESSAGE;
+use crate::router::admin_email::USER_BLOCKED_MESSAGE;
+
+/// `WorkspaceActionAuthorization.NOT_A_PROJECT_MEMBER_MESSAGE`.
+pub const NOT_A_PROJECT_MEMBER_MESSAGE: &str = "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.";
+
+/// What somebody is told when what they asked for could not be checked: the database could
+/// not be read.
+pub const TRY_AGAIN_MESSAGE: &str =
+    "OneUptime could not check what you may do in this project. Please try again in a minute.";
+
+/// A chat workspace something came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatWorkspace<'a> {
+    /// A Slack workspace, by its team id.
+    Slack(&'a str),
+    /// A Microsoft Teams organization, by its tenant id.
+    MicrosoftTeams(&'a str),
+}
+
+impl<'a> ChatWorkspace<'a> {
+    /// The `workspaceType` its connections are kept under.
+    pub const fn workspace_type(self) -> &'static str {
+        match self {
+            Self::Slack(_) => "Slack",
+            Self::MicrosoftTeams(_) => "MicrosoftTeams",
+        }
+    }
+
+    /// The id a project's connection names it by (`workspaceProjectId`).
+    pub const fn id(self) -> &'a str {
+        match self {
+            Self::Slack(id) | Self::MicrosoftTeams(id) => id,
+        }
+    }
+
+    /// Its name in a sentence.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Slack(_) => "Slack",
+            Self::MicrosoftTeams(_) => "Microsoft Teams",
+        }
+    }
+}
+
+/// What somebody whose chat account is not connected in the project is told.
+pub fn not_connected_message(workspace: ChatWorkspace<'_>) -> String {
+    format!(
+        "Please connect your {} account in OneUptime before performing actions.",
+        workspace.name()
+    )
+}
+
+/// The OneUptime member a chat account is connected to, as they act in one project.
+#[derive(Debug, Clone)]
+pub struct ChatMember {
+    /// The project they act in.
+    pub project_id: Uuid,
+    /// Who they are in OneUptime.
+    pub user_id: Uuid,
+    /// What they may do there: the props a dashboard request of theirs carries.
+    pub props: InteractionProps,
+}
+
+/// Why what somebody did in chat was not done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatRefusal {
+    /// Their chat account is not connected to a OneUptime account in the project.
+    NotConnected,
+    /// Anything else about them or the record, in the words they are told.
+    Said(String),
+    /// Something passing stopped it - the database could not be read, a write failed for a
+    /// reason that is no answer about them - in the words that ask them to try again. What
+    /// acts on its own, such as a job, tries again itself.
+    Unavailable(String),
+}
+
+impl ChatRefusal {
+    /// What the person is told.
+    pub fn text(&self, workspace: ChatWorkspace<'_>) -> String {
+        match self {
+            Self::NotConnected => not_connected_message(workspace),
+            Self::Said(text) | Self::Unavailable(text) => text.clone(),
+        }
+    }
+
+    fn said(text: impl Into<String>) -> Self {
+        Self::Said(text.into())
+    }
+}
+
+/// A database read that failed: the person is asked to try again, the cause logged.
+fn unreadable(error: &sqlx::Error) -> ChatRefusal {
+    tracing::warn!(error = %error, "Could not read who acts on a chat action.");
+    ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+}
+
+/// What `user_id` may do in `project_id` now, as the dashboard reads it for a request of
+/// theirs (`getProjectMemberProps`): their accepted memberships, read from the database rather
+/// than from what is kept of them, since a removal made elsewhere must count at once; neither
+/// the project nor they blocked; the permissions their teams grant them there, with the teams
+/// themselves for what is owned; and, where billing holds the project to a plan, its plan - a
+/// plan that cannot be read refuses, as every request of the project is refused then.
+///
+/// `auth` reads the plan and the edition; without it the props carry neither, and the plan
+/// checks of `PgService` refuse what needs a plan on a server that bills.
+pub async fn member_props(
+    pool: &PgPool,
+    auth: Option<&dyn AuthResolver>,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<InteractionProps, ChatRefusal> {
+    let team_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "teamId" FROM "TeamMember"
+           WHERE "userId" = $1 AND "projectId" = $2 AND "hasAcceptedInvitation" = true
+             AND "deletedAt" IS NULL AND "teamId" IS NOT NULL"#,
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| unreadable(&e))?;
+    if team_ids.is_empty() {
+        return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE));
+    }
+    // Asked after membership, so somebody who is not a member is told only that.
+    let project_blocked: Option<Option<bool>> = sqlx::query_scalar(
+        r#"SELECT "isBlocked" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| unreadable(&e))?;
+    match project_blocked {
+        None => return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE)),
+        Some(Some(true)) => return Err(ChatRefusal::said(PROJECT_BLOCKED_MESSAGE)),
+        Some(_) => {}
+    }
+    // Blocking a person ends their sessions; their memberships and chat accounts stay.
+    let user_blocked: Option<Option<bool>> = sqlx::query_scalar(
+        r#"SELECT "isBlocked" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| unreadable(&e))?;
+    match user_blocked {
+        None => return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE)),
+        Some(Some(true)) => return Err(ChatRefusal::said(USER_BLOCKED_MESSAGE)),
+        Some(_) => {}
+    }
+    let project = project_id.to_string();
+    let mut props = props_of_person_in_project(pool, &user_id.to_string(), &project)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error, "Could not read a chat member's permissions.");
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+        })?;
+    if !props.user_tenant_access_permission.contains_key(&project) {
+        return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE));
+    }
+    props.user_team_ids = team_ids.iter().map(Uuid::to_string).collect();
+    if let Some(auth) = auth {
+        props.is_enterprise_edition = auth.is_enterprise_edition().await;
+        match auth.get_current_plan(&project).await {
+            Ok(Some(plan)) => {
+                props.current_plan = Some(plan.plan);
+                props.is_subscription_unpaid = plan.is_subscription_unpaid;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    project_id = %project,
+                    "Could not read the plan of a project for a chat action."
+                );
+                return Err(ChatRefusal::said(PLAN_UNKNOWN_MESSAGE));
+            }
+        }
+    }
+    Ok(props)
+}
+
+/// The projects connected to `workspace`, the one connected last first.
+pub async fn connected_projects(
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+) -> Result<Vec<Uuid>, ChatRefusal> {
+    if workspace.id().trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "WorkspaceProjectAuthToken"
+           WHERE "workspaceType" = $1 AND "workspaceProjectId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "updatedAt" DESC"#,
+    )
+    .bind(workspace.workspace_type())
+    .bind(workspace.id())
+    .fetch_all(pool)
+    .await
+    .map_err(|e| unreadable(&e))
+}
+
+/// The OneUptime account `chat_user_id` connected in `project_id`, if any.
+async fn connected_account(
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    project_id: Uuid,
+    chat_user_id: &str,
+) -> Result<Option<Uuid>, ChatRefusal> {
+    if chat_user_id.trim().is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = $2 AND "workspaceUserId" = $3
+             AND "deletedAt" IS NULL AND "userId" IS NOT NULL
+           ORDER BY "updatedAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(workspace.workspace_type())
+    .bind(chat_user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| unreadable(&e))
+}
+
+/// The member `chat_user_id` is in `project_id`, which must be a project connected to
+/// `workspace`.
+pub async fn member_in_project(
+    pool: &PgPool,
+    auth: Option<&dyn AuthResolver>,
+    workspace: ChatWorkspace<'_>,
+    project_id: Uuid,
+    chat_user_id: &str,
+) -> Result<ChatMember, ChatRefusal> {
+    if !connected_projects(pool, workspace)
+        .await?
+        .contains(&project_id)
+    {
+        return Err(ChatRefusal::NotConnected);
+    }
+    let Some(user_id) = connected_account(pool, workspace, project_id, chat_user_id).await? else {
+        return Err(ChatRefusal::NotConnected);
+    };
+    let props = member_props(pool, auth, project_id, user_id).await?;
+    Ok(ChatMember {
+        project_id,
+        user_id,
+        props,
+    })
+}
+
+/// The member `chat_user_id` acts as when nothing they did names a project - a command, a
+/// message to the bot, their Home: of the projects connected to `workspace` that they connected
+/// their account in, the one they connected last first, the first they are a member of. When
+/// none lets them act, what the first said.
+pub async fn member_in_workspace(
+    pool: &PgPool,
+    auth: Option<&dyn AuthResolver>,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+) -> Result<ChatMember, ChatRefusal> {
+    if chat_user_id.trim().is_empty() || workspace.id().trim().is_empty() {
+        return Err(ChatRefusal::NotConnected);
+    }
+    let accounts: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT u."projectId", u."userId"
+           FROM "WorkspaceUserAuthToken" u
+           INNER JOIN "WorkspaceProjectAuthToken" p
+             ON p."projectId" = u."projectId"
+            AND p."workspaceType" = u."workspaceType"
+            AND p."workspaceProjectId" = $2
+            AND p."deletedAt" IS NULL
+           WHERE u."workspaceType" = $1
+             AND u."workspaceUserId" = $3
+             AND u."deletedAt" IS NULL
+             AND u."userId" IS NOT NULL
+           ORDER BY u."updatedAt" DESC"#,
+    )
+    .bind(workspace.workspace_type())
+    .bind(workspace.id())
+    .bind(chat_user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| unreadable(&e))?;
+    let mut first_refusal = None;
+    for (project_id, user_id) in accounts {
+        match member_props(pool, auth, project_id, user_id).await {
+            Ok(props) => {
+                return Ok(ChatMember {
+                    project_id,
+                    user_id,
+                    props,
+                })
+            }
+            Err(refusal) => {
+                first_refusal.get_or_insert(refusal);
+            }
+        }
+    }
+    Err(first_refusal.unwrap_or(ChatRefusal::NotConnected))
+}
+
+/// A kind of record a chat action is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRecordKind {
+    /// An incident.
+    Incident,
+    /// An alert.
+    Alert,
+    /// An incident episode.
+    IncidentEpisode,
+    /// An alert episode.
+    AlertEpisode,
+    /// A scheduled maintenance event.
+    ScheduledMaintenance,
+    /// A security case.
+    SecurityCase,
+}
+
+impl ChatRecordKind {
+    /// Its table.
+    pub const fn table(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::IncidentEpisode => "IncidentEpisode",
+            Self::AlertEpisode => "AlertEpisode",
+            Self::ScheduledMaintenance => "ScheduledMaintenance",
+            Self::SecurityCase => "SecurityCase",
+        }
+    }
+
+    /// How a sentence names one.
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Incident => "incident",
+            Self::Alert => "alert",
+            Self::IncidentEpisode => "incident episode",
+            Self::AlertEpisode => "alert episode",
+            Self::ScheduledMaintenance => "scheduled maintenance event",
+            Self::SecurityCase => "security case",
+        }
+    }
+
+    /// The column its state timeline, its notes and its other parts name it by.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentId",
+            Self::Alert => "alertId",
+            Self::IncidentEpisode => "incidentEpisodeId",
+            Self::AlertEpisode => "alertEpisodeId",
+            Self::ScheduledMaintenance => "scheduledMaintenanceId",
+            Self::SecurityCase => "securityCaseId",
+        }
+    }
+
+    /// The project of the record `$1`, read as OneUptime: only to tell which project a press
+    /// is about; nothing of it is told before the member is known.
+    const fn project_sql(self) -> &'static str {
+        match self {
+            Self::Incident => {
+                r#"SELECT "projectId" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            Self::Alert => {
+                r#"SELECT "projectId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            Self::IncidentEpisode => {
+                r#"SELECT "projectId" FROM "IncidentEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            Self::AlertEpisode => {
+                r#"SELECT "projectId" FROM "AlertEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            Self::ScheduledMaintenance => {
+                r#"SELECT "projectId" FROM "ScheduledMaintenance" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            Self::SecurityCase => {
+                r#"SELECT "projectId" FROM "SecurityCase" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+        }
+    }
+
+    /// Whether the record `$1` is private (only incidents, alerts and their episodes can be).
+    const fn is_private_sql(self) -> Option<&'static str> {
+        match self {
+            Self::Incident => Some(r#"SELECT "isPrivate" FROM "Incident" WHERE "_id" = $1"#),
+            Self::Alert => Some(r#"SELECT "isPrivate" FROM "Alert" WHERE "_id" = $1"#),
+            Self::IncidentEpisode => {
+                Some(r#"SELECT "isPrivate" FROM "IncidentEpisode" WHERE "_id" = $1"#)
+            }
+            Self::AlertEpisode => {
+                Some(r#"SELECT "isPrivate" FROM "AlertEpisode" WHERE "_id" = $1"#)
+            }
+            Self::ScheduledMaintenance | Self::SecurityCase => None,
+        }
+    }
+}
+
+/// What a record that is not there is answered with (`getNotFoundReason`).
+pub fn not_found_refusal(kind: ChatRecordKind, action: &str) -> ChatRefusal {
+    ChatRefusal::Said(format!(
+        "Could not {action}: the {} was not found. It may have been deleted.",
+        kind.noun()
+    ))
+}
+
+/// The member `chat_user_id` acts as on the record `record_id` of `kind`: in the record's own
+/// project, which must be connected to `workspace` - a button acts in the project of the record
+/// it is about. A record that is gone, or of a project this workspace is not connected to, is
+/// answered as not found, so a press tells nothing of another project.
+pub async fn member_for_record(
+    pool: &PgPool,
+    auth: Option<&dyn AuthResolver>,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    action: &str,
+) -> Result<ChatMember, ChatRefusal> {
+    let project_id: Option<Uuid> = sqlx::query_scalar(kind.project_sql())
+        .bind(record_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| unreadable(&e))?;
+    let Some(project_id) = project_id else {
+        return Err(not_found_refusal(kind, action));
+    };
+    if !connected_projects(pool, workspace)
+        .await?
+        .contains(&project_id)
+    {
+        return Err(not_found_refusal(kind, action));
+    }
+    let Some(user_id) = connected_account(pool, workspace, project_id, chat_user_id).await? else {
+        return Err(ChatRefusal::NotConnected);
+    };
+    let props = member_props(pool, auth, project_id, user_id).await?;
+    Ok(ChatMember {
+        project_id,
+        user_id,
+        props,
+    })
+}
+
+/// What an action on a table this build does not know is answered with.
+fn missing_table(table_name: &str, action: &str) -> ChatRefusal {
+    tracing::error!(
+        table = table_name,
+        "A chat action names a table this build does not know."
+    );
+    ChatRefusal::Said(format!("Could not {action}. Please try again in a minute."))
+}
+
+/// A select of `columns`, with the record's id.
+fn select_of(columns: &[&str]) -> Map<String, Value> {
+    let mut select = Map::new();
+    select.insert("_id".to_owned(), Value::Bool(true));
+    for column in columns {
+        select.insert((*column).to_owned(), Value::Bool(true));
+    }
+    select
+}
+
+/// The record `record_id` of `kind` as `member` reads it, with `columns`: in their project,
+/// under their labels, owners and blocks, a private one only when they may see it. Refused,
+/// in the words the chats use (`getUnreadableRefusal`), when they may not: the permission they
+/// lack, a private record, one their access does not include. `action` completes "You do not
+/// have permission to ...".
+pub async fn read_as_member(
+    service: &PgService,
+    pool: &PgPool,
+    member: &ChatMember,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    columns: &[&str],
+    action: &str,
+) -> Result<Map<String, Value>, ChatRefusal> {
+    let Some(table) = find_table(kind.table()) else {
+        return Err(missing_table(kind.table(), action));
+    };
+    let mut query = Map::new();
+    query.insert("_id".to_owned(), json!(record_id.to_string()));
+    query.insert("projectId".to_owned(), json!(member.project_id.to_string()));
+    let select = select_of(columns);
+    match service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &member.props,
+            false,
+        )
+        .await
+    {
+        Ok(found) => {
+            if let Some(row) = found.rows.into_iter().next() {
+                return Ok(row);
+            }
+        }
+        Err(DbError::NotAuthorized(message)) => {
+            return Err(ChatRefusal::Said(format!(
+                "You do not have permission to {action}. {message}"
+            )))
+        }
+        Err(DbError::PaymentRequired(message)) => return Err(ChatRefusal::Said(message)),
+        Err(error) => return Err(failed(&error, action)),
+    }
+    Err(unreadable_refusal(pool, member, kind, record_id, action).await)
+}
+
+/// Why `member` could not read a record that is in their project (`getUnreadableRefusal`): it
+/// is private and they are none of its owners, or their access does not include it - limited
+/// to some labels, or to what they or their teams own. Only whether it is private and who owns
+/// it are read, as OneUptime: nothing of the record is told.
+async fn unreadable_refusal(
+    pool: &PgPool,
+    member: &ChatMember,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    action: &str,
+) -> ChatRefusal {
+    let noun = kind.noun();
+    if let (Some(sql), Some(private_kind)) = (kind.is_private_sql(), kind_of(kind.table())) {
+        if !should_bypass_record_privacy(&member.props) {
+            let is_private: Option<Option<bool>> = sqlx::query_scalar(sql)
+                .bind(record_id)
+                .fetch_optional(pool)
+                .await
+                .unwrap_or_default();
+            if is_private.flatten() == Some(true) {
+                let owners = format!(
+                    r#"SELECT (EXISTS (SELECT 1 FROM "{users}" WHERE "{key}" = $1 AND "userId" = $2 AND "deletedAt" IS NULL)
+                        OR EXISTS (SELECT 1 FROM "{teams}" WHERE "{key}" = $1 AND "teamId" = ANY($3) AND "deletedAt" IS NULL))"#,
+                    users = private_kind.owner_user_table,
+                    teams = private_kind.owner_team_table,
+                    key = private_kind.key,
+                );
+                let team_ids: Vec<Uuid> = member
+                    .props
+                    .user_team_ids
+                    .iter()
+                    .filter_map(|id| Uuid::try_parse(id).ok())
+                    .collect();
+                let is_owner: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(owners))
+                    .bind(record_id)
+                    .bind(member.user_id)
+                    .bind(&team_ids)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or(false);
+                if !is_owner {
+                    return ChatRefusal::Said(format!(
+                        "You do not have permission to {action}: this {noun} is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner."
+                    ));
+                }
+            }
+        }
+    }
+    ChatRefusal::Said(format!(
+        "You do not have permission to {action}: your access in this project does not include this {noun}. Ask a Project Admin for access to it."
+    ))
+}
+
+/// A write that failed for a reason that is no answer about the person: logged, and the
+/// person asked to try again.
+fn failed(error: &DbError, action: &str) -> ChatRefusal {
+    tracing::error!(error = %error, "A chat action failed.");
+    ChatRefusal::Unavailable(format!("Could not {action}. Please try again in a minute."))
+}
+
+/// What a refused write tells the person who asked for it.
+pub fn write_refusal(error: DbError, action: &str) -> ChatRefusal {
+    match error {
+        DbError::NotAuthorized(message) | DbError::Forbidden(message) => {
+            ChatRefusal::Said(format!("You do not have permission to {action}. {message}"))
+        }
+        DbError::PaymentRequired(message) => ChatRefusal::Said(message),
+        DbError::BadData(message) | DbError::NotFound(message) | DbError::Conflict(message) => {
+            ChatRefusal::Said(format!("Could not {action}: {message}"))
+        }
+        other => failed(&other, action),
+    }
+}
+
+/// Creates a `table_name` row of `data` in the member's project, as the member: through
+/// `PgService` with their props, so it is held to their permissions, the plan, private records,
+/// approvals and the table's hooks, as the same row made in the dashboard is. The row as it
+/// was saved, or why not, in the words the chat tells them.
+///
+/// `server_set` are columns OneUptime itself writes on the row - which chat message a note
+/// was saved from - after the member's own columns are checked.
+pub async fn create_as_member(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut data: Map<String, Value>,
+    server_set: Map<String, Value>,
+    action: &str,
+) -> Result<Map<String, Value>, ChatRefusal> {
+    let Some(table) = find_table(table_name) else {
+        return Err(missing_table(table_name, action));
+    };
+    data.insert("projectId".to_owned(), json!(member.project_id.to_string()));
+    let mut create_by = CreateBy::new(data, member.props.clone());
+    create_by.server_set_columns = server_set;
+    service
+        .create_with(table, create_by)
+        .await
+        .map(|created| created.record)
+        .map_err(|error| write_refusal(error, action))
+}
+
+/// Whether the member may create a `table_name` row of `data` in their project, asked without
+/// making it (`checkCallerMayCreate`): for a form that should not be opened for somebody who
+/// could not save it.
+pub async fn assert_may_create(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut data: Map<String, Value>,
+    action: &str,
+) -> Result<(), ChatRefusal> {
+    let Some(table) = find_table(table_name) else {
+        return Err(missing_table(table_name, action));
+    };
+    data.insert("projectId".to_owned(), json!(member.project_id.to_string()));
+    service
+        .check_caller_may_create(table, data, &member.props)
+        .await
+        .map_err(|error| write_refusal(error, action))
+}
+
+/// How many `table_name` rows matching `query` the member may read in their project; a read
+/// they are refused counts none (`countReadable`).
+pub async fn count_readable(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut query: Map<String, Value>,
+) -> u64 {
+    let Some(table) = find_table(table_name) else {
+        return 0;
+    };
+    query.insert("projectId".to_owned(), json!(member.project_id.to_string()));
+    match service
+        .count_by(table, query, None, &member.props, false)
+        .await
+    {
+        Ok(counted) => counted.count,
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => 0,
+        Err(error) => {
+            tracing::warn!(error = %error, table = table_name, "Could not count what a chat member may read.");
+            0
+        }
+    }
+}
+
+/// The `table_name` rows matching `query` the member may read in their project, with `select`,
+/// in `sort` order, at most `limit`; a read they are refused finds none (`findReadable`).
+pub async fn find_readable(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut query: Map<String, Value>,
+    select: &Map<String, Value>,
+    sort: &Map<String, Value>,
+    limit: u32,
+) -> Vec<Map<String, Value>> {
+    let Some(table) = find_table(table_name) else {
+        return Vec::new();
+    };
+    query.insert("projectId".to_owned(), json!(member.project_id.to_string()));
+    match service
+        .find_by(
+            table,
+            query,
+            Some(select),
+            Some(sort),
+            0,
+            limit,
+            &member.props,
+            false,
+        )
+        .await
+    {
+        Ok(found) => found.rows,
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(error = %error, table = table_name, "Could not list what a chat member may read.");
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_the_workspace_to_connect() {
+        assert_eq!(
+            ChatRefusal::NotConnected.text(ChatWorkspace::Slack("T1")),
+            "Please connect your Slack account in OneUptime before performing actions."
+        );
+        assert_eq!(
+            ChatRefusal::NotConnected.text(ChatWorkspace::MicrosoftTeams("tenant")),
+            "Please connect your Microsoft Teams account in OneUptime before performing actions."
+        );
+        assert_eq!(
+            ChatRefusal::Said("No.".to_owned()).text(ChatWorkspace::Slack("T1")),
+            "No."
+        );
+    }
+
+    #[test]
+    fn a_refused_write_says_what_was_refused() {
+        assert_eq!(
+            write_refusal(
+                DbError::NotAuthorized("You need one of these permissions: ProjectMember.".to_owned()),
+                "acknowledge this incident"
+            ),
+            ChatRefusal::Said(
+                "You do not have permission to acknowledge this incident. You need one of these permissions: ProjectMember.".to_owned()
+            )
+        );
+        assert_eq!(
+            write_refusal(
+                DbError::BadData("The incident is in this state already.".to_owned()),
+                "acknowledge this incident"
+            ),
+            ChatRefusal::Said(
+                "Could not acknowledge this incident: The incident is in this state already."
+                    .to_owned()
+            )
+        );
+        // Something passing is no answer about the person: they are asked to try again, and
+        // what acts on its own tries again itself.
+        assert_eq!(
+            write_refusal(
+                DbError::Database("connection reset".to_owned()),
+                "acknowledge this incident"
+            ),
+            ChatRefusal::Unavailable(
+                "Could not acknowledge this incident. Please try again in a minute.".to_owned()
+            )
+        );
+        assert_eq!(
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+                .text(ChatWorkspace::MicrosoftTeams("tenant")),
+            TRY_AGAIN_MESSAGE
+        );
+    }
+
+    #[test]
+    fn a_record_that_is_not_there_is_not_found() {
+        assert_eq!(
+            not_found_refusal(ChatRecordKind::AlertEpisode, "resolve this alert episode"),
+            ChatRefusal::Said(
+                "Could not resolve this alert episode: the alert episode was not found. It may have been deleted."
+                    .to_owned()
+            )
+        );
+    }
+}

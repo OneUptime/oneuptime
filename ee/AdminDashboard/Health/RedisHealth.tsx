@@ -85,7 +85,7 @@ const METRIC_INFO: Record<MetricInfoKey, MetricInfo> = {
   overallStatus: {
     title: "Overall status",
     body: translationKey(
-      "Valkey backs OneUptime's caching and queues. This card tracks reachability: Connected means this instance can reach Valkey; Unreachable means it can't, which stalls cache reads and queued jobs. There is no partial state here — it's a binary reachability check, not a degraded/healthy scale.",
+      "Valkey backs OneUptime's caching; background jobs are kept in PostgreSQL, not in Valkey. This card tracks reachability: Connected means this instance can reach Valkey; Unreachable means it can't, which stalls cache reads. There is no partial state here — it's a binary reachability check, not a degraded/healthy scale.",
     ),
   },
   memoryUtilization: {
@@ -109,25 +109,25 @@ const METRIC_INFO: Record<MetricInfoKey, MetricInfo> = {
   evictionPolicy: {
     title: "Eviction policy",
     body: translationKey(
-      "What Valkey does at the memory limit. Any allkeys-* or volatile-* policy discards keys to make room, silently losing cached data and queued job state. 'noeviction' instead rejects writes outright, so background jobs start failing.",
+      "What Valkey does at the memory limit. Any allkeys-* or volatile-* policy discards keys to make room, silently losing cached data. 'noeviction' instead rejects writes outright, so writes to the cache start failing.",
     ),
   },
   connections: {
     title: "Client connections",
     body: translationKey(
-      "Clients connected right now against the maxclients limit. Valkey refuses new connections once maxclients is reached, which stalls every OneUptime process that needs the cache or a job queue.",
+      "Clients connected right now against the maxclients limit. Valkey refuses new connections once maxclients is reached, which stalls every OneUptime process that needs the cache.",
     ),
   },
   blockedClients: {
     title: "Blocked clients",
     body: translationKey(
-      "Clients parked in a blocking command such as BLPOP — normal for job-queue workers waiting on work. A number far above your worker count suggests commands that are not completing.",
+      "Clients parked in a blocking command such as BLPOP. OneUptime's background jobs wait for work in PostgreSQL, not in Valkey, so a number that stays above zero suggests commands that are not completing.",
     ),
   },
   evictedKeys: {
     title: "Keys evicted",
     body: translationKey(
-      "Keys Valkey has discarded since it last restarted because it hit its memory limit. Any non-zero value means cached data or queued job state was lost. This counter only resets when Valkey restarts.",
+      "Keys Valkey has discarded since it last restarted because it hit its memory limit. Any non-zero value means cached data was lost. This counter only resets when Valkey restarts.",
     ),
   },
   rejectedConnections: {

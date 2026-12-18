@@ -447,19 +447,8 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
     }
 
-    // 10. Network Traffic (4 routes)
-    for (path, payload) in [
-        ("/network-traffic/summary", window.clone()),
-        (
-            "/network-traffic/find-address",
-            json!({"address": "10.0.0.1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
-        ),
-        ("/network-traffic/usage-summary", window.clone()),
-        ("/network-traffic/usage-list", window.clone()),
-    ] {
-        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
-        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
-    }
+    // The four Traffic routes read PostgreSQL too: `tests/network_traffic.rs` and
+    // `tests/wave4d_telemetry_and_exceptions.rs` ask them on real servers.
 
     // Validation & scope edge cases
     let (st_missing_key, _) = send_json(
@@ -753,13 +742,6 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     )
     .await?;
     assert!(!sent().contains("ILIKE"), "{}", sent());
-    read(
-        &router,
-        "/network-traffic/find-address",
-        json!({"query": " 10.0 "}),
-    )
-    .await?;
-    assert!(sent().contains("srcIp"), "{}", sent());
     for (by, sql) in [
         ("osName", "max(osName) AS dimVal"),
         ("browserName", "max(browserName) AS dimVal"),
@@ -2369,5 +2351,77 @@ async fn live_llm_conversations_list_detail_log_events_and_answer_stats(
     assert_eq!(stats_val["badAnswerCount"], 1);
     assert_eq!(stats_val["badAnswerPercent"], 50.0);
 
+    Ok(())
+}
+
+/// Somebody who may list recordings but not view them (Read RUM Session Replay, without Read
+/// RUM Session Replay Payload) is refused a recording, its chunks and its playback heartbeat in
+/// Node's words before anything is read; with the payload permission the same reads go on.
+#[tokio::test]
+async fn a_recording_is_played_only_by_those_who_may_view_recordings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let caller = |permissions: &'static str| {
+        [
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+            ("x-ou-permissions", permissions),
+        ]
+    };
+    let reads = [
+        (
+            "/telemetry/rum/session-replay/manifest",
+            json!({"sessionId": "sess-1"}),
+            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
+            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/heartbeat",
+            json!({"viewId": "00000000-0000-0000-0000-000000000001", "secondsWatched": 37}),
+            "You do not have permission to update session replay playback audit logs.",
+        ),
+    ];
+    for (path, body, words) in &reads {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &caller("ReadRumSessionReplay"),
+            Some(body.clone()),
+        )
+        .await?;
+        assert_eq!(
+            (
+                status,
+                serde_json::from_str::<Value>(&answer)?["message"].clone()
+            ),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(words)),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "nothing is read for a refused caller"
+    );
+    for (path, body, words) in &reads {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &caller("ReadRumSessionReplay,ReadRumSessionReplayPayload"),
+            Some(body.clone()),
+        )
+        .await?;
+        assert!(
+            status != StatusCode::UNPROCESSABLE_ENTITY && !answer.contains(words),
+            "{path}: {status} {answer}"
+        );
+    }
     Ok(())
 }

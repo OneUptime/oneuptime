@@ -495,45 +495,21 @@ impl PgPlatformStore {
         }))
     }
 
-    pub(crate) async fn pg_is_status_page_private_user_email(
-        &self,
-        status_page_id: &str,
-        email: &str,
-    ) -> StoreResult<bool> {
-        let Some(page_uuid) = id_of(status_page_id) else {
-            return Ok(false);
-        };
-        let found: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "StatusPagePrivateUser"
-               WHERE "statusPageId" = $1
-                 AND "deletedAt" IS NULL
-                 AND lower(TRIM("email")) = lower(TRIM($2))
-               LIMIT 1"#,
-        )
-        .bind(page_uuid)
-        .bind(email)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(failed)?;
-        Ok(found.is_some())
-    }
-
-    pub(crate) async fn pg_has_active_status_page_private_session(
+    pub(crate) async fn pg_signed_in_status_page_reader(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
-    ) -> StoreResult<bool> {
+    ) -> StoreResult<Option<String>> {
         let (Some(page_uuid), Some(session_uuid), Some(user_uuid)) = (
             id_of(status_page_id),
             id_of(session_id),
             id_of(private_user_id),
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
         let row = sqlx::query(
-            r#"SELECT s."additionalInfo"
+            r#"SELECT s."additionalInfo", u."email"
                FROM "StatusPagePrivateUserSession" s
                INNER JOIN "StatusPage" sp
                  ON sp."_id" = s."statusPageId"
@@ -577,6 +553,8 @@ impl PgPlatformStore {
                  )
                  AND (
                    sp."privateUserSessionLengthInHours" IS NULL
+                   -- A value outside what can be written, 1 hour to a year, is no limit.
+                   OR sp."privateUserSessionLengthInHours" NOT BETWEEN 1 AND 8760
                    OR s."createdAt" > NOW() - make_interval(hours => sp."privateUserSessionLengthInHours"::integer)
                  )
                LIMIT 1"#,
@@ -589,7 +567,7 @@ impl PgPlatformStore {
         .map_err(failed)?;
 
         let Some(row) = row else {
-            return Ok(false);
+            return Ok(None);
         };
         let additional_info: Option<Value> = row.try_get("additionalInfo").map_err(failed)?;
         let is_login_code = additional_info
@@ -597,7 +575,11 @@ impl PgPlatformStore {
             .and_then(|v| v.get("oneuptimeStatusPageSessionPurpose"))
             .and_then(Value::as_str)
             == Some("login-code");
-        Ok(!is_login_code)
+        if is_login_code {
+            return Ok(None);
+        }
+        let email: Option<String> = row.try_get("email").map_err(failed)?;
+        Ok(Some(email.unwrap_or_default().trim().to_string()))
     }
 
     pub(crate) async fn pg_validate_status_page_resource_ids(

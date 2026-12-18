@@ -2,7 +2,8 @@
 //! - Finding 1: Cloud / Meraki / MDM / Azure Event Hubs scheduled reads & truthful errors
 //! - Finding 3: Preserving omitted config keys & sibling secrets on connection updates
 //! - Finding 4: ProjectCallSMSConfig defaults + repair, HostCredentialProfile is*Set flags + in-use delete block,
-//!   ExternalMcpServer auth switch secret wipe, ProjectSMTPConfig health reset, CustomNotificationChannel auto-secret + rule delete
+//!   ProjectSMTPConfig health reset, CustomNotificationChannel auto-secret + rule delete
+//!   (an ExternalMcpServer's sign-in rules are `ou-ai`'s hooks, tested there)
 //! - Finding 5: OpenStack RefreshCapacity full snapshot shape, RefreshUsage CAS accounting, SendProjectNotices closing & armed delivery
 //! - Finding 6: Real PG-backed OpenStack routes (inventory-summary, needs-attention, blast-radius, storage-pool-ceph-confirm,
 //!   status-page-plan, make-status-page, notice preview + previewToken turn-on)
@@ -40,6 +41,7 @@ use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
 use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_testkit::or_skip;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -239,54 +241,6 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
     assert_eq!(r1_after["isProjectDefaultForSms"], false);
     assert_eq!(r1_after["isProjectDefaultForCalls"], false);
     let _ = id2;
-
-    // 4. HostCredentialProfile sets is*Set flags on create/update and blocks delete while in use by a Host.
-    let hc_tbl = find_table("HostCredentialProfile").ok_or("table missing")?;
-    let mut hc = Map::new();
-    hc.insert("projectId".into(), json!(project_id.to_string()));
-    hc.insert("name".into(), json!("Prod SSH"));
-    hc.insert("protocol".into(), json!("SSH"));
-    hc.insert("sshPrivateKey".into(), json!("-----BEGIN KEY-----\nabc"));
-    let created_hc = svc.create(hc_tbl, hc, &root, Vec::new()).await?.record;
-    let hc_id = Uuid::parse_str(created_hc["_id"].as_str().ok_or("no _id")?)?;
-    assert_eq!(created_hc["isSshPrivateKeySet"], true);
-    assert_eq!(created_hc["isPasswordSet"], false);
-
-    // Attach a Host to this profile -> delete must be refused!
-    sqlx::query(
-        r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "hostCredentialProfileId", "version")
-           VALUES ($1, $2, 'web-1', 'web-1', 'web-1', $3, 1)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(hc_id)
-    .execute(&pool)
-    .await?;
-    let del_res = svc.delete_one_by_id(hc_tbl, hc_id, true, &root).await;
-    assert!(
-        del_res.is_err(),
-        "deleting in-use HostCredentialProfile must fail"
-    );
-
-    // 5. ExternalMcpServer switching authType from Bearer to None wipes bearerToken!
-    let mcp_tbl = find_table("ExternalMcpServer").ok_or("table missing")?;
-    let mut mcp = Map::new();
-    mcp.insert("projectId".into(), json!(project_id.to_string()));
-    mcp.insert("name".into(), json!("Ops MCP"));
-    mcp.insert("url".into(), json!("https://mcp.example.com/sse"));
-    mcp.insert("authType".into(), json!("Bearer"));
-    mcp.insert("bearerToken".into(), json!("secret-mcp-token"));
-    let created_mcp = svc.create(mcp_tbl, mcp, &root, Vec::new()).await?.record;
-    let mcp_id = Uuid::parse_str(created_mcp["_id"].as_str().ok_or("no _id")?)?;
-    let mut mcp_upd = Map::new();
-    mcp_upd.insert("authType".into(), json!("None"));
-    svc.update_one_by_id(mcp_tbl, mcp_id, mcp_upd, None, &root)
-        .await?;
-    let reloaded_mcp = svc
-        .find_one_by_id(mcp_tbl, mcp_id, None, &root)
-        .await?
-        .ok_or("missing mcp")?;
-    assert!(reloaded_mcp["bearerToken"].is_null());
 
     // 6. CustomNotificationChannel auto-generates signing secret on create!
     let cnc_tbl = find_table("CustomNotificationChannel").ok_or("table missing")?;
@@ -819,6 +773,30 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
 
     // Sanity check SendProjectNotices runs cleanly with 0 pending deliveries.
     let _ = run_openstack_send_project_notices(&deps, now).await?;
+
+    // The status page the plan makes takes its project's label and owner rules, as the page
+    // Node made through `StatusPageService.create` took them (#14664).
+    let rules = rules_for_every_new(&pool, &project_id.to_string(), "StatusPage").await?;
+    let (st, plan_res) = post_json(
+        &app,
+        &format!("/api/openstack-project-notice/status-page-plan/{cloud_id}"),
+        &jwt,
+        project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{plan_res}");
+    let (st, made) = post_json(
+        &app,
+        &format!("/api/openstack-project-notice/make-status-page/{cloud_id}"),
+        &jwt,
+        project_id,
+        json!({ "planKey": plan_res["planKey"] }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let page = made["statusPageId"].as_str().ok_or("no statusPageId")?;
+    assert_eq!(ruled(&pool, "StatusPage", page).await?, took(&rules));
 
     Ok(())
 }

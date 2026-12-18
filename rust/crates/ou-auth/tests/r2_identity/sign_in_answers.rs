@@ -636,6 +636,16 @@ async fn a_session_is_renewed_and_refused_as_node_does() -> TestResult {
 /// blocked.".
 async fn sign_ins_refused_for_sso_or_a_block_say_so_in_nodes_words() -> TestResult {
     let app = App::new()?;
+    // A server that can send email: one that cannot refuses the sign-in link.
+    app.store
+        .set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
+            email_server_type: Some("Custom SMTP".to_string()),
+            smtp_host: Some("smtp.example.com".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@example.com".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..Default::default()
+        }));
     app.store
         .upsert_user(user("ada@example.com", &password())?)
         .await?;

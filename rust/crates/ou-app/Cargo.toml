@@ -22,6 +22,7 @@ ou-base-api.workspace = true
 ou-billing.workspace = true
 ou-blob.workspace = true
 ou-cache.workspace = true
+ou-code-host.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
@@ -30,6 +31,7 @@ ou-db-pg.workspace = true
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
+ou-domain-security = { version = "18.8.0", path = "../ou-domain-security" }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
 # The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
 ou-http-kit.workspace = true
@@ -51,6 +53,8 @@ ou-workers = { version = "18.8.0", path = "../ou-workers" }
 ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
+# OneUptime's own metrics are sent over OTLP (`own_telemetry`).
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -63,10 +67,16 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The Database Agent's own client, for the conversation it has with the server.
+ou-agent.workspace = true
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+# The approval inbox tests build a workflow engine with in-memory parts.
+ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
+reqwest.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
 tracing-subscriber.workspace = true

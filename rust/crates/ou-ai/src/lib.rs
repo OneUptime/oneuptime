@@ -15,53 +15,112 @@
 //!   model is given, each a note saying what it was, and a field held to its length.
 //! - `external_mcp_tools`: an external MCP server's tools as its row keeps them, and whether
 //!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
+//! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
+//!   the background jobs: a fix its run left undone is settled, saying why.
+//! - `adaptive_autonomy`: how much OneUptime AI may do without asking, as its record earns it: a
+//!   rule whose fixes stopped helping asks again, and a detector people keep dismissing is held
+//!   to a higher bar (Node's `AdaptiveAutonomyEvaluator`).
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
 //!   Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI, Code-Fix Server
 //!   APIs, Billing/Usage, LLM Providers, and External MCP Servers, with their records in memory
 //!   (not mounted: [`build_router`] serves the routes ported onto PostgreSQL).
+//! - `production_review`: production reviews of pull requests, ported a piece at a time ahead
+//!   of the reviews themselves: what a pull request changes, in the terms production can be
+//!   asked about (Node's `ProductionReviewDiff`).
+//! - `slo_budget`: what the SLOs of a change's services say about shipping it now - frozen, or
+//!   burning fast - and whether the change is a fix a freeze lets through (Node's
+//!   `SloBudgetPolicyCheck`), for the policy gateway and production reviews.
 //! - `store`, `tokens`, `daily_limits`, `daily_usage`, `usage`, `billing`, `api`, `hooks`: the
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
 //!   over them, and the AI models' hooks.
+//! - `command_switches`: whether a cluster's or a resource's own AI settings let OneUptime AI
+//!   run a command there, asked each time one is queued for its agent.
 //! - `import_query`: one query of an imported dashboard or alert rule converted to PromQL by
 //!   OneUptime AI, its answer checked and sent back once (Node's `ImportQueryConversion`).
 //! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
 //!   `AIService.executeWithLogging` does: [`ProjectLlm`], and [`AiService`] over the stores.
 
+pub mod adaptive_autonomy;
+pub(crate) mod agent_command;
 pub mod agentic;
+pub mod ai_context;
+pub mod ai_memory;
+pub mod ai_rules;
 pub mod api;
+pub mod ask_ai;
+pub mod ask_ai_ratings;
+pub mod auto_remediation;
 pub mod billing;
+pub mod change_impact;
+pub mod closed_loop;
 pub mod code_connect;
 pub mod code_fix;
+pub mod code_host_commits;
 pub mod code_task;
+pub mod code_webhooks;
+mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod external_mcp;
 pub mod external_mcp_tools;
+pub mod fix_rules;
 pub mod governance;
 pub mod hooks;
 pub mod import_query;
+pub mod insight_scan;
+pub mod insight_triage;
 pub mod insights_api;
 pub mod investigation;
+pub mod investigation_card;
+pub(crate) mod investigation_engine;
+pub mod investigation_fix;
+pub mod investigation_grading;
+pub mod investigation_impact;
+pub mod investigation_references;
+pub mod investigation_report;
+pub mod investigation_start;
+pub mod investigation_thread;
 pub mod llm;
+pub mod llm_connections;
+pub mod llm_context_window;
+pub mod llm_provider_choice;
+pub mod meaning;
 pub mod notifications;
 pub mod pipelines;
+pub mod policy_gateway;
+pub mod postmortem_memory;
+pub mod production_review;
 pub mod project_llm_backend;
 pub mod prompt_text;
+pub mod provider_exchanges;
 pub mod provider_test;
+pub mod recent_changes;
 pub mod redaction;
+pub(crate) mod redaction_readings;
 pub mod rejected_parameter;
 pub mod remediation;
+pub mod run_attempts;
 pub mod run_limits;
 pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
+pub mod service_knowledge;
+pub mod setup_actions;
+pub mod slo_budget;
+pub mod stack_frame_enricher;
 pub mod store;
+pub mod suspect_commits;
 pub mod telemetry;
+pub mod telemetry_ai;
 pub mod tokens;
+pub(crate) mod tool_frame;
 pub mod toolbox;
+pub mod unified_approval;
 pub mod usage;
+pub(crate) mod viewer;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -93,6 +152,10 @@ pub use agentic::{
     MIN_AGENTIC_MAX_STEPS, OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE,
 };
 pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
+pub use fix_rules::{
+    apply_rules_to_new_record, evaluate_rules_for_alert, evaluate_rules_for_incident,
+    RuleEvaluationOutcome,
+};
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
@@ -125,10 +188,14 @@ pub use hooks::ProjectAiDailyLimitsHooks;
 pub use investigation::{
     decide_ai_first_responder_hold, execute_queued_ai_run, extract_ruled_out_causes,
     release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
-    run_agentic_investigation, trigger_investigation_on_create, AiFirstResponderHoldDecision,
-    ExecutedInvestigationResult, InvestigationTriggerOutcome, AI_HOLD_OUTAGE_RECORD_COUNT,
+    run_agentic_investigation, AiFirstResponderHoldDecision, ExecutedInvestigationResult,
+    InvestigationServices, InvestigationToRun, QueuedRunServices, AI_HOLD_OUTAGE_RECORD_COUNT,
     AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS,
     DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
+};
+pub use investigation_start::{
+    catch_up_after_daily_limit, end_rule_waits, follow_changed_record,
+    trigger_investigation_on_create, InvestigationStarter, InvestigationTriggerOutcome,
 };
 pub use llm::{
     anthropic_adaptation_for_error, azure_endpoint_uses_v1_api, build_llm_ssrf_policy,
@@ -172,28 +239,26 @@ pub use notifications::{
 pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
-    ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
-    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
-    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
-    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
+    ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
     compute_remediation_plan_fingerprint, determine_approvals_needed, enqueue_ou_job,
-    evaluate_adaptive_autonomy_policy, evaluate_rules_for_alert, evaluate_rules_for_incident,
     is_valid_plan_fingerprint, post_remediation_feed, start_runbook_execution_in_pg,
-    AdaptiveAutonomyEvaluation, ApproveSuggestionOutcome, RuleEvaluationOutcome,
-    ADAPTIVE_AUTONOMY_COOLDOWN_HOURS, ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS,
-    ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO, ALREADY_APPROVED_FIRST_MESSAGE,
+    ApproveSuggestionOutcome, ALREADY_APPROVED_FIRST_MESSAGE,
     MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT, PLAN_CHANGED_MESSAGE,
     REMEDIATION_PLAN_FINGERPRINT_LENGTH,
 };
 pub use run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
-pub use run_queue::{queued_run_must_wait, QueuedAiRun};
-pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
+pub use run_queue::{
+    process_queued_runs, queued_run_must_wait, settle_stale_runs, QueuedAiRun, QueueingSkip,
+};
+pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm, ProjectLlmRelay};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
     AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
@@ -202,7 +267,7 @@ pub use store::{
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     InMemoryAiPipelinesStore, PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    SecurityCaseEvidenceRecord, UpsertConversationInput,
 };
 pub use telemetry::{
     build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,
@@ -246,6 +311,14 @@ pub enum AiError {
     /// HTTP 429 Too Many Requests.
     #[error("{0}")]
     TooManyRequests(String),
+    /// HTTP 429 Too Many Requests, with when to try again in `Retry-After`.
+    #[error("{message}")]
+    TooManyRequestsRetryAfter {
+        /// What the caller is told.
+        message: String,
+        /// Seconds until the caller may try again (`>= 1`).
+        retry_after_seconds: u64,
+    },
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -261,7 +334,9 @@ impl AiError {
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
-            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::TooManyRequests(_) | Self::TooManyRequestsRetryAfter { .. } => {
+                ExceptionCode::TooManyRequestsException
+            }
             Self::Internal(_) => ExceptionCode::ServerException,
         }
     }
@@ -327,7 +402,18 @@ impl IntoResponse for AiError {
         );
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(Value::Object(envelope.body))).into_response()
+        let mut response = (status, Json(Value::Object(envelope.body))).into_response();
+        if let Self::TooManyRequestsRetryAfter {
+            retry_after_seconds,
+            ..
+        } = self
+        {
+            response.headers_mut().insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from(retry_after_seconds.max(1)),
+            );
+        }
+        response
     }
 }
 

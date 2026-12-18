@@ -331,7 +331,8 @@ async fn header_counts_live_pg_full_parity_and_rbac() -> TestResult {
         .execute(&pool)
         .await?;
     }
-    for status in ["WaitingForApproval", "Completed"] {
+    // A run waiting for approval, as Node stored it, and one that is done.
+    for status in ["Waiting for Approval", "Succeeded"] {
         sqlx::query(
             r#"INSERT INTO "SecurityPlaybookRun" (
                    "_id", "version", "projectId", "securityCaseId", "status",
@@ -813,6 +814,7 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     .bind(format!("scp-{}", sec_prio.simple()))
     .execute(&pool)
     .await?;
+    let leaked_token_case = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityCase" (
                "_id", "version", "projectId", "title",
@@ -820,12 +822,28 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
                "createdAt", "updatedAt"
            ) VALUES ($1, 1, $2, 'Leaked Token', $3, $4, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(leaked_token_case)
     .bind(project_id)
     .bind(sec_open)
     .bind(sec_prio)
     .execute(&pool)
     .await?;
+    // A playbook run on it that waits for approval, as Node stored it, and one that is done.
+    for (name, status) in [("Contain", "Waiting for Approval"), ("Triage", "Succeeded")] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityPlaybookRun" (
+                   "_id", "version", "projectId", "securityCaseId", "playbookName", "status",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(leaked_token_case)
+        .bind(name)
+        .bind(status)
+        .execute(&pool)
+        .await?;
+    }
 
     let owner_str = owner_id.to_string();
     let proj_str = project_id.to_string();
@@ -890,6 +908,12 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     assert_eq!(
         body["openSecurityCases"]["items"][0]["title"],
         "Leaked Token"
+    );
+    // The playbook step waiting for approval, counted and listed.
+    assert_eq!(body["pendingSecurityApprovals"]["count"], 1);
+    assert_eq!(
+        body["pendingSecurityApprovals"]["items"][0]["playbookName"],
+        "Contain"
     );
 
     // 2. Owner filter (`owners` OwnedBy wire object): narrows to only incidents owned by owner_id.

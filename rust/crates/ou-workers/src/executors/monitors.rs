@@ -6,7 +6,10 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::monitor_status_follow_up;
+use crate::executors::monitor_status_timelines;
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
+use crate::executors::probe_major_release;
 use crate::executors::stored_checks::{self, StoredCheckLimits};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
@@ -15,7 +18,7 @@ use crate::user_notifications::{
     UserNotificationService,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -29,10 +32,17 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
-const SERVER_MONITOR_STALE_MINUTES: i64 = 5;
-const TEMPLATE_CHANGE_STALE_MINUTES: i64 = 30;
-const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 1;
-const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 24;
+/// A change Running that has not written anything for this long was left by a worker that
+/// stopped (`MONITOR_TEMPLATE_CHANGE_STALE_RUNNING_MS`).
+const TEMPLATE_CHANGE_STALE_RUNNING_MINUTES: i64 = 5;
+/// A change that has gone quiet this long is looked at (`MONITOR_TEMPLATE_CHANGE_STALE_QUEUED_MS`).
+const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 2;
+/// A change Queued this long fails (`MONITOR_TEMPLATE_CHANGE_MAX_QUEUED_MS`).
+const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 6;
+/// How often a change left behind is picked up again (`MAX_MONITOR_TEMPLATE_CHANGE_RESUMES`).
+const MAX_TEMPLATE_CHANGE_RESUMES: i32 = 3;
+/// Why a monitor was not reached when the change failed (`MONITOR_NOT_REACHED_FAILED`).
+const MONITOR_NOT_REACHED_FAILED: &str = "The change stopped before it finished.";
 const RUN_TEMPLATE_CHANGES_JOB_NAME: &str = "MonitorTemplate:RunTemplateChanges";
 const CHECK_PROBE_STATUS_JOB_NAME: &str = "ProbeStatusMonitor:CheckProbeStatus";
 const EVENT_PROBE_STATUS_CHANGED_OWNER: &str =
@@ -45,21 +55,21 @@ const RECEIVING_RECONNECT_GRACE_MS: i64 = 2 * 60 * 1_000;
 const RECEIVING_OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60 * 1_000;
 const RECEIVING_MAX_EXTENSION_MS: i64 = 24 * 60 * 60 * 1_000;
 
-/// Registers executors for [`JobDomain::Monitor`], [`JobDomain::Probe`],
-/// [`JobDomain::TelemetryMonitor`], and [`JobDomain::Slo`].
+/// Registers executors for [`JobDomain::Monitor`], [`JobDomain::Probe`] and
+/// [`JobDomain::TelemetryMonitor`]. The SLO domain's one job, `Slo:EvaluateSlos`, is
+/// `ou_domain_platform`'s ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
 pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(MonitorsExecutor { deps: deps.clone() });
     for domain in [
         JobDomain::Monitor,
         JobDomain::Probe,
         JobDomain::TelemetryMonitor,
-        JobDomain::Slo,
     ] {
         registry.register_domain(domain, Arc::clone(&executor));
     }
 }
 
-/// Executes monitor, probe, telemetry monitor, and SLO domain jobs.
+/// Executes monitor, probe and telemetry monitor domain jobs.
 #[derive(Debug, Clone)]
 pub struct MonitorsExecutor {
     deps: ExecutorDeps,
@@ -81,7 +91,8 @@ impl DomainJobExecutor for MonitorsExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
             "Monitor:KeepCurrentStateConsistent" => {
-                keep_current_state_consistent(&self.deps, &ctx.deadline).await?
+                return monitor_status_timelines::keep_current_state_consistent(&self.deps, ctx)
+                    .await;
             }
             "Monitor:TrimAgedStoredChecks" => {
                 return stored_checks::trim_aged_stored_checks(
@@ -112,31 +123,25 @@ impl DomainJobExecutor for MonitorsExecutor {
             }
             "MonitorTemplate:RunTemplateChanges" => run_template_changes(&self.deps, ctx).await?,
             "MonitorStatusTimeline:FollowUpStatusChanges" => {
-                follow_up_status_changes(&self.deps, ctx).await?
-            }
-            "IncomingRequestMonitor:CheckHeartbeat" => {
-                check_incoming_request_heartbeat(&self.deps, &ctx.deadline).await?
-            }
-            "IncomingEmailMonitor:CheckOnlineStatus" => {
-                check_incoming_email_online_status(&self.deps, &ctx.deadline).await?
-            }
-            "ServerMonitor:CheckOnlineStatus" => {
-                check_server_monitor_online_status(&self.deps, &ctx.deadline).await?
+                monitor_status_follow_up::follow_up_status_changes(&self.deps, ctx).await?
             }
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }
-            "Probe:UpdateBehind" => update_probe_behind(&self.deps, &ctx.deadline).await?,
-            "Probe:NotifyMajorReleaseBehind" => {
-                notify_probe_major_release_behind(&self.deps, &ctx.deadline).await?
+            "IncomingEmailMonitor:CheckOnlineStatus"
+            | "IncomingRequestMonitor:CheckHeartbeat"
+            | "Probe:UpdateBehind"
+            | "ProbeStatusMonitor:CheckProbeStatus"
+            | "ServerMonitor:CheckOnlineStatus"
+            | "TelemetryMonitor:MonitorTelemetryMonitor" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_monitor, whose executor for it this process did not register.",
+                    spec.name
+                )));
             }
-            "ProbeStatusMonitor:CheckProbeStatus" => {
-                check_probe_status_monitors(&self.deps, &ctx.deadline).await?
+            probe_major_release::PROBE_MAJOR_RELEASE_JOB_NAME => {
+                return probe_major_release::run(&self.deps, ctx).await;
             }
-            "TelemetryMonitor:MonitorTelemetryMonitor" => {
-                monitor_telemetry_monitors(&self.deps, &ctx.deadline).await?
-            }
-            "Slo:EvaluateSlos" => evaluate_slos(&self.deps, &ctx.deadline).await?,
             _ => {
                 return Err(HandlerError::Failed(format!(
                     "MonitorsExecutor received unexpected job {}",
@@ -152,43 +157,11 @@ impl DomainJobExecutor for MonitorsExecutor {
     }
 }
 
-/// `Monitor:KeepCurrentStateConsistent` (`run_on_startup: true`): reconciles any
-/// `Monitor.currentMonitorStatusId` that drifted from its latest `MonitorStatusTimeline`.
-async fn keep_current_state_consistent(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let res = sqlx::query(
-        r#"WITH latest AS (
-               SELECT DISTINCT ON ("monitorId")
-                      "monitorId",
-                      "monitorStatusId"
-               FROM "MonitorStatusTimeline"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "monitorId", "startsAt" DESC NULLS LAST, "createdAt" DESC
-           )
-           UPDATE "Monitor" AS m
-           SET "currentMonitorStatusId" = latest."monitorStatusId",
-               "updatedAt" = NOW()
-           FROM latest
-           WHERE m."_id" = latest."monitorId"
-             AND m."deletedAt" IS NULL
-             AND m."currentMonitorStatusId" IS DISTINCT FROM latest."monitorStatusId""#,
-    )
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Sweeps stale `MonitorTemplateChange` runs:
-/// 1. Fails `'Running'` rows stuck beyond `TEMPLATE_CHANGE_STALE_MINUTES`.
-/// 2. Fails `'Queued'` rows older than 24 hours.
-/// 3. Re-enqueues `'Queued'` rows older than 1 minute onto `MonitorTemplate:RunTemplateChanges`
-///    (`#14423` Finding 3, matching `MonitorTemplateChangeRunner.sweep`).
+/// `MonitorTemplate:SweepTemplateChanges` (`MonitorTemplateChangeRunner.sweep`), every minute:
+/// the backstop of changes of monitors' template. A change that has gone quiet is picked up
+/// where it stopped (a Running change resumes past the monitors it dealt with, which are
+/// never touched again), up to three times, and one that cannot go on fails with a sentence
+/// saying what was kept and how to try the rest again.
 async fn sweep_template_changes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -197,102 +170,165 @@ async fn sweep_template_changes(
         return Ok(0);
     }
     let now = Utc::now();
-    let running_cutoff = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_MINUTES);
-    let failed_running = sqlx::query(
-        r#"UPDATE "MonitorTemplateChange"
-           SET "status" = 'Failed',
-               "error" = 'Template change timed out while running.',
-               "completedAt" = NOW(),
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "MonitorTemplateChange"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND COALESCE("startedAt", "createdAt") < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(running_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?
-    .rows_affected();
-
-    let max_queued_cutoff = now - ChronoDuration::hours(TEMPLATE_CHANGE_MAX_QUEUED_HOURS);
-    let failed_queued = sqlx::query(
-        r#"UPDATE "MonitorTemplateChange"
-           SET "status" = 'Failed',
-               "error" = 'The change waited too long to start. Nothing was changed: start it again.',
-               "completedAt" = NOW(),
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "MonitorTemplateChange"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Queued'
-                 AND "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(max_queued_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?
-    .rows_affected();
-
-    let requeue_cutoff = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_QUEUED_MINUTES);
-    let queued_rows = sqlx::query(
-        r#"SELECT "_id", "projectId"
+    let quiet_before = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_QUEUED_MINUTES);
+    let stale = sqlx::query(
+        r#"SELECT "_id", "projectId", "status", "resumeCount", "createdAt", "updatedAt",
+                  "monitorIds", "results", "progress"
            FROM "MonitorTemplateChange"
            WHERE "deletedAt" IS NULL
-             AND "status" = 'Queued'
+             AND "status" IN ('Queued', 'Running')
              AND "updatedAt" < $1
-             AND "createdAt" >= $2
            ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $3"#,
+           LIMIT 10000"#,
     )
-    .bind(requeue_cutoff)
-    .bind(max_queued_cutoff)
-    .bind(BATCH_LIMIT)
+    .bind(quiet_before)
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
 
-    let mut requeued = 0u64;
-    if !queued_rows.is_empty() {
-        let queue = PgJobQueue::new(deps.pool.clone());
-        let _ = queue.ensure_schema().await;
-        for row in queued_rows {
-            if deadline.has_passed() {
-                break;
+    let mut picked_up = 0_u64;
+    let queue = PgJobQueue::new(deps.pool.clone());
+    let _ = queue.ensure_schema().await;
+    for row in stale {
+        if deadline.has_passed() {
+            break;
+        }
+        let change_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let status: String = row.try_get("status").map_err(failed)?;
+        let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
+        let updated_at: DateTime<Utc> = row.try_get("updatedAt").map_err(failed)?;
+        if status == "Running" {
+            if now - updated_at < ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_RUNNING_MINUTES) {
+                continue;
             }
-            let change_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let mut job = EnqueueJob::new(
-                QueueName::Worker.as_str(),
-                json!({
-                    "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
-                    "data": {
-                        "projectId": project_id.to_string(),
-                        "monitorTemplateChangeId": change_id.to_string(),
-                    }
-                }),
-            );
-            job.idempotency_key = Some(format!("monitor-template-change:sweep:{change_id}"));
-            if queue.enqueue(&job).await.is_ok() {
-                requeued = requeued.saturating_add(1);
+            let resume_count: i32 = row.try_get("resumeCount").map_err(failed)?;
+            if resume_count >= MAX_TEMPLATE_CHANGE_RESUMES {
+                fail_template_change(
+                    &deps.pool,
+                    &row,
+                    "The change stopped before it finished, more often than it is picked up again. What it changed is kept: retry the monitors it did not reach.",
+                )
+                .await;
+                continue;
             }
+            sqlx::query(
+                r#"UPDATE "MonitorTemplateChange"
+                   SET "resumeCount" = "resumeCount" + 1,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "status" = 'Running'"#,
+            )
+            .bind(change_id)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        } else if now - created_at > ChronoDuration::hours(TEMPLATE_CHANGE_MAX_QUEUED_HOURS) {
+            fail_template_change(
+                &deps.pool,
+                &row,
+                "The change waited too long to start. Nothing was changed: start it again.",
+            )
+            .await;
+            continue;
+        }
+        // Run it again, under the key a change is queued with, so a change whose job is
+        // still queued or running is not queued twice.
+        let mut job = EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({
+                "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
+                "data": {
+                    "projectId": project_id.to_string(),
+                    "monitorTemplateChangeId": change_id.to_string(),
+                }
+            }),
+        );
+        job.idempotency_key = Some(format!("monitor-template-change:{change_id}"));
+        match queue.enqueue(&job).await {
+            Ok(_) => picked_up += 1,
+            Err(error) => tracing::error!(
+                error = %error,
+                "Monitor template change: could not queue change {change_id} again; the next sweep tries again."
+            ),
         }
     }
+    Ok(picked_up)
+}
 
-    Ok(failed_running
-        .saturating_add(failed_queued)
-        .saturating_add(requeued))
+/// Fails a change that cannot go on (`failChange`): every monitor it did not reach is listed
+/// as not reached, because the change stopped before it finished, and the change says why.
+/// What it changed is kept. A failure to record it is logged; the next sweep tries again.
+async fn fail_template_change(pool: &PgPool, row: &sqlx::postgres::PgRow, message: &str) {
+    let change_id: Option<Uuid> = row.try_get("_id").ok();
+    let monitor_ids: Vec<String> = row
+        .try_get::<Option<Value>, _>("monitorIds")
+        .ok()
+        .flatten()
+        .and_then(|ids| ids.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.as_str().map(ToString::to_string))
+        .collect();
+    let mut results = row
+        .try_get::<Option<Value>, _>("results")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "lines": [], "processedCount": 0 }));
+    let mut progress = row
+        .try_get::<Option<Value>, _>("progress")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let processed = results
+        .get("processedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let mut not_reached = progress
+        .get("notReached")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut lines = results
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for monitor_id in monitor_ids.iter().skip(processed) {
+        lines.push(json!({
+            "monitorId": monitor_id,
+            "outcome": "notReached",
+            "reason": MONITOR_NOT_REACHED_FAILED,
+        }));
+        not_reached += 1;
+    }
+    results["lines"] = Value::Array(lines);
+    results["processedCount"] = json!(monitor_ids.len());
+    progress["total"] = json!(monitor_ids.len());
+    progress["processed"] = json!(monitor_ids.len());
+    progress["notReached"] = json!(not_reached);
+    let written = sqlx::query(
+        r#"UPDATE "MonitorTemplateChange"
+           SET "status" = 'Failed',
+               "error" = $2,
+               "results" = $3,
+               "progress" = $4,
+               "completedAt" = NOW(),
+               "updatedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(change_id)
+    .bind(message)
+    .bind(&results)
+    .bind(&progress)
+    .execute(pool)
+    .await;
+    if let Err(error) = written {
+        tracing::error!(
+            error = %error,
+            "Monitor template change {change_id:?}: could not record that it failed."
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2126,594 +2162,26 @@ async fn resolve_removed_criteria_in_worker(
     (resolved_inc, resolved_alrt)
 }
 
-/// Follows up on a monitor status timeline change (one-off job, `#14433`):
-/// 1. Syncs `Monitor.currentMonitorStatusId` with the latest `MonitorStatusTimeline` row.
-/// 2. Ensures a `MonitorFeed` row (`MonitorStatusUpdated`) exists for the transition.
-/// 3. Stamps `NetworkDevice.currentMonitorStatusId` for bound devices and marks affected
-///    `NetworkSite.nextRollupDueAt = NOW()` for prompt site status rollups.
-/// 4. Dispatches matching `WorkspaceNotificationRule` notifications (Slack / Teams).
-/// 5. Notifies monitor owners when `MonitorStatusTimeline.isOwnerNotified` is still `FALSE`.
-async fn follow_up_status_changes(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let monitor_id = data
-        .get("monitorId")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(id) = monitor_id else {
-        return Ok(0);
-    };
-    let timeline_id_hint = data
-        .get("monitorStatusTimelineId")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-
-    let res = sqlx::query(
-        r#"UPDATE "Monitor" AS m
-           SET "currentMonitorStatusId" = tl."monitorStatusId",
-               "updatedAt" = NOW()
-           FROM (
-               SELECT "monitorStatusId"
-               FROM "MonitorStatusTimeline"
-               WHERE "monitorId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "startsAt" DESC NULLS LAST, "createdAt" DESC
-               LIMIT 1
-           ) AS tl
-           WHERE m."_id" = $1
-             AND m."deletedAt" IS NULL
-             AND m."currentMonitorStatusId" IS DISTINCT FROM tl."monitorStatusId""#,
-    )
-    .bind(id)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let mut actions = res.rows_affected();
-
-    // Load monitor + latest (or referenced) timeline row + status metadata.
-    let info_row = sqlx::query(
-        r#"SELECT m."projectId",
-                  COALESCE(m."name", 'Monitor') AS "monitorName",
-                  COALESCE(m."description", '') AS "monitorDescription",
-                  tl."_id" AS "timelineId",
-                  tl."monitorStatusId",
-                  COALESCE(tl."rootCause", '') AS "rootCause",
-                  COALESCE(tl."isOwnerNotified", FALSE) AS "isOwnerNotified",
-                  COALESCE(ms."name", 'Unknown') AS "statusName",
-                  COALESCE(ms."color", '#6b7280') AS "statusColor"
-           FROM "Monitor" m
-           JOIN "MonitorStatusTimeline" tl
-             ON tl."monitorId" = m."_id" AND tl."deletedAt" IS NULL
-           LEFT JOIN "MonitorStatus" ms
-             ON ms."_id" = tl."monitorStatusId" AND ms."deletedAt" IS NULL
-           WHERE m."_id" = $1
-             AND m."deletedAt" IS NULL
-             AND ($2::uuid IS NULL OR tl."_id" = $2)
-           ORDER BY tl."startsAt" DESC NULLS LAST, tl."createdAt" DESC
-           LIMIT 1"#,
-    )
-    .bind(id)
-    .bind(timeline_id_hint)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let Some(info) = info_row else {
-        return Ok(actions);
-    };
-
-    let project_id: Uuid = info.try_get("projectId").map_err(failed)?;
-    let monitor_name: String = info.try_get("monitorName").map_err(failed)?;
-    let monitor_description: String = info.try_get("monitorDescription").map_err(failed)?;
-    let timeline_id: Uuid = info.try_get("timelineId").map_err(failed)?;
-    let status_id: Uuid = info.try_get("monitorStatusId").map_err(failed)?;
-    let root_cause: String = info.try_get("rootCause").map_err(failed)?;
-    let is_owner_notified: bool = info.try_get("isOwnerNotified").map_err(failed)?;
-    let status_name: String = info.try_get("statusName").map_err(failed)?;
-    let status_color: String = info.try_get("statusColor").map_err(failed)?;
-
-    // 1. Ensure a MonitorFeed row exists for this status update (idempotent over a short window).
-    let feed_info = format!("**{monitor_name}** status changed to **{status_name}**.");
-    let recent_feed_exists: Option<i32> = sqlx::query_scalar(
-        r#"SELECT 1 FROM "MonitorFeed"
-           WHERE "monitorId" = $1
-             AND "monitorFeedEventType" = 'MonitorStatusUpdated'
-             AND "feedInfoInMarkdown" = $2
-             AND "createdAt" >= NOW() - INTERVAL '30 seconds'
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(id)
-    .bind(&feed_info)
-    .fetch_optional(&deps.pool)
-    .await
-    .unwrap_or(None);
-
-    if recent_feed_exists.is_none() {
-        let display_color: String = status_color.chars().take(10).collect();
-        let more_info = (!root_cause.trim().is_empty()).then(|| root_cause.clone());
-        let _ = sqlx::query(
-            r#"INSERT INTO "MonitorFeed" (
-                   "_id", "projectId", "monitorId", "feedInfoInMarkdown",
-                   "moreInformationInMarkdown", "monitorFeedEventType", "displayColor",
-                   "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES (
-                   $1, $2, $3, $4,
-                   $5, 'MonitorStatusUpdated', $6,
-                   NOW(), 1, 'System', NOW(), NOW()
-               )"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(id)
-        .bind(&feed_info)
-        .bind(&more_info)
-        .bind(&display_color)
-        .execute(&deps.pool)
-        .await;
-        actions = actions.saturating_add(1);
-    }
-
-    // 2. Sync bound NetworkDevice.currentMonitorStatusId and schedule NetworkSite rollup.
-    let updated_site_ids: Vec<Option<Uuid>> = sqlx::query_scalar(
-        r#"UPDATE "NetworkDevice" nd
-           SET "currentMonitorStatusId" = $2,
-               "updatedAt" = NOW()
-           WHERE nd."projectId" = $1
-             AND nd."deletedAt" IS NULL
-             AND nd."currentMonitorStatusId" IS DISTINCT FROM $2
-             AND (
-                 nd."_id" IN (
-                     SELECT "networkDeviceId" FROM "Monitor"
-                     WHERE "_id" = $3 AND "networkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
-                     UNION
-                     SELECT "autoProvisionedNetworkDeviceId" FROM "Monitor"
-                     WHERE "_id" = $3 AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
-                     UNION
-                     SELECT "networkDeviceId" FROM "MonitorNetworkDevice"
-                     WHERE "monitorId" = $3 AND "deletedAt" IS NULL
-                 )
-             )
-           RETURNING nd."siteId""#,
-    )
-    .bind(project_id)
-    .bind(status_id)
-    .bind(id)
-    .fetch_all(&deps.pool)
-    .await
-    .unwrap_or_default();
-
-    let affected_sites: Vec<Uuid> = updated_site_ids.into_iter().flatten().collect();
-    if !affected_sites.is_empty() {
-        let _ = sqlx::query(
-            r#"UPDATE "NetworkSite"
-               SET "nextRollupDueAt" = NOW(),
-                   "updatedAt" = NOW()
-               WHERE "projectId" = $1
-                 AND "_id" = ANY($2)
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&affected_sites)
-        .execute(&deps.pool)
-        .await;
-    }
-
-    // 3. Dispatch WorkspaceNotificationRule notifications for Monitor status updates.
-    let monitor_label_ids: HashSet<String> = sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT "labelId" FROM "MonitorLabel" WHERE "monitorId" = $1"#,
-    )
-    .bind(id)
-    .fetch_all(&deps.pool)
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|u| u.to_string().to_ascii_lowercase())
-    .collect();
-
-    let rules = sqlx::query(
-        r#"SELECT "workspaceType", "notificationRule"
-           FROM "WorkspaceNotificationRule"
-           WHERE "projectId" = $1
-             AND "eventType" IN ('Monitor', 'MonitorStatusUpdated')
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(&deps.pool)
-    .await
-    .unwrap_or_default();
-
-    let view_monitor_link = format!(
-        "{}/dashboard/{}/monitors/{}",
-        deps.public_base_url(),
-        project_id,
-        id
-    );
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-
-    if !rules.is_empty() {
-        let md_msg = if root_cause.trim().is_empty() {
-            format!(
-                "**Monitor Status Changed**: [{monitor_name}]({view_monitor_link}) is now **{status_name}**."
-            )
-        } else {
-            format!(
-                "**Monitor Status Changed**: [{monitor_name}]({view_monitor_link}) is now **{status_name}**.\n\n**Root Cause**: {root_cause}"
-            )
-        };
-        let about = NotificationAbout {
-            project_id: Some(project_id),
-            ..NotificationAbout::default()
-        };
-        for rule in rules {
-            let Ok(workspace_type) = rule.try_get::<String, _>("workspaceType") else {
-                continue;
-            };
-            let Ok(rule_json) = rule.try_get::<Value, _>("notificationRule") else {
-                continue;
-            };
-            if !monitor_workspace_rule_matches(&rule_json, id, status_id, &monitor_label_ids) {
-                continue;
-            }
-            let channels = extract_workspace_rule_channel_ids(&rule_json);
-            for channel_id in channels {
-                let _ = notif_service
-                    .dispatcher()
-                    .send_workspace_dm(
-                        &workspace_type,
-                        &channel_id,
-                        &format!("[Monitor {status_name}] {monitor_name}"),
-                        &md_msg,
-                        &about,
-                    )
-                    .await;
-                actions = actions.saturating_add(1);
-            }
-        }
-    }
-
-    // 4. Notify monitor owners if this status transition hasn't notified owners yet.
-    if !is_owner_notified {
-        let claimed: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "MonitorStatusTimeline"
-               SET "isOwnerNotified" = TRUE,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND COALESCE("isOwnerNotified", FALSE) = FALSE
-                 AND "deletedAt" IS NULL
-               RETURNING "_id""#,
-        )
-        .bind(timeline_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .ok()
-        .flatten();
-
-        if claimed.is_some() {
-            let owner_ids: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT DISTINCT "userId" FROM (
-                       SELECT "userId" FROM "MonitorOwnerUser"
-                       WHERE "monitorId" = $1 AND "deletedAt" IS NULL
-                       UNION
-                       SELECT tm."userId"
-                       FROM "MonitorOwnerTeam" mot
-                       JOIN "TeamMember" tm ON tm."teamId" = mot."teamId"
-                       WHERE mot."monitorId" = $1
-                         AND mot."deletedAt" IS NULL
-                         AND tm."deletedAt" IS NULL
-                         AND COALESCE(tm."hasAcceptedInvitation", FALSE) = TRUE
-                   ) owners"#,
-            )
-            .bind(id)
-            .fetch_all(&deps.pool)
-            .await
-            .unwrap_or_default();
-
-            let subject = format!("[Monitor {status_name}] {monitor_name}");
-            let sms_message = format!("Monitor {monitor_name} is now {status_name}.");
-            let call_message = format!(
-                "This is a message from OneUptime. Monitor {monitor_name} is now {status_name}."
-            );
-            for user_id in owner_ids {
-                let mut vars = Map::new();
-                vars.insert("monitorName".to_string(), json!(monitor_name));
-                vars.insert("monitorDescription".to_string(), json!(monitor_description));
-                vars.insert("currentStatus".to_string(), json!(status_name));
-                vars.insert("rootCause".to_string(), json!(root_cause));
-                vars.insert("monitorViewLink".to_string(), json!(view_monitor_link));
-                let req = SendUserNotificationRequest {
-                    project_id,
-                    user_id,
-                    event_type: "Send monitor status changed notification when I am the owner of the monitor".to_string(),
-                    channels: NotificationChannelsScope::All,
-                    email_envelope: EmailEnvelope {
-                        subject: subject.clone(),
-                        is_subject_literal: true,
-                        template_type: Some("MonitorStatusChanged.hbs".to_string()),
-                        vars,
-                        body: None,
-                        language: None,
-                    },
-                    sms_message: sms_message.clone(),
-                    call_message: call_message.clone(),
-                    push_title: subject.clone(),
-                    push_body: sms_message.clone(),
-                    push_url: Some(view_monitor_link.clone()),
-                    whatsapp: None,
-                    telegram_html: None,
-                    workspace_markdown: None,
-                    about: NotificationAbout {
-                        project_id: Some(project_id),
-                        user_id: Some(user_id),
-                        ..NotificationAbout::default()
-                    },
-                };
-                if let Err(err) = notif_service.send_user_notification(&req).await {
-                    tracing::warn!(
-                        monitor_id = %id,
-                        user_id = %user_id,
-                        error = %err,
-                        "MonitorStatusTimeline:FollowUpStatusChanges owner notification failed"
-                    );
-                } else {
-                    actions = actions.saturating_add(1);
-                }
-            }
-        }
-    }
-
-    Ok(actions)
-}
-
-fn monitor_workspace_rule_matches(
-    rule: &Value,
-    monitor_id: Uuid,
-    status_id: Uuid,
-    monitor_label_ids: &HashSet<String>,
-) -> bool {
-    let should_post = rule
-        .get("shouldPostToExistingChannel")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    if !should_post {
-        return false;
-    }
-    let filters = rule
-        .get("filters")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    if filters.is_empty() {
-        return true;
-    }
-    let condition = rule
-        .get("filterCondition")
-        .and_then(Value::as_str)
-        .unwrap_or("All");
-    let mon_str = monitor_id.to_string().to_ascii_lowercase();
-    let status_str = status_id.to_string().to_ascii_lowercase();
-    let eval_filter = |f: &Value| -> bool {
-        let check_on = f.get("checkOn").and_then(Value::as_str).unwrap_or_default();
-        let vals: Vec<String> = match f.get("value") {
-            Some(Value::String(s)) => vec![s.trim().to_ascii_lowercase()],
-            Some(Value::Array(arr)) => arr
-                .iter()
-                .filter_map(|v| {
-                    v.as_str()
-                        .or_else(|| v.get("value").and_then(Value::as_str))
-                        .map(|s| s.trim().to_ascii_lowercase())
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if vals.is_empty() {
-            return true;
-        }
-        match check_on {
-            "Monitors" | "Monitor" => vals.contains(&mon_str),
-            "Monitor Status" | "MonitorStatus" => vals.contains(&status_str),
-            "Monitor Labels" | "Labels" => vals.iter().any(|v| monitor_label_ids.contains(v)),
-            _ => true,
-        }
-    };
-    if condition.eq_ignore_ascii_case("Any") {
-        filters.iter().any(eval_filter)
-    } else {
-        filters.iter().all(eval_filter)
-    }
-}
-
-fn extract_workspace_rule_channel_ids(rule: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let Some(channels) = rule.get("existingChannels").and_then(Value::as_array) else {
-        return out;
-    };
-    for ch in channels {
-        let candidate = ch
-            .as_str()
-            .or_else(|| ch.get("id").and_then(Value::as_str))
-            .or_else(|| ch.get("channelId").and_then(Value::as_str))
-            .or_else(|| ch.get("name").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(id) = candidate {
-            if seen.insert(id.to_string()) {
-                out.push(id.to_string());
-            }
-        }
-    }
-    out
-}
-
-/// Checks active incoming-request monitors and updates their heartbeat check timestamps.
-async fn check_incoming_request_heartbeat(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "incomingRequestMonitorHeartbeatCheckedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = 'Incoming Request'
-                 AND "disableActiveMonitoring" = FALSE
-                 AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND "disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND "isArchived" = FALSE
-               ORDER BY "incomingRequestMonitorHeartbeatCheckedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Checks active incoming-email monitors and updates their heartbeat check timestamps.
-async fn check_incoming_email_online_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "incomingEmailMonitorHeartbeatCheckedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = 'Incoming Email'
-                 AND "disableActiveMonitoring" = FALSE
-                 AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND "disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND "isArchived" = FALSE
-               ORDER BY "incomingEmailMonitorHeartbeatCheckedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Checks active server monitors whose heartbeat timed out and transitions them offline when configured.
-async fn check_server_monitor_online_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let stale_before = now - ChronoDuration::minutes(SERVER_MONITOR_STALE_MINUTES);
-    let rows = sqlx::query(
-        r#"SELECT m."_id", m."projectId", m."currentMonitorStatusId"
-           FROM "Monitor" AS m
-           WHERE m."deletedAt" IS NULL
-             AND m."monitorType" = 'Server'
-             AND m."disableActiveMonitoring" = FALSE
-             AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-             AND m."disableActiveMonitoringBecauseOfManualIncident" = FALSE
-             AND m."isArchived" = FALSE
-             AND m."serverMonitorRequestReceivedAt" IS NOT NULL
-             AND m."serverMonitorRequestReceivedAt" < $1
-           ORDER BY m."_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(stale_before)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut transitioned = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let monitor_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let current_status: Option<Uuid> = row.try_get("currentMonitorStatusId").map_err(failed)?;
-
-        let offline_status: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "MonitorStatus"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isOfflineState" = TRUE
-               ORDER BY "priority" ASC, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if let Some(offline_id) = offline_status {
-            if current_status != Some(offline_id) {
-                let tl_id = Uuid::new_v4();
-                sqlx::query(
-                    r#"INSERT INTO "MonitorStatusTimeline"
-                       ("_id", "version", "projectId", "monitorId", "monitorStatusId",
-                        "startsAt", "isOwnerNotified", "rootCause")
-                       VALUES ($1, 1, $2, $3, $4, $5, FALSE, 'Server monitor heartbeat timed out.')"#,
-                )
-                .bind(tl_id)
-                .bind(project_id)
-                .bind(monitor_id)
-                .bind(offline_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-
-                sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "currentMonitorStatusId" = $2,
-                           "updatedAt" = $3
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(monitor_id)
-                .bind(offline_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-                transitioned = transitioned.saturating_add(1);
-            }
-        }
-    }
-    Ok(transitioned)
-}
-
 /// Checks the shared Redis/Valkey post-downtime grace window for `Probe:UpdateConnectionStatus`
 /// (`ProbeConnectionDowntimeGrace.canMarkProbesDisconnected`). Fails open on cache error.
 pub async fn can_mark_probes_disconnected_in_cache(
     cache: &dyn CacheBackend,
     grace_secs: u64,
 ) -> bool {
-    let ticked_key = format!("{PROBE_GRACE_NAMESPACE}-ticked-recently");
-    let grace_key = format!("{PROBE_GRACE_NAMESPACE}-disconnect-grace");
-    let cooldown_key = format!("{PROBE_GRACE_NAMESPACE}-disconnect-grace-cooldown");
+    can_mark_disconnected_in_cache(cache, PROBE_GRACE_NAMESPACE, grace_secs).await
+}
+
+/// [`can_mark_probes_disconnected_in_cache`] under the keys of `namespace`: a job of its own,
+/// such as `Runner:UpdateLiveStatus` (`runner-connection-status`), keeps a grace of its own
+/// (`new ProbeConnectionDowntimeGrace(window, namespace)`).
+pub async fn can_mark_disconnected_in_cache(
+    cache: &dyn CacheBackend,
+    namespace: &str,
+    grace_secs: u64,
+) -> bool {
+    let ticked_key = format!("{namespace}-ticked-recently");
+    let grace_key = format!("{namespace}-disconnect-grace");
+    let cooldown_key = format!("{namespace}-disconnect-grace-cooldown");
 
     let ticked_recently = match cache.get(&ticked_key).await {
         Ok(val) => val,
@@ -2884,6 +2352,17 @@ pub fn compute_receiving_silence_cutoff_from_periods(
 }
 
 async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<Utc> {
+    read_silence_cutoff(pool, now, PROBE_OFFLINE_AFTER_MINUTES).await
+}
+
+/// The moment a source silent since is silent for `silence_minutes` of the time OneUptime was
+/// receiving (`ReceivingCoverage.getSilenceCutoff`): time OneUptime itself was down or behind
+/// does not count against it. With no gap, `silence_minutes` ago.
+pub(crate) async fn read_silence_cutoff(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    silence_minutes: i64,
+) -> DateTime<Utc> {
     let lookback_start = now - ChronoDuration::hours(25);
     let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query(
         r#"SELECT "startedAt", "lastReceivingAt"
@@ -2933,12 +2412,7 @@ async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<
     })
     .unwrap_or_default();
 
-    compute_receiving_silence_cutoff_from_periods(
-        &periods,
-        &loss_periods,
-        PROBE_OFFLINE_AFTER_MINUTES,
-        now,
-    )
+    compute_receiving_silence_cutoff_from_periods(&periods, &loss_periods, silence_minutes, now)
 }
 
 #[derive(Debug, Clone)]
@@ -3277,467 +2751,10 @@ async fn update_probe_connection_status(
     Ok(updated_count)
 }
 
-/// Clears probe lag markers when probes are disconnected and have no overdue checks.
-async fn update_probe_behind(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Probe"
-           SET "checksLateSince" = NULL,
-               "devicePollsLateSince" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Probe"
-               WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'disconnected'
-                 AND ("checksLateSince" IS NOT NULL OR "devicePollsLateSince" IS NOT NULL)
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Audits probes running behind the current major release.
-async fn notify_probe_major_release_behind(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Probe"
-           WHERE "deletedAt" IS NULL
-             AND "connectionStatus" = 'connected'
-             AND "reportedVersion" IS NOT NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// Evaluates monitors watching probe connectivity (`monitorType = 'Probe'`).
-async fn check_probe_status_monitors(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Monitor"
-           WHERE "deletedAt" IS NULL
-             AND "monitorType" = 'Probe'
-             AND "disableActiveMonitoring" = FALSE
-             AND "isArchived" = FALSE"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// All 19 telemetry, metric, and infrastructure monitor types scheduled by the telemetry sweep.
-const TELEMETRY_SWEEP_MONITOR_TYPES: [&str; 19] = [
-    "Logs",
-    "Metrics",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-];
-
-/// Schedules evaluation timestamps for all due telemetry & infrastructure monitors
-/// using keyset pagination until none remain or `deadline` passes (`#14431`).
-async fn monitor_telemetry_monitors(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    let now = Utc::now();
-    let next_at = now + ChronoDuration::minutes(1);
-    let types: Vec<&str> = TELEMETRY_SWEEP_MONITOR_TYPES.to_vec();
-    let mut after_id: Option<Uuid> = None;
-    let mut total_updated: u64 = 0;
-
-    while !deadline.has_passed() {
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT m."_id"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId"
-               WHERE m."deletedAt" IS NULL
-                 AND m."monitorType" = ANY($1::text[])
-                 AND m."disableActiveMonitoring" = FALSE
-                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND m."disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND m."isArchived" = FALSE
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = FALSE
-                 AND (m."telemetryMonitorNextMonitorAt" IS NULL OR m."telemetryMonitorNextMonitorAt" <= $2)
-                 AND ($3::uuid IS NULL OR m."_id" > $3)
-               ORDER BY m."_id" ASC
-               LIMIT $4"#,
-        )
-        .bind(&types)
-        .bind(now)
-        .bind(after_id)
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if ids.is_empty() {
-            break;
-        }
-        let page_len = ids.len() as i64;
-        after_id = ids.last().copied();
-
-        let res = sqlx::query(
-            r#"UPDATE "Monitor"
-               SET "telemetryMonitorLastMonitorAt" = $1,
-                   "telemetryMonitorNextMonitorAt" = $2,
-                   "updatedAt" = $1
-               WHERE "_id" = ANY($3::uuid[])"#,
-        )
-        .bind(now)
-        .bind(next_at)
-        .bind(&ids)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        total_updated += res.rows_affected();
-
-        if page_len < BATCH_LIMIT {
-            break;
-        }
-    }
-    Ok(total_updated)
-}
-
-/// Evaluates active due `ServiceLevelObjective` definitions and advances `nextEvaluationAt`.
-/// ClickHouse `SloHistory.metricName` constants (`SloHistoryMetricName.ts`).
-pub const SLO_HISTORY_METRIC_SLI_PERCENT: &str = "sli.percent";
-/// ClickHouse `SloHistory.metricName` for remaining error budget percentage.
-pub const SLO_HISTORY_METRIC_ERROR_BUDGET_REMAINING_PERCENT: &str =
-    "error.budget.remaining.percent";
-/// ClickHouse `SloHistory.metricName` for current burn rate.
-pub const SLO_HISTORY_METRIC_BURN_RATE: &str = "burn.rate";
-
-/// Builds the three ClickHouse `SloHistory` rows (`sli.percent`, `error.budget.remaining.percent`,
-/// `burn.rate`) for one evaluated SLO at minute-floored `now`.
-pub fn build_slo_history_rows(
-    project_id: Uuid,
-    slo_id: Uuid,
-    sli_percent: f64,
-    error_budget_remaining_percent: f64,
-    burn_rate: f64,
-    now: DateTime<Utc>,
-) -> Vec<Value> {
-    let bucket_start = now
-        .with_second(0)
-        .and_then(|dt| dt.with_nanosecond(0))
-        .unwrap_or(now);
-    let bucket_str = bucket_start.format("%Y-%m-%d %H:%M:%S").to_string();
-    let created_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
-    let version = u64::try_from(now.timestamp_millis().max(0)).unwrap_or(0);
-
-    let mut rows = Vec::with_capacity(3);
-    for (metric_name, val) in [
-        (SLO_HISTORY_METRIC_SLI_PERCENT, sli_percent),
-        (
-            SLO_HISTORY_METRIC_ERROR_BUDGET_REMAINING_PERCENT,
-            error_budget_remaining_percent,
-        ),
-        (SLO_HISTORY_METRIC_BURN_RATE, burn_rate),
-    ] {
-        if !val.is_finite() {
-            continue;
-        }
-        rows.push(json!({
-            "_id": Uuid::now_v7().to_string(),
-            "createdAt": created_str,
-            "projectId": project_id.to_string(),
-            "sloId": slo_id.to_string(),
-            "metricName": metric_name,
-            "bucketStart": bucket_str,
-            "value": val,
-            "version": version,
-        }));
-    }
-    rows
-}
-
-async fn evaluate_slos(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_eval = now + ChronoDuration::minutes(5);
-
-    type DueSloRow = (Uuid, Uuid, f64, i32, i32);
-    let due_slos: Vec<DueSloRow> = sqlx::query_as(
-        r#"SELECT "_id",
-                  "projectId",
-                  COALESCE("targetPercentage"::float8, 99.9),
-                  COALESCE("windowDays", 30),
-                  COALESCE("atRiskThresholdPercentage", 20)
-           FROM "ServiceLevelObjective"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "isArchived" = FALSE
-             AND ("nextEvaluationAt" IS NULL OR "nextEvaluationAt" <= $1)
-           ORDER BY "_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut evaluated = 0u64;
-    let mut history_rows: Vec<Value> = Vec::new();
-
-    for (slo_id, project_id, target_pct, window_days, at_risk_threshold_pct) in due_slos {
-        if deadline.has_passed() {
-            break;
-        }
-        let days = i64::from(window_days.max(1));
-        let window_start = now - ChronoDuration::days(days);
-        let burn_window_start = now - ChronoDuration::minutes(60);
-        let total_secs = (days as f64) * 86_400.0;
-
-        let monitor_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "monitorId"
-               FROM "ServiceLevelObjectiveMonitor"
-               WHERE "serviceLevelObjectiveId" = $1"#,
-        )
-        .bind(slo_id)
-        .fetch_all(&deps.pool)
-        .await
-        .unwrap_or_default();
-
-        let mut down_status_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "monitorStatusId"
-               FROM "ServiceLevelObjectiveDownMonitorStatus"
-               WHERE "serviceLevelObjectiveId" = $1"#,
-        )
-        .bind(slo_id)
-        .fetch_all(&deps.pool)
-        .await
-        .unwrap_or_default();
-
-        if down_status_ids.is_empty() {
-            down_status_ids = sqlx::query_scalar(
-                r#"SELECT "_id"
-                   FROM "MonitorStatus"
-                   WHERE "projectId" = $1
-                     AND "isOfflineState" = TRUE
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .fetch_all(&deps.pool)
-            .await
-            .unwrap_or_default();
-        }
-
-        let (down_secs_window, down_secs_60m) =
-            if monitor_ids.is_empty() || down_status_ids.is_empty() {
-                (0.0f64, 0.0f64)
-            } else {
-                let win_down: f64 = sqlx::query_scalar::<_, Option<f64>>(
-                    r#"SELECT COALESCE(SUM(
-                           EXTRACT(EPOCH FROM (
-                               LEAST(COALESCE("endsAt", $3), $3) - GREATEST("startsAt", $2)
-                           ))
-                       ), 0)::float8
-                       FROM "MonitorStatusTimeline"
-                       WHERE "monitorId" = ANY($1::uuid[])
-                         AND "deletedAt" IS NULL
-                         AND "monitorStatusId" = ANY($4::uuid[])
-                         AND "startsAt" < $3
-                         AND COALESCE("endsAt", $3) > $2"#,
-                )
-                .bind(&monitor_ids)
-                .bind(window_start)
-                .bind(now)
-                .bind(&down_status_ids)
-                .fetch_one(&deps.pool)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0.0)
-                .max(0.0);
-
-                let burn_down: f64 = sqlx::query_scalar::<_, Option<f64>>(
-                    r#"SELECT COALESCE(SUM(
-                           EXTRACT(EPOCH FROM (
-                               LEAST(COALESCE("endsAt", $3), $3) - GREATEST("startsAt", $2)
-                           ))
-                       ), 0)::float8
-                       FROM "MonitorStatusTimeline"
-                       WHERE "monitorId" = ANY($1::uuid[])
-                         AND "deletedAt" IS NULL
-                         AND "monitorStatusId" = ANY($4::uuid[])
-                         AND "startsAt" < $3
-                         AND COALESCE("endsAt", $3) > $2"#,
-                )
-                .bind(&monitor_ids)
-                .bind(burn_window_start)
-                .bind(now)
-                .bind(&down_status_ids)
-                .fetch_one(&deps.pool)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0.0)
-                .max(0.0);
-
-                let monitor_count = (monitor_ids.len() as f64).max(1.0);
-                (
-                    (win_down / monitor_count).min(total_secs),
-                    (burn_down / monitor_count).min(3600.0),
-                )
-            };
-
-        let clamped_target = target_pct.clamp(0.0, 99.9999);
-        let sli_percent = ((total_secs - down_secs_window) / total_secs * 100.0).clamp(0.0, 100.0);
-        let budget_total_secs = total_secs * ((100.0 - clamped_target) / 100.0);
-        let budget_remaining_secs = (budget_total_secs - down_secs_window).max(0.0);
-        let budget_remaining_pct = if budget_total_secs > 0.0 {
-            ((budget_total_secs - down_secs_window) / budget_total_secs * 100.0).clamp(0.0, 100.0)
-        } else {
-            100.0
-        };
-        let allowed_error_rate = ((100.0 - clamped_target) / 100.0).max(1e-9);
-        let burn_rate = ((down_secs_60m / 3600.0) / allowed_error_rate).max(0.0);
-        let slo_status = if budget_remaining_pct <= 0.0 {
-            "Breached"
-        } else if budget_remaining_pct <= f64::from(at_risk_threshold_pct.max(0)) {
-            "At Risk"
-        } else {
-            "Healthy"
-        };
-
-        let res = sqlx::query(
-            r#"UPDATE "ServiceLevelObjective"
-               SET "currentSliPercentage" = $2,
-                   "errorBudgetRemainingPercentage" = $3,
-                   "errorBudgetRemainingSeconds" = $4,
-                   "errorBudgetTotalSeconds" = $5,
-                   "currentBurnRate" = $6,
-                   "sloStatus" = $7,
-                   "lastEvaluatedAt" = $8,
-                   "nextEvaluationAt" = $9,
-                   "updatedAt" = $8
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(slo_id)
-        .bind(sli_percent)
-        .bind(budget_remaining_pct)
-        .bind(budget_remaining_secs.round() as i32)
-        .bind(budget_total_secs.round() as i32)
-        .bind(burn_rate)
-        .bind(slo_status)
-        .bind(now)
-        .bind(next_eval)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if res.rows_affected() > 0 {
-            evaluated = evaluated.saturating_add(1);
-            history_rows.extend(build_slo_history_rows(
-                project_id,
-                slo_id,
-                sli_percent,
-                budget_remaining_pct,
-                burn_rate,
-                now,
-            ));
-        }
-    }
-
-    if let (Some(ref ch), false) = (&deps.clickhouse, history_rows.is_empty()) {
-        let mut buf = Vec::with_capacity(history_rows.len() * 192);
-        let mut ok_ser = true;
-        for row in &history_rows {
-            match serde_json::to_vec(row) {
-                Ok(line) => {
-                    buf.extend_from_slice(&line);
-                    buf.push(b'\n');
-                }
-                Err(err) => {
-                    tracing::warn!(%err, "Failed to serialize SloHistory row");
-                    ok_ser = false;
-                    break;
-                }
-            }
-        }
-        if ok_ser && !buf.is_empty() {
-            if let Err(err) = ch.insert_json_each_row_bytes("SloHistory", &buf).await {
-                tracing::warn!(%err, rows = history_rows.len(), "Non-fatal SloHistory ClickHouse insert failed");
-            }
-        }
-    }
-
-    Ok(evaluated)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
-
-    #[test]
-    fn build_slo_history_rows_emits_minute_floored_canonical_series() {
-        let project_id = Uuid::new_v4();
-        let slo_id = Uuid::new_v4();
-        let now = DateTime::parse_from_rfc3339("2026-04-15T12:34:56.789Z")
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(|_| Utc::now());
-        let rows = build_slo_history_rows(project_id, slo_id, 99.95, 50.0, 1.25, now);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0]["metricName"], SLO_HISTORY_METRIC_SLI_PERCENT);
-        assert_eq!(
-            rows[1]["metricName"],
-            SLO_HISTORY_METRIC_ERROR_BUDGET_REMAINING_PERCENT
-        );
-        assert_eq!(rows[2]["metricName"], SLO_HISTORY_METRIC_BURN_RATE);
-        for row in &rows {
-            assert_eq!(row["bucketStart"], "2026-04-15 12:34:00");
-            assert_eq!(row["projectId"], project_id.to_string());
-            assert_eq!(row["sloId"], slo_id.to_string());
-            assert_eq!(row["version"], json!(now.timestamp_millis()));
-        }
-    }
 
     #[tokio::test]
     async fn probe_downtime_grace_suppresses_disconnects_after_missed_tick_and_respects_cooldown() {

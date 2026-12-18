@@ -9,7 +9,7 @@
 //! that reads them - gets nothing, and the send says so. What one reader
 //! is sent is worked out once for everyone who may read as much.
 
-use super::channels::{ChatMessage, SlackChannels, TEAMS_CHANNEL_NOT_SERVED};
+use super::channels::{chat_blocks, ChannelPost};
 use super::content::{build, BuildRequest, ReportContent, Sources, StoredReport};
 use super::email::{report_email, ReportEmail};
 use super::words::{
@@ -21,13 +21,16 @@ use ou_analytics_api::cloud_cost::reader::cloud_cost_table;
 use ou_analytics_api::AnalyticsApiError;
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{InteractionProps, PermissionScope, PgService};
 use ou_i18n::ServerTranslator;
 use ou_model_hooks::cloud_cost_report::{holds_any_of, is_project_member, may_send_outside};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::slack::SlackClient;
 use ou_notifications::telephony_config::build_notification_sms;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_channel_posts::{ChannelResult, NoTeam};
 use ou_workers::executors::support::BrandingSource;
+use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -124,6 +127,15 @@ impl SendResult {
     /// Whether it reached anyone (`isCloudCostReportDelivered`).
     pub fn is_delivered(&self) -> bool {
         self.people + self.group_sections + self.addresses + self.channels > 0
+    }
+
+    /// Counts a channel the report was posted in, or keeps why it was not.
+    fn count_channel(&mut self, posted: ChannelResult) {
+        if posted.is_posted {
+            self.channels += 1;
+        } else {
+            self.skip(posted.channel_name, SkipReason::NotPosted, posted.reason);
+        }
     }
 
     fn skip(&mut self, who: impl Into<String>, reason: SkipReason, detail: Option<String>) {
@@ -253,6 +265,7 @@ impl ReportReader {
         project_name: &str,
         props: &InteractionProps,
         at: DateTime<Utc>,
+        group_id: Option<&str>,
     ) -> Result<ReportContent, AnalyticsApiError> {
         build(
             Sources {
@@ -264,6 +277,7 @@ impl ReportReader {
                 project_name,
                 props,
                 at,
+                group_id,
                 dashboard_url: &self.dashboard_url,
             },
         )
@@ -292,7 +306,7 @@ impl ReportReader {
             .project_name(project_id)
             .await
             .map_err(|error| AnalyticsApiError::Internal(error.to_string()))?;
-        self.build(&report, &project_name, props, at).await
+        self.build(&report, &project_name, props, at, None).await
     }
 }
 
@@ -373,13 +387,14 @@ pub async fn send_copy(
 }
 
 /// Sends reports: to people through their notification settings, to
-/// addresses through the mail service, and to Slack as the project's bot.
+/// addresses through the mail service, and to Slack and Microsoft Teams
+/// channels as the project's bot.
 #[derive(Clone)]
 pub struct ReportSender {
     reader: ReportReader,
     mail: Arc<MailService>,
     notifications: UserNotificationService,
-    slack: SlackChannels,
+    posts: WorkspaceBotPosts,
     branding: Arc<dyn BrandingSource>,
 }
 
@@ -393,9 +408,9 @@ impl std::fmt::Debug for ReportSender {
 
 impl ReportSender {
     /// The sender of a worker's jobs: its database, its ClickHouse, its mail
-    /// service and notification channels, posting in Slack with `slack`.
+    /// service and notification channels, and what posts as projects' bots.
     /// Without ClickHouse there are no costs to send, which it says.
-    pub fn from_executor_deps(deps: &ExecutorDeps, slack: SlackClient) -> Result<Self, String> {
+    pub fn from_executor_deps(deps: &ExecutorDeps) -> Result<Self, String> {
         let clickhouse = deps.clickhouse.clone().ok_or_else(|| {
             "Cloud cost reports read their costs from ClickHouse, which this worker was not given."
                 .to_string()
@@ -408,7 +423,10 @@ impl ReportSender {
             ),
             mail: deps.effective_mail_service(),
             notifications: UserNotificationService::from_executor_deps(deps),
-            slack: SlackChannels::new(deps.pool.clone(), Arc::clone(&deps.service), slack),
+            posts: deps
+                .workspace_bot_posts
+                .clone()
+                .unwrap_or_else(|| workspace_bot_posts_of(deps)),
             branding: Arc::clone(&deps.branding),
         })
     }
@@ -686,7 +704,7 @@ impl ReportSender {
         }
         let content = self
             .reader
-            .build(report, project_name, props, at)
+            .build(report, project_name, props, at, group_id)
             .await
             .map(Arc::new)
             .map_err(|error| error.to_string());
@@ -875,47 +893,69 @@ impl ReportSender {
         self.post_in_channels(report, &text, result).await;
     }
 
+    /// Posts the report in each Slack and Microsoft Teams channel it names, and says of each
+    /// why it was not. A Microsoft Teams team that is not found skips its channels.
     async fn post_in_channels(
         &self,
         report: &StoredReport,
         text: &ReportText,
         result: &mut SendResult,
     ) {
+        let (slack, teams) = (
+            &report.slack_channel_names,
+            &report.microsoft_teams_channel_names,
+        );
+        let Ok(project_id) = Uuid::parse_str(&report.project_id) else {
+            return;
+        };
+        if slack.is_empty() && teams.is_empty() {
+            return;
+        }
         let product_name = self
             .branding
             .product_name()
             .await
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "OneUptime".to_string());
-        let markdown = text.chat_lines.join("\n");
-        for channel in &report.slack_channel_names {
-            let posted = self
-                .slack
-                .post(
-                    &report.project_id,
-                    channel,
-                    ChatMessage {
-                        title: &text.title,
-                        markdown: &markdown,
-                        fallback: &text.short_text,
-                        button_text: &text.button_text,
-                        url: &text.costs_url,
-                    },
-                    &product_name,
-                )
-                .await;
-            if posted.is_posted {
-                result.channels += 1;
-            } else {
-                result.skip(channel.clone(), SkipReason::NotPosted, posted.reason);
-            }
+        let blocks = chat_blocks(text);
+        let message = ChannelPost {
+            posts: &self.posts,
+            project_id,
+            blocks: &blocks,
+            short_text: &text.short_text,
+            product_name: &product_name,
+        };
+        for channel in slack {
+            let posted = message.post_in(WorkspaceType::Slack, channel, None).await;
+            result.count_channel(posted);
         }
-        for channel in &report.microsoft_teams_channel_names {
-            result.skip(
-                channel.clone(),
-                SkipReason::NotPosted,
-                Some(TEAMS_CHANNEL_NOT_SERVED.to_string()),
-            );
+        if teams.is_empty() {
+            return;
+        }
+        let team_name = report.microsoft_teams_team_name.as_deref();
+        let team = self
+            .posts
+            .teams_team_of(project_id, team_name.unwrap_or_default(), "report")
+            .await;
+        for channel in teams {
+            match &team {
+                Ok(Some(team_id)) => {
+                    let posted = message
+                        .post_in(WorkspaceType::MicrosoftTeams, channel, Some(team_id))
+                        .await;
+                    result.count_channel(posted);
+                }
+                Ok(None) => result.skip(channel.clone(), SkipReason::TeamsTeamUnknown, None),
+                Err(NoTeam::Unknown(reason)) => result.skip(
+                    channel.clone(),
+                    SkipReason::TeamsTeamUnknown,
+                    Some(reason.clone()),
+                ),
+                Err(NoTeam::Failed(error)) => {
+                    tracing::error!("Cloud cost report {} to {channel}: {error}", report.id);
+                    result.errors.push(format!("{channel}: {error}"));
+                }
+            }
         }
     }
 }

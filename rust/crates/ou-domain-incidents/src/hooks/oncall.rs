@@ -1,6 +1,8 @@
 //! The hooks of on-call duty's models.
 
-use super::feeds::{self, FeedRecordKind};
+use super::escalation_rule_entries::{
+    self as rule_entries, RuleChange, RuleTarget, RuleTargetKind,
+};
 use super::{
     columns, find_rows, id_of, is_set, is_uuid, moment_of, object, project_of, refuse, table,
     whole_number, IncidentsHookDeps, LIMIT_PER_PROJECT,
@@ -8,6 +10,7 @@ use super::{
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
+use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,14 +19,17 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsF
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_i18n::{to_supported_language, ServerTranslator};
-use ou_model_hooks::feed::{GREEN_500, RED_500};
 use ou_model_hooks::js;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::record_follow_up;
+use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
     read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
@@ -61,6 +67,7 @@ pub(super) fn register(
         "OnCallDutyPolicy",
         Arc::new(PolicyHooks {
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         }),
     )?;
     registry.register(
@@ -88,17 +95,11 @@ pub(super) fn register(
         }),
     )?;
     for (tbl, target_kind) in [
-        (
-            "OnCallDutyPolicyEscalationRuleUser",
-            EscalationTargetKind::User,
-        ),
-        (
-            "OnCallDutyPolicyEscalationRuleTeam",
-            EscalationTargetKind::Team,
-        ),
+        ("OnCallDutyPolicyEscalationRuleUser", RuleTargetKind::User),
+        ("OnCallDutyPolicyEscalationRuleTeam", RuleTargetKind::Team),
         (
             "OnCallDutyPolicyEscalationRuleSchedule",
-            EscalationTargetKind::Schedule,
+            RuleTargetKind::Schedule,
         ),
     ] {
         registry.register(
@@ -106,6 +107,7 @@ pub(super) fn register(
             Arc::new(EscalationRuleTargetHooks {
                 kind: target_kind,
                 postgres: deps.postgres.clone(),
+                feeds: deps.feeds(),
             }),
         )?;
     }
@@ -177,7 +179,12 @@ pub(super) fn register(
         )?;
     }
     registry.register("OnCallDutyPolicyExecutionLog", Arc::new(RunHooks))?;
-    registry.register("UserOnCallLog", Arc::new(PageHooks))?;
+    registry.register(
+        "UserOnCallLog",
+        Arc::new(PageHooks {
+            undelivered_levels: deps.undelivered_levels.clone(),
+        }),
+    )?;
     registry.register("UserOnCallShiftReminder", Arc::new(ShiftReminderHooks))?;
     Ok(())
 }
@@ -351,6 +358,8 @@ fn build_catch_all_rule_name(
 /// An on-call policy (`OnCallDutyPolicyService`).
 struct PolicyHooks {
     postgres: Option<PgPool>,
+    /// What the policy's feed is written, and its channels told, with.
+    feeds: RecordFeeds,
 }
 
 /// Reads an optional list of UUIDs from `miscDataProps[key]`, deduplicated case-insensitively
@@ -386,6 +395,216 @@ fn read_misc_id_list(
         }
     }
     Ok(ids)
+}
+
+impl PolicyHooks {
+    /// What a new policy's create does once the policy is written, but for its follow-up job: its
+    /// Level 1 escalation rule with the responders picked, its "On-Call Policy Created" entry,
+    /// and the rules that page it for every new incident and alert when asked.
+    /// Its project's enabled label rules, then its owner rules, applied to the policy just
+    /// created (`OnCallDutyPolicyService.applyLabelAndOwnerRules`). Never fails the create: what
+    /// goes wrong is logged.
+    async fn apply_label_and_owner_rules(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: &str,
+        policy_id: &str,
+    ) {
+        let (Some(kind), Ok(project), Ok(policy)) = (
+            ruled_resource("OnCallDutyPolicy"),
+            Uuid::try_parse(project_id),
+            Uuid::try_parse(policy_id),
+        ) else {
+            return;
+        };
+        match self.postgres.as_ref().or_else(|| ctx.service.primary_pool()) {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    ctx.service,
+                    &self.feeds.dashboard_url,
+                    kind,
+                    project,
+                    policy,
+                )
+                .await;
+            }
+            None => error!(
+                project_id,
+                policy_id,
+                "Error applying on-call policy rules: the database is not reachable from this process"
+            ),
+        }
+    }
+
+    async fn after_create(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+        (policy_id, project_id): (&str, &str),
+        record: &WorkspaceRecord,
+    ) -> Result<PgRow, DbError> {
+        let (policy_id, project_id) = (policy_id.to_string(), project_id.to_string());
+        // Create default Level 1 escalation rule with picked responders from miscDataProps
+        // (`#14414` Finding 1).
+        let picked_users = read_misc_id_list(&on_create.create_by.misc_data_props, "users", "user")
+            .unwrap_or_default();
+        let picked_teams = read_misc_id_list(&on_create.create_by.misc_data_props, "teams", "team")
+            .unwrap_or_default();
+        let picked_schedules = read_misc_id_list(
+            &on_create.create_by.misc_data_props,
+            "onCallSchedules",
+            "on-call schedule",
+        )
+        .unwrap_or_default();
+        if !picked_users.is_empty() || !picked_teams.is_empty() || !picked_schedules.is_empty() {
+            if let Ok(esc_table) = table("OnCallDutyPolicyEscalationRule") {
+                let mut rule_data = Map::new();
+                rule_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+                rule_data.insert(
+                    "onCallDutyPolicyId".to_string(),
+                    Value::String(policy_id.clone()),
+                );
+                rule_data.insert("name".to_string(), json!("Level 1"));
+                rule_data.insert("order".to_string(), json!(1));
+                rule_data.insert("escalateAfterInMinutes".to_string(), json!(30));
+                if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
+                    rule_data.insert("createdByUserId".to_string(), json!(uid));
+                }
+                let mut rule_create = CreateBy::new(rule_data, InteractionProps::root());
+                if !picked_users.is_empty() {
+                    rule_create
+                        .misc_data_props
+                        .insert("users".to_string(), json!(picked_users));
+                }
+                if !picked_teams.is_empty() {
+                    rule_create
+                        .misc_data_props
+                        .insert("teams".to_string(), json!(picked_teams));
+                }
+                if !picked_schedules.is_empty() {
+                    rule_create
+                        .misc_data_props
+                        .insert("onCallSchedules".to_string(), json!(picked_schedules));
+                }
+                if let Err(err) = ctx.service.create_with(esc_table, rule_create).await {
+                    warn!(
+                        policy_id = %policy_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "failed to create Level 1 escalation rule for new policy"
+                    );
+                }
+            }
+        }
+
+        // Its "On-Call Policy Created" entry, in Node's words: its name, description and labels
+        // (`OnCallDutyPolicyService.onCreateSuccess`). Its channels hear it from the follow-up job.
+        self.feeds
+            .write_created(ctx.service, record, &on_create.create_by.props)
+            .await;
+
+        let Some(carried) = on_create
+            .carry_forward
+            .get::<OnCallDutyPolicyCreateCarryForward>()
+            .copied()
+        else {
+            return Ok(created);
+        };
+        if !carried.page_for_every_new_incident_and_alert {
+            return Ok(created);
+        }
+
+        let policy_name = created
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let mut language = carried.every_new_event_rules_language;
+        if language.is_none() {
+            let creator_id = on_create
+                .create_by
+                .props
+                .user_id
+                .clone()
+                .or_else(|| created.get("createdByUserId").and_then(read_id));
+            if let (Some(creator_id), Ok(user_table)) = (creator_id, table("User")) {
+                let mut uselect = Map::new();
+                uselect.insert("_id".to_string(), Value::Bool(true));
+                uselect.insert("language".to_string(), Value::Bool(true));
+                if let Ok(creator_uuid) = Uuid::parse_str(&creator_id) {
+                    if let Ok(Some(user)) = ctx
+                        .service
+                        .find_one_by_id(
+                            user_table,
+                            creator_uuid,
+                            Some(&uselect),
+                            &InteractionProps::root(),
+                        )
+                        .await
+                    {
+                        language = user
+                            .get("language")
+                            .and_then(Value::as_str)
+                            .and_then(to_supported_language);
+                    }
+                }
+            }
+        }
+
+        let translator = ServerTranslator::for_reader(language);
+        let specs = [
+            (
+                "IncidentOnCallRule",
+                "Page {{policy}} for every incident",
+                "Pages this on-call policy for every new incident. Added when the policy was created.",
+            ),
+            (
+                "AlertOnCallRule",
+                "Page {{policy}} for every alert",
+                "Pages this on-call policy for every new alert. Added when the policy was created.",
+            ),
+        ];
+
+        for (rule_table_name, name_tpl, desc_key) in specs {
+            let Ok(rule_table) = table(rule_table_name) else {
+                continue;
+            };
+            let rule_name = build_catch_all_rule_name(translator, name_tpl, policy_name);
+            let rule_desc = translator.translate_text(desc_key);
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), Value::String(project_id.clone()));
+            data.insert("name".to_string(), Value::String(rule_name));
+            data.insert("description".to_string(), Value::String(rule_desc));
+            data.insert("isEnabled".to_string(), Value::Bool(true));
+            data.insert(
+                "onCallDutyPolicies".to_string(),
+                json!([policy_id.as_str()]),
+            );
+            if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
+                data.insert(
+                    "createdByUserId".to_string(),
+                    Value::String(uid.to_string()),
+                );
+            }
+            if let Err(err) = ctx
+                .service
+                .create(rule_table, data, &InteractionProps::root(), Vec::new())
+                .await
+            {
+                warn!(
+                    table = rule_table_name,
+                    policy_id = %policy_id,
+                    project_id = %project_id,
+                    error = %err,
+                    "failed to create catch-all on-call rule for new policy"
+                );
+            }
+        }
+
+        Ok(created)
+    }
 }
 
 #[async_trait]
@@ -493,184 +712,25 @@ impl ModelHooks for PolicyHooks {
             return Ok(created);
         };
 
-        // Create default Level 1 escalation rule with picked responders from miscDataProps
-        // (`#14414` Finding 1).
-        let picked_users = read_misc_id_list(&on_create.create_by.misc_data_props, "users", "user")
-            .unwrap_or_default();
-        let picked_teams = read_misc_id_list(&on_create.create_by.misc_data_props, "teams", "team")
-            .unwrap_or_default();
-        let picked_schedules = read_misc_id_list(
-            &on_create.create_by.misc_data_props,
-            "onCallSchedules",
-            "on-call schedule",
-        )
-        .unwrap_or_default();
-        if !picked_users.is_empty() || !picked_teams.is_empty() || !picked_schedules.is_empty() {
-            if let Ok(esc_table) = table("OnCallDutyPolicyEscalationRule") {
-                let mut rule_data = Map::new();
-                rule_data.insert("projectId".to_string(), Value::String(project_id.clone()));
-                rule_data.insert(
-                    "onCallDutyPolicyId".to_string(),
-                    Value::String(policy_id.clone()),
-                );
-                rule_data.insert("name".to_string(), json!("Level 1"));
-                rule_data.insert("order".to_string(), json!(1));
-                rule_data.insert("escalateAfterInMinutes".to_string(), json!(30));
-                if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
-                    rule_data.insert("createdByUserId".to_string(), json!(uid));
-                }
-                let mut rule_create = CreateBy::new(rule_data, InteractionProps::root());
-                if !picked_users.is_empty() {
-                    rule_create
-                        .misc_data_props
-                        .insert("users".to_string(), json!(picked_users));
-                }
-                if !picked_teams.is_empty() {
-                    rule_create
-                        .misc_data_props
-                        .insert("teams".to_string(), json!(picked_teams));
-                }
-                if !picked_schedules.is_empty() {
-                    rule_create
-                        .misc_data_props
-                        .insert("onCallSchedules".to_string(), json!(picked_schedules));
-                }
-                if let Err(err) = ctx.service.create_with(esc_table, rule_create).await {
-                    warn!(
-                        policy_id = %policy_id,
-                        project_id = %project_id,
-                        error = %err,
-                        "failed to create Level 1 escalation rule for new policy"
-                    );
-                }
-            }
-        }
-
-        // Record `OnCallDutyPolicyCreated` activity feed entry (`#14421` Finding 3).
-        let created_policy_name = created
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("On-Call Duty Policy");
-        let created_policy_desc = created
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        feeds::write_feed_entry(
-            ctx.service,
-            FeedRecordKind::OnCallDutyPolicy,
+        // What the create says of the policy waits for its "On-Call Policy Created" message in its
+        // channels, which its follow-up job opens once the create is done
+        // (`OnCallDutyPolicyWorkspaceMessages.createChannelsAndInviteUsersToChannels`).
+        let record = WorkspaceRecord::new(
             &project_id,
+            WorkspaceEventType::OnCallDutyPolicy,
             &policy_id,
-            "OnCallDutyPolicyCreated",
-            format!("On-call duty policy **{created_policy_name}** created."),
-            created_policy_desc,
-            Some(GREEN_500.to_string()),
-            &on_create.create_by.props,
-        )
-        .await;
-
-        let Some(carried) = on_create
-            .carry_forward
-            .get::<OnCallDutyPolicyCreateCarryForward>()
-            .copied()
-        else {
-            return Ok(created);
-        };
-        if !carried.page_for_every_new_incident_and_alert {
-            return Ok(created);
-        }
-
-        let policy_name = created
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-
-        let mut language = carried.every_new_event_rules_language;
-        if language.is_none() {
-            let creator_id = on_create
-                .create_by
-                .props
-                .user_id
-                .clone()
-                .or_else(|| created.get("createdByUserId").and_then(read_id));
-            if let (Some(creator_id), Ok(user_table)) = (creator_id, table("User")) {
-                let mut uselect = Map::new();
-                uselect.insert("_id".to_string(), Value::Bool(true));
-                uselect.insert("language".to_string(), Value::Bool(true));
-                if let Ok(creator_uuid) = Uuid::parse_str(&creator_id) {
-                    if let Ok(Some(user)) = ctx
-                        .service
-                        .find_one_by_id(
-                            user_table,
-                            creator_uuid,
-                            Some(&uselect),
-                            &InteractionProps::root(),
-                        )
-                        .await
-                    {
-                        language = user
-                            .get("language")
-                            .and_then(Value::as_str)
-                            .and_then(to_supported_language);
-                    }
-                }
-            }
-        }
-
-        let translator = ServerTranslator::for_reader(language);
-        let specs = [
-            (
-                "IncidentOnCallRule",
-                "Page {{policy}} for every incident",
-                "Pages this on-call policy for every new incident. Added when the policy was created.",
-            ),
-            (
-                "AlertOnCallRule",
-                "Page {{policy}} for every alert",
-                "Pages this on-call policy for every new alert. Added when the policy was created.",
-            ),
-        ];
-
-        for (rule_table_name, name_tpl, desc_key) in specs {
-            let Ok(rule_table) = table(rule_table_name) else {
-                continue;
-            };
-            let rule_name = build_catch_all_rule_name(translator, name_tpl, policy_name);
-            let rule_desc = translator.translate_text(desc_key);
-            let mut data = Map::new();
-            data.insert("projectId".to_string(), Value::String(project_id.clone()));
-            data.insert("name".to_string(), Value::String(rule_name));
-            data.insert("description".to_string(), Value::String(rule_desc));
-            data.insert("isEnabled".to_string(), Value::Bool(true));
-            data.insert(
-                "onCallDutyPolicies".to_string(),
-                json!([policy_id.as_str()]),
-            );
-            if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
-                data.insert(
-                    "createdByUserId".to_string(),
-                    Value::String(uid.to_string()),
-                );
-            }
-            if let Err(err) = ctx
-                .service
-                .create(rule_table, data, &InteractionProps::root(), Vec::new())
-                .await
-            {
-                warn!(
-                    table = rule_table_name,
-                    policy_id = %policy_id,
-                    project_id = %project_id,
-                    error = %err,
-                    "failed to create catch-all on-call rule for new policy"
-                );
-            }
-        }
-
-        Ok(created)
+        );
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        // Its label and owner rules, before the rest of its create: its "On-Call Policy Created"
+        // entry names the labels they add, its notification rules match on them, and the owners
+        // they add wait for it (`applyLabelAndOwnerRules`, run before `announceCreatedPolicy`).
+        self.apply_label_and_owner_rules(ctx, &project_id, &policy_id)
+            .await;
+        let created = self
+            .after_create(ctx, on_create, created, (&policy_id, &project_id), &record)
+            .await;
+        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+        created
     }
 
     async fn on_before_update(
@@ -1266,6 +1326,10 @@ struct ScheduleHooks {
     postgres: Option<PgPool>,
 }
 
+/// The on-call user groups that followed the schedules a delete takes away.
+#[derive(Debug, Clone)]
+struct UserGroupsOfDeletedSchedules(Vec<Uuid>);
+
 #[async_trait]
 impl ModelHooks for ScheduleHooks {
     async fn on_before_create(
@@ -1576,10 +1640,39 @@ impl ModelHooks for ScheduleHooks {
         Ok(())
     }
 
+    /// The on-call user groups that follow the schedules being deleted:
+    /// their links cascade away with the schedules, so they are found now
+    /// (Node's onBeforeDelete `findIdsFollowingSchedules`).
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let Some(ref pool) = self.postgres else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let select = object([("_id", json!(true))]);
+        let schedules: Vec<Uuid> = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(read_id))
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect();
+        let groups =
+            ou_notifications::workspace_user_groups::groups_following_schedules(pool, &schedules)
+                .await;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(UserGroupsOfDeletedSchedules(groups)),
+        ))
+    }
+
     async fn on_delete_success(
         &self,
         _ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
+        on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         if deleted_ids.is_empty() {
@@ -1637,6 +1730,18 @@ impl ModelHooks for ScheduleHooks {
                         "Failed to cascade soft-delete child rows for deleted schedules"
                     );
                 }
+            }
+            // The on-call user groups that followed them, found before the
+            // delete took their links away, are looked at once they are gone:
+            // each keeps the people of the schedules it still follows, and one
+            // that followed only these stops being kept in step (Node's
+            // onDeleteSuccess `requestSync`).
+            if let Some(UserGroupsOfDeletedSchedules(groups)) = on_delete
+                .carry_forward
+                .take::<UserGroupsOfDeletedSchedules>(
+            ) {
+                ou_notifications::workspace_user_groups::request_sync_for_groups(pool, &groups)
+                    .await;
             }
             if let Err(err) = sqlx::query(
                 r#"DELETE FROM "WorkspaceUserGroupOnCallDutyPolicySchedule"
@@ -2105,21 +2210,209 @@ impl ModelHooks for HolidayHooks {
 // EscalationRuleTargetHooks: TimeLog lifecycle + PolicyFeed (#14416 F4, #14397 F4)
 // ============================================================================
 
-#[derive(Debug, Clone, Copy)]
-enum EscalationTargetKind {
-    User,
-    Team,
-    Schedule,
-}
-
+/// The rows a delete of an escalation rule's people, teams or schedules removes, read before it
+/// with what their policy is told of them.
 #[derive(Debug, Clone)]
 struct DeletedTargetsCarryForward {
     rows: Vec<PgRow>,
 }
 
+/// The hooks of an escalation rule's people, teams or schedules: their on-call time logs, and
+/// what their policy's feed and channels are told of them ([`rule_entries`]).
 struct EscalationRuleTargetHooks {
-    kind: EscalationTargetKind,
+    kind: RuleTargetKind,
     postgres: Option<PgPool>,
+    /// What the policy's feed is written, and its channels told, with.
+    feeds: RecordFeeds,
+}
+
+impl EscalationRuleTargetHooks {
+    /// A row of the table, read as OneUptime with what its policy is told of it.
+    async fn read_target(&self, ctx: HookContext<'_>, id: &str) -> Option<RuleTarget> {
+        let found = ctx
+            .service
+            .find_by(
+                ctx.table,
+                Map::from_iter([("_id".to_string(), json!(id))]),
+                Some(&rule_entries::select(self.kind, ctx.table)),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await;
+        match found {
+            Ok(found) => found
+                .rows
+                .first()
+                .and_then(|row| RuleTarget::of(self.kind, row)),
+            Err(err) => {
+                error!(error = %err, "An escalation rule's new row could not be read for its policy's feed");
+                None
+            }
+        }
+    }
+
+    /// Opens the on-call time logs of whoever the new row pages; for a schedule, whether nobody
+    /// is on call in it now.
+    async fn open_time_logs(
+        &self,
+        pool: &PgPool,
+        created: &PgRow,
+        (proj_id, policy_id, rule_id): (Uuid, Uuid, Uuid),
+    ) -> bool {
+        let (column, _) = self.kind.columns();
+        let Some(target_id) = created
+            .get(column)
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+        else {
+            return false;
+        };
+        match self.kind {
+            RuleTargetKind::User => {
+                open_policy_time_log_if_needed(
+                    pool,
+                    proj_id,
+                    policy_id,
+                    Some(rule_id),
+                    None,
+                    None,
+                    target_id,
+                )
+                .await;
+                false
+            }
+            RuleTargetKind::Team => {
+                let members: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "userId" FROM "TeamMember"
+                       WHERE "projectId" = $1 AND "teamId" = $2
+                         AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
+                )
+                .bind(proj_id)
+                .bind(target_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                for uid in members {
+                    open_policy_time_log_if_needed(
+                        pool,
+                        proj_id,
+                        policy_id,
+                        Some(rule_id),
+                        Some(target_id),
+                        None,
+                        uid,
+                    )
+                    .await;
+                }
+                false
+            }
+            RuleTargetKind::Schedule => {
+                let active_user: Option<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(target_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+                let Some(uid) = active_user else {
+                    return true;
+                };
+                open_policy_time_log_if_needed(
+                    pool,
+                    proj_id,
+                    policy_id,
+                    Some(rule_id),
+                    None,
+                    Some(target_id),
+                    uid,
+                )
+                .await;
+                false
+            }
+        }
+    }
+
+    /// Closes the on-call time logs a removed row opened.
+    async fn close_time_logs(
+        pool: &PgPool,
+        kind: RuleTargetKind,
+        row: &PgRow,
+        (proj_id, policy_id, rule_id): (Uuid, Uuid, Uuid),
+    ) {
+        let (column, _) = kind.columns();
+        let Some(target_id) = row
+            .get(column)
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+        else {
+            return;
+        };
+        let (sql, what) = match kind {
+            RuleTargetKind::User => (
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "onCallDutyPolicyId" = $2
+                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "userId" = $4
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+                "user",
+            ),
+            RuleTargetKind::Team => (
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "onCallDutyPolicyId" = $2
+                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "teamId" = $4
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+                "team",
+            ),
+            RuleTargetKind::Schedule => (
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "onCallDutyPolicyId" = $2
+                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "onCallDutyPolicyScheduleId" = $4
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+                "schedule",
+            ),
+        };
+        if let Err(err) = sqlx::query(sql)
+            .bind(proj_id)
+            .bind(policy_id)
+            .bind(rule_id)
+            .bind(target_id)
+            .execute(pool)
+            .await
+        {
+            error!(error = %err, "Failed to close time log for removed escalation {what}");
+        }
+    }
+}
+
+/// The project, policy and rule a row of an escalation rule's people, teams or schedules names.
+fn rule_of_row(row: &PgRow) -> Option<(Uuid, Uuid, Uuid)> {
+    let id = |column: &str| {
+        row.get(column)
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+    };
+    Some((
+        id("projectId")?,
+        id("onCallDutyPolicyId")?,
+        id("onCallDutyPolicyEscalationRuleId")?,
+    ))
 }
 
 #[async_trait]
@@ -2130,128 +2423,30 @@ impl ModelHooks for EscalationRuleTargetHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let Some(ref pool) = self.postgres else {
+        let Some(rule) = rule_of_row(&created) else {
             return Ok(created);
         };
-        let (Some(proj_id), Some(policy_id), Some(rule_id)) = (
-            created
-                .get("projectId")
-                .and_then(read_id)
-                .and_then(|s| Uuid::parse_str(&s).ok()),
-            created
-                .get("onCallDutyPolicyId")
-                .and_then(read_id)
-                .and_then(|s| Uuid::parse_str(&s).ok()),
-            created
-                .get("onCallDutyPolicyEscalationRuleId")
-                .and_then(read_id)
-                .and_then(|s| Uuid::parse_str(&s).ok()),
-        ) else {
+        let is_nobody_on_call = match &self.postgres {
+            Some(pool) => self.open_time_logs(pool, &created, rule).await,
+            None => false,
+        };
+        // "Added Ana to the On-Call Policy Payments escalation rule Level 1 with order 1." in
+        // its feed, and "Added @ana to on-call policy Payments." in its channels, by whoever
+        // added it.
+        let Some(id) = created.get("_id").and_then(read_id) else {
             return Ok(created);
         };
-
-        let mut feed_msg = String::new();
-        let mut feed_event = "UserAdded";
-        match self.kind {
-            EscalationTargetKind::User => {
-                if let Some(user_id) = created
-                    .get("userId")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok())
-                {
-                    open_policy_time_log_if_needed(
-                        pool,
-                        proj_id,
-                        policy_id,
-                        Some(rule_id),
-                        None,
-                        None,
-                        user_id,
-                    )
-                    .await;
-                    let name = feeds::read_user_display_name(ctx, &user_id.to_string()).await;
-                    feed_event = "UserAdded";
-                    feed_msg = format!("**{name}** was added to an escalation rule.");
-                }
-            }
-            EscalationTargetKind::Team => {
-                if let Some(team_id) = created
-                    .get("teamId")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok())
-                {
-                    let members: Vec<Uuid> = sqlx::query_scalar(
-                        r#"SELECT "userId" FROM "TeamMember"
-                           WHERE "projectId" = $1 AND "teamId" = $2
-                             AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(proj_id)
-                    .bind(team_id)
-                    .fetch_all(pool)
-                    .await
-                    .unwrap_or_default();
-                    for uid in members {
-                        open_policy_time_log_if_needed(
-                            pool,
-                            proj_id,
-                            policy_id,
-                            Some(rule_id),
-                            Some(team_id),
-                            None,
-                            uid,
-                        )
-                        .await;
-                    }
-                    let name = feeds::read_team_name(ctx, &team_id.to_string()).await;
-                    feed_event = "TeamAdded";
-                    feed_msg = format!("Team **{name}** was added to an escalation rule.");
-                }
-            }
-            EscalationTargetKind::Schedule => {
-                if let Some(sched_id) = created
-                    .get("onCallDutyPolicyScheduleId")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok())
-                {
-                    let active_user: Option<Uuid> = sqlx::query_scalar(
-                        r#"SELECT "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule"
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(sched_id)
-                    .fetch_optional(pool)
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten();
-                    if let Some(uid) = active_user {
-                        open_policy_time_log_if_needed(
-                            pool,
-                            proj_id,
-                            policy_id,
-                            Some(rule_id),
-                            None,
-                            Some(sched_id),
-                            uid,
-                        )
-                        .await;
-                    }
-                    feed_event = "OnCallDutyScheduleAdded";
-                    feed_msg = format!("Schedule `{sched_id}` was added to an escalation rule.");
-                }
-            }
-        }
-
-        if !feed_msg.is_empty() {
-            feeds::write_feed_entry(
+        if let Some(target) = self.read_target(ctx, &id).await {
+            let author = target
+                .created_by_user_id
+                .clone()
+                .or_else(|| on_create.create_by.props.user_id.clone());
+            rule_entries::tell(
+                &self.feeds,
                 ctx.service,
-                FeedRecordKind::OnCallDutyPolicy,
-                &proj_id.to_string(),
-                &policy_id.to_string(),
-                feed_event,
-                feed_msg,
-                None,
-                Some(GREEN_500.to_string()),
-                &on_create.create_by.props,
+                &target,
+                RuleChange::Added { is_nobody_on_call },
+                author,
             )
             .await;
         }
@@ -2268,7 +2463,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
             .find_by(
                 ctx.table,
                 delete_by.query.clone(),
-                None,
+                Some(&rule_entries::select(self.kind, ctx.table)),
                 None,
                 0,
                 LIMIT_PER_PROJECT,
@@ -2296,146 +2491,23 @@ impl ModelHooks for EscalationRuleTargetHooks {
         else {
             return Ok(());
         };
+        let author = on_delete.delete_by.props.user_id.clone();
         for row in &carried.rows {
-            let (Some(proj_id), Some(policy_id), Some(rule_id)) = (
-                row.get("projectId")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-                row.get("onCallDutyPolicyId")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-                row.get("onCallDutyPolicyEscalationRuleId")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-            ) else {
+            let Some(rule) = rule_of_row(row) else {
                 continue;
             };
-            match self.kind {
-                EscalationTargetKind::User => {
-                    if let Some(uid) = row
-                        .get("userId")
-                        .and_then(read_id)
-                        .and_then(|s| Uuid::parse_str(&s).ok())
-                    {
-                        if let Some(ref pool) = self.postgres {
-                            if let Err(err) = sqlx::query(
-                                r#"UPDATE "OnCallDutyPolicyTimeLog"
-                                   SET "endsAt" = NOW(), "updatedAt" = NOW()
-                                   WHERE "projectId" = $1
-                                     AND "onCallDutyPolicyId" = $2
-                                     AND "onCallDutyPolicyEscalationRuleId" = $3
-                                     AND "userId" = $4
-                                     AND "endsAt" IS NULL
-                                     AND "deletedAt" IS NULL"#,
-                            )
-                            .bind(proj_id)
-                            .bind(policy_id)
-                            .bind(rule_id)
-                            .bind(uid)
-                            .execute(pool)
-                            .await
-                            {
-                                error!(error = %err, "Failed to close time log for removed escalation user");
-                            }
-                        }
-                        let name = feeds::read_user_display_name(ctx, &uid.to_string()).await;
-                        feeds::write_feed_entry(
-                            ctx.service,
-                            FeedRecordKind::OnCallDutyPolicy,
-                            &proj_id.to_string(),
-                            &policy_id.to_string(),
-                            "UserRemoved",
-                            format!("**{name}** was removed from an escalation rule."),
-                            None,
-                            Some(RED_500.to_string()),
-                            &on_delete.delete_by.props,
-                        )
-                        .await;
-                    }
-                }
-                EscalationTargetKind::Team => {
-                    if let Some(team_id) = row
-                        .get("teamId")
-                        .and_then(read_id)
-                        .and_then(|s| Uuid::parse_str(&s).ok())
-                    {
-                        if let Some(ref pool) = self.postgres {
-                            if let Err(err) = sqlx::query(
-                                r#"UPDATE "OnCallDutyPolicyTimeLog"
-                                   SET "endsAt" = NOW(), "updatedAt" = NOW()
-                                   WHERE "projectId" = $1
-                                     AND "onCallDutyPolicyId" = $2
-                                     AND "onCallDutyPolicyEscalationRuleId" = $3
-                                     AND "teamId" = $4
-                                     AND "endsAt" IS NULL
-                                     AND "deletedAt" IS NULL"#,
-                            )
-                            .bind(proj_id)
-                            .bind(policy_id)
-                            .bind(rule_id)
-                            .bind(team_id)
-                            .execute(pool)
-                            .await
-                            {
-                                error!(error = %err, "Failed to close time log for removed escalation team");
-                            }
-                        }
-                        let name = feeds::read_team_name(ctx, &team_id.to_string()).await;
-                        feeds::write_feed_entry(
-                            ctx.service,
-                            FeedRecordKind::OnCallDutyPolicy,
-                            &proj_id.to_string(),
-                            &policy_id.to_string(),
-                            "TeamRemoved",
-                            format!("Team **{name}** was removed from an escalation rule."),
-                            None,
-                            Some(RED_500.to_string()),
-                            &on_delete.delete_by.props,
-                        )
-                        .await;
-                    }
-                }
-                EscalationTargetKind::Schedule => {
-                    if let Some(sched_id) = row
-                        .get("onCallDutyPolicyScheduleId")
-                        .and_then(read_id)
-                        .and_then(|s| Uuid::parse_str(&s).ok())
-                    {
-                        if let Some(ref pool) = self.postgres {
-                            if let Err(err) = sqlx::query(
-                                r#"UPDATE "OnCallDutyPolicyTimeLog"
-                                   SET "endsAt" = NOW(), "updatedAt" = NOW()
-                                   WHERE "projectId" = $1
-                                     AND "onCallDutyPolicyId" = $2
-                                     AND "onCallDutyPolicyEscalationRuleId" = $3
-                                     AND "onCallDutyPolicyScheduleId" = $4
-                                     AND "endsAt" IS NULL
-                                     AND "deletedAt" IS NULL"#,
-                            )
-                            .bind(proj_id)
-                            .bind(policy_id)
-                            .bind(rule_id)
-                            .bind(sched_id)
-                            .execute(pool)
-                            .await
-                            {
-                                error!(error = %err, "Failed to close time log for removed escalation schedule");
-                            }
-                        }
-                        feeds::write_feed_entry(
-                            ctx.service,
-                            FeedRecordKind::OnCallDutyPolicy,
-                            &proj_id.to_string(),
-                            &policy_id.to_string(),
-                            "OnCallDutyScheduleRemoved",
-                            format!("Schedule `{sched_id}` was removed from an escalation rule."),
-                            None,
-                            Some(RED_500.to_string()),
-                            &on_delete.delete_by.props,
-                        )
-                        .await;
-                    }
-                }
+            if let Some(pool) = &self.postgres {
+                Self::close_time_logs(pool, self.kind, row, rule).await;
+            }
+            if let Some(target) = RuleTarget::of(self.kind, row) {
+                rule_entries::tell(
+                    &self.feeds,
+                    ctx.service,
+                    &target,
+                    RuleChange::Removed,
+                    author.clone(),
+                )
+                .await;
             }
         }
         Ok(())
@@ -3204,7 +3276,9 @@ async fn is_policy_archived(ctx: HookContext<'_>, policy_id: &str) -> Result<boo
 }
 
 /// A page of a person by an on-call run (`UserOnCallLogService`).
-struct PageHooks;
+struct PageHooks {
+    undelivered_levels: UndeliveredLevelsRelay,
+}
 
 #[async_trait]
 impl ModelHooks for PageHooks {
@@ -3235,7 +3309,7 @@ impl ModelHooks for PageHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
         let Some(status) = data
@@ -3320,9 +3394,13 @@ impl ModelHooks for PageHooks {
                 .update_one_by_id(steps, step_id, written, None, &root)
                 .await?;
         }
-        // jobs: OnCallUndeliveredLevel.checkInBackground for a page that Completed or failed
-        // with Error - the level looked at again, its run moved on if no page of it can reach
-        // anybody - waits for the worker queue hooks can ring (#13930 draft 10).
+        // A page that has sent all it was going to - a text reported undelivered while its
+        // call was still to come, say, and then the call failed too - may leave its level with
+        // no page that can reach anybody.
+        if matches!(status.as_str(), Some("Completed" | "Error")) {
+            self.undelivered_levels
+                .check_in_background(updated_ids.to_vec());
+        }
         Ok(())
     }
 }
@@ -3411,9 +3489,12 @@ mod tests {
             table: super::super::table("OnCallDutyPolicy")?,
         };
         let before = Utc::now();
-        let on_create = PolicyHooks { postgres: None }
-            .on_before_create(ctx, CreateBy::new(Map::new(), InteractionProps::root()))
-            .await?;
+        let on_create = PolicyHooks {
+            postgres: None,
+            feeds: RecordFeeds::default(),
+        }
+        .on_before_create(ctx, CreateBy::new(Map::new(), InteractionProps::root()))
+        .await?;
         let carried = on_create
             .carry_forward
             .get::<OnCallDutyPolicyCreateCarryForward>()
@@ -3428,7 +3509,13 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let executor = Arc::new(InMemoryPgExecutor::new());
         let mut hooks = PgHookRegistry::new();
-        hooks.register("OnCallDutyPolicy", Arc::new(PolicyHooks { postgres: None }))?;
+        hooks.register(
+            "OnCallDutyPolicy",
+            Arc::new(PolicyHooks {
+                postgres: None,
+                feeds: RecordFeeds::default(),
+            }),
+        )?;
         let cfg = PgServiceConfig {
             hooks,
             ..Default::default()
@@ -3448,7 +3535,10 @@ mod tests {
             json!("maybe"),
         );
         assert!(matches!(
-            PolicyHooks { postgres: None }
+            PolicyHooks {
+            postgres: None,
+            feeds: RecordFeeds::default(),
+        }
                 .on_before_create(ctx, bad_create)
                 .await,
             Err(DbError::BadData(msg)) if msg.contains("must be true or false")
@@ -3484,9 +3574,12 @@ mod tests {
             .misc_data_props
             .insert("pageForEveryNewIncidentAndAlert".to_string(), json!(true));
         assert!(matches!(
-            PolicyHooks { postgres: None }
-                .on_before_create(ctx, limited_create)
-                .await,
+            PolicyHooks {
+                postgres: None,
+                feeds: RecordFeeds::default(),
+            }
+            .on_before_create(ctx, limited_create)
+            .await,
             Err(DbError::NotAuthorized(_))
         ));
 
@@ -3513,15 +3606,21 @@ mod tests {
         create_by
             .misc_data_props
             .insert("everyNewEventRulesLanguage".to_string(), json!("fr"));
-        let mut on_create = PolicyHooks { postgres: None }
-            .on_before_create(ctx, create_by)
-            .await?;
+        let mut on_create = PolicyHooks {
+            postgres: None,
+            feeds: RecordFeeds::default(),
+        }
+        .on_before_create(ctx, create_by)
+        .await?;
         let mut created = create_data;
         created.insert("_id".to_string(), Value::String(policy_id.clone()));
         executor.seed_row("OnCallDutyPolicy", created.clone());
-        PolicyHooks { postgres: None }
-            .on_create_success(ctx, &mut on_create, created)
-            .await?;
+        PolicyHooks {
+            postgres: None,
+            feeds: RecordFeeds::default(),
+        }
+        .on_create_success(ctx, &mut on_create, created)
+        .await?;
 
         let inc_rules = executor.all_rows("IncidentOnCallRule");
         let alert_rules = executor.all_rows("AlertOnCallRule");

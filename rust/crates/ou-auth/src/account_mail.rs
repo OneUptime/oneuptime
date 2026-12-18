@@ -102,6 +102,12 @@ pub enum ExtendedAccountMailKind {
     PrivateUserForgotPassword,
     /// `SsoSignInLinks`: emailed list of project SSO sign-in links (#13904).
     SsoSignInLinks,
+    /// `StatusPageWelcomeEmail`: the invitation a private user the team adds to a status page is
+    /// emailed, with the link that sets their first password, the page's logo and SMTP server.
+    StatusPageInvitation,
+    /// `PrivateUserInvitation`: the invitation a private user the team adds to a dashboard or a
+    /// form is emailed, with the link that sets their first password.
+    PrivateUserInvitation,
 }
 
 /// Status-page email branding and custom SMTP routing metadata (`#13939`).
@@ -170,6 +176,43 @@ impl std::fmt::Debug for ExtendedAccountMail {
     }
 }
 
+/// What was just done with an account that its owner is told of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountSecurityEvent {
+    /// `TwoFactorWrongCodes`: wrong codes were entered at the second step of
+    /// signing in, so each next one waits.
+    WrongTwoFactorCodes {
+        /// How many in a row.
+        in_a_row: u64,
+        /// Whether the last sign-in began with an emailed link, not with the
+        /// password: its owner then has their mailbox to secure first.
+        is_link_sign_in: bool,
+    },
+    /// `TwoFactorBackupCodeUsed`: a backup code signed somebody in.
+    BackupCodeUsed {
+        /// How many unused ones are left.
+        remaining: usize,
+    },
+    /// `TwoFactorBackupCodesCreated`: backup codes were made with a first
+    /// second step.
+    BackupCodesCreated {
+        /// How many.
+        count: usize,
+    },
+}
+
+/// An email that tells an account's owner what was done with their account,
+/// at the address on the account: whoever did it may be somebody else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountSecurityMail {
+    /// The address it goes to.
+    pub to: String,
+    /// What was done.
+    pub event: AccountSecurityEvent,
+    /// When, from where and on which device.
+    pub origin: RequestOriginEmailVars,
+}
+
 /// Delivers account email.
 #[async_trait]
 pub trait AccountMailer: Send + Sync + std::fmt::Debug {
@@ -202,6 +245,15 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
             "Extended account mailer is not wired for this deployment."
         );
     }
+
+    /// [`AccountMailer::send`] of a link somebody asked for by typing the
+    /// address, which says when, from where and on which device: anybody who
+    /// knows an address can ask, and so its owner tells a stranger's request
+    /// from their own.
+    async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars);
+
+    /// Tells an account's owner what was done with their account.
+    async fn send_security(&self, mail: AccountSecurityMail);
 }
 
 /// Keeps every email it is given, for tests and local wiring.
@@ -209,6 +261,8 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
 pub struct InMemoryAccountMailer {
     outbox: Mutex<Vec<AccountMail>>,
     extended_outbox: Mutex<Vec<ExtendedAccountMail>>,
+    origins: Mutex<Vec<RequestOriginEmailVars>>,
+    security_outbox: Mutex<Vec<AccountSecurityMail>>,
     fail_next_error: Mutex<Option<AccountMailError>>,
     configured: Mutex<Option<bool>>,
 }
@@ -227,6 +281,16 @@ impl InMemoryAccountMailer {
     /// Every extended email sent so far, oldest first.
     pub fn sent_extended(&self) -> Vec<ExtendedAccountMail> {
         self.extended_outbox.lock().clone()
+    }
+
+    /// Where each link somebody asked for was asked from, oldest first.
+    pub fn origins(&self) -> Vec<RequestOriginEmailVars> {
+        self.origins.lock().clone()
+    }
+
+    /// Everything owners were told was done with their accounts, oldest first.
+    pub fn sent_security(&self) -> Vec<AccountSecurityMail> {
+        self.security_outbox.lock().clone()
     }
 
     /// Causes subsequent [`AccountMailer::try_send`] calls to fail with `error`
@@ -262,6 +326,15 @@ impl AccountMailer for InMemoryAccountMailer {
     async fn send_extended(&self, mail: ExtendedAccountMail) {
         self.extended_outbox.lock().push(mail);
     }
+
+    async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars) {
+        self.origins.lock().push(origin);
+        self.send(mail).await;
+    }
+
+    async fn send_security(&self, mail: AccountSecurityMail) {
+        self.security_outbox.lock().push(mail);
+    }
 }
 
 /// What the log says of an account email a server cannot send.
@@ -292,6 +365,15 @@ impl AccountMailer for UndeliveredAccountMailer {
     async fn send_extended(&self, mail: ExtendedAccountMail) {
         let kind = mail.kind;
         tracing::warn!(?kind, "{NOT_SENT}");
+    }
+
+    async fn send_asked_from(&self, mail: AccountMail, _origin: RequestOriginEmailVars) {
+        self.send(mail).await;
+    }
+
+    async fn send_security(&self, mail: AccountSecurityMail) {
+        let event = mail.event;
+        tracing::warn!(?event, "{NOT_SENT}");
     }
 }
 

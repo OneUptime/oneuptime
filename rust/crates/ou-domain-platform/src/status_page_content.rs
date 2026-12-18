@@ -14,8 +14,11 @@ use crate::node_rows::{
 };
 use crate::state::PlatformDomainState;
 use crate::status_page_uptime::compute_uptime_history;
-use crate::status_pages_forms::{attachment_not_found, is_uuid, resolve_readable_status_page};
-use crate::PlatformError;
+use crate::status_pages_forms::{
+    attachment_not_found, is_status_page_record_open_to_everyone, is_uuid,
+    resolve_readable_status_page,
+};
+use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -514,6 +517,24 @@ static TIMELINE_INCIDENT: Selection = Selection {
     ],
 };
 
+/// An episode as the uptime history's day details name it.
+static TIMELINE_EPISODE: Selection = Selection {
+    table: "IncidentEpisode",
+    columns: &["title", "declaredAt"],
+    related: &[
+        Related::One {
+            name: "incidentSeverity",
+            key: "incidentSeverityId",
+            selection: &INCIDENT_SEVERITY_SELECT,
+        },
+        Related::One {
+            name: "currentIncidentState",
+            key: "currentIncidentStateId",
+            selection: &INCIDENT_STATE_TIMELINE_BASIC,
+        },
+    ],
+};
+
 static INCIDENT_PUBLIC_NOTE: Selection = Selection {
     table: "IncidentPublicNote",
     columns: &["postedAt", "note", "incidentId"],
@@ -750,7 +771,7 @@ pub(crate) struct ReadablePage {
 /// `resolveStatusPageIdOrThrow`, then `checkHasReadAccess`.
 pub(crate) async fn readable_page(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
 ) -> Result<ReadablePage, PlatformError> {
     let record = resolve_readable_status_page(state, headers, id_or_domain).await?;
@@ -758,7 +779,7 @@ pub(crate) async fn readable_page(
     // contents are read from nowhere.
     let id = Uuid::parse_str(&record.id).unwrap_or_default();
     Ok(ReadablePage {
-        is_open_to_everyone: record.is_public,
+        is_open_to_everyone: is_status_page_record_open_to_everyone(&record),
         id,
     })
 }
@@ -901,10 +922,16 @@ async fn page_row(
         .ok_or_else(|| PlatformError::BadData("Status Page not found".to_string()))
 }
 
+/// The longest history a status page reads, in days: a hundred years, so a number typed for "all of
+/// it" stays a date.
+pub(crate) const MAX_HISTORY_IN_DAYS: i32 = 36_500;
+
 /// `getStatusPageHistoryInDays`.
 fn history_in_days(configured: Option<&Value>) -> i64 {
     match configured.and_then(Value::as_f64) {
-        Some(days) if days.is_finite() && days >= 1.0 => days.floor() as i64,
+        Some(days) if days.is_finite() && days >= 1.0 => {
+            (days.floor() as i64).min(i64::from(MAX_HISTORY_IN_DAYS))
+        }
         _ => DEFAULT_HISTORY_IN_DAYS,
     }
 }
@@ -1367,6 +1394,88 @@ async fn shown_incidents_by_episode(
     Ok(map)
 }
 
+/// The episodes the uptime history's day details name in place of `incidents`
+/// (`getTimelineEpisodesFromIncidents`), and which of the incidents they stand for. Each
+/// episode the page shows comes once, with its title, severity and state; and of each of its
+/// incidents only when it was declared and which of the page's monitors it is on, never its ID
+/// or its title.
+async fn timeline_episodes(
+    state: &PlatformDomainState,
+    project_id: Uuid,
+    incidents: &[NodeRow],
+    monitors_on_page: &[Uuid],
+) -> Result<(Value, HashSet<Uuid>), PlatformError> {
+    let incident_ids: Vec<Uuid> = incidents.iter().filter_map(|row| id(row, "_id")).collect();
+    if incident_ids.is_empty() {
+        return Ok((json!([]), HashSet::new()));
+    }
+    let members = state
+        .store
+        .read_content(&ContentRead::of(
+            &EPISODE_MEMBER_SELECT,
+            vec![
+                Filter::IsAnyOf("incidentId", incident_ids),
+                Filter::Is("projectId", project_id),
+            ],
+            NEWEST_FIRST,
+        ))
+        .await?;
+    let mut incidents_of: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    for member in &members {
+        if let (Some(episode), Some(incident)) =
+            (id(member, "incidentEpisodeId"), id(member, "incidentId"))
+        {
+            incidents_of.entry(episode).or_default().insert(incident);
+        }
+    }
+    if incidents_of.is_empty() {
+        return Ok((json!([]), HashSet::new()));
+    }
+    let shown = state
+        .store
+        .read_content(&ContentRead::of(
+            &TIMELINE_EPISODE,
+            vec![
+                Filter::IsAnyOf("_id", incidents_of.keys().copied().collect()),
+                Filter::Is("projectId", project_id),
+                Filter::Flag("isVisibleOnStatusPage", true),
+                Filter::IsNotTrue("isPrivate"),
+            ],
+            DECLARED_DESC,
+        ))
+        .await?;
+    let mut grouped = HashSet::new();
+    let mut episodes = Vec::with_capacity(shown.len());
+    for episode in &shown {
+        let members = id(episode, "_id").and_then(|episode| incidents_of.remove(&episode));
+        let members = members.unwrap_or_default();
+        let of_episode: Vec<NodeRow> = incidents
+            .iter()
+            .filter(|row| id(row, "_id").is_some_and(|incident| members.contains(&incident)))
+            .cloned()
+            .collect();
+        grouped.extend(of_episode.iter().filter_map(|row| id(row, "_id")));
+        let when_and_where: Vec<Value> =
+            serialize_incidents(&TIMELINE_INCIDENT, &of_episode, monitors_on_page)
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|incident| {
+                    json!({
+                        "declaredAt": incident["declaredAt"],
+                        "monitors": incident["monitors"],
+                    })
+                })
+                .collect();
+        let mut episode = row_json(&TIMELINE_EPISODE, episode);
+        if let Some(fields) = episode.as_object_mut() {
+            fields.insert("incidents".to_string(), Value::Array(when_and_where));
+        }
+        episodes.push(episode);
+    }
+    Ok((Value::Array(episodes), grouped))
+}
+
 // ============================================================================
 // Announcements (readShownAnnouncements)
 // ============================================================================
@@ -1436,7 +1545,7 @@ async fn shown_announcements(
 pub(crate) async fn announcements(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(&state, &headers, &id_or_domain).await?;
@@ -1453,7 +1562,7 @@ pub(crate) async fn announcements(
 pub(crate) async fn announcement(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((id_or_domain, announcement_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(&state, &headers, &id_or_domain).await?;
@@ -2711,7 +2820,10 @@ pub(crate) async fn shown_overview(
         .await?;
 
     // Timeline incidents & timeline scheduled maintenance over [start_date, now].
-    let timeline_incidents = if show_incidents {
+    // A page that shows episodes but no incidents names no incident: its uptime history lists
+    // the episodes of the window's incidents.
+    let shows_episodes_only = mode == "EpisodesOnly";
+    let mut timeline_incidents = if show_incidents || shows_episodes_only {
         state
             .store
             .read_content(&ContentRead::of(
@@ -2735,6 +2847,21 @@ pub(crate) async fn shown_overview(
             .await?
     } else {
         Vec::new()
+    };
+
+    // Nor does one that groups incidents by episode and hides them there: an incident of an
+    // episode it shows is replaced by the episode, and one of none stays.
+    let hides_grouped_incidents =
+        mode == "GroupedByEpisode" && !shows_related_incidents_on_episodes(&page);
+    let timeline_episodes_json = if shows_episodes_only || hides_grouped_incidents {
+        let (episodes, grouped) =
+            timeline_episodes(state, project_id, &timeline_incidents, &page_monitors).await?;
+        timeline_incidents.retain(|incident| {
+            !shows_episodes_only && id(incident, "_id").is_none_or(|id| !grouped.contains(&id))
+        });
+        episodes
+    } else {
+        json!([])
     };
 
     let timeline_maintenance =
@@ -2809,7 +2936,7 @@ pub(crate) async fn shown_overview(
         "notMonitoredYetResourceIds": not_monitored_yet_resource_ids,
         "monitorsInGroup": monitors_in_group_json(&groups),
         "timelineIncidents": serialize_incidents(&TIMELINE_INCIDENT, &timeline_incidents, &page_monitors),
-        "timelineEpisodes": Value::Array(Vec::new()),
+        "timelineEpisodes": timeline_episodes_json,
         "incidentListMode": mode,
         "timelineScheduledMaintenanceEvents": rows_json(maint_selection, &timeline_maintenance),
     }))
@@ -3252,7 +3379,7 @@ pub fn build_status_page_summary_from_overview(overview: &Value) -> Value {
 pub(crate) async fn summary(
     state: &PlatformDomainState,
     method: &Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(state, headers, id_or_domain).await?;
@@ -3329,7 +3456,7 @@ fn round_uptime_precision(pct: f64, precision: Option<&str>) -> f64 {
 /// per-group uptime payload over `[start_date, end_date]`).
 pub(crate) async fn uptime(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     status_page_id: &str,
     start_date: DateTime<Utc>,
     end_date: DateTime<Utc>,
@@ -3671,7 +3798,7 @@ pub(crate) async fn uptime(
 pub(crate) async fn overview(
     state: &PlatformDomainState,
     method: &Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
     query: &OverviewQuery,
     body: &Bytes,
@@ -3691,7 +3818,7 @@ pub(crate) async fn overview(
 pub(crate) async fn incidents(
     state: &PlatformDomainState,
     method: &Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
     incident_id: Option<&str>,
     category: Option<&str>,
@@ -3710,7 +3837,7 @@ pub(crate) async fn incidents(
 pub(crate) async fn episodes(
     state: &PlatformDomainState,
     method: &Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
     episode_id: Option<&str>,
 ) -> Result<Response, PlatformError> {
@@ -3728,7 +3855,7 @@ pub(crate) async fn episodes(
 pub(crate) async fn maintenances(
     state: &PlatformDomainState,
     method: &Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
     maintenance_id: Option<&str>,
 ) -> Result<Response, PlatformError> {
@@ -3789,7 +3916,7 @@ async fn load_project_owned_attached_file(
 /// `GET /status-page/incident-public-note/attachment/{statusPageId}/{incidentId}/{noteId}/{fileId}`.
 pub(crate) async fn incident_public_note_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((status_page_id, incident_id, note_id, file_id)): Path<(String, String, String, String)>,
 ) -> Result<Response, PlatformError> {
     if ![&status_page_id, &incident_id, &note_id, &file_id]
@@ -3881,7 +4008,7 @@ pub(crate) async fn incident_public_note_attachment(
 /// `GET /status-page/incident-episode-public-note/attachment/{statusPageId}/{episodeId}/{noteId}/{fileId}`.
 pub(crate) async fn incident_episode_public_note_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((status_page_id, episode_id, note_id, file_id)): Path<(String, String, String, String)>,
 ) -> Result<Response, PlatformError> {
     if ![&status_page_id, &episode_id, &note_id, &file_id]
@@ -4010,7 +4137,7 @@ pub(crate) async fn incident_episode_public_note_attachment(
 /// `GET /status-page/incident/postmortem/attachment/{statusPageId}/{incidentId}/{fileId}`.
 pub(crate) async fn incident_postmortem_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((status_page_id, incident_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
     if ![&status_page_id, &incident_id, &file_id]

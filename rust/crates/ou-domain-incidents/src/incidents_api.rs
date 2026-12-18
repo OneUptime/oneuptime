@@ -7,19 +7,33 @@
 use crate::ai_activity::{
     build_insights_response, build_logs_response, build_outcomes_records_response,
     build_outcomes_response, AiActivityAccess, ReadableSubject, AI_INSIGHTS_WINDOW_DAYS,
+    AI_OUTCOMES_RECORDS_PAGE_SIZE,
+};
+use crate::ai_outcomes_data_security::{
+    DataSecurityOutcomeRows, DataSecurityPart, DataSecurityReads, CANNOT_READ_PART_MESSAGE,
+};
+use crate::call_transcripts::providers::TranscriptRead;
+use crate::call_transcripts::reading::ReadingStart;
+use crate::call_transcripts::{
+    text as transcript_text, CallTranscripts, TranscriptToSave, PROVIDER_SOURCE, UPLOAD_SOURCE,
 };
 use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext, WhoIsToldResult};
+use crate::owner_rule_preview::{
+    assert_caller_may_preview, build_owner_rule_preview, parse_draft, OwnerRulePreviewEvent,
+};
 use crate::postmortem::{
     find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
 };
+use crate::record_access::{build_record_access, parse_record_id, RecordAccessKind};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
     json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus,
-    DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState, MonitorSummary, NoteKind,
+    DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
     OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
     ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind, WhoWasToldEntry,
 };
@@ -168,6 +182,11 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
             "/alert/generate-note-from-ai/{alertId}",
             post(generate_alert_note_from_ai),
         )
+        // ScheduledMaintenanceAPI
+        .route(
+            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
+            post(generate_scheduled_maintenance_note_from_ai),
+        )
         .route(
             "/alert-episode-member/add-alerts",
             post(add_alerts_to_episode),
@@ -272,7 +291,102 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
         "ScheduledMaintenance",
     );
 
+    // RecordAccessRoute, under each record's API: answered while the record's product is off,
+    // as a read is.
+    for kind in RecordAccessKind::ALL {
+        r = r.route(
+            &format!("{}/record-access/{{recordId}}", kind.api_path()),
+            get(move |state, headers, path| get_record_access(state, headers, path, kind)),
+        );
+    }
+    // OwnerRulePreviewRoute, under each event's API: it only reads.
+    for event in OwnerRulePreviewEvent::ALL {
+        r = r.route(
+            &format!("{}/owner-rule-preview", event.api_path()),
+            post(move |state, headers, body| post_owner_rule_preview(state, headers, body, event)),
+        );
+    }
+
     r.with_state(state)
+}
+
+/// `Response.setNoCacheHeaders`, on a JSON answer that is never kept.
+fn json_never_kept(value: &Value) -> Response {
+    let mut response = (StatusCode::OK, Json(value)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    response
+}
+
+/// `GET /<record>/record-access/:recordId` (`RecordAccessRoute`): what the reader may do on one
+/// incident, alert, episode or maintenance event and on its parts, each operation allowed or
+/// refused with why. Behind the session guards: a request with no session is answered 401, so
+/// an idle tab refreshes it rather than showing an error. The project is the request's tenant;
+/// a project API key is admitted like a member, its permissions deciding. A record the caller
+/// may not read is answered as missing, as its own GET answers it.
+async fn get_record_access(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(record_id_raw): Path<String>,
+    kind: RecordAccessKind,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    assert_credentials_present(&props)?;
+    assert_tenant_scoped(&props)?;
+    let (record_id, record_id_text) = parse_record_id(&record_id_raw)?;
+    let service = state.record_service().ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let answer = build_record_access(&service, kind, record_id, &record_id_text, &props).await?;
+    Ok(json_never_kept(&answer))
+}
+
+/// `POST /<event>/owner-rule-preview` (`OwnerRulePreviewRoute`): which owner rules would run for
+/// an incident, alert or episode being created, and whom they would add. A POST because the
+/// event being created travels in the body. Behind the same guards as the record access route;
+/// a project API key has no creator.
+async fn post_owner_rule_preview(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    event: OwnerRulePreviewEvent,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    assert_credentials_present(&props)?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_caller_may_preview(&props, &project_id, event)?;
+    let draft = parse_draft(&body_map, event)?;
+    let project_uuid = Uuid::parse_str(&project_id).map_err(|_| {
+        DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        )
+    })?;
+    let pool = state.incidents_store.pg_pool().ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let answer = build_owner_rule_preview(pool, event, project_uuid, &props, &draft).await?;
+    Ok(json_never_kept(&answer))
 }
 
 /// `PublicNoteApprovalRoutes.register`: `product` is the product the notes are of, which
@@ -796,10 +910,17 @@ async fn generate_incident_postmortem_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let draft = state
         .ai_provider
-        .generate_postmortem(&project_id, &incident.title, template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::IncidentPostmortem,
+            record_id: incident_id,
+            record_title: incident.title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "postmortemNote": draft })))
@@ -842,20 +963,7 @@ async fn generate_incident_note_from_ai(
         ));
     }
 
-    // `(noteType as string) || "internal"`: every value JavaScript counts as false means
-    // no type was sent, and any other value that is not text is no valid type.
-    let note_type = match body_map.get("noteType") {
-        None | Some(Value::Null | Value::Bool(false)) => "internal",
-        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => "internal",
-        Some(Value::String(s)) if s.is_empty() => "internal",
-        Some(Value::String(s)) => s.as_str(),
-        Some(_) => "",
-    };
-    if note_type != "public" && note_type != "internal" {
-        return Err(DomainError::BadData(
-            "Note type must be 'public' or 'internal'".to_string(),
-        ));
-    }
+    let audience = note_audience_in(&body_map)?;
 
     // `findOneById` with the caller's props.
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
@@ -872,13 +980,48 @@ async fn generate_incident_note_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let note = state
         .ai_provider
-        .generate_note(&project_id, &incident.title, note_type, template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::IncidentNote(audience),
+            record_id: incident_id,
+            record_title: incident.title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "note": note })))
+}
+
+/// The template the Dashboard sent (`template`), as text.
+fn template_in(body_map: &Map<String, Value>) -> Option<String> {
+    body_map
+        .get("template")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The note type the Dashboard sent, as Node reads it: `(noteType as string) || "internal"`.
+/// Every value JavaScript counts as false means no type was sent, and any other value that
+/// is not "public" or "internal" is refused.
+fn note_audience_in(body_map: &Map<String, Value>) -> Result<NoteAudience, DomainError> {
+    let note_type = match body_map.get("noteType") {
+        None | Some(Value::Null | Value::Bool(false)) => "internal",
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => "internal",
+        Some(Value::String(s)) if s.is_empty() => "internal",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => "",
+    };
+    match note_type {
+        "public" => Ok(NoteAudience::Public),
+        "internal" => Ok(NoteAudience::Internal),
+        _ => Err(DomainError::BadData(
+            "Note type must be 'public' or 'internal'".to_string(),
+        )),
+    }
 }
 
 async fn get_subscriber_audience(
@@ -1767,10 +1910,17 @@ async fn generate_episode_postmortem_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let draft = state
         .ai_provider
-        .generate_postmortem(&project_id, &episode.title, template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::EpisodePostmortem,
+            record_id: episode_id,
+            record_title: episode.title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "postmortemNote": draft })))
@@ -2129,9 +2279,11 @@ async fn add_records_to_episode(
         };
         crate::hooks::enqueue_episode_members_added_post(
             state.incidents_store.pg_pool(),
+            &project_id,
             member_type,
             &episode_id,
             &added,
+            props.user_id.as_deref(),
         )
         .await;
     }
@@ -2194,10 +2346,106 @@ async fn generate_alert_note_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let note = state
         .ai_provider
-        .generate_note(&project_id, &alert.title, "internal", template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::AlertNote,
+            record_id: alert_id,
+            record_title: alert.title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
+        .await?;
+
+    Ok(json_no_cache(&json!({ "note": note })))
+}
+
+/// `ScheduledMaintenanceAPI.generateNoteFromAI`: a public or internal note of a scheduled
+/// maintenance event, drafted by OneUptime AI from the event, its state timeline and its notes,
+/// for whoever may write one.
+async fn generate_scheduled_maintenance_note_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(scheduled_maintenance_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    require_credentials_while_on(&state, &props, "ScheduledMaintenance").await?;
+    let scheduled_maintenance_id = parse_uuid(
+        &scheduled_maintenance_id_raw,
+        "Invalid Scheduled Maintenance ID",
+    )?;
+    let project_id = assert_tenant_scoped(&props)?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "EditProjectScheduledMaintenance",
+            "CreateScheduledMaintenanceInternalNote",
+            "CreateScheduledMaintenancePublicNote",
+        ],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate notes for this scheduled maintenance."
+                .to_string(),
+        ));
+    }
+
+    let audience = note_audience_in(&body_map)?;
+
+    // `findOneById` with the caller's props: their permissions, labels and ownership.
+    let not_found = || DomainError::NotFound("Scheduled Maintenance not found".to_string());
+    let pool = state.incidents_store.pg_pool().ok_or_else(not_found)?;
+    let table = find_table("ScheduledMaintenance").ok_or_else(|| {
+        DomainError::Internal("ScheduledMaintenance table metadata missing".to_string())
+    })?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(scheduled_maintenance_id));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), json!(true));
+    select.insert("projectId".to_string(), json!(true));
+    select.insert("title".to_string(), json!(true));
+    let found = active_incidents_pg_service(pool, &state)
+        .find_by(table, query, Some(&select), None, 0, 1, &props, false)
+        .await
+        .map_err(DomainError::from)?;
+    let maintenance = found.rows.first().ok_or_else(not_found)?;
+    let record_project_id = maintenance
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(not_found)?;
+    let title = maintenance
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    assert_project_ai_enabled(&state, &record_project_id).await?;
+    let note = state
+        .ai_provider
+        .generate_draft(&DraftRequest {
+            project_id: record_project_id,
+            kind: DraftKind::ScheduledMaintenanceNote(audience),
+            record_id: scheduled_maintenance_id,
+            record_title: title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "note": note })))
@@ -2780,7 +3028,7 @@ async fn load_authorized_call(
     props: &InteractionProps,
     project_id: &str,
     call_id_raw: &str,
-) -> Result<crate::state::IncidentVideoCallRecord, DomainError> {
+) -> Result<IncidentVideoCallRecord, DomainError> {
     // `IncidentVideoCallAPI.getCall`: an ID as `ObjectID.isValidUUID` reads one, then the call
     // read with the caller's props - refused without a permission to read calls.
     if !is_uuid_text(call_id_raw) {
@@ -2848,9 +3096,28 @@ async fn add_video_call_transcript(
                     .to_string(),
             )
         })?;
+    if let Some(transcripts) = state.call_transcripts() {
+        let file_name = body_map.get("fileName").and_then(Value::as_str);
+        let prepared = transcript_text::prepare(text, file_name).map_err(DomainError::BadData)?;
+        let save = TranscriptToSave {
+            prepared: &prepared,
+            source: UPLOAD_SOURCE,
+            user_id: props.user_id.as_deref(),
+            sign_in_account_id: None,
+        };
+        let kept = keep_call_transcript(&transcripts, &call, &save).await?;
+        return Ok(json_no_cache(&Value::Object(kept)));
+    }
     call.transcript = Some(text.to_string());
     call.transcript_source = Some("Upload".to_string());
-    read_call_transcript(&state, &project_id, &mut call, text).await;
+    read_call_transcript(
+        &state,
+        &project_id,
+        &mut call,
+        text,
+        props.user_id.as_deref(),
+    )
+    .await;
     state
         .incidents_store
         .upsert_video_call(call.clone())
@@ -2873,12 +3140,13 @@ async fn add_video_call_transcript(
 async fn read_call_transcript(
     state: &IncidentsDomainState,
     project_id: &str,
-    call: &mut crate::state::IncidentVideoCallRecord,
+    call: &mut IncidentVideoCallRecord,
     transcript: &str,
+    user_id: Option<&str>,
 ) {
     match state
         .ai_provider
-        .summarize_call_transcript(project_id, &call.id, transcript)
+        .summarize_call_transcript(project_id, &call.id, transcript, user_id)
         .await
     {
         Ok(out) => {
@@ -2901,6 +3169,65 @@ async fn read_call_transcript(
     }
 }
 
+fn id_of_call(call: &IncidentVideoCallRecord) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(&call.id)
+        .map_err(|_| DomainError::BadData("A valid video call ID is required.".to_string()))
+}
+
+/// What OneUptime AI's reading of a transcript answers with
+/// (`IncidentVideoCallAPI.describeStart`).
+fn describe_reading(started: &ReadingStart) -> Map<String, Value> {
+    let mut described = Map::new();
+    described.insert("callSummaryStatus".to_string(), json!(started.status));
+    if let Some(message) = &started.message {
+        described.insert("callSummaryStatusMessage".to_string(), json!(message));
+    }
+    described
+}
+
+/// Keeps a transcript on a call, and answers with it (`IncidentVideoCallAPI.saveTranscript`).
+async fn keep_call_transcript(
+    transcripts: &CallTranscripts,
+    call: &IncidentVideoCallRecord,
+    save: &TranscriptToSave<'_>,
+) -> Result<Map<String, Value>, DomainError> {
+    let started = transcripts.save(id_of_call(call)?, save).await?;
+    let mut answer = describe_reading(&started);
+    answer.insert("transcriptSource".to_string(), json!(save.source));
+    answer.insert("transcriptInfo".to_string(), save.prepared.info.to_json());
+    Ok(answer)
+}
+
+/// Asks a call's provider for its transcript, and keeps the one it gives.
+async fn read_call_transcript_from_provider(
+    transcripts: &CallTranscripts,
+    call: &IncidentVideoCallRecord,
+    user_id: Option<&str>,
+) -> Result<Response, DomainError> {
+    let answer = transcripts
+        .ask_provider(id_of_call(call)?, Utc::now())
+        .await?;
+    let (lines, format) = match answer.read {
+        TranscriptRead::Found { lines, format } => (lines, format),
+        TranscriptRead::Unavailable { reason, message } => {
+            return Ok(json_no_cache(&json!({
+                "added": false, "reason": reason.as_str(), "message": message
+            })));
+        }
+    };
+    let prepared =
+        transcript_text::prepare_lines(&lines, format, None).map_err(DomainError::BadData)?;
+    let save = TranscriptToSave {
+        prepared: &prepared,
+        source: PROVIDER_SOURCE,
+        user_id,
+        sign_in_account_id: answer.sign_in_account_id.as_deref(),
+    };
+    let mut kept = keep_call_transcript(transcripts, call, &save).await?;
+    kept.insert("added".to_string(), json!(true));
+    Ok(json_no_cache(&Value::Object(kept)))
+}
+
 async fn read_video_call_transcript_from_provider(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -2921,6 +3248,10 @@ async fn read_video_call_transcript_from_provider(
     assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    if let Some(transcripts) = state.call_transcripts() {
+        return read_call_transcript_from_provider(&transcripts, &call, props.user_id.as_deref())
+            .await;
+    }
     match state
         .transcript_provider
         .fetch_from_provider(&project_id, &call)
@@ -2934,7 +3265,14 @@ async fn read_video_call_transcript_from_provider(
         ProviderTranscriptResult::Found { text, format } => {
             call.transcript = Some(text.clone());
             call.transcript_source = Some("Provider".to_string());
-            read_call_transcript(&state, &project_id, &mut call, &text).await;
+            read_call_transcript(
+                &state,
+                &project_id,
+                &mut call,
+                &text,
+                props.user_id.as_deref(),
+            )
+            .await;
             state
                 .incidents_store
                 .upsert_video_call(call.clone())
@@ -2973,6 +3311,16 @@ async fn remove_video_call_transcript(
     assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    if let Some(transcripts) = state.call_transcripts() {
+        let outcome = transcripts
+            .remove_by_person(id_of_call(&call)?, props.user_id.as_deref())
+            .await?;
+        return Ok(json_no_cache(&json!({
+            "removed": outcome.removed,
+            "messagesLeftIn": outcome.messages_left_in,
+            "mayHaveMessagesLeft": outcome.may_have_messages_left,
+        })));
+    }
     let had_transcript = call.transcript.is_some();
     let messages_left_in = call.undeletable_channel_names.clone();
     call.transcript = None;
@@ -3020,7 +3368,20 @@ async fn regenerate_video_call_summary(
             DomainError::BadData("This call has no transcript to read. Add one first.".to_string())
         })?;
 
-    read_call_transcript(&state, &project_id, &mut call, &transcript).await;
+    if let Some(transcripts) = state.call_transcripts() {
+        let started = transcripts
+            .start_reading(id_of_call(&call)?, props.user_id.as_deref())
+            .await?;
+        return Ok(json_no_cache(&Value::Object(describe_reading(&started))));
+    }
+    read_call_transcript(
+        &state,
+        &project_id,
+        &mut call,
+        &transcript,
+        props.user_id.as_deref(),
+    )
+    .await;
     state
         .incidents_store
         .upsert_video_call(call.clone())
@@ -5024,8 +5385,10 @@ fn ai_subject_read_access(subject_kind: &str) -> &'static TableAccess {
     }
 }
 
-/// Builds the map of incidents and alerts in `project_id` that the caller may read (respecting
-/// table permissions and private-record ownership).
+/// Builds the map of incidents and alerts in `project_id` that the caller may read, as Node's AI
+/// readers read them with the caller's props: their table permissions, private records and, on
+/// a server with the app's database service, everything else that service checks - labels and
+/// what the caller owns ([`readable_ids_through_service`]).
 async fn readable_ai_subjects(
     state: &IncidentsDomainState,
     props: &InteractionProps,
@@ -5033,24 +5396,103 @@ async fn readable_ai_subjects(
     access: AiActivityAccess,
 ) -> Result<HashMap<(String, String), ReadableSubject>, DomainError> {
     let teams = caller_teams(state, props, project_id).await;
+    let service = state.record_service();
     let mut subjects: HashMap<(String, String), ReadableSubject> = HashMap::new();
     if access.can_read_incidents {
-        for inc in state.incidents_store.list_incidents(project_id).await? {
-            if can_access_related_record(&inc.privacy, project_id, props, &teams) {
-                let s = ReadableSubject::from_incident(&inc);
+        let incidents: Vec<_> = state
+            .incidents_store
+            .list_incidents(project_id)
+            .await?
+            .into_iter()
+            .filter(|inc| can_access_related_record(&inc.privacy, project_id, props, &teams))
+            .collect();
+        let ids = incidents.iter().map(|inc| inc.id.to_lowercase()).collect();
+        let readable =
+            readable_ids_through_service(service.as_deref(), props, project_id, "Incident", ids)
+                .await?;
+        for inc in incidents {
+            let s = ReadableSubject::from_incident(&inc);
+            if readable.as_ref().is_none_or(|ids| ids.contains(&s.id)) {
                 subjects.insert(("incident".to_string(), s.id.clone()), s);
             }
         }
     }
     if access.can_read_alerts {
-        for alert in state.incidents_store.list_alerts(project_id).await? {
-            if can_access_related_record(&alert.privacy, project_id, props, &teams) {
-                let s = ReadableSubject::from_alert(&alert);
+        let alerts: Vec<_> = state
+            .incidents_store
+            .list_alerts(project_id)
+            .await?
+            .into_iter()
+            .filter(|alert| can_access_related_record(&alert.privacy, project_id, props, &teams))
+            .collect();
+        let ids = alerts.iter().map(|alert| alert.id.to_lowercase()).collect();
+        let readable =
+            readable_ids_through_service(service.as_deref(), props, project_id, "Alert", ids)
+                .await?;
+        for alert in alerts {
+            let s = ReadableSubject::from_alert(&alert);
+            if readable.as_ref().is_none_or(|ids| ids.contains(&s.id)) {
                 subjects.insert(("alert".to_string(), s.id.clone()), s);
             }
         }
     }
     Ok(subjects)
+}
+
+/// The ids of `ids` (lower-cased) of `table` the caller may read, read through the app's
+/// database service with their props - labels, what they own and private records included - as
+/// Node's AI readers read the incidents and alerts their entries are about
+/// (`IncidentService.findBy` under the caller's props). A read refused for permission or plan
+/// reads none. `None` on a server without the service (the in-memory stores), where the
+/// store's own privacy check stands alone.
+async fn readable_ids_through_service(
+    service: Option<&PgService>,
+    props: &InteractionProps,
+    project_id: &str,
+    table: &str,
+    ids: Vec<String>,
+) -> Result<Option<HashSet<String>>, DomainError> {
+    let Some(service) = service else {
+        return Ok(None);
+    };
+    if ids.is_empty() {
+        return Ok(Some(HashSet::new()));
+    }
+    let descriptor = find_table(table)
+        .ok_or_else(|| DomainError::Internal(format!("The schema has no table {table}.")))?;
+    let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    let query = Map::from_iter([
+        ("projectId".to_string(), json!(project_id)),
+        (
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        ),
+    ]);
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    match service
+        .find_by(
+            descriptor,
+            query,
+            Some(&select),
+            None,
+            0,
+            limit,
+            props,
+            false,
+        )
+        .await
+    {
+        Ok(found) => Ok(Some(
+            found
+                .rows
+                .iter()
+                .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+                .map(|id| id.to_lowercase())
+                .collect(),
+        )),
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Some(HashSet::new())),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The project's AI log entries whose incident/alert subject is in `subjects`.
@@ -5262,17 +5704,133 @@ async fn ai_activity_outcomes(
     )
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let body_out = read_ai_outcomes(&state, &props, &project_id).await?;
+    Ok(json_no_cache(&body_out))
+}
+
+/// What OneUptime AI's work came to across `project_id` (`AiOutcomesReader.read`): the
+/// `AiOutcomes` of AI Results, every part read as `props` may read it and a part they may not
+/// read left out (null). The route asks it for a signed-in person; the MCP server's
+/// `get_ai_outcomes` for its caller, an API key too, as Node's did.
+pub async fn read_ai_outcomes(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<Value, DomainError> {
+    let project_id = project_id.to_lowercase();
+    let project_id = project_id.as_str();
     let now = state.clock.now();
-    let access = ai_activity_access_for(&props, &project_id);
-    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
-    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let access = ai_activity_access_for(props, project_id);
+    let subjects = readable_ai_subjects(state, props, project_id, access).await?;
+    let logs = readable_ai_logs(state, project_id, &subjects).await?;
     let extras = state
         .incidents_store
-        .list_ai_activity_extras(&project_id)
+        .list_ai_activity_extras(project_id)
         .await?;
+    // Data Security is read through the app's database service, which the in-memory stores
+    // have none of: there it is left out.
+    let data_security = match state.record_service() {
+        Some(service) => {
+            DataSecurityReads {
+                service: &service,
+                props,
+                project_id,
+            }
+            .read_all(now)
+            .await?
+        }
+        None => DataSecurityOutcomeRows::default(),
+    };
+    Ok(build_outcomes_response(
+        now,
+        &logs,
+        &subjects,
+        &extras,
+        access,
+        &data_security,
+    ))
+}
 
-    let body_out = build_outcomes_response(now, &logs, &subjects, &extras, access);
-    Ok(json_no_cache(&body_out))
+/// What a records request asks for (`AiOutcomesRecordsReadOptions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiOutcomeRecordsRequest {
+    /// One of `AI_OUTCOMES_PARTS`.
+    pub part: String,
+    /// One of the part's outcomes (`AI_OUTCOMES_PART_OUTCOMES`).
+    pub outcome: String,
+    /// When the number was counted; now when left out, and never later than now.
+    pub window_end: Option<DateTime<Utc>>,
+    /// The records the reader already has.
+    pub skip: usize,
+    /// How many to list (`AI_OUTCOMES_RECORDS_PAGE_SIZE` on the page).
+    pub page_size: usize,
+}
+
+/// The records one number of AI Results counts (`AiOutcomesReader.readRecords`, #7768): the rows
+/// of its part that count under its outcome, newest first, a page at a time, each with what
+/// `props` may see of it. Refused (422) for a part they may not read. The part and outcome are
+/// checked against Node's lists first.
+pub async fn read_ai_outcome_records(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    request: &AiOutcomeRecordsRequest,
+) -> Result<Value, DomainError> {
+    let project_id = project_id.to_lowercase();
+    let project_id = project_id.as_str();
+    let part = request.part.as_str();
+    let outcome = request.outcome.as_str();
+    let is_part_outcome = AI_OUTCOMES_PART_OUTCOMES
+        .iter()
+        .any(|(name, outcomes)| *name == part && outcomes.contains(&outcome));
+    if !is_part_outcome {
+        return Err(DomainError::BadData(format!(
+            "The outcome must be one of the outcomes of {part}, as the page counts them."
+        )));
+    }
+    let now = state.clock.now();
+    let window_end = request.window_end.filter(|end| *end < now).unwrap_or(now);
+    let page_size = request.page_size.max(1);
+
+    // The Data Security parts, its verdicts and the leaks have readers of their own.
+    if let Some(data_security_part) = DataSecurityPart::of_request(part) {
+        let service = state.record_service().ok_or_else(|| {
+            DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+        })?;
+        return DataSecurityReads {
+            service: &service,
+            props,
+            project_id,
+        }
+        .read_records(
+            data_security_part,
+            outcome,
+            window_end,
+            request.skip,
+            page_size,
+        )
+        .await;
+    }
+
+    let access = ai_activity_access_for(props, project_id);
+    let subjects = readable_ai_subjects(state, props, project_id, access).await?;
+    let logs = readable_ai_logs(state, project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(project_id)
+        .await?;
+    build_outcomes_records_response(
+        part,
+        outcome,
+        window_end,
+        request.skip,
+        page_size,
+        &logs,
+        &subjects,
+        &extras,
+        access,
+    )
+    .ok_or_else(|| DomainError::NotAuthorized(CANNOT_READ_PART_MESSAGE.to_string()))
 }
 
 async fn ai_activity_outcomes_records(
@@ -5317,14 +5875,16 @@ async fn ai_activity_outcomes_records(
             ))
         })?;
 
-    let window_end: DateTime<Utc> = match body_map.get("windowEnd") {
-        None | Some(Value::Null) => state.clock.now(),
-        Some(Value::String(s)) if s.is_empty() => state.clock.now(),
-        Some(Value::String(s)) => DateTime::parse_from_rfc3339(s)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|_| {
-                DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
-            })?,
+    let window_end: Option<DateTime<Utc>> = match body_map.get("windowEnd") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(
+            DateTime::parse_from_rfc3339(s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(|_| {
+                    DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
+                })?,
+        ),
         Some(_) => {
             return Err(DomainError::BadData(
                 "The windowEnd field must be an ISO date.".to_string(),
@@ -5348,16 +5908,13 @@ async fn ai_activity_outcomes_records(
         }
     };
 
-    let access = ai_activity_access_for(&props, &project_id);
-    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
-    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
-    let extras = state
-        .incidents_store
-        .list_ai_activity_extras(&project_id)
-        .await?;
-
-    let body_out = build_outcomes_records_response(
-        part, outcome, window_end, skip, &logs, &subjects, &extras, access,
-    );
+    let request = AiOutcomeRecordsRequest {
+        part: part.to_string(),
+        outcome: outcome.to_string(),
+        window_end,
+        skip,
+        page_size: AI_OUTCOMES_RECORDS_PAGE_SIZE,
+    };
+    let body_out = read_ai_outcome_records(&state, &props, &project_id, &request).await?;
     Ok(json_no_cache(&body_out))
 }

@@ -1,0 +1,389 @@
+//! What a request does not name is never read, and what is OneUptime's to set
+//! is never taken from a request: swept over every table the API serves,
+//! through its own routes.
+//!
+//! A read checks the columns its select names against what the caller may
+//! read, so one that names none reads the record's `_id` alone (Node's
+//! `DatabaseService._findBy`); a create refuses a value for a column whose
+//! create list is empty, or that is for a role the caller does not hold
+//! (`ColumnPermission.checkDataColumnPermissions`).
+
+use axum::body::Body;
+use axum::Router;
+use http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt as _;
+use ou_base_api::router::TABLES_WITHOUT_ROUTES;
+use ou_base_api::{
+    BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
+};
+use ou_db_pg::metadata::{is_replaced_on_create, is_server_owned_on_create};
+use ou_db_pg::rbac::effective_column_permissions;
+use ou_db_pg::{
+    DatabaseRequestType, InMemoryPgExecutor, PgServiceConfig, PlanType, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
+use ou_schema_ir::{pg_tables, PgTableDescriptor};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
+const MEMBER: &str = "55555555-5555-4555-8555-555555555555";
+const RECORD: &str = "66666666-6666-4666-8666-666666666666";
+/// What every text column of a seeded record holds: no answer may hold it.
+const KEPT: &str = "kept-back-from-whoever-asks";
+
+/// The server over `exec`, where `MEMBER` signs in with `user-token` and
+/// belongs to `PROJECT` alone, holding `permissions`.
+async fn server(
+    exec: &Arc<InMemoryPgExecutor>,
+    permissions: Vec<UserPermission>,
+) -> Result<(Router, String), Box<dyn std::error::Error>> {
+    let resolver = InMemoryAuthResolver::new("unnamed-columns-secret");
+    for project in [PROJECT, OTHER_PROJECT] {
+        resolver.add_project(ProjectAuthState {
+            project_id: project.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    resolver.set_user_global_permissions(
+        MEMBER,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJECT.to_string()],
+            global_permissions: ["Public", "User", "CurrentUser"].map(String::from).to_vec(),
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        MEMBER,
+        PROJECT,
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: MEMBER.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let router = BaseApiRouter::build(BaseApiConfig {
+        executor: exec.clone(),
+        auth_resolver: Arc::new(resolver),
+        service_config: PgServiceConfig::default(),
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+    Ok((router, token))
+}
+
+/// A request as `token`'s session in `project`, or with no credential.
+async fn send(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    signed_in: Option<(&str, &str)>,
+    body: Option<Value>,
+) -> Result<(StatusCode, String), Box<dyn std::error::Error>> {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some((token, project)) = signed_in {
+        request = request
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("tenantid", project);
+    }
+    let body = match body {
+        Some(body) => Body::from(serde_json::to_vec(&body)?),
+        None => Body::empty(),
+    };
+    let answer = app.clone().oneshot(request.body(body)?).await?;
+    let status = answer.status();
+    let bytes = answer.into_body().collect().await?.to_bytes();
+    Ok((status, String::from_utf8(bytes.to_vec())?))
+}
+
+/// The path the API serves `table`'s CRUD routes under, `None` for a table it serves none of:
+/// one with no CRUD path, or one of [`TABLES_WITHOUT_ROUTES`], whose rows OneUptime alone writes
+/// (the sessions people and readers sign in with, a license's access links), as Node served none.
+fn crud_path(table: &PgTableDescriptor) -> Option<String> {
+    if TABLES_WITHOUT_ROUTES.contains(&table.table_name) {
+        return None;
+    }
+    table.crud_api_path.map(|path| format!("/api{path}"))
+}
+
+/// A record of `table` in `PROJECT`, of `MEMBER`'s, whose text columns all
+/// hold `KEPT`.
+fn record_of(table: &PgTableDescriptor) -> Map<String, Value> {
+    let mut row: Map<String, Value> = table
+        .columns()
+        .iter()
+        .filter(|column| !matches!(column.sql_type, "uuid" | "bytea"))
+        .map(|column| (column.name.to_string(), json!(KEPT)))
+        .collect();
+    row.insert("_id".to_string(), json!(RECORD));
+    row.insert("deletedAt".to_string(), Value::Null);
+    for (column, id) in [("projectId", PROJECT), ("userId", MEMBER)] {
+        if table.columns().iter().any(|c| c.name == column) {
+            row.insert(column.to_string(), json!(id));
+        }
+    }
+    if table.tenant_column == Some("_id") {
+        row.insert("_id".to_string(), json!(PROJECT));
+    }
+    if table.table_name == "User" {
+        row.insert("_id".to_string(), json!(MEMBER));
+    }
+    row
+}
+
+/// Every way to ask a list, or one record, without naming a column to read.
+fn bodies_that_name_nothing(table: &PgTableDescriptor) -> Vec<Option<Value>> {
+    let unreadable: Option<&str> = table
+        .columns()
+        .iter()
+        .find(|c| effective_column_permissions(table, c, DatabaseRequestType::Read).is_empty())
+        .map(|c| c.name);
+    let mut bodies = vec![
+        None,
+        Some(json!({})),
+        Some(json!({ "select": {} })),
+        Some(json!({ "select": null })),
+        Some(json!({ "select": { "_id": false } })),
+        // Columns no model has any more are answered as null, and name nothing.
+        Some(json!({ "select": { "deletedByUserId": true } })),
+    ];
+    if let Some(column) = unreadable {
+        // Asked to leave out what its caller may not read, of which there is
+        // nothing else.
+        bodies.push(Some(json!({
+            "select": { column: true },
+            "readableColumnsOnly": true,
+        })));
+    }
+    bodies
+}
+
+fn assert_holds_only_ids(answer: &str, asked: &str) {
+    assert!(!answer.contains(KEPT), "{asked} answered {answer}");
+}
+
+#[tokio::test]
+async fn a_read_that_names_no_column_reads_the_id_alone() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    for table in pg_tables() {
+        exec.seed_row(table.table_name, record_of(table));
+    }
+    let mut answered = BTreeSet::new();
+    for role in ["Viewer", "ProjectOwner"] {
+        let (app, token) = server(&exec, vec![UserPermission::allow(role)]).await?;
+        for table in pg_tables() {
+            let Some(path) = crud_path(table) else {
+                continue;
+            };
+            let id = record_of(table)["_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            for body in bodies_that_name_nothing(table) {
+                let reads = [
+                    format!("{path}/get-list"),
+                    format!("{path}/{id}/get-item"),
+                    format!("{path}/get-list?output-type=csv"),
+                ];
+                for uri in reads {
+                    let method = if body.is_some() {
+                        Method::POST
+                    } else {
+                        Method::GET
+                    };
+                    let signed_in = Some((token.as_str(), PROJECT));
+                    let (status, answer) =
+                        send(&app, method, &uri, signed_in, body.clone()).await?;
+                    assert_holds_only_ids(&answer, &format!("{role} {uri} {body:?}"));
+                    if status == StatusCode::OK && answer.contains(&id) {
+                        answered.insert(table.table_name);
+                    }
+                }
+            }
+        }
+    }
+    // The sweep reached the tables that hold credentials, and was answered.
+    for table in [
+        "ProjectSMTPConfig",
+        "ProjectCallSMSConfig",
+        "WorkspaceProjectAuthToken",
+        "Probe",
+        "LlmProvider",
+        "StatusPagePrivateUser",
+        "MonitorSecret",
+        "User",
+    ] {
+        assert!(answered.contains(table), "{table} was not read");
+    }
+    assert!(answered.len() > 300, "{} tables read", answered.len());
+    Ok(())
+}
+
+/// The sign-up page reads a reseller's name without a session; nothing else
+/// of the reseller, or of any other table, is read that way by naming nothing.
+#[tokio::test]
+async fn somebody_not_signed_in_reads_only_what_they_name() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    for table in pg_tables() {
+        exec.seed_row(table.table_name, record_of(table));
+    }
+    let (app, _) = server(&exec, Vec::new()).await?;
+    let mut reseller = None;
+    for table in pg_tables() {
+        let Some(path) = crud_path(table) else {
+            continue;
+        };
+        for body in bodies_that_name_nothing(table) {
+            let method = if body.is_some() {
+                Method::POST
+            } else {
+                Method::GET
+            };
+            let uri = format!("{path}/get-list");
+            let (status, answer) = send(&app, method, &uri, None, body.clone()).await?;
+            assert_holds_only_ids(&answer, &format!("{uri} {body:?}"));
+            if table.table_name == "Reseller" {
+                reseller = Some(status);
+            }
+        }
+    }
+    assert_eq!(reseller, Some(StatusCode::OK));
+    Ok(())
+}
+
+/// A value of a kind a column of `sql_type` might hold. An id is sent as `null`: the records a
+/// create names are held to its project before its columns are, as Node's services asked them
+/// before its column check, and `null` names none - it is still a value the column refuses.
+fn value_for(sql_type: &str) -> Value {
+    match sql_type {
+        "boolean" | "bool" => json!(true),
+        "uuid" => Value::Null,
+        "jsonb" | "json" => json!({ "a": 1 }),
+        "timestamptz" | "date" => json!("2026-12-17T00:00:00.000Z"),
+        kind if kind.contains("int") || kind.contains("numeric") || kind.contains("double") => {
+            json!(987_654)
+        }
+        _ => json!("sent by a request"),
+    }
+}
+
+#[tokio::test]
+async fn a_create_takes_no_value_for_a_column_only_the_server_sets() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let everything = [
+        "ProjectOwner",
+        "ProjectAdmin",
+        "ProjectMember",
+        "SettingsAdmin",
+        "RunbookAdmin",
+    ];
+    let (app, token) = server(&exec, everything.map(UserPermission::allow).to_vec()).await?;
+    let mut refused = BTreeSet::new();
+    for table in pg_tables() {
+        let Some(path) = crud_path(table) else {
+            continue;
+        };
+        let lists = table.create_permissions();
+        let may_create = lists
+            .iter()
+            .any(|p| everything.contains(p) || ["User", "CurrentUser"].contains(p));
+        if !may_create {
+            continue;
+        }
+        for column in table.columns() {
+            let may_set = effective_column_permissions(table, column, DatabaseRequestType::Create);
+            let is_left_out = is_server_owned_on_create(column)
+                || is_replaced_on_create(table.table_name, column)
+                || table.tenant_column == Some(column.name);
+            if !may_set.is_empty() || is_left_out {
+                continue;
+            }
+            let body = json!({ "data": { column.name: value_for(column.sql_type) } });
+            let signed_in = Some((token.as_str(), PROJECT));
+            let (status, answer) = send(&app, Method::POST, &path, signed_in, Some(body)).await?;
+            let asked = format!("{path} {}: {answer}", column.name);
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{asked}");
+            let words = format!(
+                "User is not allowed to create on {} column of {}. No permission allows it: the column is set by the server, not by a request.",
+                column.name, table.singular_name
+            );
+            assert!(answer.contains(&words), "{asked}");
+            refused.insert((table.table_name, column.name));
+        }
+        assert!(exec.all_rows(table.table_name).is_empty(), "{path}");
+    }
+    for expected in [
+        ("Project", "smsOrCallCurrentBalanceInUSDCents"),
+        ("Project", "aiCurrentBalanceInUSDCents"),
+        ("Project", "discountPercent"),
+        ("Project", "trialEndsAt"),
+        ("Project", "paymentProviderCustomerId"),
+        ("Project", "paymentProviderSubscriptionStatus"),
+        ("Project", "gitHubAppInstallationId"),
+        ("UserSMS", "isVerified"),
+        ("UserCall", "isVerified"),
+        ("UserEmail", "isVerified"),
+        ("UserPush", "isVerified"),
+        ("UserWebAuthn", "isPasskey"),
+        ("Runner", "canRunAiCommands"),
+        ("LlmProvider", "isGlobalLlm"),
+        ("Probe", "isGlobalProbe"),
+        ("StatusPageDomain", "isCnameVerified"),
+    ] {
+        assert!(refused.contains(&expected), "{expected:?} was not asked");
+    }
+    assert!(refused.len() > 900, "{} columns asked", refused.len());
+    Ok(())
+}
+
+/// A person's own rows - the ways to reach them, their rules and settings -
+/// go into projects they belong to, and no other.
+#[tokio::test]
+async fn somebody_adds_their_own_rows_only_to_projects_they_are_a_member_of() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let membership = json!({
+        "_id": RECORD, "projectId": PROJECT, "userId": MEMBER, "hasAcceptedInvitation": true
+    });
+    exec.seed_row("TeamMember", membership.as_object().cloned().ok_or("row")?);
+    let (app, token) = server(&exec, vec![UserPermission::allow("Viewer")]).await?;
+    let rows = [
+        ("/api/user-push", "UserPush"),
+        ("/api/user-email", "UserEmail"),
+        ("/api/user-sms", "UserSMS"),
+        ("/api/user-notification-rule", "UserNotificationRule"),
+        ("/api/user-notification-setting", "UserNotificationSetting"),
+        (
+            "/api/user-on-call-shift-reminder",
+            "UserOnCallShiftReminder",
+        ),
+    ];
+    for (path, table) in rows {
+        let body = || Some(json!({ "data": { "userId": MEMBER } }));
+        let elsewhere = Some((token.as_str(), OTHER_PROJECT));
+        let (status, answer) = send(&app, Method::POST, path, elsewhere, body()).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path} {answer}");
+        let words = "You are not authorized to access this project's data.";
+        assert!(answer.contains(words), "{path} {answer}");
+        assert!(exec.all_rows(table).is_empty(), "{table}");
+
+        let own = Some((token.as_str(), PROJECT));
+        let (status, answer) = send(&app, Method::POST, path, own, body()).await?;
+        assert_eq!(status, StatusCode::OK, "{path} {answer}");
+        assert_eq!(exec.all_rows(table).len(), 1, "{table}");
+    }
+    Ok(())
+}

@@ -24,7 +24,8 @@ use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, WalConfig};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::auth::{
-    BudgetRefusalKind, BudgetScope, BudgetSignal, QueueShedder, RpmDecision, HEADER_ONEUPTIME_TOKEN,
+    BudgetCharge, BudgetRefusalKind, BudgetScope, BudgetSignal, ChargedScope, QueueShedder,
+    RpmDecision, HEADER_ONEUPTIME_TOKEN,
 };
 use ou_telemetry::billing_admission::{
     shared_generation_key, shared_verdict_key, PgBillingProjectAdmission,
@@ -329,11 +330,23 @@ async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -
     assert_eq!(proj_refusal.kind, BudgetRefusalKind::DailyBudgetExhausted);
     assert_eq!(proj_refusal.scope, BudgetScope::ProjectSignal);
 
-    // 3. Reconcile negative delta (-900) brings project back under 1024 B so it admits again.
-    assert!(
-        gate.reconcile(&day.id, &[("project", &pid, "logs", None)], -900, now)
-            .await
-    );
+    // 3. A batch counted at 1,000 B as it arrived and stored in 100 B is settled to it, which
+    //    brings the project back under 1024 B, so it admits again.
+    gate.settle_charge_at(
+        &BudgetCharge {
+            day_id: day.id.clone(),
+            counted_bytes: 1_000,
+            scopes: vec![ChargedScope {
+                scope: "project",
+                scope_id: pid.clone(),
+                signal_slug: "logs".to_string(),
+                warning_bytes: None,
+            }],
+        },
+        100,
+        now,
+    )
+    .await;
     assert!(gate
         .admit_at(&pid, &kid2, BudgetSignal::Logs, 100, now)
         .await
@@ -533,7 +546,7 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
     let shed = shedder
         .check_shed(&project_a, BudgetSignal::Logs)
         .ok_or("expected project A logs to shed")?;
-    assert_eq!(shed.scope, BudgetScope::QueueShedding);
+    assert_eq!(shed.scope, BudgetScope::QueueBacklogged);
     assert_eq!(shed.retry_after_seconds, Some(30));
     assert!(shedder
         .check_shed(&project_a, BudgetSignal::Traces)
@@ -776,6 +789,135 @@ async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
     Ok(())
 }
 
+/// The features a trial without a card is held back from open for a project
+/// that pays: an active paid plan, a reseller agreement, a marketplace
+/// purchase in force, or a card on file, on any plan. A trial of a paid plan
+/// does not pay.
+#[tokio::test]
+async fn pg_billing_project_admission_pays_for_held_back_features() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let clock = ManualClock::new();
+    let provider = Arc::new(MockBillingProvider::new(false));
+    let billing_svc = Arc::new(BillingService::new(
+        BillingSettings::new(true, "sk_test_mock", ""),
+        Some(provider.clone()),
+    ));
+    let on = PgBillingProjectAdmission::new(
+        pool.clone(),
+        true,
+        sample_plans(),
+        Some(billing_svc),
+        None,
+        clock.clone(),
+    );
+    let set = |project: Uuid, sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sql).bind(project).execute(&pool).await?;
+            Ok::<(), sqlx::Error>(())
+        }
+    };
+
+    // No project, and a project with no plan or card: nothing paid.
+    assert!(
+        !on.pays_for_held_back_features(&Uuid::new_v4().to_string())
+            .await?
+    );
+    let bare = insert_project(&pool).await?;
+    assert!(!on.pays_for_held_back_features(&bare.to_string()).await?);
+
+    // A trial of a paid plan without a card does not pay; the plan in force does.
+    let trial = insert_project(&pool).await?;
+    set(
+        trial,
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_growth_m', "paymentProviderSubscriptionStatus" = 'trialing' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(!on.pays_for_held_back_features(&trial.to_string()).await?);
+    set(
+        trial,
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'active' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(on.pays_for_held_back_features(&trial.to_string()).await?);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+
+    // An active Free plan pays nothing until the provider has a card, which is kept.
+    let free = insert_project(&pool).await?;
+    set(
+        free,
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m', "paymentProviderSubscriptionStatus" = 'active', "paymentProviderCustomerId" = 'cus_free' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(!on.pays_for_held_back_features(&free.to_string()).await?);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    // The refusal is kept for the hour: the provider is not asked again.
+    assert!(!on.pays_for_held_back_features(&free.to_string()).await?);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    // A card added on the billing page is kept at once.
+    set(
+        free,
+        r#"UPDATE "Project" SET "paymentProviderHasPaymentMethod" = true, "paymentProviderPaymentMethodReadAt" = now() WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(on.pays_for_held_back_features(&free.to_string()).await?);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    // A trial with a card on file pays.
+    provider.has_methods.store(true, Ordering::SeqCst);
+    let carded_trial = insert_project(&pool).await?;
+    set(
+        carded_trial,
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_scale_m', "paymentProviderSubscriptionStatus" = 'trialing', "paymentProviderCustomerId" = 'cus_trial' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(
+        on.pays_for_held_back_features(&carded_trial.to_string())
+            .await?
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    // A marketplace purchase pays while it is in force.
+    let marketplace = insert_project(&pool).await?;
+    set(
+        marketplace,
+        r#"UPDATE "Project" SET "billingMarketplace" = 'aws', "paymentProviderSubscriptionStatus" = 'past_due' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(
+        on.pays_for_held_back_features(&marketplace.to_string())
+            .await?
+    );
+    set(
+        marketplace,
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'canceled' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(
+        !on.pays_for_held_back_features(&marketplace.to_string())
+            .await?
+    );
+
+    // A provider that cannot answer is no answer either way.
+    provider.fail_unavailable.store(true, Ordering::SeqCst);
+    let unknown = insert_project(&pool).await?;
+    set(
+        unknown,
+        r#"UPDATE "Project" SET "paymentProviderCustomerId" = 'cus_unknown' WHERE "_id" = $1"#,
+    )
+    .await?;
+    assert!(matches!(
+        on.pays_for_held_back_features(&unknown.to_string()).await,
+        Err(IngestionKeyError::Unavailable(_))
+    ));
+
+    // With billing off, every project pays.
+    let off =
+        PgBillingProjectAdmission::new(pool.clone(), false, sample_plans(), None, None, clock);
+    assert!(off.pays_for_held_back_features(&bare.to_string()).await?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_billing_project_admission_require_live_skips_stale_denial_caches() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -948,4 +1090,21 @@ async fn build_production_otlp_router_and_grpc_server_end_to_end() -> TestResult
         let _ = valkey.delete(&shared_generation_key(&s)).await;
     }
     Ok(())
+}
+
+/// A job's key may hold a name of any letters after its project.
+#[test]
+fn a_queued_jobs_key_is_read_whatever_letters_it_holds() {
+    let project = "5c5a3a2e-5d1c-4e0f-9b1a-2f0f5a1c9d3e";
+    for key in [
+        "traces-€€€€€€€€€€€€€",
+        "logs-é-ééééééééééééééééééééééééééééé",
+        "-привет, это не ключ задания-",
+    ] {
+        assert_eq!(parse_queued_telemetry_job_key(key), None, "{key}");
+    }
+    assert_eq!(
+        parse_queued_telemetry_job_key(&format!("traces-{project}-привет")),
+        Some((project.to_string(), BudgetSignal::Traces))
+    );
 }

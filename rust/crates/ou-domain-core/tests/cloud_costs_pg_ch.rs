@@ -6,8 +6,9 @@
 //!   them. A read within twelve hours leaves them alone; a refused credential fails the read
 //!   and keeps what was read before;
 //! - a Google Cloud project's costs come from its billing export to BigQuery, with its labels;
-//! - an Azure subscription's summary says its costs are not read by this server yet, and keeps
-//!   the figures it had.
+//! - an Azure subscription's costs come from Cost Management - amortized at every read, actual
+//!   once a day - each cost given its resource's Region; a subscription Cost Management's limits
+//!   put off is queued, says when it is read, and is read then.
 
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -21,10 +22,10 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient};
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::cloud_costs::lane::AZURE_COSTS_NOT_READ;
+use ou_domain_core::cloud_costs::azure_pacing::forget_pacers;
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CostReading};
+use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -38,11 +39,16 @@ use uuid::Uuid;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
+/// What a test reads of a savings change after the bill: its resource, its measurement, and its
+/// daily cost before and after with the monthly saving it made.
+type Measured = (String, String, Option<f64>, Option<f64>, Option<f64>);
 
 const SECRET: &str = "cloud-costs-test-secret";
 const AWS_ACCOUNT: &str = "123456789012";
 const GCP_PROJECT: &str = "office-dev-1";
 const SUBSCRIPTION: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+const SUBSCRIPTION_B: &str = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+const VM: &str = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourcegroups/web/providers/microsoft.compute/virtualmachines/web-01";
 const BILLING_EXPORT: &str = "billing-admin.billing.gcp_billing_export_v1_0A1B2C_3D4E5F_6A7B8C";
 
 // ---------------------------------------------------------------------------------------
@@ -69,14 +75,41 @@ struct AwsCost {
     net: f64,
 }
 
+/// One day's cost of one resource, the same on every basis, as Cost Explorer answers it.
+#[derive(Debug, Clone)]
+struct AwsResourceCost {
+    day: String,
+    service: &'static str,
+    resource: &'static str,
+    amount: f64,
+}
+
 #[derive(Default)]
 struct FakeCloud {
     seen: Mutex<Vec<Seen>>,
     aws_costs: Mutex<Vec<AwsCost>>,
+    /// Costs per resource; `None` while resource-level data is not turned on.
+    aws_resource_costs: Mutex<Option<Vec<AwsResourceCost>>>,
     /// Cost Explorer refuses the credential.
     refuse_costs: Mutex<bool>,
     /// The billing export's rows, each as its cells.
     gcp_rows: Mutex<Vec<Vec<String>>>,
+    /// Cost Management's costs.
+    azure_costs: Mutex<Vec<AzureCost>>,
+    /// Subscriptions whose own request limit is spent: answered 429 for 50 minutes.
+    azure_limited: Mutex<Vec<String>>,
+}
+
+/// One day's cost of one resource and service of a subscription, in one dataset.
+#[derive(Debug, Clone)]
+struct AzureCost {
+    subscription: &'static str,
+    /// `AmortizedCost` or `ActualCost`.
+    kind: &'static str,
+    day: NaiveDate,
+    resource: &'static str,
+    service: &'static str,
+    cost: f64,
 }
 
 impl FakeCloud {
@@ -86,6 +119,28 @@ impl FakeCloud {
             .lock()
             .iter()
             .filter(|seen| seen.target == "AWSInsightsIndexService.GetCostAndUsage")
+            .filter_map(|seen| serde_json::from_str(&seen.body).ok())
+            .collect()
+    }
+
+    /// The requests for costs per resource, as their JSON bodies.
+    fn resource_cost_requests(&self) -> Vec<Value> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.target == "AWSInsightsIndexService.GetCostAndUsageWithResources")
+            .filter_map(|seen| serde_json::from_str(&seen.body).ok())
+            .collect()
+    }
+
+    /// The Cost Management queries of a subscription, as their JSON bodies.
+    fn cost_queries(&self, subscription: &str) -> Vec<Value> {
+        let path =
+            format!("/azure/subscriptions/{subscription}/providers/Microsoft.CostManagement/query");
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.path == path)
             .filter_map(|seen| serde_json::from_str(&seen.body).ok())
             .collect()
     }
@@ -193,7 +248,10 @@ async fn handle(
     if path == "/probe/subscriptions" && method == Method::GET {
         return json_response(
             StatusCode::OK,
-            json!({"value": [{"subscriptionId": SUBSCRIPTION, "displayName": "Production", "state": "Enabled"}]}),
+            json!({"value": [
+                {"subscriptionId": SUBSCRIPTION, "displayName": "Production", "state": "Enabled"},
+                {"subscriptionId": SUBSCRIPTION_B, "displayName": "Data", "state": "Enabled"},
+            ]}),
         );
     }
     if path.starts_with("/probe/subscriptions/") {
@@ -216,6 +274,30 @@ async fn handle(
             cost_and_usage(&fake.aws_costs.lock(), &request),
         );
     }
+    if path.starts_with("/aws/ce/")
+        && target == "AWSInsightsIndexService.GetCostAndUsageWithResources"
+    {
+        let Some(costs) = fake.aws_resource_costs.lock().clone() else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"__type": "DataUnavailableException", "Message": "Resource-level data is not available."}),
+            );
+        };
+        let results: Vec<Value> = costs
+            .iter()
+            .map(|cost| {
+                let figure = json!({"Amount": cost.amount.to_string(), "Unit": "USD"});
+                json!({
+                    "TimePeriod": {"Start": cost.day, "End": cost.day},
+                    "Groups": [{
+                        "Keys": [cost.service, cost.resource],
+                        "Metrics": {"UnblendedCost": figure, "AmortizedCost": figure, "NetAmortizedCost": figure},
+                    }],
+                })
+            })
+            .collect();
+        return json_response(StatusCode::OK, json!({ "ResultsByTime": results }));
+    }
     // BigQuery's billing export.
     if path == format!("/gcp-bigquery/projects/{GCP_PROJECT}/queries") && method == Method::POST {
         let rows: Vec<Value> = fake
@@ -233,6 +315,64 @@ async fn handle(
                 "totalRows": rows.len().to_string(),
             }),
         );
+    }
+    // Azure Cost Management.
+    if let Some(rest) = path.strip_prefix("/azure/subscriptions/") {
+        let subscription = rest.split('/').next().unwrap_or_default().to_string();
+        if fake.azure_limited.lock().contains(&subscription) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(
+                    "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+                    "3000",
+                )],
+                axum::Json(json!({"error": {"code": "429", "message": "Too many requests."}})),
+            )
+                .into_response();
+        }
+        let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let kind = request["type"].as_str().unwrap_or_default().to_string();
+        let day_of =
+            |text: &str| NaiveDate::parse_from_str(text.get(0..10).unwrap_or(""), "%Y-%m-%d").ok();
+        let from = request["timePeriod"]["from"].as_str().and_then(day_of);
+        let to = request["timePeriod"]["to"].as_str().and_then(day_of);
+        let rows: Vec<Value> = fake
+            .azure_costs
+            .lock()
+            .iter()
+            .filter(|cost| cost.subscription == subscription && cost.kind == kind)
+            .filter(|cost| {
+                from.is_some_and(|from| cost.day >= from) && to.is_some_and(|to| cost.day <= to)
+            })
+            .map(|cost| {
+                let usage: i64 = cost.day.format("%Y%m%d").to_string().parse().unwrap_or(0);
+                json!([
+                    cost.cost,
+                    cost.cost,
+                    usage,
+                    cost.resource,
+                    cost.service,
+                    "USD"
+                ])
+            })
+            .collect();
+        return (
+            StatusCode::OK,
+            [("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "1")],
+            axum::Json(json!({"properties": {
+                "columns": [
+                    {"name": "Cost", "type": "Number"},
+                    {"name": "CostUSD", "type": "Number"},
+                    {"name": "UsageDate", "type": "Number"},
+                    {"name": "ResourceId", "type": "String"},
+                    {"name": "ServiceName", "type": "String"},
+                    {"name": "Currency", "type": "String"},
+                ],
+                "rows": rows,
+                "nextLink": null,
+            }})),
+        )
+            .into_response();
     }
     StatusCode::NOT_FOUND.into_response()
 }
@@ -283,7 +423,7 @@ struct World {
     pool: PgPool,
     clickhouse: ClickHouseClient,
     fake: Arc<FakeCloud>,
-    costs: CostReading,
+    costs: CloudReading,
     probe: String,
     project_id: Uuid,
 }
@@ -299,7 +439,7 @@ async fn world(pool: PgPool, clickhouse: ClickHouseClient) -> Result<World, AnyE
     .execute(&pool)
     .await?;
     let deps = deps_for(&pool, clickhouse.clone()).await?;
-    let costs = CostReading {
+    let costs = CloudReading {
         deps,
         clouds: Ok(Clouds::local(
             &base,
@@ -413,6 +553,24 @@ impl World {
             self.project_id
         );
         Ok(self.clickhouse.query_json_rows(&sql).await?)
+    }
+
+    /// What an account's costs were billed to, over every day: a resource's id, or nothing.
+    async fn billed_to(&self, cloud_account_id: Uuid) -> Result<Vec<(String, f64)>, AnyError> {
+        let sql = format!(
+            "SELECT resourceId, sum(cost) AS billed FROM CloudCostV1 \
+             WHERE projectId = '{}' AND cloudAccountId = '{cloud_account_id}' \
+             GROUP BY resourceId HAVING abs(billed) > 0.000001 ORDER BY resourceId",
+            self.project_id
+        );
+        let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let id = row["resourceId"].as_str().unwrap_or_default().to_string();
+                (id, (number(&row["billed"]) * 1e6).round() / 1e6)
+            })
+            .collect())
     }
 
     async fn budget(&self, amount: f64) -> Result<Uuid, AnyError> {
@@ -627,6 +785,210 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
     Ok(())
 }
 
+/// With Costs per resource on, what each resource cost is read once a day and laid over the
+/// account's own figures: under the id OneUptime holds the resource by, the rest billed to
+/// none, and both adding up to what the account cost. A day the next read does not cover keeps
+/// its resources. Without resource-level data, the account says so and its costs are kept.
+#[tokio::test]
+async fn what_each_aws_resource_costs_is_laid_over_the_accounts_own_figures() -> TestResult {
+    const EC2: &str = "Amazon Elastic Compute Cloud - Compute";
+    const INSTANCE: &str = "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc";
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let today = now.date_naive();
+    let of_today = |billed: f64| AwsCost {
+        day: day_of(today),
+        service: EC2,
+        region: "us-east-1",
+        billed,
+        amortized: billed,
+        net: billed,
+    };
+    *w.fake.aws_costs.lock() = vec![of_today(10.0)];
+    let connection = w
+        .connection(
+            "aws",
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "resourceCosts": "on"}),
+            json!({"secretAccessKey": "reader-secret"}),
+        )
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudConnectionId", "providerResourceId", "cloudRegion", "cloudAccountId")
+           VALUES (1, $1, 'web', 'web', 'web', 'resource', $2, $3, 'us-east-1', $4)"#,
+    )
+    .bind(w.project_id)
+    .bind(connection)
+    .bind(INSTANCE)
+    .bind(AWS_ACCOUNT)
+    .execute(&w.pool)
+    .await?;
+
+    // Resource-level data is not turned on: the account's costs are kept, and it says so.
+    let first = w.read(connection, now).await?;
+    assert_eq!(first.last_error, None);
+    let (account_id, summary) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(summary["resources"]["state"], "not-set-up", "{summary}");
+    assert_eq!(
+        w.billed_to(account_id).await?,
+        [(String::new(), 10.0)],
+        "{summary}"
+    );
+    assert!(first.state.get("resourceCostsReadAt").is_none());
+
+    // Turned on: the next read of costs, half a day on, takes the 14 days Cost Explorer keeps.
+    *w.fake.aws_resource_costs.lock() = Some(vec![
+        AwsResourceCost {
+            day: day_of(today),
+            service: EC2,
+            resource: "i-0abc",
+            amount: 4.0,
+        },
+        AwsResourceCost {
+            day: day_of(today),
+            service: EC2,
+            resource: "NoResourceId",
+            amount: 6.0,
+        },
+    ]);
+    let later = now + Duration::hours(13);
+    let second = w.read(connection, later).await?;
+    let asked = w.fake.resource_cost_requests();
+    let last = asked.last().ok_or("the costs per resource are asked for")?;
+    let end = later.date_naive() + Duration::days(1);
+    assert_eq!(
+        last["TimePeriod"],
+        json!({"Start": day_of(end - Duration::days(14)), "End": day_of(end)})
+    );
+    assert_eq!(
+        last["Filter"]["And"][0]["Dimensions"]["Values"],
+        json!([EC2])
+    );
+    assert_eq!(second.state["resourceCostsReadAt"], json!(iso(later)));
+    let (_, summary) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(summary["resources"], json!({"state": "reading"}));
+    let split = [(String::new(), 6.0), (INSTANCE.to_string(), 4.0)];
+    assert_eq!(w.billed_to(account_id).await?, split);
+
+    // Half a day after that they are not due: what the day was split into stays, and the rest
+    // takes what the account's own figure moved by.
+    *w.fake.aws_costs.lock() = vec![of_today(12.0)];
+    let third = w.read(connection, later + Duration::hours(13)).await?;
+    assert_eq!(w.fake.resource_cost_requests().len(), asked.len());
+    assert_eq!(third.state["resourceCostsReadAt"], json!(iso(later)));
+    let (_, summary) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(summary["resources"], json!({"state": "reading"}));
+    assert_eq!(
+        w.billed_to(account_id).await?,
+        [(String::new(), 8.0), (INSTANCE.to_string(), 4.0)]
+    );
+    Ok(())
+}
+
+/// A change made for a saving is proved by the bill. After a read of the costs, one whose
+/// resource costs less is realised, with what it cost a day before and after; one whose
+/// resource costs as much is not seen. The Savings page adds up only the first.
+#[tokio::test]
+async fn a_savings_change_is_proved_by_the_costs_read_after_it() -> TestResult {
+    const EBS: &str = "EC2 - Other";
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let today = now.date_naive();
+    // vol-1 cost 3 a day until it was deleted six days ago; vol-2 costs 1 a day all along.
+    let deleted = 6;
+    let (mut account, mut resources) = (Vec::new(), Vec::new());
+    for back in 0..14 {
+        let day = day_of(today - Duration::days(back));
+        let first = if back >= deleted { 3.0 } else { 0.0 };
+        for (resource, amount) in [("vol-1", first), ("vol-2", 1.0)] {
+            if amount > 0.0 {
+                resources.push(AwsResourceCost {
+                    day: day.clone(),
+                    service: EBS,
+                    resource,
+                    amount,
+                });
+            }
+        }
+        account.push(AwsCost {
+            day,
+            service: EBS,
+            region: "us-east-1",
+            billed: first + 1.0,
+            amortized: first + 1.0,
+            net: first + 1.0,
+        });
+    }
+    *w.fake.aws_costs.lock() = account;
+    *w.fake.aws_resource_costs.lock() = Some(resources);
+    let connection = w
+        .connection(
+            "aws",
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "resourceCosts": "on"}),
+            json!({"secretAccessKey": "reader-secret"}),
+        )
+        .await?;
+    w.read(connection, now).await?;
+    let (account_id, _) = w.account("aws", AWS_ACCOUNT).await?;
+    for (resource, kind, promised) in [
+        ("vol-1", "DeleteVolume", 90.0),
+        ("vol-2", "ChangeVolumeType", 10.0),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudSavingsAction" ("_id", "version", "projectId", "cloudAccountId",
+                   "provider", "kind", "status", "origin", "resourceId", "undo",
+                   "monthlySavings", "currency", "measurement", "appliedAt")
+               VALUES ($1, 1, $2, $3, 'aws', $4, 'Applied', 'Person', $5, 'Undoable',
+                   $6::float8::numeric, 'USD', 'Measuring', $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(w.project_id)
+        .bind(account_id)
+        .bind(kind)
+        .bind(resource)
+        .bind(promised)
+        .bind(now - Duration::days(deleted))
+        .execute(&w.pool)
+        .await?;
+    }
+
+    // The next read of costs reads both against the bill.
+    let later = now + Duration::hours(13);
+    w.read(connection, later).await?;
+    let measured: Vec<Measured> = sqlx::query_as(
+        r#"SELECT "resourceId", "measurement", "costBeforeDaily"::float8,
+                  "costAfterDaily"::float8, "realisedMonthlySavings"::float8
+           FROM "CloudSavingsAction" WHERE "projectId" = $1 ORDER BY "resourceId""#,
+    )
+    .bind(w.project_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        measured,
+        [
+            (
+                "vol-1".to_string(),
+                "Realised".to_string(),
+                Some(3.0),
+                Some(0.0),
+                Some(91.31)
+            ),
+            (
+                "vol-2".to_string(),
+                "NotSeen".to_string(),
+                Some(1.0),
+                Some(1.0),
+                Some(0.0)
+            ),
+        ]
+    );
+    Ok(())
+}
+
 /// A service account key Google would accept: a real RSA key, in the JSON Google Cloud gives.
 fn service_account_json() -> Result<String, AnyError> {
     let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
@@ -652,10 +1014,9 @@ fn service_account_json() -> Result<String, AnyError> {
 
 /// A Google Cloud project's costs come from the billing export the connection names: one
 /// query over the first read's days, run in the service account's own project, its rows kept
-/// with their labels as tags. An Azure subscription's costs are not read by this server: its
-/// summary says so, and keeps the figures it had.
+/// with their labels as tags.
 #[tokio::test]
-async fn google_clouds_billing_export_is_read_and_azure_says_it_is_not() -> TestResult {
+async fn google_clouds_billing_export_is_read_with_its_labels() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
     let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
     let w = world(pool, clickhouse).await?;
@@ -735,7 +1096,74 @@ async fn google_clouds_billing_export_is_read_and_azure_says_it_is_not() -> Test
     assert_eq!(summary["state"], "reading", "{summary}");
     assert!(close(&summary["monthToDate"], 24.5), "{summary}");
 
-    // Azure: the subscription's summary says why its figures do not move, and keeps them.
+    Ok(())
+}
+
+/// An Azure connection's subscriptions are read from Cost Management, one after another:
+/// amortized cost and actual cost over the first read's days, each cost given its resource's
+/// Region, kept on every basis. A subscription whose own request limit is spent is queued: its
+/// summary says when it is read, and the read state keeps it pending. Thirteen hours on, the
+/// first subscription's actual cost is not due (once a day) and only its amortized cost is
+/// asked; the queued one is read then, whole.
+#[tokio::test]
+async fn azure_subscriptions_are_read_from_cost_management_at_the_pace_it_allows() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let today = now.date_naive();
+    let last_month = first_of_last_month(today);
+    *w.fake.azure_costs.lock() = vec![
+        AzureCost {
+            subscription: SUBSCRIPTION,
+            kind: "ActualCost",
+            day: today,
+            resource: VM,
+            service: "Virtual Machines",
+            cost: 30.0,
+        },
+        AzureCost {
+            subscription: SUBSCRIPTION,
+            kind: "AmortizedCost",
+            day: today,
+            resource: VM,
+            service: "Virtual Machines",
+            cost: 24.0,
+        },
+        AzureCost {
+            subscription: SUBSCRIPTION,
+            kind: "AmortizedCost",
+            day: last_month,
+            resource: VM,
+            service: "Virtual Machines",
+            cost: 100.0,
+        },
+        AzureCost {
+            subscription: SUBSCRIPTION,
+            kind: "ActualCost",
+            day: last_month,
+            resource: VM,
+            service: "Virtual Machines",
+            cost: 120.0,
+        },
+        AzureCost {
+            subscription: SUBSCRIPTION_B,
+            kind: "AmortizedCost",
+            day: today,
+            resource: "/subscriptions/1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d/resourcegroups/data/providers/microsoft.sql/servers/db",
+            service: "SQL Database",
+            cost: 7.0,
+        },
+        AzureCost {
+            subscription: SUBSCRIPTION_B,
+            kind: "ActualCost",
+            day: today,
+            resource: "/subscriptions/1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d/resourcegroups/data/providers/microsoft.sql/servers/db",
+            service: "SQL Database",
+            cost: 8.0,
+        },
+    ];
+    w.fake.azure_limited.lock().push(SUBSCRIPTION_B.to_string());
     let azure = w
         .connection(
             "azure",
@@ -746,37 +1174,122 @@ async fn google_clouds_billing_export_is_read_and_azure_says_it_is_not() -> Test
             json!({"clientSecret": "app-secret"}),
         )
         .await?;
-    let subscription = Uuid::new_v4();
+    // The VM as OneUptime holds it: its Region is the cost's.
+    let resource_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider",
-               "accountId", "cloudConnectionId", "costSummary")
-           VALUES ($1, 1, $2, 'Production', 'azure', $3, $4, $5)"#,
+        r#"INSERT INTO "CloudResource" ("_id", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
+               "providerResourceId", "cloudConnectionId", "cloudResourceKind", "version")
+           VALUES ($1, $2, 'web-01', $3, 'web-01', 'azure', 'Microsoft.Compute/virtualMachines', $5,
+                   'westeurope', $4, $6, 'resource', 1)"#,
     )
-    .bind(subscription)
+    .bind(resource_id)
     .bind(w.project_id)
+    .bind(format!("cr-{resource_id}"))
+    .bind("/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01")
     .bind(SUBSCRIPTION)
     .bind(azure)
-    .bind(json!({
-        "state": "reading", "currency": "USD", "monthToDate": 42.0, "lastMonth": 300.0,
-        "monthFullDays": 40.0, "lastMonthToDate": 150.0, "projectedMonth": 90.0,
-        "last30Days": 310.0, "topServices": [], "readAt": "2026-11-30T00:00:00.000Z",
-    }))
     .execute(&w.pool)
     .await?;
-    let azure_read = w.read(azure, now).await?;
+
+    let first = w.read(azure, now).await?;
+    assert_eq!(first.summary["status"], "success", "{}", first.summary);
     assert_eq!(
-        azure_read.summary["accounts"],
-        json!([SUBSCRIPTION]),
-        "{}",
-        azure_read.summary
+        first.summary["accounts"],
+        json!([SUBSCRIPTION, SUBSCRIPTION_B])
     );
-    let (_, azure_summary) = w.account("azure", SUBSCRIPTION).await?;
-    assert_eq!(azure_summary["state"], "failed", "{azure_summary}");
-    assert_eq!(azure_summary["message"], AZURE_COSTS_NOT_READ);
+    let warnings = first.summary["warnings"].to_string();
     assert!(
-        close(&azure_summary["monthToDate"], 42.0),
-        "{azure_summary}"
+        warnings.contains("Azure Cost Management limits how fast a tenant's costs are read: 1 subscription's costs are read from"),
+        "{warnings}"
     );
-    assert!(close(&azure_summary["lastMonth"], 300.0), "{azure_summary}");
+
+    // Both datasets over the first read's days, amortized first.
+    let asked = w.fake.cost_queries(SUBSCRIPTION);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let period = json!({
+        "from": format!("{}T00:00:00Z", day_of(first_read_start(today))),
+        "to": format!("{}T23:59:59Z", day_of(today)),
+    });
+    assert_eq!(asked[0]["type"], "AmortizedCost");
+    assert_eq!(asked[1]["type"], "ActualCost");
+    for query in &asked {
+        assert_eq!(query["timePeriod"], period);
+        assert_eq!(query["dataset"]["granularity"], "Daily");
+        assert_eq!(
+            query["dataset"]["grouping"],
+            json!([{"type": "Dimension", "name": "ResourceId"}, {"type": "Dimension", "name": "ServiceName"}])
+        );
+    }
+
+    // Billed from actual cost, amortized and net from amortized; the VM's Region.
+    let (account, summary) = w.account("azure", SUBSCRIPTION).await?;
+    let kept = w.kept(account).await?;
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    let latest = kept
+        .iter()
+        .find(|row| row["day"] == json!(day_of(today)))
+        .ok_or("today's cost is kept")?;
+    assert_eq!(latest["region"], "westeurope");
+    assert_eq!(latest["service"], "Virtual Machines");
+    assert!(close(&latest["billed"], 30.0), "{latest}");
+    assert!(close(&latest["amortized"], 24.0), "{latest}");
+    assert!(close(&latest["net"], 24.0), "{latest}");
+    assert_eq!(summary["state"], "reading", "{summary}");
+    assert!(close(&summary["monthToDate"], 30.0), "{summary}");
+    assert!(close(&summary["lastMonth"], 120.0), "{summary}");
+
+    // The limited subscription waits its turn, and says when it is read.
+    let (queued_account, queued) = w.account("azure", SUBSCRIPTION_B).await?;
+    assert_eq!(queued["state"], "queued", "{queued}");
+    let message = queued["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("Azure Cost Management limits how fast the tenant's costs are read: these are read from"),
+        "{message}"
+    );
+    assert!(queued.get("nextReadAt").is_some(), "{queued}");
+    assert!(w.kept(queued_account).await?.is_empty());
+    assert_eq!(
+        first.state["costsPending"]["accounts"],
+        json!([SUBSCRIPTION_B.to_lowercase()])
+    );
+    assert!(first.state["azureActualCostsReadAt"]
+        .get(SUBSCRIPTION.to_lowercase())
+        .is_some());
+
+    // Thirteen hours on: amortized cost only for the first; the second, whole. The tenant's
+    // hold on the second has long passed.
+    w.fake.azure_limited.lock().clear();
+    forget_pacers();
+    let later = now + Duration::hours(13);
+    let second = w.read(azure, later).await?;
+    assert_eq!(second.summary["warnings"], json!([]), "{}", second.summary);
+    let asked = w.fake.cost_queries(SUBSCRIPTION);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[2]["type"], "AmortizedCost");
+    let asked_b = w.fake.cost_queries(SUBSCRIPTION_B);
+    let answered_b: Vec<&Value> = asked_b.iter().skip(1).collect();
+    assert_eq!(
+        answered_b
+            .iter()
+            .map(|query| query["type"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("AmortizedCost"), json!("ActualCost")]
+    );
+    let (_, read_b) = w.account("azure", SUBSCRIPTION_B).await?;
+    assert_eq!(read_b["state"], "reading", "{read_b}");
+    assert!(close(&read_b["monthToDate"], 8.0), "{read_b}");
+    assert!(
+        second.state.get("costsPending").is_none(),
+        "{}",
+        second.state
+    );
+    // The first's billed cost stays as its actual cost said.
+    let kept = w.kept(account).await?;
+    let latest = kept
+        .iter()
+        .find(|row| row["day"] == json!(day_of(today)))
+        .ok_or("today's cost is kept")?;
+    assert!(close(&latest["billed"], 30.0), "{latest}");
     Ok(())
 }

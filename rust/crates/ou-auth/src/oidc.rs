@@ -363,6 +363,10 @@ pub struct OidcDiscoveryDocument {
     /// (`client_secret_basic`, `client_secret_post`, etc., `#14488` #7).
     #[serde(default)]
     pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    /// Where the provider ends its sessions (RP-Initiated Logout's `end_session_endpoint`), when
+    /// it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_session_endpoint: Option<String>,
 }
 
 /// Resolves the intersection of provider-advertised algorithms and `ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS`.
@@ -439,12 +443,16 @@ impl SsrfGuardedOidcHttpFetcher {
             false,
             &mut Vec::new(),
         );
+        let blocks_private = billing_enabled || block_private;
         Self {
             policy: SsrfPolicy {
                 allowed_protocols: vec!["https".to_string(), "http".to_string()],
-                allow_private_networks: !(billing_enabled || block_private),
+                allow_private_networks: !blocks_private,
                 allowlist: Vec::new(),
-                opaque_errors: false,
+                // Where private addresses are refused, a host that does not resolve, resolves to
+                // no address or to one refused is answered alike (Node's `EgressGuard`), so the
+                // answer says nothing of the names and addresses of the server's own network.
+                opaque_errors: blocks_private,
             },
             retry: RetryConfig::default(),
         }
@@ -482,18 +490,21 @@ impl OidcHttpFetcher for SsrfGuardedOidcHttpFetcher {
             .unwrap_or(host);
         let port = parsed.port_or_known_default().unwrap_or(443);
 
+        let opaque = self.policy.opaque_errors;
+        let unreachable =
+            || AuthError::BadData(format!("OIDC provider host {bare} could not be reached."));
         let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
             vec![ip]
         } else {
-            tokio::net::lookup_host((bare, port))
-                .await
-                .map_err(|e| {
-                    AuthError::ServiceUnavailable(format!(
+            match tokio::net::lookup_host((bare, port)).await {
+                Ok(found) => found.map(|sa| sa.ip()).collect(),
+                Err(_) if opaque => return Err(unreachable()),
+                Err(e) => {
+                    return Err(AuthError::ServiceUnavailable(format!(
                         "Failed to resolve OIDC host '{bare}': {e}"
-                    ))
-                })?
-                .map(|sa| sa.ip())
-                .collect()
+                    )))
+                }
+            }
         };
 
         let resp = send_pinned_request(
@@ -505,7 +516,11 @@ impl OidcHttpFetcher for SsrfGuardedOidcHttpFetcher {
             headers,
             body,
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            ou_http_kit::client::HttpClientError::Ssrf(_) if opaque => unreachable(),
+            other => AuthError::from(other),
+        })?;
         Ok(OidcHttpResponse {
             status: resp.status.as_u16(),
             body: resp.body.to_vec(),
@@ -952,6 +967,8 @@ pub struct OidcCallbackOutcome {
     pub claims: Map<String, Value>,
     /// Optional `auth_time` (for Sign In Again verification).
     pub auth_time: Option<DateTime<Utc>>,
+    /// The provider's discovery's `end_session_endpoint`, when it named one (`OIDCUtil.getEndSessionEndpoint`).
+    pub end_session_endpoint: Option<String>,
 }
 
 /// The ID token is a credential, and its claims say more than a log needs: neither is printed.
@@ -1242,6 +1259,9 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .unwrap_or(discovery.issuer);
+    let end_session_endpoint = discovery
+        .end_session_endpoint
+        .filter(|endpoint| !endpoint.is_empty());
 
     Ok(OidcCallbackOutcome {
         email: email.to_ascii_lowercase(),
@@ -1251,6 +1271,7 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
         id_token,
         claims,
         auth_time,
+        end_session_endpoint,
     })
 }
 
@@ -2653,6 +2674,7 @@ mod tests {
                     userinfo_endpoint: Some("https://idp.example.com/userinfo".to_string()),
                     id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                     token_endpoint_auth_methods_supported: None,
+                    end_session_endpoint: None,
                 })?,
             },
         );
@@ -3039,6 +3061,7 @@ mod tests {
                     userinfo_endpoint: Some("https://idp.example.com/userinfo".to_string()),
                     id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                     token_endpoint_auth_methods_supported: None,
+                    end_session_endpoint: None,
                 })?,
             },
         );

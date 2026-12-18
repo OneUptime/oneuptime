@@ -528,9 +528,9 @@ pub fn valkey_memory_check(
             detail("Connected Clients: ", number_text(info.connected_clients)),
         ],
         remediation: if policy == "noeviction" {
-            "The maxmemory policy is noeviction, so once Valkey reaches its limit it will reject writes outright and background jobs will start failing. Raise maxmemory or give the Valkey host more memory.".to_string()
+            "The maxmemory policy is noeviction, so once Valkey reaches its limit it will reject writes outright and writes to the cache will start failing. Raise maxmemory or give the Valkey host more memory.".to_string()
         } else {
-            format!("Once Valkey reaches maxmemory it will start evicting keys under the {policy} policy, which silently drops cached data and queued job state. Raise maxmemory, give the Valkey host more memory, or reduce what OneUptime caches.")
+            format!("Once Valkey reaches maxmemory it will start evicting keys under the {policy} policy, which silently drops cached data. Raise maxmemory, give the Valkey host more memory, or reduce what OneUptime caches.")
         },
         breach_message: format!(
             "Valkey memory reached {used}%, meeting the {threshold}% notification threshold."
@@ -592,7 +592,7 @@ pub fn valkey_connection_check(
             detail("Blocked Clients: ", number_text(info.blocked_clients)),
             (format!("Rejected In {window}: "), rejected.map_or("unknown".to_string(), number_text)),
         ],
-        remediation: "Valkey refuses new connections once maxclients is reached, which stalls every OneUptime process that needs the cache or a job queue. Raise maxclients, or find the client that is leaking connections and stop it.".to_string(),
+        remediation: "Valkey refuses new connections once maxclients is reached, which stalls every OneUptime process that needs the cache. Raise maxclients, or find the client that is leaking connections and stop it.".to_string(),
         breach_message: if has_rejections {
             format!(
                 "Valkey rejected {} client connection(s) in {window}, with connections at {used}% of maxclients.",
@@ -628,7 +628,7 @@ pub fn valkey_eviction_check(snapshot: &ValkeyHealthSnapshot, host: &str) -> Opt
             detail("Eviction Policy: ", info.max_memory_policy.clone()),
             detail("Memory Usage: ", format!("{} used of {}", bytes_to_readable(info.used_memory_in_bytes), bytes_to_readable(info.max_memory_in_bytes))),
         ],
-        remediation: "Valkey reached its memory limit and discarded keys to make room. Cached data and queued job state are lost without warning when this happens. Raise maxmemory, give the Valkey host more memory, or reduce what OneUptime caches.".to_string(),
+        remediation: "Valkey reached its memory limit and discarded keys to make room. Cached data is lost without warning when this happens. Raise maxmemory, give the Valkey host more memory, or reduce what OneUptime caches.".to_string(),
         breach_message: format!(
             "Valkey evicted {} key(s) in {window} because it reached its memory limit under the {} policy.",
             number_text(evicted),
@@ -1189,7 +1189,7 @@ impl<'a> HealthNotifier<'a> {
     }
 
     /// Node's `sendInstanceHealthNotificationToMasterAdmins`: `(attempted, succeeded, failed)`.
-    async fn tell_master_admins(
+    pub(crate) async fn tell_master_admins(
         &self,
         notification: &HealthNotification,
         check: &HealthCheck,

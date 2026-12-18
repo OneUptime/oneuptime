@@ -24,6 +24,9 @@ use crate::server_process_watch::{
     ProcessPresence,
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+pub use ou_monitor_text::monitor_types::{
+    is_metric_backed_monitor_type, METRIC_BACKED_MONITOR_TYPES,
+};
 use serde_json::{Map, Value};
 
 /// Monitor type constants matching Node's `MonitorType` enum values verbatim.
@@ -61,23 +64,6 @@ pub mod monitor_type {
     pub const STORAGE_ARRAY: &str = "Storage Array";
     pub const IOT_DEVICE: &str = "IoT Device";
 }
-
-/// All 13 metric-backed monitor types (`MonitorTypeHelper.getMetricBackedMonitorTypes`).
-pub const METRIC_BACKED_MONITOR_TYPES: [&str; 13] = [
-    monitor_type::METRICS,
-    monitor_type::KUBERNETES,
-    monitor_type::DOCKER,
-    monitor_type::HOST,
-    monitor_type::PODMAN,
-    monitor_type::DOCKER_SWARM,
-    monitor_type::PROXMOX,
-    monitor_type::OPENSTACK,
-    monitor_type::VMWARE,
-    monitor_type::XCP_NG,
-    monitor_type::CEPH,
-    monitor_type::STORAGE_ARRAY,
-    monitor_type::IOT_DEVICE,
-];
 
 /// All 19 telemetry & infrastructure monitor types evaluated on schedule against ClickHouse.
 pub const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
@@ -122,11 +108,6 @@ pub const INFRASTRUCTURE_MONITOR_TYPES: [&str; 12] = [
 /// Returns `true` if `mt` is an infrastructure monitor type.
 pub fn is_infrastructure_monitor_type(mt: &str) -> bool {
     INFRASTRUCTURE_MONITOR_TYPES.contains(&mt)
-}
-
-/// Returns `true` if `mt` is a metric-backed monitor type.
-pub fn is_metric_backed_monitor_type(mt: &str) -> bool {
-    METRIC_BACKED_MONITOR_TYPES.contains(&mt)
 }
 
 /// Returns `true` if `mt` is evaluated by `TelemetryMonitorEvaluator` against ClickHouse.
@@ -2320,14 +2301,35 @@ fn judge_probe_status_filter(response: &Value, filter: &Map<String, Value>) -> O
     let ft = text_of(filter, "filterType");
     let threshold = parse_float(filter.get("value"));
 
+    // Node's names (`ProbeStatusMonitorResponse`), then the ones this server once wrote.
+    let count = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| response.get(*name).and_then(Value::as_f64))
+    };
     let val = match check_on {
-        extra_check_on::CONNECTED_PROBES => {
-            response.get("connectedProbesCount").and_then(Value::as_f64)
+        extra_check_on::CONNECTED_PROBES => count(["connectedProbeCount", "connectedProbesCount"]),
+        extra_check_on::DISCONNECTED_PROBES => {
+            count(["disconnectedProbeCount", "disconnectedProbesCount"])
         }
-        extra_check_on::DISCONNECTED_PROBES => response
-            .get("disconnectedProbesCount")
-            .and_then(Value::as_f64),
-        extra_check_on::PROBES_BEHIND => response.get("probesBehindCount").and_then(Value::as_f64),
+        // An evaluation from before the count was kept: the probes behind, from its probes
+        // (`ProbeStatusMonitorUtil.getBehindProbeCount`).
+        extra_check_on::PROBES_BEHIND => {
+            count(["behindProbeCount", "probesBehindCount"]).or_else(|| {
+                response
+                    .get("probes")
+                    .and_then(Value::as_array)
+                    .map(|probes| {
+                        probes
+                            .iter()
+                            .filter(|probe| {
+                                probe.get("isConnected") == Some(&Value::Bool(true))
+                                    && probe.get("isBehind") == Some(&Value::Bool(true))
+                            })
+                            .count() as f64
+                    })
+            })
+        }
         _ => None,
     };
     cmp_num(check_on, val, threshold, ft)

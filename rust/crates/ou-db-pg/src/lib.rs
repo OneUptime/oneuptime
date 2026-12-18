@@ -4,19 +4,30 @@
 //! (`ou-db-pg`).
 
 pub mod access_changes;
+pub mod ai_run_privacy;
 pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod encrypted_json;
+pub mod enterprise_features;
+mod file_references;
+pub mod grant_ceiling;
+pub mod heap_future;
 pub mod hooks;
 pub mod instance_change_events;
+mod kept_columns;
+pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod monitor_metric_retention;
+pub mod named_records;
 pub mod owned_scope;
+mod parent_write;
 pub mod permission_refresh;
+pub mod private_user_invitations;
 pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;
@@ -24,17 +35,24 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
+mod related_columns;
 pub mod relation_id;
+pub mod release;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
+pub mod session;
+pub mod session_audit;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod trial_features;
 pub mod unique_constraints;
+mod update_scope;
 pub mod workspace_messaging;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
@@ -48,11 +66,12 @@ pub use hooks::{
     HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
     WriteStep,
 };
+pub use labelled_references::LabelJoin;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
-    has_owners, leaves_reads_alone, narrows_records, owned_records_condition, owned_through,
-    tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough,
-    OWNED_THROUGH,
+    has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
+    owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,
+    TableOwnedThrough, OWNED_THROUGH,
 };
 pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{
@@ -61,10 +80,14 @@ pub use project_references::{
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
+pub use release::{
+    applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
+    rust_schema_migrations,
+};
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,
-    SchemaMigrationReport, SendFuture, SqlMigration,
+    SchemaMigrationReport, SendFuture, SqlMigration, StatementLockPolicy,
 };
 pub use sql_script::split_statements;
 
@@ -83,7 +106,7 @@ pub use metadata::{
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
+    holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 pub use query::{
@@ -92,7 +115,7 @@ pub use query::{
     compile_paged_find_with_sort_keys, compile_sort, compile_sort_with_order, compile_update,
     decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
     escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, pg_table_sql_name, quote_ident, quote_table_ident, sanitize_retired_query,
+    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
     sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
     single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
     FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,
@@ -107,18 +130,22 @@ pub use rbac::{
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
+pub use read_replica::{
+    MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
+    ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,
+};
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
-    can_emit_workflow_for_record, compute_move_in_list, parse_list_changes, AuditEmitter,
-    AuditEvent, CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest,
-    CountResult, CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor,
-    InsertExecRequest, ListChange, ListChanges, M2mWrite, ModelEventEmitters,
-    MoveInListExecRequest, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite,
-    PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
-    PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
-    RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingRealtimeEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    can_emit_workflow_for_record, compile_list_lock, compile_list_write, compute_move_in_list,
+    parse_list_changes, AuditEmitter, AuditEvent, CountByGroupExecRequest, CountByGroupResult,
+    CountByGroupRow, CountExecRequest, CountResult, CreateResult, DeleteExecRequest,
+    FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
+    ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
+    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
+    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeDeleteDecision,
+    RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter, RecordingRealtimeEmitter,
+    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

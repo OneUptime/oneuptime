@@ -1317,17 +1317,13 @@ MQTT_INGEST_ENABLED=false
 
 ## 메모리 제한
 
-Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비스에 자체 메모리 제한을 주고 이를 `config.env`에 기록합니다. 그러면 부하가 몰리는 순간에도 한 서비스가 서버 전체의 메모리를 바닥내는 대신 자신의 제한 안에서 동작합니다. PostgreSQL의 공유 버퍼를 포함하면 제한의 합은 메모리의 약 5분의 4이며, `npm start`는 설정한 내용을 출력합니다.
+Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 ClickHouse, Valkey, `probe-1`에 자체 메모리 제한을 주고 이를 `config.env`에 기록합니다. OneUptime 자체 서비스는 더 이상 Node.js를 실행하지 않고 설정할 제한도 없으므로, `npm start`는 대신 각 서비스를 위해 메모리의 일부를 남겨 둡니다. 그 양은 해당 서비스의 Node.js 힙이 가졌던 만큼입니다. 그러면 부하가 몰리는 순간에도 한 서비스가 서버 전체의 메모리를 바닥내는 대신 자신의 제한 안에서 동작합니다. PostgreSQL의 공유 버퍼와 남겨 둔 몫을 포함하면 제한의 합은 메모리의 약 5분의 4이며, `npm start`는 설정한 내용을 출력합니다.
 
 | 설정 | 제한 대상 | 메모리 중 비율 | 최소 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app`의 Node.js 힙(MB) | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse(바이트) | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1`의 Node.js 힙(MB) | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: Node.js 프로세스와 합성 실행의 브라우저 | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress`의 Node.js 힙(MB) | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner`의 Node.js 힙(MB) | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: 프로브 자체와 합성 실행의 브라우저 | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT`는 설정되는 모든 서버에서 2048 MB입니다. 프로브와 1.5 GiB까지의 합성 실행 한 번이 들어갈 크기이므로, `probe-1`은 합성 실행을 한 번에 하나씩 하며 시작할 때 로그에 그렇게 남깁니다. 실행 한 번의 브라우저는 보통 600에서 900 MiB이고 실행하는 동안에만 메모리를 쓰므로, 이 제한은 5분의 4에 포함되지 않습니다. `config.env`에 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 또는 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`가 설정되어 있는 동안 `npm start`는 `probe-1`에 제한을 주지 않으며, 시작할 때마다 그렇게 알립니다. 릴리스 18.3.0 이하의 `config.env`는 이 값을 `4`와 `1610612736`으로 설정하는데, 각각 최대 1.5 GiB인 실행 네 개를 동시에 하는 것이라 2048 MB에 들어가지 않습니다. 제한이 설정되게 하려면 둘 다 비우세요.
 
@@ -1335,21 +1331,14 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비
 
 `npm start`는 제한을 정할 때 기준으로 삼은 메모리도 `config.env`에 `ONEUPTIME_MEMORY_SIZED_FOR`로 기록합니다. 서버 크기를 바꿀 때처럼 Docker의 메모리가 5% 넘게 달라지면, 자신이 기록한 값을 그대로 가진 제한을 모두 다시 정합니다. 16 GB 이상이고 확장 오버레이가 없으면 그 제한을 비워서 각 서비스가 다시 자체 기본값을 쓰게 합니다. 바꾼 제한은 하나하나 출력합니다. 여러분이 바꾼 제한은 설정한 그대로 유지되며, 그 값이 `npm start`가 줄 값의 절반보다 작으면 `npm start`가 시작할 때마다 알려 줍니다.
 
-제한보다 많은 메모리가 필요한 Node.js 서비스는 로그에 `JavaScript heap out of memory`를 남기고 멈춘 뒤 다시 시작합니다. 재시작을 반복하면 `npm run doctor`가 올려야 할 설정을 알려 줍니다. ClickHouse는 제한을 넘게 될 쿼리를 거부하고, 가득 찬 Valkey는 쓰기를 거부하며, 텔레메트리를 보내는 쪽은 이를 다시 시도합니다. `probe-2` takes `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+ClickHouse는 제한을 넘게 될 쿼리를 거부하고, 가득 찬 Valkey는 쓰기를 거부하며, 텔레메트리를 보내는 쪽은 이를 다시 시도합니다. 18.8.0 이전의 `config.env`에는 `APP_NODE_MAX_HEAP_MB`처럼 `npm start`가 기록한 Node.js 힙이 아직 남아 있을 수 있습니다. 이제 아무것도 이를 읽지 않으므로 `npm start`는 자신이 기록한 값 그대로인 것을 비우고, 직접 설정한 값은 서버가 이름을 들어 알립니다.
 
-확장 오버레이를 쓰면 `npm start`는 16 GB 이상인 서버를 포함해 모든 서버에서 제한을 정하며, 오버레이의 `worker`, `critical-worker`, `telemetry-writer` 서비스의 힙도 함께 정합니다. 오버레이의 Valkey는 `VALKEY_MAX_MEMORY` 대신 `SCALE_VALKEY_MAX_MEMORY`(비어 있으면 4 GB)를 받고, PostgreSQL은 1 GB의 공유 버퍼를 받습니다. 그래서 나머지 서비스는 더 작은 비율을 받고 힙은 복제본마다 따로 잡히며, ClickHouse는 메모리의 85% 중 남은 만큼을 받습니다. 어떤 힙도 이미지 자체의 기본값인 8096 MB보다 많이 받지 않습니다.
+확장 오버레이를 쓰면 `npm start`는 16 GB 이상인 서버를 포함해 모든 서버에서 제한을 정하며, 오버레이의 `worker`, `critical-worker`, `telemetry-writer` 서비스의 복제본마다 몫을 남겨 둡니다. 오버레이의 Valkey는 `VALKEY_MAX_MEMORY` 대신 `SCALE_VALKEY_MAX_MEMORY`(비어 있으면 4 GB)를 받고, PostgreSQL은 1 GB의 공유 버퍼를 받습니다. 그래서 서비스의 몫은 더 작아지고, ClickHouse는 메모리의 85% 중 남은 만큼을 받습니다. 어떤 서비스에도 8096 MB보다 많이 남겨 두지 않습니다.
 
 | 설정 | 제한 대상 | 메모리 중 비율 | 최소 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app`의 Node.js 힙(MB) | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | 각 `worker`의 Node.js 힙(MB) | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | 각 `critical-worker`의 Node.js 힙(MB) | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | 각 `telemetry-writer`의 Node.js 힙(MB) | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse(바이트) | 85% 중 나머지 | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1`의 Node.js 힙(MB) | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: Node.js 프로세스와 합성 실행의 브라우저 | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress`의 Node.js 힙(MB) | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | 각 `global-runner`의 Node.js 힙(MB) | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: 프로브 자체와 합성 실행의 브라우저 | 1/8 | 2048 MB |
 
 16 GB 서버에서 모든 계층을 복제본 두 개로 실행하면 제한의 합은 메모리의 85%가 됩니다. `probe-1`은 16 GB 서버에서 합성 실행을 한 번에 하나, 32 GB에서 두 개, 64 GB에서 네 개 실행합니다. `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` 또는 `TELEMETRY_WRITER_REPLICAS`로 복제본을 더 실행해 제한의 합이 메모리의 10분의 9를 넘으면, `npm start`가 낮춰야 할 설정을 알려 줍니다. 16 GB 이상인 서버에서 오버레이를 빼면 `npm start`가 자신이 기록한 제한을 비웁니다.
 
@@ -1403,7 +1392,7 @@ DATABASE_PORT=6432
 
 `worker` 컨테이너는 큐 워커만 시작하고(`APP_ROLE=worker`), `telemetry-writer` 컨테이너는 텔레메트리 엔드포인트만 시작합니다(`APP_ROLE=telemetry-writer`). 둘 다 API, UI, 문서를 제공하지 않으며 gRPC를 통한 OTLP나 MQTT도 수신하지 않습니다. 둘 중 하나가 API, UI, 문서도 시작하게 하려면 `config.env`에 `WORKER_APP_ROLE=all` 또는 `TELEMETRY_WRITER_APP_ROLE=all`을 설정하세요. `critical-worker` 컨테이너는 `config.env`의 `WORKER_QUEUES`가 다른 컨테이너에 무엇을 주든 크리티컬 큐의 워커만 시작합니다(`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`).
 
-오버레이를 쓰면 위의 메모리 제한 섹션에서 설명한 대로 `npm start`가 `worker`와 `telemetry-writer`의 힙을 포함해 각 서비스의 메모리 제한을 서버에 맞춥니다.
+오버레이를 쓰면 위의 메모리 제한 섹션에서 설명한 대로 `npm start`가 메모리 제한을 서버에 맞추고, 각 `worker`, `critical-worker`, `telemetry-writer`를 위해 메모리의 일부를 남겨 둡니다.
 
 `config.env`에서 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`와 Valkey의 메모리로 데이터 저장소 제한을 직접 세밀하게 조정할 수도 있습니다. 이 오버레이에서 Valkey의 메모리는 `VALKEY_MAX_MEMORY`가 아니라 `SCALE_VALKEY_MAX_MEMORY`(비어 있으면 `4gb`)입니다.
 
@@ -1915,7 +1904,7 @@ echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/Wit
 
 OneUptime의 쿼리가 실패하는 동안에도 PostgreSQL은 응답할 수 있습니다. OneUptime 자체 풀의 모든 연결이 느리거나 막힌 쿼리에 붙잡혀 있어, 각 쿼리가 연결을 기다리다 실패하는 경우입니다. 그러면 OneUptime 상태가 풀 밖에서 자체 연결 하나를 열고, PostgreSQL은 응답하지만 풀이 가득 찼다고 알려 줍니다. PostgreSQL 잠금 대기와 긴 트랜잭션 항목이 방해하는 세션을 알려 주므로 그 세션부터 종료하세요. 확인이 시작될 때와 끝날 때 모두 풀이 가득 차 있고 쿼리가 기다리고 있었다면, 쿼리가 아직 처리되고 있더라도 살펴볼 만한 것입니다.
 
-각 컨테이너의 풀은 `DATABASE_MAX_OPEN_CONNECTIONS`개의 연결을 가지며, 기본값은 20입니다. OneUptime에 더 필요하면 모든 컨테이너의 풀이 들어갈 여유를 두고 PostgreSQL의 `max_connections`(`POSTGRES_MAX_CONNECTIONS`, 기본값 500) 범위 안에서 `config.env`의 이 값을 올린 다음 `npm start`를 실행하세요.
+각 컨테이너의 풀은 `DATABASE_MAX_OPEN_CONNECTIONS`개의 연결을 가지며, 기본값은 50입니다. OneUptime에 더 필요하면 모든 컨테이너의 풀이 들어갈 여유를 두고 PostgreSQL의 `max_connections`(`POSTGRES_MAX_CONNECTIONS`, 기본값 500) 범위 안에서 `config.env`의 이 값을 올린 다음 `npm start`를 실행하세요.
 :::
 
 :::details PostgreSQL의 디스크가 차고 있음

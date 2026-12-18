@@ -480,11 +480,6 @@ async fn an_update_that_swaps_a_valid_id_for_a_foreign_one_is_refused() -> TestR
 #[tokio::test]
 async fn status_page_navigation_uses_existing_project_permissions() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
-    sqlx::raw_sql(include_str!(
-        "../migrations/1809353779101-AddStatusPageNavigationViews.sql"
-    ))
-    .execute(&pool)
-    .await?;
     let service = service_with(&pool, PgHookRegistry::new());
     let links = table("StatusPageHeaderLink")?;
     let created = service

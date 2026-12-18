@@ -31,7 +31,8 @@ use ou_ingest::replay_policy::{
     PolicyReadError, RumApplicationRow, SessionReplayGate, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
-    daily_project_byte_key, monthly_application_byte_key, target_key, ReplayValkey, ValkeyReplay,
+    daily_project_byte_key, monthly_application_byte_key, target_key, InMemoryReplayValkey,
+    ReplayValkey, ValkeyReplay,
 };
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
@@ -242,7 +243,7 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
         storage,
         SessionReplayGate::new(source, replay_valkey.clone(), Arc::new(SystemClock)),
         liveness,
-        replay_valkey,
+        replay_valkey.or_else(|| Some(Arc::new(InMemoryReplayValkey::default()))),
         RecorderArtifacts::new(dist.path()),
         options.settings,
     );
@@ -1606,6 +1607,54 @@ async fn a_target_records_its_users_next_session_once() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_chunk_of_a_session_erasure_took_is_never_written() -> TestResult {
+    let Some(replay) = build(
+        Backend::Postgres,
+        Options {
+            valkey: true,
+            ..Options::default()
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    replay.put_app("shop", &json!({}), 3).await?;
+    // Erasure tombstoned the session before deleting it.
+    let erased = format!("replay:erased:{}", replay.project_id);
+    let valkey = replay.valkey.as_ref().ok_or("no Valkey")?;
+    let _: i64 = valkey
+        .client()
+        .eval(
+            "redis.call('SADD', KEYS[1], ARGV[1]); return redis.call('EXPIRE', KEYS[1], 300)",
+            vec![erased.clone()],
+            vec!["gone".to_string()],
+        )
+        .await?;
+    let headers = for_app("shop");
+    let mut both = chunk("shop", "gone", 0, json!({}));
+    both.extend(chunk("shop", "kept", 0, json!({})));
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), both)?).await?;
+    assert_eq!(answer.status, StatusCode::ACCEPTED);
+    let sessions: Vec<String> = replay
+        .buffer
+        .rows_for_table("RumSessionChunkV1")
+        .iter()
+        .filter_map(|row| row["sessionId"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        sessions.iter().all(|session| session != "gone"),
+        "{sessions:?}"
+    );
+    assert!(
+        sessions.iter().any(|session| session == "kept"),
+        "{sessions:?}"
+    );
+    replay.delete_key(&erased).await?;
+    Ok(())
+}
+
 // ============================================================================
 // The recorder's files, as Node's artifact routes send them.
 // ============================================================================
@@ -1804,5 +1853,92 @@ async fn the_recorder_is_served_as_node_serves_it() -> TestResult {
     )?;
     let answer = send(&garbled.app, get(CONFIG, &borrowed(&for_app("shop")))?).await?;
     assert_eq!(answer.json()?["disabledReason"], "recorder-not-built");
+    Ok(())
+}
+
+/// A chunk request is counted in the telemetry ingestion metrics by the replay's own outcomes, as
+/// Node's replay metrics counted it: 202 accepted, 204 refused under the gate's reason (and the
+/// switch, when replay is not enabled), 5xx an error, with the size of the body as it came. A
+/// chunk whose key is refused is not counted: Node counted one only once its key and body were
+/// read. The counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn a_chunk_request_is_counted_by_the_replays_own_outcomes() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{BYTES, REQUEST_COUNT};
+    let counted = |outcome: &str, reason: &str, detail: Option<&str>| {
+        let mut attributes = vec![
+            ("telemetry.signal", "session-replay"),
+            ("telemetry.surface", "session-replay"),
+            ("outcome", outcome),
+            ("reason", reason),
+        ];
+        attributes.extend(detail.map(|detail| ("reason.detail", detail)));
+        REQUEST_COUNT.sum_of(&attributes)
+    };
+    let Some(replay) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    replay.put_app("shop", &json!({}), 42).await?;
+    let headers = for_app("shop");
+
+    let taken = chunk("shop", "s1", 0, json!({}));
+    let taken_bytes = taken.len();
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), taken)?).await?;
+    assert_eq!(answer.status, StatusCode::ACCEPTED);
+    assert_eq!(counted("accepted", "accepted", None), 1.0);
+
+    let past_the_end = chunk("shop", "s2", 480, json!({}));
+    let past_the_end_bytes = past_the_end.len();
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), past_the_end)?).await?;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(counted("refused", "session-chunk-cap", None), 1.0);
+
+    replay.buffer.set_backpressure(Some(503));
+    let unstored = chunk("shop", "s3", 0, json!({}));
+    let unstored_bytes = unstored.len();
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), unstored)?).await?;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(counted("error", "staging-failed", None), 1.0);
+    replay.buffer.set_backpressure(None);
+
+    // A key nobody has: not counted.
+    let mut wrong_key = for_app("shop");
+    for (name, value) in &mut wrong_key {
+        if *name == "x-oneuptime-token" {
+            *value = "no-such-key".to_string();
+        }
+    }
+    let answer = send(
+        &replay.app,
+        post(
+            CHUNK,
+            &borrowed(&wrong_key),
+            chunk("shop", "s4", 0, json!({})),
+        )?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "session-replay"),
+            ("telemetry.surface", "session-replay"),
+        ]),
+        (taken_bytes + past_the_end_bytes + unstored_bytes) as f64
+    );
+
+    // A project that does not allow replay: refused, and why.
+    let Some(refused) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    refused.allow(false).await?;
+    let answer = send(
+        &refused.app,
+        post(CHUNK, &borrowed(&headers), chunk("shop", "s", 0, json!({})))?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        counted("refused", "not-enabled", Some("project-not-allowed")),
+        1.0
+    );
     Ok(())
 }

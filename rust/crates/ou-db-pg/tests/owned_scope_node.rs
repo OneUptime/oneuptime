@@ -6,7 +6,8 @@
 //! scope leaves its reads alone (`leavesReadsAlone`), the operations the scope narrows on it
 //! (`narrowsRecords`) and the tables its records hand their owners to, in Node's order
 //! (`getTablesOwnedThrough`). The models the scope has nothing of - no owners, nothing narrowed,
-//! no table taking its owners from them - are listed by table alone.
+//! no table taking its owners from them - are listed by table alone: each by the table it is
+//! kept in, also the two whose metadata in Node gave another name (#14704).
 
 use ou_db_pg::{
     find_table, has_owners, leaves_reads_alone, narrows_records, owned_through,

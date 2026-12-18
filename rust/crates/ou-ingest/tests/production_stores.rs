@@ -1,6 +1,6 @@
 //! Live PostgreSQL + Valkey + `ou-blob` integration tests for `ou-ingest`
-//! production stores (`PgSourceMapsStore`, `PgDsymStore`, `PgAnalyticsAppStore`,
-//! `ValkeyDedupStore`, and `PgSecondaryFeedStore`).
+//! production stores (`PgSourceMapsStore`, `PgDsymStore`, `ValkeyDedupStore`,
+//! and `PgSecondaryFeedStore`).
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, Request, StatusCode};
@@ -15,11 +15,9 @@ use ou_ingest::auth::{
     OidcClaims, SheddingController, TelemetryKeyPolicy, TelemetryState,
 };
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
-use ou_ingest::replay_policy::kill_key;
 use ou_ingest::secondary;
-use ou_ingest::secondary_stores::{
-    DedupNamespace, ValkeyDedupStore, PRODUCT_ANALYTICS_BATCH_KEY_PREFIX,
-};
+use ou_ingest::secondary_decoders::resolve_kubernetes_cluster_id;
+use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, ValkeyDedupStore};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
     DEFAULT_MAX_MAPS_PER_RELEASE,
@@ -170,6 +168,29 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     .fetch_one(&pool)
     .await?;
     assert_eq!(svc_count, 1);
+    // Described by its name, and told on its feed, as Node's ingest made one.
+    let description: Option<String> =
+        sqlx::query_scalar(r#"SELECT description FROM "Service" WHERE "_id" = $1::uuid"#)
+            .bind(&service_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(description.as_deref(), Some("web-frontend"));
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "serviceFeedEventType", "feedInfoInMarkdown" FROM "ServiceFeed" WHERE "serviceId" = $1::uuid"#,
+    )
+    .bind(&service_id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "ServiceCreated"
+                && line.starts_with("🤖 [Service web-frontend](")
+                && line.ends_with(&format!("/service/{service_id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
 
     let content_rows: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "TelemetrySourceMapContent" WHERE "projectId" = $1 AND "serviceId" = $2::uuid"#,
@@ -306,6 +327,43 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
 /// blob for `(service, version, bundle_path)` must NEVER serve that stale file
 /// ahead of a fresher upload persisted in PostgreSQL `TelemetrySourceMapContent`
 /// by another replica.
+#[tokio::test]
+async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_feed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?.to_string();
+    let id = resolve_kubernetes_cluster_id(Some(&pool), &project_id, "prod-eu").await;
+    // Found again, in another case: the same cluster.
+    assert_eq!(
+        resolve_kubernetes_cluster_id(Some(&pool), &project_id, "PROD-EU").await,
+        id
+    );
+    let clusters: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(clusters, 1);
+    // Its feed says how it came, once, as Node's `KubernetesClusterService` wrote it.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "kubernetesClusterFeedEventType", "feedInfoInMarkdown" FROM "KubernetesClusterFeed" WHERE "kubernetesClusterId" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "KubernetesClusterCreated"
+                && line.starts_with("🤖 [Kubernetes Cluster prod-eu](")
+                && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -527,179 +585,6 @@ async fn pg_dsym_store_replaces_and_loads_symbol_tables_over_http() -> TestResul
     assert_eq!(matched.name, "-[Checkout pay]");
     assert_eq!(matched.symbol_offset, 0x10);
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn pg_analytics_app_store_and_valkey_dedup_end_to_end() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
-
-    let project_id = insert_project(&pool, true).await?;
-    let project_str = project_id.to_string();
-
-    // Seed a RumApplication in PG requiring explicit consent and origin https://shop.example.com.
-    sqlx::query(
-        r#"INSERT INTO "RumApplication"
-             ("_id", "version", "projectId", "name", "slug", "appIdentifier", "isSessionReplayEnabled", "isProductAnalyticsEnabled", "sessionReplayConsentMode", "sessionReplayAllowedOrigins")
-           VALUES ($1, 1, $2, 'Shop Web', 'shop-web', 'shop-web', true, true, 'RequireExplicit', '["https://shop.example.com"]'::jsonb)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
-    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
-    let secret = "pa-pg-valkey-secret";
-    key_store.upsert_key(TelemetryKeyPolicy::server(
-        Uuid::new_v4().to_string(),
-        project_str.clone(),
-        secret,
-    ));
-    let buffer = Arc::new(MemoryIngestBuffer::new());
-    let state = TelemetryState::postgres(
-        key_store,
-        buffer.clone(),
-        pool.clone(),
-        Some(valkey.clone()),
-        Arc::new(BasicJwtOidcVerifier::new()),
-        Arc::new(SheddingController::new()),
-    );
-    let app = secondary::router(state);
-
-    let batch_id = format!("batch-{}", Uuid::new_v4().simple());
-    let valkey_batch_key = format!("{PRODUCT_ANALYTICS_BATCH_KEY_PREFIX}{project_str}:{batch_id}");
-    let kill = kill_key(&project_str);
-
-    // 1. Disallowed origin -> 403 origin-refused.
-    let payload_granted = json!({
-        "batchId": batch_id,
-        "consentState": "Granted",
-        "events": [{"name": "signup_clicked"}]
-    });
-    let r_origin = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://evil.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_origin.status(), StatusCode::FORBIDDEN);
-
-    // 2. Missing consent -> 409 consent-required.
-    let payload_no_consent = json!({
-        "batchId": batch_id,
-        "consentState": "Pending",
-        "events": [{"name": "signup_clicked"}]
-    });
-    let r_consent = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_no_consent.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_consent.status(), StatusCode::CONFLICT);
-
-    // 3. Valid origin + consent -> 202 accepted, row written, Valkey batch key created with TTL!
-    let r_ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_ok.status(), StatusCode::ACCEPTED);
-    assert_eq!(response_json(r_ok).await?["reason"], "accepted");
-    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
-
-    let ttl: i64 = valkey.ttl(&valkey_batch_key).await?;
-    assert!(ttl > 0 && ttl <= 600, "unexpected batch dedup TTL: {ttl}");
-
-    // 4. Duplicate batchId -> 202 duplicate from Valkey without writing another row!
-    let r_dup = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_dup.status(), StatusCode::ACCEPTED);
-    assert_eq!(response_json(r_dup).await?["reason"], "duplicate");
-    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
-
-    // 5. Valkey kill key stops the project -> 204 No Content with project-killed header!
-    let _: () = valkey.set(&kill, "1", None, None, false).await?;
-    // Fresh state with fresh kill cache so the kill key is read immediately.
-    let state2 = TelemetryState::postgres(
-        Arc::new({
-            let ks = InMemoryTelemetryKeyStore::new();
-            ks.upsert_key(TelemetryKeyPolicy::server(
-                Uuid::new_v4().to_string(),
-                project_str.clone(),
-                secret,
-            ));
-            ks
-        }),
-        buffer,
-        pool,
-        Some(valkey.clone()),
-        Arc::new(BasicJwtOidcVerifier::new()),
-        Arc::new(SheddingController::new()),
-    );
-    let r_killed = secondary::router(state2)
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_killed.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        r_killed
-            .headers()
-            .get("x-oneuptime-replay-reason")
-            .and_then(|v| v.to_str().ok()),
-        Some("project-killed")
-    );
-
-    // Cleanup Valkey keys.
-    let _: i64 = valkey.del(&valkey_batch_key).await?;
-    let _: i64 = valkey.del(&kill).await?;
     Ok(())
 }
 
@@ -1337,5 +1222,84 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
             .await?;
     assert_eq!(final_status, "Ended");
 
+    Ok(())
+}
+
+/// What a pipeline recorded for the first time was handed to: each project and pipeline once.
+#[derive(Debug, Default)]
+struct FirstSeenRecorder {
+    seen: parking_lot::Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl DataPipelineFirstSeen for FirstSeenRecorder {
+    async fn first_seen(&self, project_id: &str, pipeline_id: &str) {
+        self.seen
+            .lock()
+            .push((project_id.to_string(), pipeline_id.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    let project_str = project_id.to_string();
+    let secret = "first-seen-secret-key";
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project_str.clone(),
+        secret,
+    ));
+    let recorder = Arc::new(FirstSeenRecorder::default());
+    let state = TelemetryState::postgres(
+        key_store,
+        Arc::new(MemoryIngestBuffer::new()),
+        pool.clone(),
+        None,
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    )
+    .with_data_pipeline_first_seen(Arc::clone(&recorder) as Arc<dyn DataPipelineFirstSeen>);
+    let app = secondary::router(state);
+    let event = |state: &str| {
+        json!([{
+            "eventType": state,
+            "eventTime": Utc::now().to_rfc3339(),
+            "run": { "runId": "run-1" },
+            "job": { "namespace": "airflow://prod", "name": "daily_orders" },
+        }])
+    };
+    // A START, then a COMPLETE of the same run: one pipeline, recorded once.
+    for state in ["START", "COMPLETE"] {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/telemetry/openlineage/api/v1/lineage")
+                    .header("x-oneuptime-token", secret)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(event(state).to_string()))?,
+            )
+            .await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+    }
+    let pipeline: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataPipeline" WHERE "projectId" = $1 AND "pipelineKey" = 'airflow://prod/daily_orders'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        seen = recorder.seen.lock().clone();
+        if !seen.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen, vec![(project_str, pipeline.to_string())]);
     Ok(())
 }

@@ -1,17 +1,22 @@
 //! Generic `PgService`, `PgExecutor` (`SqlxPgExecutor` + `InMemoryPgExecutor`),
 //! write pipeline, `Slugify`, `ou-crypto` encrypt/decrypt/hash, `UserAttribution`,
-//! `PostgresErrorTranslator`, `MoveInList`, `ListChanges`, `ReadReplicaRouter`,
-//! async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
+//! `PostgresErrorTranslator`, `MoveInList`, `ListChanges`, the read replica's routing
+//! (`read_replica`), async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
+use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
+use crate::file_references;
+use crate::heap_future::boxed;
 use crate::hooks::{
-    CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks, OnCreate,
-    OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
+    id_query, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks,
+    OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
 };
+use crate::labelled_references::LabelJoin;
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
-    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    operational_wildcard_for, target_table_of, OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, is_count_by_group_column,
+    is_replaced_on_create, is_server_owned_on_create, is_server_owned_on_update,
+    join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
+    target_table_of, ListOrderSpec, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -24,17 +29,21 @@ use crate::query::{
     ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
     SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
-use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
+use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
+use crate::read_replica::{ReadReplicaRouter, ReplicaReads};
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, read_through,
     relation_conditions, service_narrowing, write_narrowing, write_reach, PrivateRecordColumn,
     PrivateRecordCondition, PrivateRecordKind, RecordReach, ServiceRequest, WriteReach,
     PRIVATE_WRITE_REASON,
 };
+use crate::related_columns::filter_conditions;
 use crate::relation_id;
+use crate::session_audit::SessionAuditEvent;
+use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
-    unique_when_required_spec,
+    unique_when_required_spec, UniqueColumnBySpec,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -50,11 +59,11 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Alias for a JSON database record row.
@@ -700,6 +709,39 @@ impl MoveInListResult {
     }
 }
 
+/// The rows a move of `row` to `place_of`'s place gives another number, worked out from its list as
+/// the move's lock hands it over (Node's `ContiguousOrder.moveWithinTransaction`): refused when the
+/// row left the list since it was read, or the place is in another list.
+fn move_of_held_list(
+    places: &[ListPlace],
+    table: &PgTableDescriptor,
+    spec: ListOrderSpec,
+    (row, place_of): (Uuid, Uuid),
+) -> Result<Vec<MovedRow>, DbError> {
+    let name = table.singular_name.to_lowercase();
+    let in_list = |id: Uuid| {
+        let id = id.to_string();
+        places.iter().any(|place| place.0.eq_ignore_ascii_case(&id))
+    };
+    if !in_list(row) {
+        return Err(DbError::NotFound(format!(
+            "This {name} is no longer in its list. Reload to see the list as it is now."
+        )));
+    }
+    if !in_list(place_of) {
+        return Err(DbError::BadData(format!(
+            "The {name} to move it to is not in the same list. Reload to see the list as it is now, and move it to the place of a {name} in its list."
+        )));
+    }
+    compute_move_in_list(
+        places,
+        &row.to_string(),
+        &place_of.to_string(),
+        spec.descending,
+        !spec.is_numbered_list,
+    )
+}
+
 /// Computes `MoveInList` renumbering (`1..=n` ascending or `n..=1` descending).
 pub fn compute_move_in_list(
     rows: &[(String, Option<i64>, Option<String>)],
@@ -771,134 +813,6 @@ pub fn compute_move_in_list(
         }
     }
     Ok(changed)
-}
-
-// ============================================================================
-// 4. ReadReplicaRouter (1000ms lag + 5000ms read-your-writes window)
-// ============================================================================
-
-/// Outcome of routing a read query between primary and read replica.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadReplicaDecision {
-    /// Safe to execute on read replica.
-    Replica,
-    /// Must execute on primary because caller or tenant wrote within the 5000ms window.
-    PrimaryRecentWrite,
-    /// Must execute on primary because replica lag exceeded 1000ms or was unknown.
-    PrimaryReplicaBehind,
-    /// No read replica configured.
-    PrimaryNoReplica,
-}
-
-/// Append-only tables whose list pages and single-item reads may route to a read replica.
-pub const LISTS_FROM_REPLICA_TABLES: &[&str] = &[
-    "IncidentStateTimeline",
-    "AlertStateTimeline",
-    "ScheduledMaintenanceStateTimeline",
-    "MonitorStatusTimeline",
-    "IncidentEpisodeStateTimeline",
-    "AlertEpisodeStateTimeline",
-    "NetworkSiteStatusTimeline",
-    "OnCallDutyPolicyExecutionLogTimeline",
-    "UserOnCallLogTimeline",
-    "IncidentFeed",
-    "AlertFeed",
-    "ScheduledMaintenanceFeed",
-    "MonitorFeed",
-    "SmsLog",
-    "EmailLog",
-    "CallLog",
-    "PushNotificationLog",
-    "WhatsAppLog",
-    "TelegramLog",
-    "WebhookLog",
-    "WorkflowLog",
-];
-
-/// Read replica routing coordinator enforcing 1000ms max lag and 5000ms read-your-writes window.
-#[derive(Debug)]
-pub struct ReadReplicaRouter {
-    /// Maximum replica replication lag permitted (`1000ms`).
-    pub max_lag_ms: u64,
-    /// Read-your-writes stickiness window (`5000ms`).
-    pub read_your_writes_window: Duration,
-    /// Whether a read replica is configured.
-    pub has_replica: bool,
-    recent_writes: Mutex<HashMap<String, Instant>>,
-}
-
-impl Default for ReadReplicaRouter {
-    fn default() -> Self {
-        Self::new(false)
-    }
-}
-
-impl ReadReplicaRouter {
-    /// Maximum tolerated replication lag (`1000ms`).
-    pub const DEFAULT_MAX_LAG_MS: u64 = 1_000;
-    /// Read-your-writes stickiness window (`5000ms`).
-    pub const DEFAULT_RYW_WINDOW_MS: u64 = 5_000;
-
-    /// Creates a `ReadReplicaRouter` with OneUptime's exact lag & read-your-writes defaults.
-    pub fn new(has_replica: bool) -> Self {
-        Self {
-            max_lag_ms: Self::DEFAULT_MAX_LAG_MS,
-            read_your_writes_window: Duration::from_millis(Self::DEFAULT_RYW_WINDOW_MS),
-            has_replica,
-            recent_writes: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Returns `true` if list pages / single-item reads of `table_name` may use the replica.
-    pub fn reads_lists_from_replica(table_name: &str) -> bool {
-        LISTS_FROM_REPLICA_TABLES.contains(&table_name)
-    }
-
-    /// Records a write by `props` to `table_name` so subsequent reads stay on primary for 5000ms.
-    pub fn mark_write(&self, props: &InteractionProps, table_name: &str) {
-        if !self.has_replica {
-            return;
-        }
-        let now = Instant::now();
-        let mut guard = self.recent_writes.lock();
-        if let Some(writer) = props.writer_key() {
-            guard.insert(writer, now);
-        }
-        if let Some(tid) = props.normalized_tenant_id() {
-            guard.insert(format!("table:{tid}:{table_name}"), now);
-        }
-    }
-
-    /// Decides whether a read for `(props, table_name)` may safely hit the replica.
-    pub fn decide(
-        &self,
-        props: &InteractionProps,
-        table_name: &str,
-        replica_lag_ms: Option<u64>,
-    ) -> ReadReplicaDecision {
-        if !self.has_replica {
-            return ReadReplicaDecision::PrimaryNoReplica;
-        }
-        let now = Instant::now();
-        {
-            let mut guard = self.recent_writes.lock();
-            guard.retain(|_, ts| now.duration_since(*ts) < self.read_your_writes_window);
-            if let Some(writer) = props.writer_key() {
-                if guard.contains_key(&writer) {
-                    return ReadReplicaDecision::PrimaryRecentWrite;
-                }
-            }
-            if let Some(tid) = props.normalized_tenant_id() {
-                if guard.contains_key(&format!("table:{tid}:{table_name}")) {
-                    return ReadReplicaDecision::PrimaryRecentWrite;
-                }
-            }
-        }
-        match replica_lag_ms {
-            Some(lag) if lag <= self.max_lag_ms => ReadReplicaDecision::Replica,
-            _ => ReadReplicaDecision::PrimaryReplicaBehind,
-        }
-    }
 }
 
 // ============================================================================
@@ -1059,17 +973,45 @@ pub struct AuditEvent {
     pub workflow_name: Option<String>,
 }
 
+/// One person's saved sign-in settings cleared, as the audit log records it
+/// (`SignInSettingsClearedAuditEvent`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignInSettingsClearedAudit {
+    /// Whose settings were cleared.
+    pub user_id: Uuid,
+    /// Who cleared them: a master admin, or an owner of every project of theirs.
+    pub cleared_by_user_id: Uuid,
+    /// What was removed, as an entry's `changes`: each with its `field`, `oldValue` and
+    /// `newValue`, never a secret.
+    pub changes: Vec<Value>,
+}
+
 /// Async audit log emitter trait.
 #[async_trait]
 pub trait AuditEmitter: Send + Sync {
     /// Records an audit event.
     async fn emit_audit(&self, event: AuditEvent);
+
+    /// Records what happened to people's sessions (Node's `AuditLogService.recordSessionEvents`
+    /// and `recordStatusPageSessionEvents`): nothing for an emitter that keeps no audit log.
+    /// Never fails: an entry that cannot be written is logged, and the sign-in or the sign-out
+    /// goes on.
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        let _ = events;
+    }
+
+    /// Records each of these people's sign-in settings cleared in every project they are a
+    /// member of, as an Update of them by whoever cleared it
+    /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
+    /// log says where.
+    async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
 }
 
 /// In-memory audit emitter useful for unit/integration tests.
 #[derive(Debug, Default)]
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
+    session_events: Mutex<Vec<SessionAuditEvent>>,
 }
 
 impl RecordingAuditEmitter {
@@ -1077,12 +1019,21 @@ impl RecordingAuditEmitter {
     pub fn events(&self) -> Vec<AuditEvent> {
         self.events.lock().clone()
     }
+
+    /// Returns a snapshot of every session event recorded.
+    pub fn session_events(&self) -> Vec<SessionAuditEvent> {
+        self.session_events.lock().clone()
+    }
 }
 
 #[async_trait]
 impl AuditEmitter for RecordingAuditEmitter {
     async fn emit_audit(&self, event: AuditEvent) {
         self.events.lock().push(event);
+    }
+
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        self.session_events.lock().extend(events);
     }
 }
 
@@ -1493,17 +1444,131 @@ pub struct DeleteExecRequest {
     pub props: InteractionProps,
 }
 
-/// Transactional order renumbering request for `MoveInList`.
+/// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
+/// `list`'s values in its columns (Node's `ListColumnValue`s: the columns naming the list, its project
+/// among them; `Value::Null` for a column its rows leave empty), numbered by `column`.
 #[derive(Debug, Clone)]
-pub struct MoveInListExecRequest {
+pub struct LockListExecRequest {
     /// Target table descriptor.
     pub table: &'static PgTableDescriptor,
     /// Order column name.
     pub column: String,
-    /// Parameterized `UPDATE` statements executed inside one transaction.
-    pub compiled_updates: Vec<CompiledSql>,
-    /// `(record_id, new_order)` pairs.
-    pub updates: Vec<(String, i64)>,
+    /// The columns naming the list, each with the value its rows hold.
+    pub list: Vec<(String, Value)>,
+}
+
+/// A row of a list as a move reads it: its id, its number (`None` when it has none), and when it
+/// was created, which puts the older of two rows at one number first in a drag-ordered list.
+pub type ListPlace = (String, Option<i64>, Option<String>);
+
+/// A list held for a move ([`PgExecutor::lock_list`]). Dropped without [`LockedList::write`], it
+/// writes nothing and lets the rows go.
+#[async_trait]
+pub trait LockedList: Send {
+    /// Every row of the list, as read once the lock was had.
+    fn places(&self) -> &[ListPlace];
+    /// Gives each of `changed` its number, in one statement of the transaction that holds the list,
+    /// and lets the list go.
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError>;
+}
+
+/// The conditions holding a statement to one list (Node's `ContiguousOrder.getListConditions`):
+/// each column naming it equal to the value its rows hold - an id compared as a uuid, a kind (a
+/// public note approval step's event type) as text - or empty where they leave it empty.
+fn list_conditions(
+    req: &LockListExecRequest,
+    alias: &str,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    req.list
+        .iter()
+        .map(|(name, value)| {
+            let column = find_column(req.table, name).ok_or_else(|| {
+                DbError::BadData(format!("\"{name}\" is not a column of a list."))
+            })?;
+            let quoted = format!("{alias}.{}", quote_ident(column.name)?);
+            let text = match value {
+                Value::Null => return Ok(format!("{quoted} IS NULL")),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let param = if column.sql_type == "uuid" {
+                SqlParam::Uuid(validate_uuid(&text)?)
+            } else {
+                SqlParam::Text(text)
+            };
+            Ok(format!("{quoted} = {}", binder.push(param)))
+        })
+        .collect()
+}
+
+/// Node's `ContiguousOrder.moveWithinTransaction` read: every row of the list not deleted - its id,
+/// its number and when it was created - locked in id order, as a schedule's save of its layers
+/// locks them, so the two never wait for each other in a circle.
+pub fn compile_list_lock(req: &LockListExecRequest) -> Result<CompiledSql, DbError> {
+    let q_table = quote_table_ident(req.table.table_name)?;
+    let q_col = quote_ident(&req.column)?;
+    let mut binder = ParamBinder::new();
+    let mut conditions = list_conditions(req, "t0", &mut binder)?;
+    if find_column(req.table, "deletedAt").is_some() {
+        conditions.push("t0.\"deletedAt\" IS NULL".to_string());
+    }
+    let created = if find_column(req.table, "createdAt").is_some() {
+        "t0.\"createdAt\""
+    } else {
+        "NULL::timestamptz"
+    };
+    let where_sql = if conditions.is_empty() {
+        "TRUE".to_string()
+    } else {
+        conditions.join(" AND ")
+    };
+    Ok(CompiledSql {
+        sql: format!(
+            "SELECT t0.\"_id\" AS \"_id\", t0.{q_col}::bigint AS \"order\", {created} AS \"createdAt\" FROM {q_table} t0 WHERE {where_sql} ORDER BY t0.\"_id\" ASC FOR UPDATE"
+        ),
+        params: binder.into_params(),
+    })
+}
+
+/// Node's write of a move: the rows given another number, in one statement held to their list, each
+/// with `updatedAt` and its `version` stamped as Node's move stamped them.
+pub fn compile_list_write(
+    req: &LockListExecRequest,
+    changed: &[MovedRow],
+) -> Result<CompiledSql, DbError> {
+    if changed.is_empty() {
+        return Err(DbError::BadData(
+            "A move that gives no row another number writes nothing.".to_string(),
+        ));
+    }
+    let q_table = quote_table_ident(req.table.table_name)?;
+    let q_col = quote_ident(&req.column)?;
+    let mut binder = ParamBinder::new();
+    let mut values = Vec::with_capacity(changed.len());
+    for row in changed {
+        let id = binder.push(SqlParam::Uuid(validate_uuid(&row.id)?));
+        let order = binder.push(SqlParam::I64(row.order));
+        values.push(format!("({id}::uuid, {order}::integer)"));
+    }
+    let mut sets = vec![format!("{q_col} = \"moved\".\"order\"")];
+    if find_column(req.table, "updatedAt").is_some() {
+        sets.push("\"updatedAt\" = now()".to_string());
+    }
+    if find_column(req.table, "version").is_some() {
+        sets.push("\"version\" = \"row\".\"version\" + 1".to_string());
+    }
+    let mut conditions = vec!["\"row\".\"_id\" = \"moved\".\"_id\"".to_string()];
+    conditions.extend(list_conditions(req, "\"row\"", &mut binder)?);
+    Ok(CompiledSql {
+        sql: format!(
+            "UPDATE {q_table} AS \"row\" SET {} FROM (VALUES {}) AS \"moved\"(\"_id\", \"order\") WHERE {}",
+            sets.join(", "),
+            values.join(", "),
+            conditions.join(" AND ")
+        ),
+        params: binder.into_params(),
+    })
 }
 
 /// Pluggable PostgreSQL execution backend implemented for both real `sqlx::PgPool` and in-memory testing.
@@ -1524,8 +1589,15 @@ pub trait PgExecutor: Send + Sync {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
     /// Executes a soft-delete or hard-delete, returning affected count.
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError>;
-    /// Executes transactional `MoveInList` renumbering updates.
-    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError>;
+    /// Holds every row of one list for a move (Node's `ContiguousOrder.moveWithinTransaction`): in
+    /// one transaction, the rows locked in id order and read as they are once the lock is had,
+    /// until the move is written ([`LockedList::write`]) or the guard is dropped. Two moves of one
+    /// list run one after the other, each on the list as the other left it, and a write of one of
+    /// its rows waits for the move holding it.
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError>;
     /// Batch-reads M2M join pairs `(src_id, dst_id)` for hydration and withholding checks.
     async fn read_m2m_pairs(
         &self,
@@ -1542,8 +1614,6 @@ pub trait PgExecutor: Send + Sync {
         fk_col: &str,
         record_ids: &[Uuid],
     ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError>;
-    /// Current replication lag in milliseconds if a read replica is attached.
-    async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError>;
     /// Reads a row directly by `_id` from primary storage for internal pre/post-update workflow
     /// diffing (`getChangedColumns`). Default returns `None` for custom test executors.
     async fn snapshot_row_for_diff(
@@ -1571,11 +1641,12 @@ pub trait PgExecutor: Send + Sync {
 // 6a. Real `sqlx::PgPool` Executor
 // ============================================================================
 
-/// Production `PgExecutor` backed by primary (+ optional read-replica) `sqlx::PgPool`.
+/// Production `PgExecutor` backed by the primary's `sqlx::PgPool`, and the read replica's
+/// (`DATABASE_READ_REPLICA_HOST`) when there is one.
 #[derive(Clone)]
 pub struct SqlxPgExecutor {
     primary: PgPool,
-    replica: Option<PgPool>,
+    replica: Option<ReplicaReads>,
 }
 
 impl std::fmt::Debug for SqlxPgExecutor {
@@ -1587,17 +1658,35 @@ impl std::fmt::Debug for SqlxPgExecutor {
 }
 
 impl SqlxPgExecutor {
-    /// Creates a `SqlxPgExecutor` over `primary` and optional `replica` pools.
-    pub fn new(primary: PgPool, replica: Option<PgPool>) -> Self {
+    /// Creates a `SqlxPgExecutor` over `primary` and an optional read `replica`
+    /// (`DATABASE_READ_REPLICA_HOST`).
+    pub fn new(primary: PgPool, replica: Option<ReplicaReads>) -> Self {
         Self { primary, replica }
     }
 
-    fn pool_for(&self, use_replica: bool) -> &PgPool {
-        if use_replica {
-            self.replica.as_ref().unwrap_or(&self.primary)
-        } else {
-            &self.primary
+    /// The rows of the read `sql`: from the replica when `use_read_replica` and it may serve
+    /// the read now (it answers, and is close enough behind the primary, asked on the very
+    /// connection that serves the read), else - and when the replica fails the read - from
+    /// the primary (Node's `DatabaseService.withReadRepository`).
+    async fn fetch_rows(
+        &self,
+        sql: &str,
+        params: &[SqlParam],
+        use_read_replica: bool,
+    ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+        if let Some(replica) = self.replica.as_ref().filter(|_| use_read_replica) {
+            if let Some(mut connection) = replica.connection().await {
+                let read = bind_sqlx_params(sqlx::query(compiled_sql(sql)), params)
+                    .fetch_all(&mut *connection)
+                    .await;
+                if let Some(rows) = replica.settle(read)? {
+                    return Ok(rows);
+                }
+            }
         }
+        bind_sqlx_params(sqlx::query(compiled_sql(sql)), params)
+            .fetch_all(&self.primary)
+            .await
     }
 }
 
@@ -1779,6 +1868,34 @@ fn compiled_sql(sql: &str) -> sqlx::AssertSqlSafe<&str> {
     sqlx::AssertSqlSafe(sql)
 }
 
+/// A list a move holds on PostgreSQL: the transaction whose `FOR UPDATE` read locked its rows.
+struct SqlxLockedList {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    req: LockListExecRequest,
+    places: Vec<ListPlace>,
+}
+
+#[async_trait]
+impl LockedList for SqlxLockedList {
+    fn places(&self) -> &[ListPlace] {
+        &self.places
+    }
+
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+        let SqlxLockedList { mut tx, req, .. } = *self;
+        if !changed.is_empty() {
+            let compiled = compile_list_write(&req, changed)?;
+            bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+                })?;
+        }
+        tx.commit().await.map_err(database_error)
+    }
+}
+
 #[async_trait]
 impl PgExecutor for SqlxPgExecutor {
     async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
@@ -1786,9 +1903,8 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_r) AS _row FROM ({}) AS _ou_r",
             req.compiled.sql
         );
-        let q = bind_sqlx_params(sqlx::query(compiled_sql(&wrapped)), &req.compiled.params);
-        let rows = q
-            .fetch_all(self.pool_for(req.use_read_replica))
+        let rows = self
+            .fetch_rows(&wrapped, &req.compiled.params, req.use_read_replica)
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut out = Vec::with_capacity(rows.len());
@@ -1803,14 +1919,17 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
-        let q = bind_sqlx_params(
-            sqlx::query(compiled_sql(&req.compiled.sql)),
-            &req.compiled.params,
-        );
-        let row = q
-            .fetch_one(self.pool_for(req.use_read_replica))
+        let rows = self
+            .fetch_rows(
+                &req.compiled.sql,
+                &req.compiled.params,
+                req.use_read_replica,
+            )
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let row = rows
+            .first()
+            .ok_or_else(|| database_error("the count answered no row"))?;
         let c: i64 = row.try_get("count").map_err(database_error)?;
         Ok(u64::try_from(c).unwrap_or(0))
     }
@@ -1823,9 +1942,8 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_g) AS _row FROM ({}) AS _ou_g",
             req.compiled.sql
         );
-        let q = bind_sqlx_params(sqlx::query(compiled_sql(&wrapped)), &req.compiled.params);
-        let rows = q
-            .fetch_all(self.pool_for(req.use_read_replica))
+        let rows = self
+            .fetch_rows(&wrapped, &req.compiled.params, req.use_read_replica)
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
@@ -1970,18 +2088,30 @@ impl PgExecutor for SqlxPgExecutor {
         Ok(res.rows_affected())
     }
 
-    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        let compiled = compile_list_lock(req)?;
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        for stmt in &req.compiled_updates {
-            bind_sqlx_params(sqlx::query(compiled_sql(&stmt.sql)), &stmt.params)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| {
-                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-                })?;
+        let rows = bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let mut places = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id").map_err(database_error)?;
+            let order: Option<i64> = row.try_get("order").map_err(database_error)?;
+            let created: Option<DateTime<Utc>> =
+                row.try_get("createdAt").map_err(database_error)?;
+            let created = created.map(|at| at.to_rfc3339_opts(SecondsFormat::Micros, true));
+            places.push((id.to_string(), order, created));
         }
-        tx.commit().await.map_err(database_error)?;
-        Ok(())
+        Ok(Box::new(SqlxLockedList {
+            tx,
+            req: req.clone(),
+            places,
+        }))
     }
 
     async fn read_m2m_pairs(
@@ -2057,20 +2187,6 @@ impl PgExecutor for SqlxPgExecutor {
         Ok(result)
     }
 
-    async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError> {
-        let Some(ref replica) = self.replica else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            "SELECT CASE WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN 0::bigint ELSE COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) * 1000, 999999)::bigint END AS lag_ms",
-        )
-        .fetch_one(replica)
-        .await
-        .map_err(database_error)?;
-        let lag: i64 = row.try_get("lag_ms").map_err(database_error)?;
-        Ok(Some(u64::try_from(lag).unwrap_or(u64::MAX)))
-    }
-
     fn primary_pool(&self) -> Option<&PgPool> {
         Some(&self.primary)
     }
@@ -2128,7 +2244,6 @@ struct InMemoryState {
     tables: HashMap<String, Vec<PgRow>>,
     m2m: HashMap<String, Vec<(Uuid, Uuid)>>,
     executed_sql: Vec<CompiledSql>,
-    replica_lag_ms: Option<u64>,
     next_error: Option<PgDriverErrorInfo>,
     unique_columns: HashMap<String, Vec<Vec<String>>>,
     enforce_required_fields: bool,
@@ -2179,11 +2294,6 @@ impl InMemoryPgExecutor {
     /// Injects a one-shot simulated PostgreSQL driver error for the next write/read call.
     pub fn inject_next_driver_error(&self, err: PgDriverErrorInfo) {
         self.state.lock().next_error = Some(err);
-    }
-
-    /// Configures simulated replica lag in milliseconds.
-    pub fn set_replica_lag_ms(&self, lag_ms: Option<u64>) {
-        self.state.lock().replica_lag_ms = lag_ms;
     }
 
     /// Enables or disables required-field pre-insert validation (`check_required_fields`).
@@ -2302,6 +2412,25 @@ fn eval_branch(
     true
 }
 
+/// Whether the record `row` names in `column` carries one of `label_ids`, in the join table of one
+/// of `kinds`.
+fn names_a_record_carrying(
+    state: &InMemoryState,
+    row: &PgRow,
+    column: &str,
+    kinds: &[LabelJoin],
+    label_ids: &[Uuid],
+) -> bool {
+    let Some(named) = row.get(column).and_then(|id| extract_uuid(id).ok()) else {
+        return false;
+    };
+    kinds
+        .iter()
+        .filter_map(|kind| state.m2m.get(&kind.join_table))
+        .flatten()
+        .any(|(record, label)| *record == named && label_ids.contains(label))
+}
+
 fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) -> bool {
     let row_id = row.get("_id").and_then(|v| extract_uuid(v).ok());
     match pred {
@@ -2309,6 +2438,16 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
         ScopePredicate::AllColumnsNull(cols) => cols
             .iter()
             .all(|col| row.get(col).is_none_or(Value::is_null)),
+        ScopePredicate::KeyLinkedToNoLabel {
+            column,
+            kinds,
+            label_ids,
+        } => !names_a_record_carrying(state, row, column, kinds, label_ids),
+        ScopePredicate::KeyLinkedToAnyLabel {
+            column,
+            kinds,
+            label_ids,
+        } => names_a_record_carrying(state, row, column, kinds, label_ids),
         ScopePredicate::NotHasAnyLabel {
             join_table,
             label_ids,
@@ -2422,6 +2561,7 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
             parent_table,
             parent_predicates,
             on_one,
+            is_live,
             ..
         } => {
             let parent_ids: Vec<Uuid> = state
@@ -2434,7 +2574,7 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                 .collect();
             let meets = state.tables.get(parent_table).is_some_and(|rows| {
                 rows.iter().any(|pr| {
-                    pr.get("deletedAt").is_none_or(Value::is_null)
+                    (!is_live || pr.get("deletedAt").is_none_or(Value::is_null))
                         && pr
                             .get("_id")
                             .and_then(|v| extract_uuid(v).ok())
@@ -2474,7 +2614,30 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                         .all(|pp| eval_scope_pred(state, pr, pp))
             })
         }
+        ScopePredicate::LinkedToNothing { join_table, .. } => {
+            let links = state.m2m.get(join_table);
+            !links.is_some_and(|links| links.iter().any(|(source, _)| Some(*source) == row_id))
+        }
+        ScopePredicate::ProjectHasRecord {
+            table,
+            project_id,
+            predicates,
+        } => state.tables.get(table).is_some_and(|records| {
+            records.iter().any(|record| {
+                record.get("deletedAt").is_none_or(Value::is_null)
+                    && record
+                        .get("projectId")
+                        .and_then(|id| extract_uuid(id).ok())
+                        .is_some_and(|id| id == *project_id)
+                    && predicates
+                        .iter()
+                        .all(|pred| eval_scope_pred(state, record, pred))
+            })
+        }),
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
+        // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
+        // runs keeps every row from the reader it narrows.
+        ScopePredicate::AiRun(_) => false,
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
@@ -2868,7 +3031,9 @@ fn eval_field_cond(
                 // The related records a filter through a relation to private records matches
                 // are those the caller sees (`record_privacy::relation_conditions`); a level
                 // deeper is no filter of the request's own, whatever its hooks.
-                let seen = relation_conditions(table, key, props, true);
+                let mut seen = relation_conditions(table, key, props, true);
+                // And where they read what it compares (`related_columns::filter_conditions`).
+                seen.extend(filter_conditions(target, nested, props, None));
                 let mut deeper = props.clone();
                 deeper.ignore_hooks = false;
                 return state.tables.get(target.table_name).is_some_and(|trows| {
@@ -3127,6 +3292,43 @@ fn compare_rows(a: &PgRow, b: &PgRow, sort_items: &[SortItem]) -> std::cmp::Orde
         }
     }
     std::cmp::Ordering::Equal
+}
+
+/// A list a move holds in memory: its rows as read, the numbers written back to the executor.
+struct InMemoryLockedList<'a> {
+    executor: &'a InMemoryPgExecutor,
+    req: LockListExecRequest,
+    places: Vec<ListPlace>,
+}
+
+#[async_trait]
+impl LockedList for InMemoryLockedList<'_> {
+    fn places(&self) -> &[ListPlace] {
+        &self.places
+    }
+
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let compiled = compile_list_write(&self.req, changed)?;
+        let mut state = self.executor.state.lock();
+        state.executed_sql.push(compiled);
+        InMemoryPgExecutor::take_injected_error(&mut state, self.req.table.table_name)?;
+        if let Some(rows) = state.tables.get_mut(self.req.table.table_name) {
+            for moved in changed {
+                let row = rows.iter_mut().find(|row| {
+                    row.get("_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&moved.id))
+                });
+                if let Some(row) = row {
+                    row.insert(self.req.column.clone(), json!(moved.order));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -3412,28 +3614,45 @@ impl PgExecutor for InMemoryPgExecutor {
         Ok(count)
     }
 
-    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        let compiled = compile_list_lock(req)?;
         let mut state = self.state.lock();
-        for stmt in &req.compiled_updates {
-            state.executed_sql.push(stmt.clone());
-        }
-        Self::take_injected_error(&mut state, req.table.table_name)?;
-
-        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
-            for (id, new_order) in &req.updates {
-                let norm = id.to_ascii_lowercase();
-                if let Some(row) = rows.iter_mut().find(|r| {
-                    r.get("_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_ascii_lowercase)
-                        .as_deref()
-                        == Some(norm.as_str())
-                }) {
-                    row.insert(req.column.clone(), json!(new_order));
-                }
-            }
-        }
-        Ok(())
+        state.executed_sql.push(compiled);
+        let holds = |row: &PgRow, column: &str, value: &Value| match (row.get(column), value) {
+            (None | Some(Value::Null), Value::Null) => true,
+            (Some(Value::String(held)), Value::String(wanted)) => held.eq_ignore_ascii_case(wanted),
+            (Some(held), wanted) => held == wanted,
+            (None, _) => false,
+        };
+        let places = state
+            .tables
+            .get(req.table.table_name)
+            .into_iter()
+            .flatten()
+            .filter(|row| row.get("deletedAt").is_none_or(Value::is_null))
+            .filter(|row| {
+                req.list
+                    .iter()
+                    .all(|(column, value)| holds(row, column, value))
+            })
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(Value::as_str)?.to_string();
+                let order = row.get(&req.column).and_then(Value::as_i64);
+                let created = row
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Some((id, order, created))
+            })
+            .collect();
+        Ok(Box::new(InMemoryLockedList {
+            executor: self,
+            req: req.clone(),
+            places,
+        }))
     }
 
     async fn read_m2m_pairs(
@@ -3508,10 +3727,6 @@ impl PgExecutor for InMemoryPgExecutor {
             out.insert(rid, (uids, tids));
         }
         Ok(out)
-    }
-
-    async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError> {
-        Ok(self.state.lock().replica_lag_ms)
     }
 
     async fn snapshot_row_for_diff(
@@ -3661,7 +3876,8 @@ type RelatedRows<'a> =
     Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
 
 /// The ids of the related records a reader sees, read as `read_rows` reads, which reads them.
-type SeenIds<'a> = Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;
+pub(crate) type SeenIds<'a> =
+    Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;
 
 /// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
 pub struct PgService {
@@ -3684,6 +3900,56 @@ impl std::fmt::Debug for PgService {
 /// `writesAnyRow`).
 fn writes_any_row(props: &InteractionProps) -> bool {
     props.is_root || props.is_master_admin
+}
+
+/// The columns nobody may set (an empty create list) that a caller's create gives a value:
+/// what OneUptime writes there, a balance, a verified mark, a global flag. Not the columns a
+/// create leaves out or writes itself (server-owned, a slug, a value every create defaults), nor
+/// the project the request names. None for OneUptime itself or a master admin.
+fn server_only_columns_sent(
+    table: &PgTableDescriptor,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Vec<String> {
+    if writes_any_row(props) {
+        return Vec::new();
+    }
+    data.keys()
+        .filter(|column| {
+            find_column(table, column).is_some_and(|col| {
+                effective_column_permissions(table, col, DatabaseRequestType::Create).is_empty()
+                    && !is_server_owned_on_create(col)
+                    && !is_replaced_on_create(table.table_name, col)
+                    && table.tenant_column != Some(col.name)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Node's `checkCreatePermissionsOnRecord`, for the columns nobody may set: a value the caller
+/// gave one is refused once the hooks have had their turn, on the record as it will be written -
+/// a hook may refuse the create first, in its own words, or take the value out, as Node's
+/// hooks take out a project's goals. One a hook wrote over it is refused all the same: the
+/// caller sent it. What a hook writes there of its own is OneUptime's
+/// ([`PgService::check_columns_hook_wrote`]).
+fn refuse_server_only_columns_sent(
+    table: &PgTableDescriptor,
+    sent: &[String],
+    create_by: &CreateBy,
+) -> Result<(), DbError> {
+    match sent
+        .iter()
+        .find(|column| create_by.data.contains_key(column.as_str()))
+    {
+        Some(column) => Err(DbError::BadData(column_write_refusal(
+            DatabaseRequestType::Create.verb(),
+            column,
+            table.singular_name,
+            &[],
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Node's `pinQueryToRows`: holds a write a caller makes through hooks to `ids`, the rows they
@@ -3750,9 +4016,38 @@ fn parent_named<'a>(
     Some((parent, sent, extract_uuid(sent).ok()?))
 }
 
+impl file_references::RootReader for PgService {
+    async fn rows_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        select: Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let query = Map::from_iter([(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        )]);
+        let found = self
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                &unhooked_root(),
+                false,
+            )
+            .await?;
+        Ok(found.rows)
+    }
+}
+
 /// OneUptime itself, running none of a table's hooks: how the server reads what decides a
 /// request, as no caller.
-fn unhooked_root() -> InteractionProps {
+pub(crate) fn unhooked_root() -> InteractionProps {
     let mut root = InteractionProps::root();
     root.ignore_hooks = true;
     root
@@ -3815,6 +4110,20 @@ struct SwitchAttributionStamp {
     stamped_columns: Vec<&'static str>,
 }
 
+/// The columns a read selects: the ones it names, and always the record's `_id`. A read
+/// that names none reads the `_id` alone, as Node's `_findBy` has it - never every column:
+/// only the columns a select names are checked against what the caller may read, and some
+/// of a table's columns nobody may read. OneUptime's own reads (root) may leave the select
+/// out to read whole rows.
+fn select_of_a_read(find_by: &FindBy) -> Option<Cow<'_, Map<String, Value>>> {
+    if find_by.props.is_root {
+        return find_by.select.as_ref().map(Cow::Borrowed);
+    }
+    let mut select = find_by.select.clone().unwrap_or_default();
+    select.insert("_id".to_string(), Value::Bool(true));
+    Some(Cow::Owned(select))
+}
+
 fn hold_query_to_rows(query: &mut Map<String, Value>, rows: &[PgRow]) -> u32 {
     let ids: Vec<Uuid> = rows
         .iter()
@@ -3869,6 +4178,12 @@ impl PgService {
         &self.config.rbac
     }
 
+    /// The audit log recorder, where this server keeps an audit log: for a hook that records
+    /// what is no model's write.
+    pub fn audit_emitter(&self) -> Option<Arc<dyn AuditEmitter>> {
+        self.config.audit_emitter.clone()
+    }
+
     /// Returns the underlying primary PostgreSQL pool when backed by `SqlxPgExecutor`.
     pub fn primary_pool(&self) -> Option<&PgPool> {
         self.executor.primary_pool()
@@ -3896,7 +4211,7 @@ impl PgService {
     ) -> Result<CreateResult, DbError> {
         let mut create_by = CreateBy::new(raw_data, props.clone());
         create_by.fields_left_out = initial_fields_left_out;
-        self.create_with(table, create_by).await
+        boxed(|| self.create_with(table, create_by)).await
     }
 
     /// Node's `create`: `create`, as a `CreateBy` asks it, with the table's hooks run where
@@ -3913,15 +4228,111 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement)
-            .await;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
+        let result =
+            boxed(|| self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement))
+                .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_create_error(ctx, error, handed_back.as_mut(), statement)
                 .await;
         }
         result
+    }
+
+    /// The rest of a create, from its `INSERT` on, for a row OneUptime wrote itself in a
+    /// transaction of its own: the grouping engine writes the episode it opens and the records it
+    /// puts in one under one lock, as Node's create of each would have. The audit log hears of
+    /// the row, the table's `on_create_success` hooks run with `create_by`, the workflows that
+    /// start on a create of the table start, and open pages hear of it - as of a create through
+    /// [`Self::create_with`]. `on_before_create` does not run: the row holds what it would have
+    /// written. Reads the row as it is now, and hands back what the hooks made of it; `Ok(None)`
+    /// when the row is gone.
+    pub async fn announce_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut read_as = InteractionProps::root();
+        read_as.ignore_hooks = true;
+        let Some(persisted) =
+            boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
+        else {
+            return Ok(None);
+        };
+        let hooks = self
+            .hooks_for(table.table_name)
+            .filter(|_| !create_by.props.ignore_hooks);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let props = create_by.props.clone();
+        let mut on_create = OnCreate::new(create_by);
+        let record_id_text = record_id.to_string();
+        let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
+        let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        boxed(|| {
+            self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
+        })
+        .await;
+        boxed(|| {
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id.clone(),
+                &props,
+            )
+        })
+        .await;
+        let mut announced = persisted;
+        if let Some(hooks) = hooks {
+            match hooks
+                .on_create_success(ctx, &mut on_create, announced)
+                .await
+            {
+                Ok(record) => announced = record,
+                Err(error) => {
+                    boxed(|| {
+                        self.emit_realtime(
+                            table,
+                            DatabaseRequestType::Create,
+                            &record_id_text,
+                            tenant_id,
+                        )
+                    })
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
+        boxed(|| {
+            self.emit_workflow_with_meta(
+                table,
+                (DatabaseRequestType::Create, table.workflow_create),
+                &record_id_text,
+                tenant_id.clone(),
+                &announced,
+                WorkflowUpdateMeta::default(),
+            )
+        })
+        .await;
+        drop(_creating_guard);
+        boxed(|| {
+            self.emit_realtime(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id,
+            )
+        })
+        .await;
+        Ok(Some(announced))
     }
 
     async fn create_pipeline(
@@ -3938,6 +4349,7 @@ impl PgService {
             misc_data_props,
             props,
             mut fields_left_out,
+            server_set_columns,
         } = create_by;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
         fill_id_columns_from_relations(
@@ -3963,44 +4375,100 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
+        let mut data = rbac_res.data;
+        // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
+        // caller's own columns are checked - a column of the table only.
+        for (column, value) in server_set_columns {
+            if find_column(table, &column).is_some() {
+                data.insert(column, value);
+            }
+        }
         let mut create_by = CreateBy {
-            data: rbac_res.data,
+            data,
             misc_data_props,
             props,
             fields_left_out: rbac_res.fields_left_out,
+            server_set_columns: PgRow::new(),
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
+        // What the create asks for may stand already (Node's `create` overrides).
+        if let Some(hooks) = hooks {
+            if let Some(record) = hooks.standing_record(ctx, &create_by).await? {
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: create_by.fields_left_out,
+                });
+            }
+        }
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
-        // private record only through its owners.
-        let parent = self
-            .check_created_under_private_parent(table, &create_by, None)
-            .await?;
+        // private record only through its owners, and under a parent its creator may read.
+        let parent =
+            boxed(|| self.check_created_under_private_parent(table, &create_by, None)).await?;
+        let parents =
+            boxed(|| self.check_create_parents(table, &create_by.data, &create_by.props, None))
+                .await?;
+        // Node's checkNamedLists: the records it names are ones its creator may read.
+        let named = boxed(|| self.check_records_named_by_create(table, &create_by, None)).await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
-            project_references::check_create(ctx, hooks, &mut create_by).await?;
+            boxed(|| project_references::check_create(ctx, hooks, &mut create_by)).await?;
         }
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
-                // And after them, when they named another parent.
-                self.check_created_under_private_parent(table, &on_create.create_by, parent)
-                    .await?;
+                // And after them, when they named another parent, or other records.
+                boxed(|| {
+                    self.check_created_under_private_parent(table, &on_create.create_by, parent)
+                })
+                .await?;
+                boxed(|| {
+                    self.check_records_named_by_create(table, &on_create.create_by, Some(&named))
+                })
+                .await?;
                 on_create
             }
-            None => handed_back.insert(OnCreate::new(create_by)),
+            None => {
+                refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+                handed_back.insert(OnCreate::new(create_by))
+            }
         };
-        // Node's DatabaseService.checkCreateScope, on the record as it will be saved.
-        self.check_create_scope_of(
-            table,
-            &on_create.create_by.data,
-            &on_create.create_by.props,
-            None,
-        )
+        // Under the parent the hooks left it with, or under none. See the helper.
+        boxed(|| {
+            self.check_create_parents(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+                Some(&parents),
+            )
+        })
         .await?;
+        // Node's checkNamedPrivateRecords and checkCreateScope, on the record as it will be
+        // saved.
+        boxed(|| {
+            self.check_named_private_records(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+            )
+        })
+        .await?;
+        boxed(|| {
+            self.check_create_scope_of(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+                None,
+            )
+        })
+        .await?;
+        // Node's assertFileReferencesOwnedOnCreate: the files it names are its owner's.
+        file_references::check_create(self, table, &on_create.create_by.data).await?;
         let data = &mut on_create.create_by.data;
 
         // Node's ListOrderMaintainer.planCreate: append @ListOrderColumn records (both
@@ -4032,8 +4500,8 @@ impl PgService {
                     }
                     let mut root = InteractionProps::root();
                     root.ignore_hooks = true;
-                    let found = self
-                        .find_by(
+                    let found = boxed(|| {
+                        self.find_by(
                             table,
                             scope_query,
                             Some(&sib_select),
@@ -4043,7 +4511,8 @@ impl PgService {
                             &root,
                             false,
                         )
-                        .await?;
+                    })
+                    .await?;
                     let siblings: Vec<crate::list_order::ListOrderItem> = found
                         .rows
                         .iter()
@@ -4140,12 +4609,15 @@ impl PgService {
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1).
         if !on_create.create_by.props.ignore_hooks {
-            self.check_unique_constraints_for_row(
-                table,
-                &on_create.create_by.data,
-                &on_create.create_by.props,
-                None,
-            )
+            boxed(|| {
+                self.check_unique_constraints_for_row(
+                    table,
+                    &on_create.create_by.data,
+                    &on_create.create_by.props,
+                    None,
+                    None,
+                )
+            })
             .await?;
         }
 
@@ -4165,11 +4637,17 @@ impl PgService {
         }
 
         let compiled = compile_insert(table, &stored_row)?;
+        // Marked for the read replica's routing as it starts, and once it is done, in the
+        // caller's project and the record's (Node's `markWriteForReadReplica`).
+        let record_tenants: Vec<String> = Self::tenant_of_row(table, &stored_row)
+            .into_iter()
+            .collect();
         self.config
             .replica_router
-            .mark_write(&props, table.table_name);
+            .mark_write(&props, table.table_name, &record_tenants)
+            .await;
         *statement = FailedStatement::write(true);
-        let mut persisted = self
+        let inserted = self
             .executor
             .insert(&InsertExecRequest {
                 table,
@@ -4177,11 +4655,29 @@ impl PgService {
                 row: stored_row,
                 m2m_writes,
             })
-            .await?;
+            .await;
+        let mut persisted = match (inserted, hooks) {
+            // Another create made the record first: the create answers with that one.
+            (
+                Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
+                Some(hooks),
+            ) => {
+                let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
+                let Some(record) = standing else {
+                    return Err(taken);
+                };
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
+                });
+            }
+            (inserted, _) => inserted?,
+        };
         *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
-            .mark_write(&props, table.table_name);
+            .mark_write(&props, table.table_name, &record_tenants)
+            .await;
 
         // Decrypt for caller & hooks
         self.decrypt_row(table, &mut persisted);
@@ -4197,37 +4693,56 @@ impl PgService {
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
         // Best-effort ShownImages + PublishedImages (`#14421` Finding 7) and
         // ProjectUsageChanged on first product record (`#14486` Finding 8).
-        self.after_create_media_and_usage(table, record_id_uuid, &persisted, tenant_id.as_deref())
-            .await;
-        self.emit_audit(
-            table,
-            DatabaseRequestType::Create,
-            &record_id,
-            tenant_id.clone(),
-            &props,
-        )
+        boxed(|| {
+            self.after_create_media_and_usage(
+                table,
+                record_id_uuid,
+                &persisted,
+                tenant_id.as_deref(),
+            )
+        })
+        .await;
+        boxed(|| {
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Create,
+                &record_id,
+                tenant_id.clone(),
+                &props,
+            )
+        })
         .await;
         if let Some(hooks) = hooks {
             match hooks.on_create_success(ctx, on_create, persisted).await {
                 Ok(record) => persisted = record,
                 Err(error) => {
-                    self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
-                        .await;
+                    boxed(|| {
+                        self.emit_realtime(
+                            table,
+                            DatabaseRequestType::Create,
+                            &record_id,
+                            tenant_id,
+                        )
+                    })
+                    .await;
                     return Err(error);
                 }
             }
         }
-        self.emit_workflow_with_meta(
-            table,
-            (DatabaseRequestType::Create, table.workflow_create),
-            &record_id,
-            tenant_id.clone(),
-            &persisted,
-            WorkflowUpdateMeta::default(),
-        )
+        let starts_workflows = table.workflow_create && on_create.starts_workflows;
+        boxed(|| {
+            self.emit_workflow_with_meta(
+                table,
+                (DatabaseRequestType::Create, starts_workflows),
+                &record_id,
+                tenant_id.clone(),
+                &persisted,
+                WorkflowUpdateMeta::default(),
+            )
+        })
         .await;
         drop(_creating_guard);
-        self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
+        boxed(|| self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id))
             .await;
 
         Ok(CreateResult {
@@ -4237,8 +4752,9 @@ impl PgService {
     }
 
     /// Node's `checkCreatePermissionsOnRecord`, of what `on_before_create` wrote: a column the
-    /// hook set or changed is one the create's props must be able to set, unless OneUptime
-    /// sets it (a server-owned column) or the props are OneUptime's or a master admin's.
+    /// hook set or changed is one the create's props must be able to set, unless it is
+    /// OneUptime's to set (a server-owned column, or one whose create list is empty: no caller's
+    /// own value got this far) or the props are OneUptime's or a master admin's.
     fn check_columns_hook_wrote(
         &self,
         table: &PgTableDescriptor,
@@ -4253,7 +4769,11 @@ impl PgService {
             .iter()
             .filter(|(column, value)| checked.get(*column) != Some(*value))
             .filter(|(column, _)| {
-                find_column(table, column).is_some_and(|col| !is_server_owned_on_create(col))
+                find_column(table, column).is_some_and(|col| {
+                    let may_set =
+                        effective_column_permissions(table, col, DatabaseRequestType::Create);
+                    !is_server_owned_on_create(col) && !may_set.is_empty()
+                })
             })
             .map(|(column, value)| (column.clone(), value.clone()))
             .collect();
@@ -4286,7 +4806,7 @@ impl PgService {
         find_by.skip = skip;
         find_by.limit = limit;
         find_by.include_deleted = include_deleted;
-        self.find_with(table, find_by).await
+        boxed(|| self.find_with(table, find_by)).await
     }
 
     /// Node's `findBy`: `find_by`, as a `FindBy` asks it, with the table's hooks run where
@@ -4301,7 +4821,7 @@ impl PgService {
             service: self,
             table,
         };
-        let result = self.find_pipeline(ctx, hooks, find_by).await;
+        let result = boxed(|| self.find_pipeline(ctx, hooks, find_by)).await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks.on_find_error(ctx, error).await;
         }
@@ -4345,13 +4865,15 @@ impl PgService {
         })
     }
 
-    /// The rows `find_by` asks for, as its props may read them.
+    /// The rows `find_by` asks for, as its props may read them: only the columns it names,
+    /// each of which the caller must be allowed to read (see [`select_of_a_read`]).
     async fn read_permitted(
         &self,
         table: &'static PgTableDescriptor,
         find_by: &FindBy,
     ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
-        let select = find_by.select.as_ref();
+        let select = select_of_a_read(find_by);
+        let select = select.as_deref();
         let sort = find_by.sort.as_ref();
         let props = &find_by.props;
         let rbac_res = self.config.rbac.check_query_permissions(
@@ -4382,14 +4904,27 @@ impl PgService {
             .await?;
 
         // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
-        let row_ids: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
-            .collect();
-        if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
-            self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
-                .await?;
+        if !rbac_res.withholding_by_tenant.is_empty() {
+            self.apply_withholding_by_tenant(
+                table,
+                &mut rows,
+                &rbac_res.withholding,
+                &rbac_res.withholding_by_tenant,
+            )
+            .await?;
+        } else {
+            let row_ids: Vec<Uuid> = rows
+                .iter()
+                .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+                .collect();
+            if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
+                self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
+                    .await?;
+            }
         }
+        // And the related records' columns their own read keeps from the caller.
+        self.withhold_related_columns(table, select, props, &mut rows)
+            .await?;
         Ok((rows, plan))
     }
 
@@ -4586,7 +5121,7 @@ impl PgService {
     }
 
     /// Of `ids`, the records of `target` that meet `seen`, read as OneUptime, deleted rows too.
-    fn read_seen_ids<'a>(
+    pub(crate) fn read_seen_ids<'a>(
         &'a self,
         target: &'static PgTableDescriptor,
         ids: Vec<Uuid>,
@@ -4705,8 +5240,29 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountResult, DbError> {
-        let mut count_by = CountBy::new(query, props.clone());
-        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);
+        boxed(|| {
+            self.count_with(
+                table,
+                CountBy::new(query, props.clone()),
+                up_to,
+                include_deleted,
+            )
+        })
+        .await
+    }
+
+    /// Node's `countBy`: `count_by`, as a `CountBy` asks it - held, beside the caller's
+    /// permissions and the table's own privacy filters, to what it is narrowed by
+    /// (`CountBy::narrowed_by`), as `find_with` holds a read. A count beside a read narrowed so
+    /// counts what the read reaches.
+    pub async fn count_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        mut count_by: CountBy,
+        up_to: Option<u64>,
+        include_deleted: bool,
+    ) -> Result<CountResult, DbError> {
+        let privacy = service_narrowing(table.table_name, &count_by.props, ServiceRequest::Count);
         count_by.narrowed_by.extend(privacy);
         let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
         let props = &count_by.props;
@@ -4777,7 +5333,28 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        let branches = narrowed(rbac_res.branches, &count_by.narrowed_by);
+        let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        // Nor by a column the caller reads only on the records they or their teams own: its groups
+        // would say what it holds on every other record, where a list leaves it out of them and an
+        // order by it is refused (Node's `countByGroup`, after the columns are found groupable).
+        let grouped = group_by
+            .iter()
+            .filter_map(|name| find_column(table, name))
+            .filter(|column| is_count_by_group_column(column));
+        if let Some(refusal) = crate::kept_columns::group_refusal(table, grouped, props, &held) {
+            return Err(DbError::NotAuthorized(refusal));
+        }
+        // A column grouped by that the caller reads on fewer of the records than the count
+        // reaches by labels counts only the records it is read on: its groups say what it holds
+        // (Node's `aggregateBy`, narrowed by the columns it reads).
+        let mut narrowed_by = count_by.narrowed_by.clone();
+        narrowed_by.extend(crate::kept_columns::query_narrowing(
+            table,
+            &pseudo_select,
+            props,
+            &held,
+        ));
+        let branches = narrowed(rbac_res.branches, &narrowed_by);
         let compiled = compile_count_by_group(table, &branches, group_by, props, include_deleted)?;
         let use_replica = self.should_use_replica(props, table.table_name, true).await;
         self.executor
@@ -4994,6 +5571,34 @@ impl PgService {
         })
     }
 
+    /// The rows `update_by` is about to write, of those `branches` reach, as they are now, read
+    /// with `select` and their ids.
+    pub(crate) async fn rows_an_update_writes(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        branches: &[ScopedQueryBranch],
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let branches = narrowed(branches.to_vec(), &update_by.narrowed_by);
+        let page = (update_by.skip, update_by.limit);
+        self.read_rows_of_write(table, branches, select, page, (&update_by.props, false))
+            .await
+    }
+
+    /// Of `ids`, the records `join_table` links, each with what it is linked to: a record's labels.
+    pub(crate) async fn linked_ids(
+        &self,
+        join_table: &str,
+        source_fk: &str,
+        target_fk: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        self.executor
+            .read_m2m_pairs(join_table, source_fk, target_fk, ids)
+            .await
+    }
+
     /// The rows of a write `branches` reach, a page of them, with `select` and their ids.
     async fn read_rows_of_write(
         &self,
@@ -5032,7 +5637,7 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let mut update_by = UpdateBy::by_id(id, raw_data, props.clone());
         update_by.list_changes = list_changes;
-        self.update_by(table, update_by).await
+        boxed(|| self.update_by(table, update_by)).await
     }
 
     /// Node's `updateOneBy`: a conditional update of the first row `query` names - its equality
@@ -5049,7 +5654,7 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let mut update_by = UpdateBy::new(query, data, props.clone());
         update_by.limit = 1;
-        self.update_by(table, update_by).await
+        boxed(|| self.update_by(table, update_by)).await
     }
 
     /// Node's `updateBy`: updates the rows an `UpdateBy` names, each by its id, with the
@@ -5067,9 +5672,13 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement)
-            .await;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
+        let result =
+            boxed(|| self.update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement))
+                .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_update_error(ctx, error, handed_back.as_mut(), statement)
@@ -5099,6 +5708,12 @@ impl PgService {
             DatabaseRequestType::Update,
             &mut Vec::new(),
         );
+        if let Some(changes) = &update_by.list_changes {
+            let lists = changes.keys().map(String::as_str);
+            self.config
+                .rbac
+                .check_list_changes(table, lists, &update_by.props)?;
+        }
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -5123,18 +5738,25 @@ impl PgService {
             )?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
-            self.check_moved_private_parent(table, &update_by, pre_query.branches.clone())
+            boxed(|| self.check_moved_private_parent(table, &update_by, &pre_query.branches))
                 .await?;
+            // And only to a parent its editor may read; and a change of the labels a record carries
+            // leaves it within its editor's permission to change it (UpdateScopePermission).
+            let parents =
+                boxed(|| self.check_update_parents(table, &update_by, &pre_query.branches, &[]))
+                    .await?;
+            let labels = boxed(|| {
+                self.check_update_label_scope(table, &update_by, &pre_query.branches, None)
+            })
+            .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
-            self.check_owned_update(table, &update_by.data, &update_by.props)
-                .await?;
+            boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
             // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
             // write, and for none when there are none.
             if !writes_any_row(&update_by.props) {
                 let page = (update_by.skip, update_by.limit);
                 let branches = narrowed(pre_query.branches, &update_by.narrowed_by);
-                let ids = self
-                    .read_ids(table, &branches, &update_by.props, page, false)
+                let ids = boxed(|| self.read_ids(table, &branches, &update_by.props, page, false))
                     .await?;
                 if ids.is_empty() {
                     return Ok(0);
@@ -5144,9 +5766,13 @@ impl PgService {
                     update_by.limit = page_size(ids.len());
                 }
             }
+            // Node's checkUpdateNamedRecords: the records it names that a row it writes does not
+            // name yet are ones its editor may read.
+            let named =
+                boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
             normalize_bytea_base64_for_hooks(table, &mut update_by.data);
             // The records the update names are the project's, before the table's own hook.
-            project_references::check_update(ctx, hooks, &mut update_by).await?;
+            boxed(|| project_references::check_update(ctx, hooks, &mut update_by)).await?;
             let on_update = match hooks {
                 Some(hooks) => handed_back.insert(hooks.on_before_update(ctx, update_by).await?),
                 None => handed_back.insert(OnUpdate::new(update_by)),
@@ -5160,8 +5786,17 @@ impl PgService {
                 &update_by.data,
                 &update_by.props,
             )?;
-            self.check_owned_update(table, &update_by.data, &update_by.props)
+            boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
+            // And what the hooks changed of either (checkUpdateParentsAfterHooks,
+            // checkUpdateNamedRecordsAfterHooks).
+            boxed(|| self.check_update_parents(table, update_by, &checked.branches, &parents))
                 .await?;
+            boxed(|| {
+                self.check_update_label_scope(table, update_by, &checked.branches, Some(&labels))
+            })
+            .await?;
+            // And the records the hooks named besides.
+            boxed(|| self.check_records_named_by_update(table, update_by, named.as_ref())).await?;
             (on_update, checked)
         } else {
             let checked = self.config.rbac.check_update_permission(
@@ -5172,11 +5807,15 @@ impl PgService {
             )?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
-            self.check_moved_private_parent(table, &update_by, checked.branches.clone())
+            boxed(|| self.check_moved_private_parent(table, &update_by, &checked.branches)).await?;
+            // And only to a parent its editor may read; and a change of the labels a record carries
+            // leaves it within its editor's permission to change it (UpdateScopePermission).
+            boxed(|| self.check_update_parents(table, &update_by, &checked.branches, &[])).await?;
+            boxed(|| self.check_update_label_scope(table, &update_by, &checked.branches, None))
                 .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
-            self.check_owned_update(table, &update_by.data, &update_by.props)
-                .await?;
+            boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
+            boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
         on_update.update_by.data = checked.data;
@@ -5210,9 +5849,8 @@ impl PgService {
         }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
-        let updated_ids = self
-            .write_update(table, &branches, &on_update.update_by, statement)
-            .await?;
+        let updated_ids =
+            boxed(|| self.write_update(table, &branches, &on_update.update_by, statement)).await?;
 
         if let Some(hooks) = hooks {
             hooks
@@ -5256,7 +5894,7 @@ impl PgService {
             Some(id) => vec![(id, branches.to_vec())],
             None => {
                 let page = (update_by.skip, update_by.limit);
-                let ids = self.read_ids(table, branches, props, page, false).await?;
+                let ids = boxed(|| self.read_ids(table, branches, props, page, false)).await?;
                 ids.into_iter()
                     .map(|id| (id, branches_of_rows(branches, &[id])))
                     .collect()
@@ -5265,22 +5903,38 @@ impl PgService {
 
         let track_changes = table.workflow_update && self.config.workflow_emitter.is_some();
         let update_row_ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+        // Node's getFileReferenceChecksOnUpdate: the files it adds are each row's owner's.
+        file_references::check_update(
+            self,
+            table,
+            &update_row_ids,
+            &update_by.data,
+            update_by.list_changes.as_ref(),
+        )
+        .await?;
         if !props.ignore_hooks {
-            self.check_unique_constraints_on_update(
-                table,
-                &update_row_ids,
-                &written_scalars,
-                props,
-            )
+            boxed(|| {
+                self.check_unique_constraints_on_update(
+                    table,
+                    &update_row_ids,
+                    &written_scalars,
+                    props,
+                )
+            })
             .await?;
         }
-        let before_published = self
-            .snapshot_published_images_before_update(table, &update_row_ids, &written_scalars)
-            .await;
+        let before_published = boxed(|| {
+            self.snapshot_published_images_before_update(table, &update_row_ids, &written_scalars)
+        })
+        .await;
 
+        // Marked for the read replica's routing as it starts, and once it is done in its rows'
+        // projects too (Node's `markWriteForReadReplica`).
         self.config
             .replica_router
-            .mark_write(props, table.table_name);
+            .mark_write(props, table.table_name, &[])
+            .await;
+        let record_tenants = self.tenants_of_ids(table, &update_row_ids).await;
         type RowChangeReport = (Uuid, Option<(PgRow, Option<String>, WorkflowUpdateMeta)>);
         let mut updated_ids = Vec::with_capacity(rows.len());
         let mut row_change_reports: Vec<RowChangeReport> = Vec::with_capacity(rows.len());
@@ -5291,14 +5945,16 @@ impl PgService {
         for (id, branches) in rows {
             let before_snapshot = if track_changes {
                 Some(
-                    self.read_update_diff_snapshot(
-                        table,
-                        id,
-                        &written_scalars,
-                        &m2m_replacements,
-                        &m2m_prop_names,
-                        update_by.list_changes.as_ref(),
-                    )
+                    boxed(|| {
+                        self.read_update_diff_snapshot(
+                            table,
+                            id,
+                            &written_scalars,
+                            &m2m_replacements,
+                            &m2m_prop_names,
+                            update_by.list_changes.as_ref(),
+                        )
+                    })
                     .await,
                 )
             } else {
@@ -5350,17 +6006,19 @@ impl PgService {
             if affected > 0 {
                 updated_ids.push(id);
                 let report = if let Some(before) = before_snapshot {
-                    self.compute_row_workflow_changes(
-                        table,
-                        id,
-                        &before,
-                        &written_scalars,
-                        &stored_patch,
-                        &m2m_replacements,
-                        &m2m_prop_names,
-                        update_by.list_changes.as_ref(),
-                        update_by.heard_only_where_watched,
-                    )
+                    boxed(|| {
+                        self.compute_row_workflow_changes(
+                            table,
+                            id,
+                            &before,
+                            &written_scalars,
+                            &stored_patch,
+                            &m2m_replacements,
+                            &m2m_prop_names,
+                            update_by.list_changes.as_ref(),
+                            update_by.heard_only_where_watched,
+                        )
+                    })
                     .await
                 } else {
                     None
@@ -5370,23 +6028,28 @@ impl PgService {
         }
         self.config
             .replica_router
-            .mark_write(props, table.table_name);
+            .mark_write(props, table.table_name, &record_tenants)
+            .await;
 
         if !updated_ids.is_empty() {
-            self.after_update_media(table, &updated_ids, &written_scalars, before_published)
-                .await;
+            boxed(|| {
+                self.after_update_media(table, &updated_ids, &written_scalars, before_published)
+            })
+            .await;
         }
 
         for (id, report) in row_change_reports {
             let record_id = id.to_string();
             let tenant_id = Self::event_tenant_id(table, &patch, props);
-            self.emit_audit(
-                table,
-                DatabaseRequestType::Update,
-                &record_id,
-                tenant_id.clone(),
-                props,
-            )
+            boxed(|| {
+                self.emit_audit(
+                    table,
+                    DatabaseRequestType::Update,
+                    &record_id,
+                    tenant_id.clone(),
+                    props,
+                )
+            })
             .await;
             if track_changes {
                 if let Some((changed_data, snapshot_tenant, meta)) = report {
@@ -5397,18 +6060,20 @@ impl PgService {
                             .and_then(Value::as_str)
                             .map(|s| s.to_ascii_lowercase())
                     });
-                    self.emit_workflow_with_meta(
-                        table,
-                        (DatabaseRequestType::Update, table.workflow_update),
-                        &record_id,
-                        event_tenant,
-                        &changed_data,
-                        meta,
-                    )
+                    boxed(|| {
+                        self.emit_workflow_with_meta(
+                            table,
+                            (DatabaseRequestType::Update, table.workflow_update),
+                            &record_id,
+                            event_tenant,
+                            &changed_data,
+                            meta,
+                        )
+                    })
                     .await;
                 }
             }
-            self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id)
+            boxed(|| self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id))
                 .await;
         }
         Ok(updated_ids)
@@ -5423,7 +6088,7 @@ impl PgService {
         props: &InteractionProps,
     ) -> Result<u64, DbError> {
         let delete_by = DeleteBy::by_id(id, props.clone());
-        self.delete_with(table, delete_by, hard_delete).await
+        boxed(|| self.delete_with(table, delete_by, hard_delete)).await
     }
 
     /// Node's `deleteBy`: deletes the rows a `DeleteBy` names (soft-deletes them, on a table
@@ -5434,7 +6099,7 @@ impl PgService {
         table: &'static PgTableDescriptor,
         delete_by: DeleteBy,
     ) -> Result<u64, DbError> {
-        self.delete_with(table, delete_by, false).await
+        boxed(|| self.delete_with(table, delete_by, false)).await
     }
 
     /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names outright, telling no audit
@@ -5446,7 +6111,7 @@ impl PgService {
         table: &'static PgTableDescriptor,
         delete_by: DeleteBy,
     ) -> Result<u64, DbError> {
-        self.delete_with(table, delete_by, true).await
+        boxed(|| self.delete_with(table, delete_by, true)).await
     }
 
     async fn delete_with(
@@ -5464,15 +6129,20 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .delete_pipeline(
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
+        let result = boxed(|| {
+            self.delete_pipeline(
                 ctx,
                 hooks,
                 (delete_by, hard_delete),
                 &mut handed_back,
                 &mut statement,
             )
-            .await;
+        })
+        .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_delete_error(ctx, error, handed_back.as_mut(), statement)
@@ -5630,9 +6300,13 @@ impl PgService {
             .await;
 
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
+        // Marked for the read replica's routing as it starts, and once it is done in its rows'
+        // projects too, read before they are gone (Node's `markWriteForReadReplica`).
         self.config
             .replica_router
-            .mark_write(props, table.table_name);
+            .mark_write(props, table.table_name, &[])
+            .await;
+        let record_tenants = self.tenants_of_ids(table, &ids).await;
         *statement = FailedStatement::write(false);
         let affected = self
             .executor
@@ -5647,7 +6321,8 @@ impl PgService {
         *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
-            .mark_write(props, table.table_name);
+            .mark_write(props, table.table_name, &record_tenants)
+            .await;
         if affected == 0 {
             return Ok((0, Vec::new()));
         }
@@ -5807,9 +6482,128 @@ impl PgService {
         Ok(found.is_empty())
     }
 
+    /// Node's `findOneUpdatableById`, for what a record's page offers (`RecordAccessBuilder`):
+    /// the row `id` of `table`, read with `select`, when an update of it by its id made with
+    /// `props` would write it, and `None` when that update would write nothing - asked by the
+    /// very checks `update_by` runs before it writes (`check_update_permission`: the table's
+    /// update and read permissions and blocks, a read-only credential, the labels and owners
+    /// the caller's grants reach, the record a part is read through) and the private record
+    /// rule it holds the write to (`privacy_narrowing`), without the table's hooks. An update
+    /// the caller may not make at all is refused as `update_by` refuses it. Nothing is written.
+    pub async fn find_one_updatable_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let checked =
+            self.config
+                .rbac
+                .check_update_permission(table, &id_query(id), &Map::new(), props)?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
+        let branches = narrowed(checked.branches, &narrowing);
+        let rows = self
+            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Node's `findOneDeletableById`: `find_one_updatable_by_id`'s twin, asked of a delete by
+    /// id as `delete_by` asks it - the delete's own checks and the private record rule it holds
+    /// the delete to, without the table's hooks. Nothing is deleted.
+    pub async fn find_one_deletable_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &id_query(id),
+            None,
+            None,
+            props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Delete);
+        let branches = narrowed(checked.branches, &narrowing);
+        let rows = self
+            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Node's `checkCallerMayCreate`: whether a create of `data` made with `props` would be let
+    /// through, asked without making it - the checks `create_with` runs before it writes, in its
+    /// order: the record's project and the ids its relations name, no `_id` of the caller's own,
+    /// the table's create permission and its columns (`check_create_permission`), a part going
+    /// on a private incident, alert or episode only through its owners, every record it names
+    /// held to its project - looked up here, as for a create that runs no hooks - and what the
+    /// caller's create permission reaches (`check_create_scope_of`). The table's own hooks, and
+    /// what they decide besides, are not asked. Throws what the create would throw.
+    pub async fn check_caller_may_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: PgRow,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let mut data = data;
+        let mut fields_left_out = Vec::new();
+        enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
+        fill_id_columns_from_relations(
+            table,
+            &mut data,
+            props,
+            DatabaseRequestType::Create,
+            &mut fields_left_out,
+        );
+        if !props.is_root
+            && !props.is_master_admin
+            && data.get("_id").is_some_and(|id| !id.is_null())
+        {
+            return Err(DbError::BadData(
+                "Client-supplied '_id' is not allowed on create.".to_string(),
+            ));
+        }
+        let checked =
+            self.config
+                .rbac
+                .check_create_permission(table, &data, props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &checked.data, props);
+        let mut create_by = CreateBy {
+            data: checked.data,
+            misc_data_props: Map::new(),
+            props: props.clone(),
+            fields_left_out: checked.fields_left_out,
+            server_set_columns: PgRow::new(),
+        };
+        self.check_created_under_private_parent(table, &create_by, None)
+            .await?;
+        let parents = self
+            .check_create_parents(table, &create_by.data, props, None)
+            .await?;
+        self.check_records_named_by_create(table, &create_by, None)
+            .await?;
+        self.check_named_private_records(table, &create_by.data, props)
+            .await?;
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        project_references::check_create(ctx, None, &mut create_by).await?;
+        refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+        self.check_create_parents(table, &create_by.data, props, Some(&parents))
+            .await?;
+        self.check_create_scope_of(table, &create_by.data, props, None)
+            .await
+    }
+
     /// Of `ids`, the records of `table` in the project `props` acts in (when it acts in one)
     /// that meet `condition`, read as OneUptime (Node's `findIdsInProject`).
-    async fn find_ids_in_project(
+    pub(crate) async fn find_ids_in_project(
         &self,
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
@@ -5917,7 +6711,7 @@ impl PgService {
         &self,
         table: &'static PgTableDescriptor,
         update_by: &UpdateBy,
-        branches: Vec<ScopedQueryBranch>,
+        branches: &[ScopedQueryBranch],
     ) -> Result<(), DbError> {
         let props = &update_by.props;
         let Some(named) = parent_named(table, &update_by.data) else {
@@ -5929,10 +6723,8 @@ impl PgService {
         let (parent, _, id) = named;
         let mut select = Map::new();
         select.insert(parent.column.to_string(), Value::Bool(true));
-        let page = (update_by.skip, update_by.limit);
-        let branches = narrowed(branches, &update_by.narrowed_by);
         let rows = self
-            .read_rows_of_write(table, branches, &select, page, (props, false))
+            .rows_an_update_writes(table, update_by, branches, &select)
             .await?;
         if rows.iter().all(|row| id_in(row, parent.column) == Some(id)) {
             return Ok(());
@@ -5941,7 +6733,9 @@ impl PgService {
             .await
     }
 
-    /// Transactionally moves row `id` into `place_of_id`'s position and renumbers the sibling list.
+    /// Moves row `id` to the place of `place_of_id` in its list and numbers the list again (Node's
+    /// `ContiguousOrder.move`), in one transaction that holds every row of the list from before it is
+    /// read until it is written.
     pub async fn move_in_list(
         &self,
         table: &'static PgTableDescriptor,
@@ -5956,80 +6750,72 @@ impl PgService {
             ))
         })?;
 
-        // Verify caller can update the list order column on this table
+        // The row, as the caller may give it another number (Node's `ContiguousOrder.move`): a
+        // write of the list's number column, held to the update's own scope and to the private
+        // record rule an update keeps to. A row the caller may only read is not theirs to move.
         let mut check_patch = Map::new();
         check_patch.insert(spec.column.to_string(), json!(1));
-        let _ =
+        let checked =
             self.config
                 .rbac
-                .check_update_permission(table, &Map::new(), &check_patch, props)?;
+                .check_update_permission(table, &id_query(id), &check_patch, props)?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
 
-        // Fetch target row to read its scope column values
-        let held = std::iter::once("createdAt")
+        let naming = std::iter::once("createdAt")
+            .chain(table.tenant_column)
             .chain(spec.scope_columns.iter().copied())
             .filter(|column| find_column(table, column).is_some());
         let mut scope_sel = Map::new();
-        for column in ["_id", spec.column].into_iter().chain(held) {
+        for column in ["_id", spec.column].into_iter().chain(naming) {
             scope_sel.insert(column.to_string(), Value::Bool(true));
         }
 
-        let target_row = self
-            .find_one_by_id(table, id, Some(&scope_sel), props)
-            .await?
-            .ok_or_else(|| DbError::NotFound(format!("{} not found.", table.singular_name)))?;
-
-        // Query all sibling rows in the same list scope
-        let mut sibling_query = Map::new();
-        let scope_values = spec
-            .scope_columns
-            .iter()
-            .filter_map(|column| Some((*column, target_row.get(*column)?)));
-        for (column, value) in scope_values {
-            let cond = if value.is_null() {
-                json!({ "_type": "IsNull" })
-            } else {
-                value.clone()
-            };
-            sibling_query.insert(column.to_string(), cond);
-        }
-
-        let siblings = self
-            .find_by(
+        let Some(target_row) = self
+            .read_rows_of_write(
                 table,
-                sibling_query,
-                Some(&scope_sel),
-                None,
-                0,
-                10_000,
-                props,
-                false,
+                narrowed(checked.branches, &narrowing),
+                &scope_sel,
+                (0, 1),
+                (props, false),
             )
-            .await?;
+            .await?
+            .into_iter()
+            .next()
+        else {
+            // Missing to whoever may not read it; refused, and why, to whoever may.
+            return Err(self
+                .get_unwritten_by_id_error(table, id, props, DatabaseRequestType::Update)
+                .await);
+        };
 
-        let places: Vec<(String, Option<i64>, Option<String>)> = siblings
-            .rows
-            .iter()
-            .filter_map(|r| {
-                let rid = r.get("_id").and_then(Value::as_str)?.to_string();
-                let ord = r.get(spec.column).and_then(Value::as_i64);
-                let created = r
-                    .get("createdAt")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                Some((rid, ord, created))
+        // Every row of its list, in its project, held until the move is written: the rows that
+        // step aside are the move's own bookkeeping, read as OneUptime, so a row the caller does
+        // not see keeps its place too, and two moves of one list run one after the other, each on
+        // the list as the other left it.
+        let mut list: Vec<(String, Value)> = Vec::new();
+        for column in table
+            .tenant_column
+            .into_iter()
+            .chain(spec.scope_columns.iter().copied())
+        {
+            if let Some(value) = target_row.get(column) {
+                if !list.iter().any(|(named, _)| named == column) {
+                    list.push((column.to_string(), value.clone()));
+                }
+            }
+        }
+        let held = self
+            .executor
+            .lock_list(&LockListExecRequest {
+                table,
+                column: spec.column.to_string(),
+                list,
             })
-            .collect();
+            .await?;
+        let changed = move_of_held_list(held.places(), table, spec, (id, place_of_id))?;
 
-        let changed = compute_move_in_list(
-            &places,
-            &id.to_string(),
-            &place_of_id.to_string(),
-            spec.descending,
-            !spec.is_numbered_list,
-        )?;
-
-        // Node's onBeforeMoveInList and onMoveInListSuccess: run for a move that changes the
-        // order, whatever the props say.
+        // Node's onBeforeMoveInList - inside the move's transaction, the list held - and
+        // onMoveInListSuccess: run for a move that changes the order, whatever the props say.
         let hooks = self.hooks_for(table.table_name);
         let ctx = HookContext {
             service: self,
@@ -6041,36 +6827,32 @@ impl PgService {
                     .on_before_move_in_list(ctx, id, &changed, props)
                     .await?;
             }
-            let q_table = quote_table_ident(table.table_name)?;
-            let q_col = quote_ident(spec.column)?;
-            let mut compiled_updates = Vec::with_capacity(changed.len());
-            let mut pairs = Vec::with_capacity(changed.len());
+            // The list is in the moved row's project, which its reads there are kept to.
+            let record_tenants: Vec<String> = Self::tenant_of_row(table, &target_row)
+                .into_iter()
+                .collect();
+            self.config
+                .replica_router
+                .mark_write(props, table.table_name, &record_tenants)
+                .await;
+            held.write(&changed).await?;
+            self.config
+                .replica_router
+                .mark_write(props, table.table_name, &record_tenants)
+                .await;
+            // In the audit log, each row given another number as an update by the caller
+            // (Node's `ContiguousOrder.recordInAuditLog`).
+            let tenant_id = Self::event_tenant_id(table, &target_row, props);
             for row in &changed {
-                let uid = validate_uuid(&row.id)?;
-                let mut binder = ParamBinder::new();
-                let p_ord = binder.push(SqlParam::I64(row.order));
-                let p_id = binder.push(SqlParam::Uuid(uid));
-                let sql = format!("UPDATE {q_table} SET {q_col} = {p_ord} WHERE \"_id\" = {p_id}");
-                compiled_updates.push(CompiledSql {
-                    sql,
-                    params: binder.into_params(),
-                });
-                pairs.push((row.id.clone(), row.order));
-            }
-            self.config
-                .replica_router
-                .mark_write(props, table.table_name);
-            self.executor
-                .move_in_list(&MoveInListExecRequest {
+                self.emit_audit(
                     table,
-                    column: spec.column.to_string(),
-                    compiled_updates,
-                    updates: pairs,
-                })
-                .await?;
-            self.config
-                .replica_router
-                .mark_write(props, table.table_name);
+                    DatabaseRequestType::Update,
+                    &row.id,
+                    tenant_id.clone(),
+                    props,
+                )
+                .await;
+            }
             if let Some(hooks) = hooks {
                 hooks
                     .on_move_in_list_success(ctx, &target_row, &changed, props)
@@ -6188,12 +6970,17 @@ impl PgService {
         data: &PgRow,
         props: &InteractionProps,
         exclude_id: Option<Uuid>,
+        unique_by_columns: Option<&[&str]>,
     ) -> Result<(), DbError> {
         let singular = table.singular_name;
         let has_archived = find_column(table, "isArchived").is_some();
 
-        // 1. @UniqueColumnBy
+        // 1. @UniqueColumnBy: every column of a create; an update's changes, as
+        //    `check_unique_constraints_on_update` picks them.
         for spec in unique_column_by_specs(table.table_name) {
+            if unique_by_columns.is_some_and(|columns| !columns.contains(&spec.column)) {
+                continue;
+            }
             let Some(col_desc) = find_column(table, spec.column) else {
                 continue;
             };
@@ -6347,13 +7134,24 @@ impl PgService {
         if row_ids.is_empty() || written_scalars.is_empty() {
             return Ok(());
         }
-        let touches_unique_by = unique_column_by_specs(table.table_name).any(|spec| {
-            written_scalars.contains_key(spec.column)
-                || spec
-                    .scope_columns
-                    .iter()
-                    .any(|sc| written_scalars.contains_key(*sc))
-        });
+        // @UniqueColumnBy, as Node's `checkUniqueColumnByOnUpdate` holds it: OneUptime's own
+        // writes are trusted, a column the table's hooks hold unique themselves is left to them
+        // (`getUniqueColumnsCheckedOnUpdate`), and only a written value counts.
+        let checked_by_hooks: Vec<&'static str> = self
+            .hooks_for(table.table_name)
+            .map(|hooks| hooks.unique_columns_checked_on_update())
+            .unwrap_or_default();
+        let unique_by_written: Vec<(&'static UniqueColumnBySpec, &Value)> = if props.is_root {
+            Vec::new()
+        } else {
+            unique_column_by_specs(table.table_name)
+                .filter(|spec| !checked_by_hooks.contains(&spec.column))
+                .filter_map(|spec| {
+                    let value = written_scalars.get(spec.column)?;
+                    is_unique_write_value(value).then_some((spec, value))
+                })
+                .collect()
+        };
         let touches_together = unique_columns_together_specs(table.table_name).any(|spec| {
             spec.columns
                 .iter()
@@ -6362,31 +7160,21 @@ impl PgService {
         let touches_when_required = !props.is_root
             && unique_when_required_spec(table.table_name)
                 .is_some_and(|spec| written_scalars.contains_key(spec.column));
-        if !touches_unique_by && !touches_together && !touches_when_required {
+        if unique_by_written.is_empty() && !touches_together && !touches_when_required {
             return Ok(());
         }
 
         // A multi-row update cannot assign the same unique value to >1 rows simultaneously.
-        if row_ids.len() > 1 {
-            if touches_when_required {
-                if let Some(req_spec) = unique_when_required_spec(table.table_name) {
-                    if let Some(pid) = props.normalized_tenant_id() {
-                        if written_scalars.contains_key(req_spec.column)
-                            && self.project_requires_unique_names(&pid).await?
-                        {
-                            return Err(DbError::BadData(
-                                "You cannot give multiple records the same name.".to_string(),
-                            ));
-                        }
+        if row_ids.len() > 1 && touches_when_required {
+            if let Some(req_spec) = unique_when_required_spec(table.table_name) {
+                if let Some(pid) = props.normalized_tenant_id() {
+                    if written_scalars.contains_key(req_spec.column)
+                        && self.project_requires_unique_names(&pid).await?
+                    {
+                        return Err(DbError::BadData(
+                            "You cannot give multiple records the same name.".to_string(),
+                        ));
                     }
-                }
-            }
-            for spec in unique_column_by_specs(table.table_name) {
-                if written_scalars.contains_key(spec.column) {
-                    return Err(DbError::BadData(format!(
-                        "You cannot give multiple records the same {}.",
-                        spec.column
-                    )));
                 }
             }
         }
@@ -6412,20 +7200,65 @@ impl PgService {
             .filter(|c| find_column(table, c).is_some())
             .collect();
 
+        let mut rows: Vec<(Uuid, PgRow)> = Vec::with_capacity(row_ids.len());
         for &row_id in row_ids {
-            let mut merged = self
+            let snapshot = self
                 .executor
                 .snapshot_row_for_diff(table, row_id, &snapshot_cols)
                 .await
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            rows.push((row_id, snapshot));
+        }
+
+        // A row given its own value again, perhaps in another case, is no change and is never
+        // refused; two changed rows of one scope would share the value the moment it was
+        // written (`refuseUniqueColumnClashOnUpdate`).
+        let mut changed_columns: Vec<Vec<&'static str>> = vec![Vec::new(); rows.len()];
+        for (spec, value) in &unique_by_written {
+            let mut scopes_seen: BTreeSet<String> = BTreeSet::new();
+            for (index, (_, snapshot)) in rows.iter().enumerate() {
+                if is_same_unique_value(snapshot.get(spec.column), value) {
+                    continue;
+                }
+                let scope_key = spec
+                    .scope_columns
+                    .iter()
+                    .map(|scope_col| {
+                        read_unique_scope_value(written_scalars, scope_col)
+                            .or_else(|| read_unique_scope_value(snapshot, scope_col))
+                            .unwrap_or_default()
+                            .to_lowercase()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\u{0}");
+                if !scopes_seen.insert(scope_key) {
+                    return Err(DbError::BadData(several_given_one_value(
+                        table,
+                        spec.column,
+                    )));
+                }
+                if let Some(columns) = changed_columns.get_mut(index) {
+                    columns.push(spec.column);
+                }
+            }
+        }
+
+        for ((row_id, snapshot), columns) in rows.into_iter().zip(changed_columns) {
+            let mut merged = snapshot;
             for (k, v) in written_scalars {
                 merged.insert(k.clone(), v.clone());
             }
             // Only validate constraints whose columns are touched by this update
-            self.check_unique_constraints_for_row(table, &merged, props, Some(row_id))
-                .await?;
+            self.check_unique_constraints_for_row(
+                table,
+                &merged,
+                props,
+                Some(row_id),
+                Some(&columns),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -6789,6 +7622,17 @@ impl PgService {
             let Some(val) = row.get(col.name).cloned() else {
                 continue;
             };
+            // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
+            // An empty text is read below as any secret's is.
+            if is_encrypted_json(col) && !val.is_null() && val.as_str() != Some("") {
+                let stored = encrypt_json(
+                    &val,
+                    encrypted_fields(table.table_name, col.name),
+                    &self.config.encryption_secret,
+                );
+                row.insert(col.name.to_string(), stored);
+                continue;
+            }
             let raw_str_opt = match &val {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
@@ -6838,14 +7682,18 @@ impl PgService {
                 let cipher = encrypt(raw_str, &self.config.encryption_secret);
                 row.insert(col.name.to_string(), Value::String(cipher));
             } else if col.hashed && !raw_str.starts_with("scrypt$") {
-                let hashed = if find_column(table, "passwordSalt").is_some() {
+                // Hashed with the column's own salt column, as Node's `hashSaltColumn` names it
+                // for every hashed column there is (`password` -> `passwordSalt`,
+                // `masterPassword` -> `masterPasswordSalt`): a fresh salt unless the write names one.
+                let salt_column = format!("{}Salt", col.name);
+                let hashed = if find_column(table, &salt_column).is_some() {
                     let salt = row
-                        .get("passwordSalt")
+                        .get(&salt_column)
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(generate_password_salt);
-                    row.insert("passwordSalt".to_string(), Value::String(salt.clone()));
+                    row.insert(salt_column, Value::String(salt.clone()));
                     hash_password(raw_str, &salt, &self.config.encryption_secret)
                         .map_err(database_error)?
                 } else {
@@ -6860,6 +7708,18 @@ impl PgService {
     fn decrypt_row(&self, table: &PgTableDescriptor, row: &mut PgRow) {
         for col in table.columns() {
             if !col.encrypted {
+                continue;
+            }
+            if is_encrypted_json(col) {
+                if let Some(stored) = row.get(col.name).filter(|stored| !stored.is_null()) {
+                    let read = decrypt_json(
+                        stored,
+                        encrypted_fields(table.table_name, col.name),
+                        &self.config.encryption_secret,
+                        self.config.previous_encryption_secret.as_deref(),
+                    );
+                    row.insert(col.name.to_string(), read);
+                }
                 continue;
             }
             let Some(val) = row.get(col.name).and_then(Value::as_str) else {
@@ -6935,20 +7795,119 @@ impl PgService {
         Ok(())
     }
 
+    /// A read across projects: each row held to its own project's plan, as that project's
+    /// grants keep its columns (Node's `withholdColumnsKeptToLabelsByProject`), and a row whose
+    /// project cannot be told to every project's plan at once - never more than the caller may
+    /// read. A row's project is read off the row, else from the database.
+    async fn apply_withholding_by_tenant(
+        &self,
+        table: &'static PgTableDescriptor,
+        rows: &mut Vec<PgRow>,
+        withholding: &ColumnWithholdingPlan,
+        by_tenant: &[(Uuid, ColumnWithholdingPlan)],
+    ) -> Result<(), DbError> {
+        // A row of a project that keeps no column back is held to nothing; one whose project
+        // cannot be told, to every project's plan at once.
+        let plan_of = |tenant: Option<Uuid>| match tenant {
+            Some(tenant) => by_tenant
+                .iter()
+                .find(|(id, _)| *id == tenant)
+                .map(|(_, plan)| plan),
+            None => Some(withholding),
+        };
+        let id_of = |row: &PgRow| row.get("_id").and_then(|v| extract_uuid(v).ok());
+        let mut tenant_of: HashMap<Uuid, Uuid> = HashMap::new();
+        if let Some(tc) = table.tenant_column {
+            let mut unknown = Vec::new();
+            for row in rows.iter() {
+                let Some(id) = id_of(row) else {
+                    continue;
+                };
+                match row.get(tc).and_then(|v| extract_uuid(v).ok()) {
+                    Some(tenant) => {
+                        tenant_of.insert(id, tenant);
+                    }
+                    None => unknown.push(id),
+                }
+            }
+            if !unknown.is_empty() {
+                let select = Map::from_iter([
+                    ("_id".to_string(), Value::Bool(true)),
+                    (tc.to_string(), Value::Bool(true)),
+                ]);
+                let ids: Vec<Value> = unknown.iter().map(|id| json!(id.to_string())).collect();
+                let branch = ScopedQueryBranch {
+                    query: Map::from_iter([(
+                        "_id".to_string(),
+                        json!({ "_type": "Includes", "value": ids }),
+                    )]),
+                    scope_predicates: Vec::new(),
+                };
+                let limit = u32::try_from(unknown.len()).unwrap_or(u32::MAX);
+                let (found, _) = self
+                    .read_rows(
+                        table,
+                        vec![branch],
+                        Some(&select),
+                        None,
+                        (0, limit),
+                        &InteractionProps::root(),
+                        true,
+                        false,
+                    )
+                    .await?;
+                for row in &found {
+                    if let (Some(id), Some(tenant)) =
+                        (id_of(row), row.get(tc).and_then(|v| extract_uuid(v).ok()))
+                    {
+                        tenant_of.insert(id, tenant);
+                    }
+                }
+            }
+        }
+
+        // The rows of each project together, held to its plan, then put back in their order.
+        let mut by_tenant: HashMap<Option<Uuid>, (Vec<usize>, Vec<PgRow>)> = HashMap::new();
+        for (index, row) in std::mem::take(rows).into_iter().enumerate() {
+            let tenant = id_of(&row).and_then(|id| tenant_of.get(&id).copied());
+            let group = by_tenant.entry(tenant).or_default();
+            group.0.push(index);
+            group.1.push(row);
+        }
+        let mut placed = Vec::new();
+        for (tenant, (indices, mut group)) in by_tenant {
+            if let Some(plan) = plan_of(tenant).filter(|plan| !plan.is_empty()) {
+                let ids: Vec<Uuid> = group.iter().filter_map(id_of).collect();
+                if !ids.is_empty() {
+                    self.apply_withholding(table, &mut group, &ids, plan)
+                        .await?;
+                }
+            }
+            placed.extend(indices.into_iter().zip(group));
+        }
+        placed.sort_by_key(|(index, _)| *index);
+        *rows = placed.into_iter().map(|(_, row)| row).collect();
+        Ok(())
+    }
+
     async fn should_use_replica(
         &self,
         props: &InteractionProps,
         table_name: &str,
         is_count: bool,
     ) -> bool {
-        if !props.use_read_replica || !self.config.replica_router.has_replica {
-            return false;
-        }
-        if !is_count && !ReadReplicaRouter::reads_lists_from_replica(table_name) {
-            return false;
-        }
-        let lag = self.executor.replica_lag_ms().await.ok().flatten();
-        self.config.replica_router.decide(props, table_name, lag) == ReadReplicaDecision::Replica
+        // Only a read the caller asked the replica for (the API's counts, and the pages and
+        // records of the tables that only grow), and only where no write in the window could
+        // be missed (`ReadReplicaRouter::may_read_from_replica`). Without a replica, nothing is
+        // asked.
+        props.use_read_replica
+            && self.config.replica_router.has_replica()
+            && (is_count || ReadReplicaRouter::reads_lists_from_replica(table_name))
+            && self
+                .config
+                .replica_router
+                .may_read_from_replica(props, table_name)
+                .await
     }
 
     /// The project a write's events are told in: the caller's, else the record's.
@@ -6957,13 +7916,59 @@ impl PgService {
         row: &PgRow,
         props: &InteractionProps,
     ) -> Option<String> {
-        props.normalized_tenant_id().or_else(|| {
-            table
-                .tenant_column
-                .and_then(|tc| row.get(tc))
-                .and_then(Value::as_str)
-                .map(|s| s.to_ascii_lowercase())
-        })
+        props
+            .normalized_tenant_id()
+            .or_else(|| Self::tenant_of_row(table, row))
+    }
+
+    /// The project `row` says it is in, where its table has one.
+    fn tenant_of_row(table: &PgTableDescriptor, row: &PgRow) -> Option<String> {
+        table
+            .tenant_column
+            .and_then(|tc| row.get(tc))
+            .and_then(Value::as_str)
+            .map(|s| s.to_ascii_lowercase())
+    }
+
+    /// The projects of the rows `ids` of `table` are in, each once: those a write to them marks
+    /// for the read replica's routing beside the caller's (Node's `getTenantIdsOfRows`). Read
+    /// from the primary, before the write, and only with a read replica: without one, nothing
+    /// is read (Node's `markWriteForReadReplica`). None when they cannot be read: the caller's
+    /// mark, and the window's, still hold.
+    async fn tenants_of_ids(&self, table: &PgTableDescriptor, ids: &[Uuid]) -> Vec<String> {
+        if ids.is_empty() || !self.config.replica_router.has_replica() {
+            return Vec::new();
+        }
+        let (Some(tenant_column), Some(pool)) = (table.tenant_column, self.primary_pool()) else {
+            return Vec::new();
+        };
+        let (Ok(column), Ok(table_ident)) = (
+            quote_ident(tenant_column),
+            quote_table_ident(table.table_name),
+        ) else {
+            return Vec::new();
+        };
+        let sql =
+            format!("SELECT DISTINCT {column}::text FROM {table_ident} WHERE \"_id\" = ANY($1)");
+        let read = sqlx::query_scalar::<_, Option<String>>(compiled_sql(&sql))
+            .bind(ids)
+            .fetch_all(pool)
+            .await;
+        match read {
+            Ok(tenants) => tenants
+                .into_iter()
+                .flatten()
+                .map(|tenant| tenant.to_ascii_lowercase())
+                .collect(),
+            Err(error) => {
+                tracing::debug!(
+                    table = table.table_name,
+                    %error,
+                    "Could not read the projects of the rows a write changes, for the read replica's routing."
+                );
+                Vec::new()
+            }
+        }
     }
 
     async fn emit_post_write_events(
@@ -6986,6 +7991,82 @@ impl PgService {
         )
         .await;
         self.emit_realtime(table, op, record_id, tenant_id).await;
+    }
+
+    /// Node's `updateColumnsByIdWithoutHooks`: OneUptime's own write of a record's columns, made
+    /// round the table's hooks and told to no audit log, workflow or open page. Text longer than
+    /// its column is refused by the database; a secret column is kept encrypted, as by any other
+    /// write. Returns whether the record was there to write.
+    pub async fn update_columns_by_id_without_hooks(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        data: PgRow,
+    ) -> Result<bool, DbError> {
+        let mut props = InteractionProps::root();
+        props.ignore_hooks = true;
+        let checked =
+            self.config
+                .rbac
+                .check_update_permission(table, &id_query(id), &data, &props)?;
+        let mut patch = checked.data;
+        self.protect_write_columns(table, &mut patch, true)?;
+        normalize_bytea_for_wire(table, &mut patch);
+        let compiled = compile_update(table, &checked.branches, &patch, &props)?;
+        // OneUptime's own write, by no one and in no project: no mark (Node marks none).
+        self.config
+            .replica_router
+            .mark_write(&props, table.table_name, &[])
+            .await;
+        let written = self
+            .executor
+            .update(&UpdateExecRequest {
+                table,
+                compiled,
+                branches: checked.branches,
+                patch,
+                m2m_replacements: Default::default(),
+                list_changes: None,
+                props,
+            })
+            .await?;
+        Ok(written > 0)
+    }
+
+    /// Tells the audit log of a write made round a table's hooks - labels a rule added to a
+    /// record, a page's own change of one (Node's `AuditLogService.recordUpdate` and
+    /// `recordDelete`, which such a write calls itself) - as a write of the record by `props`.
+    /// Like every audit entry, it never fails what it records.
+    pub async fn record_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        project_id: Option<&str>,
+        props: &InteractionProps,
+    ) {
+        self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
+            .await;
+    }
+
+    /// The audit log's entry of a change to a record written around `update_by` - the labels a
+    /// rule adds to it - by `props`.
+    pub async fn record_update_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        record_id: Uuid,
+        project_id: Uuid,
+        props: &InteractionProps,
+    ) {
+        let (record, project) = (record_id.to_string(), project_id.to_string());
+        self.emit_audit(
+            table,
+            DatabaseRequestType::Update,
+            &record,
+            Some(project),
+            props,
+        )
+        .await;
     }
 
     async fn emit_audit(
@@ -7060,6 +8141,58 @@ impl PgService {
                 .await;
             }
         }
+    }
+
+    /// Starts the `on-update` workflows of the row `id` of `table` in `tenant_id` that watch one
+    /// of `columns`, and only those, handing them what the row holds in those columns now (Node's
+    /// `onTriggerWorkflow` with `HEARD_ONLY_WHERE_WATCHED_KEY`). For a write of OneUptime's own
+    /// bookkeeping made without the service, such as a reminder moved on: it reaches only the
+    /// workflows that ask for it. Nothing when the table starts no workflows on update, when no
+    /// workflows are wired, or when the row is gone.
+    pub async fn start_workflows_watching(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        tenant_id: Option<String>,
+        columns: &[&str],
+    ) {
+        let Some(ref emitter) = self.config.workflow_emitter else {
+            return;
+        };
+        if !table.workflow_update || columns.is_empty() {
+            return;
+        }
+        let columns: Vec<String> = columns.iter().map(|column| (*column).to_owned()).collect();
+        let mut data = match self
+            .executor
+            .snapshot_row_for_diff(table, id, &columns)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(
+                    table = table.table_name,
+                    %id,
+                    %error,
+                    "Could not start the workflows that watch a row's bookkeeping"
+                );
+                return;
+            }
+        };
+        data.retain(|column, _| columns.contains(column));
+        emitter
+            .emit_workflow(WorkflowTriggerEvent {
+                table_name: table.table_name.to_owned(),
+                trigger: "on-update".to_owned(),
+                record_id: id.to_string(),
+                tenant_id,
+                data,
+                is_part_of_create: false,
+                heard_only_where_watched: true,
+                updated_custom_fields: None,
+            })
+            .await;
     }
 
     async fn read_update_diff_snapshot(
@@ -7264,6 +8397,15 @@ impl PgService {
         record_id: &str,
         tenant_id: Option<String>,
     ) {
+        // The table's reads in the project are the primary's for a while, marked before a page
+        // open on it hears of the change and reads it again (Node's `markTableWrite`, in
+        // `onTriggerRealtime`). Nothing without a read replica.
+        if let Some(tenant) = tenant_id.as_deref() {
+            self.config
+                .replica_router
+                .mark_table_write(tenant, table.table_name)
+                .await;
+        }
         if let Some(ref rt) = self.config.realtime_emitter {
             rt.emit_realtime(RealtimeEvent {
                 table_name: table.table_name.to_string(),
@@ -8491,7 +9633,7 @@ fn fill_id_columns_from_relations(
     for (relation, id_column, column, sent) in named {
         let server_owned = match request {
             DatabaseRequestType::Create => is_server_owned_on_create(column),
-            _ => is_server_owned_on_update(column),
+            _ => is_server_owned_on_update(table, column),
         };
         if server_owned && !writes_server_owned {
             if request == DatabaseRequestType::Create {
@@ -8788,6 +9930,62 @@ fn extract_m2m_writes_with_names(
     Ok((writes, names))
 }
 
+/// Whether an update writes a value a unique column is held to (`toUniqueValue`): text that is
+/// not blank, or a finite number. No value is the column's own checks' to answer.
+fn is_unique_write_value(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+        Value::Object(_) => {
+            unique_scalar_to_string(value).is_some_and(|text| !text.trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// Whether a stored value is the value written, as the unique check compares them
+/// (`isSameUniqueValue`): a number as a number, text whatever its case and the spaces around it.
+fn is_same_unique_value(stored: Option<&Value>, written: &Value) -> bool {
+    match written {
+        Value::Number(number) => {
+            let stored_number = match stored {
+                Some(Value::Number(stored)) => stored.as_f64(),
+                Some(Value::String(stored)) => stored.trim().parse::<f64>().ok(),
+                _ => None,
+            };
+            stored_number.is_some() && stored_number == number.as_f64()
+        }
+        _ => {
+            let (Some(stored), Some(written)) = (
+                stored.and_then(unique_scalar_to_string),
+                unique_scalar_to_string(written),
+            ) else {
+                return false;
+            };
+            !stored.trim().is_empty()
+                && stored.trim().to_lowercase() == written.trim().to_lowercase()
+        }
+    }
+}
+
+/// The refusal of one update that would give several records of one scope one value
+/// (`getSeveralGivenOneValueRefusal`): "Several Incident Severities cannot be given one name.
+/// Rename one at a time."
+fn several_given_one_value(table: &PgTableDescriptor, column: &str) -> String {
+    let records = if !table.plural_name.is_empty() {
+        table.plural_name
+    } else if !table.singular_name.is_empty() {
+        table.singular_name
+    } else {
+        "records"
+    };
+    if column == "name" {
+        format!("Several {records} cannot be given one name. Rename one at a time.")
+    } else {
+        format!("Several {records} cannot be given one {column}. Change one at a time.")
+    }
+}
+
 fn unique_scalar_to_string(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -8853,6 +10051,7 @@ mod tests {
     use ou_cache::LocalCacheBackend;
     use ou_schema_ir::find_pg_table;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     const P1: &str = "11111111-1111-4111-8111-111111111111";
     const P2: &str = "22222222-2222-4222-8222-222222222222";
@@ -9481,7 +10680,7 @@ mod tests {
     }
 
     #[test]
-    fn slug_error_translator_and_replica_router_parity() {
+    fn slug_and_error_translator_parity() {
         // Slugify rules
         assert_eq!(Slug::get_slug("", None), "");
         assert_eq!(
@@ -9594,34 +10793,6 @@ mod tests {
             None,
         );
         assert_eq!(timeout.http_status(), 504);
-
-        // ReadReplicaRouter: no replica -> lag check -> mark_write -> RYW stickiness
-        let no_rep = ReadReplicaRouter::new(false);
-        let props = InteractionProps::for_user(U1, Some(P1));
-        assert_eq!(
-            no_rep.decide(&props, "IncidentFeed", Some(0)),
-            ReadReplicaDecision::PrimaryNoReplica
-        );
-        let rep = ReadReplicaRouter::new(true);
-        assert_eq!(
-            rep.decide(&props, "IncidentFeed", Some(500)),
-            ReadReplicaDecision::Replica
-        );
-        assert_eq!(
-            rep.decide(&props, "IncidentFeed", Some(1500)),
-            ReadReplicaDecision::PrimaryReplicaBehind
-        );
-        assert_eq!(
-            rep.decide(&props, "IncidentFeed", None),
-            ReadReplicaDecision::PrimaryReplicaBehind
-        );
-        rep.mark_write(&props, "IncidentFeed");
-        assert_eq!(
-            rep.decide(&props, "IncidentFeed", Some(0)),
-            ReadReplicaDecision::PrimaryRecentWrite
-        );
-        assert!(ReadReplicaRouter::reads_lists_from_replica("IncidentFeed"));
-        assert!(!ReadReplicaRouter::reads_lists_from_replica("Incident"));
     }
 
     #[tokio::test]
@@ -9636,8 +10807,7 @@ mod tests {
             .await?;
         let rt = Arc::new(PubSubRealtimeEmitter::new(cache));
 
-        let mut replica_router = ReadReplicaRouter::new(true);
-        replica_router.read_your_writes_window = Duration::from_millis(20);
+        let replica_router = ReadReplicaRouter::new(true).with_window(Duration::from_millis(20));
 
         let config = PgServiceConfig {
             encryption_secret: "current-secret-key-123".to_string(),
@@ -9796,19 +10966,25 @@ mod tests {
                 .cloned()
                 .ok_or("obj")?,
         );
+        let root = InteractionProps::root();
         let got_rot = service
-            .find_one_by_id(code_repo, legacy_repo_id, None, &owner)
+            .find_one_by_id(code_repo, legacy_repo_id, None, &root)
             .await?
             .ok_or("rotated")?;
         assert_eq!(got_rot["secretToken"], json!("from-old-key"));
         let got_plain = service
-            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .find_one_by_id(code_repo, plain_repo_id, None, &root)
             .await?
             .ok_or("plain")?;
         assert_eq!(got_plain["secretToken"], json!("unencrypted-legacy"));
+        // Only OneUptime reads it, and only OneUptime's reads may leave the columns out.
+        let unnamed = service
+            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .await?
+            .ok_or("plain")?;
+        assert_eq!(unnamed.keys().collect::<Vec<_>>(), ["_id"]);
 
         // Hashed column on User hashes password on write
-        let root = InteractionProps::root();
         let created_user = service
             .create(
                 user_tbl,
@@ -10215,7 +11391,6 @@ mod tests {
     async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let exec = Arc::new(InMemoryPgExecutor::new());
-        exec.set_replica_lag_ms(Some(50));
         let mut service = PgService::new(
             exec.clone(),
             PgServiceConfig {
@@ -10648,15 +11823,15 @@ mod tests {
             assert!(parse_list_changes(incident, bad_lc.as_object().ok_or("obj")?, None).is_err());
         }
 
-        // Exercise SqlxPgExecutor construction, Debug, pool_for, bind_sqlx_params (all 10 variants), & translate_sqlx!
+        // Exercise SqlxPgExecutor construction, Debug, bind_sqlx_params (all 10 variants), & translate_sqlx!
         let lazy_primary =
             sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
         let lazy_replica = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
-        let sqlx_exec = SqlxPgExecutor::new(lazy_primary.clone(), Some(lazy_replica));
+        let replica_reads = |pool| ReplicaReads::new(pool, Arc::default());
+        let sqlx_exec =
+            SqlxPgExecutor::new(lazy_primary.clone(), Some(replica_reads(lazy_replica)));
         let _ = format!("{sqlx_exec:?}");
-        let _ = sqlx_exec.pool_for(true);
-        let _ = sqlx_exec.pool_for(false);
         let all_params = vec![
             SqlParam::Text("hi".into()),
             SqlParam::Uuid(id1),
@@ -10686,8 +11861,6 @@ mod tests {
             .read_owners("IncidentOwnerUser", "IncidentOwnerTeam", "incidentId", &[])
             .await?
             .is_empty());
-        let no_rep_exec = SqlxPgExecutor::new(lazy_primary.clone(), None);
-        assert_eq!(no_rep_exec.replica_lag_ms().await?, None);
 
         // Exercise SqlxPgExecutor query/write/replica paths against closed port (instant ECONNREFUSED)
         let fast_primary = sqlx::postgres::PgPoolOptions::new()
@@ -10696,7 +11869,7 @@ mod tests {
         let fast_replica = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
-        let fast_sqlx = SqlxPgExecutor::new(fast_primary, Some(fast_replica));
+        let fast_sqlx = SqlxPgExecutor::new(fast_primary, Some(replica_reads(fast_replica)));
         let dummy_compiled = CompiledSql {
             sql: "SELECT \"_id\" FROM \"Incident\"".into(),
             params: vec![],
@@ -10765,7 +11938,7 @@ mod tests {
         assert!(fast_sqlx
             .delete(&DeleteExecRequest {
                 table: incident,
-                compiled: dummy_compiled.clone(),
+                compiled: dummy_compiled,
                 branches: vec![],
                 hard_delete: false,
                 props: root.clone(),
@@ -10773,11 +11946,10 @@ mod tests {
             .await
             .is_err());
         assert!(fast_sqlx
-            .move_in_list(&MoveInListExecRequest {
+            .lock_list(&LockListExecRequest {
                 table: incident,
                 column: "order".into(),
-                compiled_updates: vec![dummy_compiled],
-                updates: vec![],
+                list: vec![],
             })
             .await
             .is_err());
@@ -10794,7 +11966,6 @@ mod tests {
             )
             .await
             .is_err());
-        assert!(fast_sqlx.replica_lag_ms().await.is_err());
 
         // Exercise InMemoryPgExecutor seed_m2m + eval_scope_pred edge cases + like_matches_ci trailing %
         exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?);
@@ -11157,10 +12328,104 @@ mod tests {
         Ok(())
     }
 
-    /// Lists to change, the renumbering of a move, and the replica router, case by case.
+    /// A move's statements, as Node's `ContiguousOrder` wrote them: the list's rows locked in id
+    /// order - each column naming the list compared as the column holds it, an empty one as
+    /// empty, deleted rows left out - and the rows given another number written in one statement
+    /// held to the same list, their `updatedAt` and `version` stamped.
     #[test]
-    fn list_changes_moves_and_the_replica_router_decide_each_case(
+    fn a_move_locks_its_list_in_id_order_and_writes_it_in_one_statement(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = "6f1b1a4e-3a43-4c58-9a1e-2b8f3f6c1d10";
+        let resources = LockListExecRequest {
+            table: find_pg_table("StatusPageResource").ok_or("StatusPageResource")?,
+            column: "order".to_string(),
+            list: vec![
+                ("projectId".to_string(), json!(P1)),
+                ("statusPageId".to_string(), json!(page)),
+                ("statusPageGroupId".to_string(), Value::Null),
+            ],
+        };
+        let lock = compile_list_lock(&resources)?;
+        assert_eq!(
+            lock.sql,
+            "SELECT t0.\"_id\" AS \"_id\", t0.\"order\"::bigint AS \"order\", t0.\"createdAt\" AS \"createdAt\" FROM \"StatusPageResource\" t0 WHERE t0.\"projectId\" = $1 AND t0.\"statusPageId\" = $2 AND t0.\"statusPageGroupId\" IS NULL AND t0.\"deletedAt\" IS NULL ORDER BY t0.\"_id\" ASC FOR UPDATE"
+        );
+        assert_eq!(
+            lock.params,
+            vec![
+                SqlParam::Uuid(Uuid::parse_str(P1)?),
+                SqlParam::Uuid(Uuid::parse_str(page)?)
+            ]
+        );
+
+        let first = "0a7e3c1e-5b8d-4f0e-9c2a-6d4b8e1f2a30";
+        let second = "1b8f4d2f-6c9e-4a1f-8d3b-7e5c9f2a3b41";
+        let write = compile_list_write(
+            &resources,
+            &[
+                MovedRow {
+                    id: second.to_string(),
+                    order: 1,
+                },
+                MovedRow {
+                    id: first.to_string(),
+                    order: 2,
+                },
+            ],
+        )?;
+        assert_eq!(
+            write.sql,
+            "UPDATE \"StatusPageResource\" AS \"row\" SET \"order\" = \"moved\".\"order\", \"updatedAt\" = now(), \"version\" = \"row\".\"version\" + 1 FROM (VALUES ($1::uuid, $2::integer), ($3::uuid, $4::integer)) AS \"moved\"(\"_id\", \"order\") WHERE \"row\".\"_id\" = \"moved\".\"_id\" AND \"row\".\"projectId\" = $5 AND \"row\".\"statusPageId\" = $6 AND \"row\".\"statusPageGroupId\" IS NULL"
+        );
+        assert_eq!(
+            write.params,
+            vec![
+                SqlParam::Uuid(Uuid::parse_str(second)?),
+                SqlParam::I64(1),
+                SqlParam::Uuid(Uuid::parse_str(first)?),
+                SqlParam::I64(2),
+                SqlParam::Uuid(Uuid::parse_str(P1)?),
+                SqlParam::Uuid(Uuid::parse_str(page)?)
+            ]
+        );
+        // A move that changes nothing writes nothing.
+        assert!(compile_list_write(&resources, &[]).is_err());
+
+        // A kind naming a list is compared as text: a public note approval step's event type.
+        let steps = LockListExecRequest {
+            table: find_pg_table("PublicNoteApprovalStep").ok_or("PublicNoteApprovalStep")?,
+            column: "order".to_string(),
+            list: vec![
+                ("projectId".to_string(), json!(P1)),
+                ("eventType".to_string(), json!("Incident")),
+            ],
+        };
+        let lock = compile_list_lock(&steps)?;
+        assert!(lock
+            .sql
+            .contains("t0.\"projectId\" = $1 AND t0.\"eventType\" = $2 AND"));
+        assert_eq!(lock.params[1], SqlParam::Text("Incident".to_string()));
+
+        // A column that names no list, or an id that is none, is refused before any statement.
+        let unknown = LockListExecRequest {
+            list: vec![("noSuchColumn".to_string(), json!(P1))],
+            ..resources.clone()
+        };
+        assert_eq!(
+            compile_list_lock(&unknown).err().map(|e| e.http_status()),
+            Some(400)
+        );
+        let not_an_id = LockListExecRequest {
+            list: vec![("statusPageId".to_string(), json!("page one"))],
+            ..resources
+        };
+        assert!(compile_list_lock(&not_an_id).is_err());
+        Ok(())
+    }
+
+    /// Lists to change, and the renumbering of a move, case by case.
+    #[test]
+    fn list_changes_and_moves_decide_each_case() -> Result<(), Box<dyn std::error::Error>> {
         let service_tbl = find_pg_table("Service").ok_or("Service")?;
         let parse = |body: Value| parse_list_changes(service_tbl, &row_of(body), None);
         // No list, or a null one, changes nothing; an entry sent twice is one entry.
@@ -11215,26 +12480,6 @@ mod tests {
         ];
         let by_id = compute_move_in_list(&tied, "b", "a", false, false)?;
         assert_eq!(by_id, order(&[("a", 2)]));
-
-        // Reads after a write: the writer, or anyone of the project on the table written,
-        // read the primary; the project's other tables read the replica.
-        let router = ReadReplicaRouter::new(true);
-        let writer = InteractionProps::for_user(U1, Some(P1));
-        router.mark_write(&writer, "IncidentFeed");
-        let colleague =
-            InteractionProps::for_user("44444444-4444-4444-8444-444444444444", Some(P1));
-        assert_eq!(
-            router.decide(&colleague, "IncidentFeed", Some(0)),
-            ReadReplicaDecision::PrimaryRecentWrite
-        );
-        assert_eq!(
-            router.decide(&colleague, "Monitor", Some(0)),
-            ReadReplicaDecision::Replica
-        );
-        // A caller of no project and no identity of its own is held to no one's writes.
-        let anyone = InteractionProps::root();
-        let read = router.decide(&anyone, "IncidentFeed", Some(0));
-        assert_eq!(read, ReadReplicaDecision::Replica);
         Ok(())
     }
 
@@ -11592,8 +12837,9 @@ mod tests {
         assert!(!info.is_owned_by_caller);
         assert_eq!(info.team_ids, vec![T1.to_string()]);
 
-        // Hashed columns: a master password with no salt column is hashed bare, a user's
-        // password with the salt it was sent with.
+        // Hashed columns: a master password is hashed at once with a fresh salt in its own
+        // salt column (Node's `hashSaltColumn`), never bare; a user's password with the salt it
+        // was sent with.
         let page_tbl = find_pg_table("StatusPage").ok_or("StatusPage")?;
         service
             .create(
@@ -11605,7 +12851,15 @@ mod tests {
             .await?;
         let stored = exec.all_rows("StatusPage");
         let secret = &service.config.encryption_secret;
+        let salt = stored[0]
+            .get("masterPasswordSalt")
+            .and_then(Value::as_str)
+            .ok_or("no master password salt")?;
         assert_eq!(
+            stored[0].get("masterPassword"),
+            Some(&json!(hash_password("hunter2", salt, secret)?))
+        );
+        assert_ne!(
             stored[0].get("masterPassword"),
             Some(&json!(legacy_hash_bare("hunter2", secret)))
         );
@@ -11630,7 +12884,7 @@ mod tests {
         let repo = Uuid::new_v4();
         exec.seed_row("CodeRepository", row_of(json!({"_id": repo.to_string(), "projectId": P1, "name": "r", "secretToken": garbled})));
         let found = service
-            .find_one_by_id(repo_tbl, repo, None, &owner)
+            .find_one_by_id(repo_tbl, repo, None, &root)
             .await?
             .ok_or("repo")?;
         assert_eq!(found.get("secretToken"), Some(&json!(garbled)));
@@ -11866,7 +13120,7 @@ mod tests {
         };
         let to_private = json!({"incidentId": private.to_string()});
         let said = service
-            .check_moved_private_parent(notes, &update(to_private.clone(), &member), branches())
+            .check_moved_private_parent(notes, &update(to_private.clone(), &member), &branches())
             .await;
         assert_eq!(
             said,
@@ -11882,7 +13136,7 @@ mod tests {
         for (data, props) in [(stays, &member), (renamed, &member), (to_private, &admin)] {
             let update_by = update(data, props);
             service
-                .check_moved_private_parent(notes, &update_by, branches())
+                .check_moved_private_parent(notes, &update_by, &branches())
                 .await?;
         }
         Ok(())
@@ -11948,7 +13202,7 @@ mod tests {
                 page_row(deleted_page, json!("2026-01-01T00:00:00Z")),
             ],
         );
-        let carrying = |label_id: Uuid, on_one: bool| ScopePredicate::ParentListReadable {
+        let carrying_of = |label_id: Uuid, on_one, is_live| ScopePredicate::ParentListReadable {
             join_table: "AnnouncementStatusPage".into(),
             child_fk: "announcementId".into(),
             parent_fk: "statusPageId".into(),
@@ -11960,7 +13214,9 @@ mod tests {
                 label_ids: vec![label_id],
             }],
             on_one,
+            is_live,
         };
+        let carrying = |label_id: Uuid, on_one: bool| carrying_of(label_id, on_one, true);
         let row_of = |id: Uuid| {
             let mut row = Map::new();
             row.insert("_id".into(), json!(id.to_string()));
@@ -11969,7 +13225,11 @@ mod tests {
         let on = row_of(announcement);
         assert!(eval_scope_pred(&state, &on, &carrying(label, true)));
         assert!(!eval_scope_pred(&state, &on, &carrying(label, false)));
-        // A deleted parent carries nothing.
+        // A deleted parent carries nothing a read reaches, but its labels still weigh the row.
+        for on_one in [true, false] {
+            let of_every_parent = carrying_of(deleted_label, on_one, false);
+            assert_eq!(eval_scope_pred(&state, &on, &of_every_parent), on_one);
+        }
         assert!(!eval_scope_pred(
             &state,
             &on,
@@ -12027,6 +13287,97 @@ mod tests {
         let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
         check_required_fields(monitor, &mut monitor_row, &InteractionProps::root())?;
         assert!(!monitor_row.contains_key("disableActiveMonitoring"));
+        Ok(())
+    }
+
+    /// A JSON column's secrets are encrypted inside it on every write, its shape and the rest of
+    /// it readable, and read back as they were given (Node's `EncryptedColumnValue`).
+    #[tokio::test]
+    async fn a_json_column_keeps_its_secrets_encrypted_and_its_shape_readable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+        let root = InteractionProps::root();
+        let is_ciphertext = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.starts_with(ENCRYPTED_VALUE_PREFIX))
+        };
+
+        // The named fields of an object, and of each object of a list.
+        let devices = find_pg_table("NetworkDevice").ok_or("NetworkDevice")?;
+        let auth = json!({ "username": "netops", "securityLevel": "authPriv", "authKey": "auth-key", "privKey": "priv-key" });
+        let device = svc
+            .create(
+                devices,
+                row_of(json!({ "projectId": P1, "name": "core-1", "hostname": "10.0.0.1", "snmpV3Auth": auth })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(device.record["snmpV3Auth"], auth);
+        let stored = exec.all_rows("NetworkDevice");
+        assert_eq!(stored[0]["snmpV3Auth"]["username"], "netops");
+        assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["authKey"]));
+        assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["privKey"]));
+
+        // Each value of an object whose model names no fields, whatever its name is.
+        let sources = find_pg_table("DataSource").ok_or("DataSource")?;
+        let headers = json!({ "X-API-Key": "key-1", "value": "v" });
+        let source = svc
+            .create(
+                sources,
+                row_of(json!({ "projectId": P1, "name": "Metrics", "dataSourceType": "Prometheus", "customHeaders": headers })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(source.record["customHeaders"], headers);
+        let stored = exec.all_rows("DataSource");
+        assert!(is_ciphertext(&stored[0]["customHeaders"]["X-API-Key"]));
+        assert!(is_ciphertext(&stored[0]["customHeaders"]["value"]));
+
+        // An update encrypts what it writes, a read gives it back, and an empty text leaves
+        // what is stored, as an edit form that shows no secret sends it.
+        let id = validate_uuid(source.record["_id"].as_str().ok_or("_id")?)?;
+        svc.update_one_by_id(
+            sources,
+            id,
+            row_of(json!({ "customHeaders": { "X-API-Key": "key-2" } })),
+            None,
+            &root,
+        )
+        .await?;
+        let written = exec.all_rows("DataSource")[0]["customHeaders"].clone();
+        assert!(is_ciphertext(&written["X-API-Key"]));
+        svc.update_one_by_id(
+            sources,
+            id,
+            row_of(json!({ "name": "Renamed", "customHeaders": "" })),
+            None,
+            &root,
+        )
+        .await?;
+        assert_eq!(exec.all_rows("DataSource")[0]["customHeaders"], written);
+        let found = svc
+            .find_one_by_id(sources, id, None, &root)
+            .await?
+            .ok_or("data source")?;
+        assert_eq!(found["customHeaders"], json!({ "X-API-Key": "key-2" }));
+
+        // A value stored before its column was kept encrypted reads as it is.
+        let scans = find_pg_table("NetworkDeviceDiscoveryScan").ok_or("scans")?;
+        let scan = Uuid::new_v4();
+        let sets = json!([{ "name": "Core", "snmpCommunityString": "core-ro" }]);
+        exec.seed_row(
+            "NetworkDeviceDiscoveryScan",
+            row_of(json!({ "_id": scan.to_string(), "projectId": P1, "snmpConfigs": sets })),
+        );
+        let found = svc
+            .find_one_by_id(scans, scan, None, &root)
+            .await?
+            .ok_or("scan")?;
+        assert_eq!(found["snmpConfigs"], sets);
         Ok(())
     }
 
@@ -12129,6 +13480,203 @@ mod tests {
         assert_eq!(after_key.get("name"), Some(&json!("Renamed Ingest Key")));
         assert_eq!(after_key.get("secretKey"), before_secret.as_ref());
         assert_eq!(after_key.get("secretKeyHash"), before_secret_hash.as_ref());
+        Ok(())
+    }
+
+    /// A column OneUptime writes on a caller's create (Node's `ServerSetColumns`) is in the
+    /// record as it is saved, though the caller may not write it themselves: an owner team an
+    /// import adds is saved already told, and the same column sent by the caller is left out.
+    #[tokio::test]
+    async fn a_server_set_column_is_saved_though_the_caller_may_not_write_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+        let owner_team = find_pg_table("ServiceOwnerTeam").ok_or("ServiceOwnerTeam")?;
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let service_id = "99999999-9999-4999-8999-999999999999";
+        exec.seed_row(
+            "Service",
+            row_of(json!({ "_id": service_id, "projectId": P1, "name": "Payments" })),
+        );
+        exec.seed_row(
+            "Team",
+            row_of(json!({ "_id": T1, "projectId": P1, "name": "Ops" })),
+        );
+        exec.seed_row(
+            "Team",
+            row_of(json!({ "_id": T2, "projectId": P1, "name": "Web" })),
+        );
+
+        let sent = svc
+            .create_with(
+                owner_team,
+                CreateBy::new(
+                    row_of(json!({
+                        "projectId": P1,
+                        "serviceId": service_id,
+                        "teamId": T1,
+                        "isOwnerNotified": true
+                    })),
+                    owner.clone(),
+                ),
+            )
+            .await?;
+        assert!(sent
+            .fields_left_out
+            .contains(&"isOwnerNotified".to_string()));
+
+        let mut told = CreateBy::new(
+            row_of(json!({ "projectId": P1, "serviceId": service_id, "teamId": T2 })),
+            owner,
+        );
+        told.server_set_columns
+            .insert("isOwnerNotified".to_string(), json!(true));
+        told.server_set_columns
+            .insert("noSuchColumn".to_string(), json!(true));
+        let created = svc.create_with(owner_team, told).await?;
+        assert!(created.fields_left_out.is_empty());
+
+        let rows = exec.all_rows("ServiceOwnerTeam");
+        let told_of = |team: &str| {
+            rows.iter()
+                .find(|row| row.get("teamId") == Some(&json!(team)))
+                .and_then(|row| row.get("isOwnerNotified").cloned())
+        };
+        assert_ne!(told_of(T1), Some(json!(true)));
+        assert_eq!(told_of(T2), Some(json!(true)));
+        assert!(rows.iter().all(|row| !row.contains_key("noSuchColumn")));
+        Ok(())
+    }
+
+    /// A row's bookkeeping written without the service starts the `on-update` workflows that
+    /// watch it, and only those, with what the row holds now; a table that starts no workflows
+    /// on update starts none.
+    #[tokio::test]
+    async fn bookkeeping_starts_only_the_workflows_watching_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+        let config = PgServiceConfig {
+            workflow_emitter: Some(wf.clone()),
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(exec.clone(), config);
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let id = Uuid::new_v4();
+        exec.seed_row(
+            "Incident",
+            row_of(json!({
+                "_id": id.to_string(),
+                "projectId": P1,
+                "title": "Payments down",
+                "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+                "reminderNotificationSentCount": 2,
+            })),
+        );
+
+        service
+            .start_workflows_watching(
+                incident,
+                id,
+                Some(P1.to_owned()),
+                &[
+                    "nextReminderNotificationAt",
+                    "reminderNotificationSentCount",
+                ],
+            )
+            .await;
+        let events = wf.events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let event = &events[0];
+        assert_eq!(event.table_name, "Incident");
+        assert_eq!(event.trigger, "on-update");
+        assert_eq!(event.record_id, id.to_string());
+        assert_eq!(event.tenant_id.as_deref(), Some(P1));
+        assert!(event.heard_only_where_watched);
+        assert!(!event.is_part_of_create);
+        assert_eq!(
+            Value::Object(event.data.clone()),
+            json!({
+                "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+                "reminderNotificationSentCount": 2,
+            })
+        );
+
+        // No columns, no row, or a table whose updates start no workflow: nothing starts.
+        service
+            .start_workflows_watching(incident, id, Some(P1.to_owned()), &[])
+            .await;
+        service
+            .start_workflows_watching(
+                incident,
+                Uuid::new_v4(),
+                Some(P1.to_owned()),
+                &["nextReminderNotificationAt"],
+            )
+            .await;
+        let quiet = find_pg_table("AcmeCertificate").ok_or("AcmeCertificate")?;
+        assert!(!quiet.workflow_update);
+        let certificate = Uuid::new_v4();
+        exec.seed_row(
+            "AcmeCertificate",
+            row_of(json!({ "_id": certificate.to_string(), "domain": "status.example.com" })),
+        );
+        service
+            .start_workflows_watching(quiet, certificate, None, &["domain"])
+            .await;
+        assert_eq!(wf.events().len(), 1);
+        Ok(())
+    }
+
+    /// A write holds its pipeline boxed (#15108). A write's hooks can make writes of their own,
+    /// and those writes' hooks more: an alert-to-incident rule's incident is created inside the
+    /// alert's create, and a grouping rule's episode, its members, owners and state timeline
+    /// inside that. A write that held its pipeline inline put the whole pipeline (about 9 KB for
+    /// a create in an unoptimized build) in the future of every write that nested it, and ten
+    /// tests outgrew libtest's 2 MiB thread; tokio's worker threads have the same 2 MiB.
+    #[test]
+    fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // About 1.1 to 1.6 KB each with the pipeline boxed; 5 to 10 KB with it inline.
+        const MOST: usize = 3 * 1024;
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let root = InteractionProps::root();
+        let id = Uuid::new_v4();
+        let writes = [
+            (
+                "create_with",
+                std::mem::size_of_val(
+                    &service.create_with(incident, CreateBy::new(PgRow::new(), root.clone())),
+                ),
+            ),
+            (
+                "update_by",
+                std::mem::size_of_val(
+                    &service.update_by(incident, UpdateBy::by_id(id, PgRow::new(), root.clone())),
+                ),
+            ),
+            (
+                "delete_by",
+                std::mem::size_of_val(
+                    &service.delete_by(incident, DeleteBy::by_id(id, root.clone())),
+                ),
+            ),
+            (
+                "hard_delete_by",
+                std::mem::size_of_val(&service.hard_delete_by(incident, DeleteBy::by_id(id, root))),
+            ),
+        ];
+        for (write, size) in writes {
+            assert!(
+                size <= MOST,
+                "the future of {write} holds {size} bytes, more than {MOST}: a nested write would \
+                 hold its whole pipeline again"
+            );
+        }
         Ok(())
     }
 }
