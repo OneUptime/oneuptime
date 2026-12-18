@@ -57,7 +57,7 @@ pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
 pub mod security_case_targets;
-mod security_case_values;
+pub mod security_case_values;
 pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
@@ -646,7 +646,7 @@ fn routes(
 /// `registry` (overriding default stubs in `ou-workers`):
 /// - Security SIEM, Detection Rules, Threat Intel, Hunts, Watchlists, Entity Risk,
 ///   Security Cases ops, and Blocklist Feed Health (`#14474`, `#14475`)
-/// - Security Playbook Engine & Blocklist Reconciler (`#14476`)
+/// - Security Blocklist Reconciler (`#14476`); the playbook runs are `ou-domain-security`'s
 /// - Data Security content scanning & Data Observability table health (`#14477`)
 /// - Unified SLO evaluation, burn-rate rules, and error-budget policy tiers (`#14461`)
 /// - GDPR Personal Data & RUM Session Erasure (`#14442`)
@@ -690,8 +690,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let playbooks_blocks: Arc<dyn DomainJobExecutor> =
         Arc::new(security_playbook_blocklist::SecurityPlaybookBlocklistExecutor::new(deps.clone()));
     for job_name in [
-        "SecurityPlaybooks:RunPlaybook",
-        "SecurityPlaybooks:RecoverRuns",
         "SecurityBlocklist:ReconcileSecurityBlocklist",
         "SecurityBlocklist:ReconcileProject",
         "SecurityBlocklist:ExpireSecurityBlocks",

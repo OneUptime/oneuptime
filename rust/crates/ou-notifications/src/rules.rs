@@ -2084,7 +2084,7 @@ pub enum ConditionValue {
 
 impl ConditionValue {
     /// An empty list, or an empty text.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         match self {
             Self::Text(text) => text.is_empty(),
             Self::List(list) => list.is_empty(),

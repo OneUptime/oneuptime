@@ -675,22 +675,32 @@ impl MailTransports for ToMailbox {
 
 type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// A Slack Web API of the test's own, keeping every call.
+/// A Slack Web API of the test's own, keeping every call, with the channels "slo-status"
+/// (`C_STATUS`) and "slo-policy" (`C_POLICY`).
 async fn fake_slack() -> TestResult<(String, SlackCalls)> {
     let calls: SlackCalls = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&calls);
-    let app = Router::new()
-        .route(
-            "/api/{method}",
-            post(
-                move |Path(method): Path<String>, State(calls): State<SlackCalls>, body: Bytes| async move {
-                    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                    calls.lock().push((method, parsed.clone()));
-                    Json(json!({ "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"] }))
-                },
-            ),
-        )
-        .with_state(kept);
+    let app =
+        Router::new()
+            .route(
+                "/api/{method}",
+                post(
+                    move |Path(method): Path<String>,
+                          State(calls): State<SlackCalls>,
+                          body: Bytes| async move {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        calls.lock().push((method, parsed.clone()));
+                        Json(json!({
+                            "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"],
+                            "channels": [
+                                { "id": "C_STATUS", "name": "slo-status" },
+                                { "id": "C_POLICY", "name": "slo-policy" },
+                            ],
+                        }))
+                    },
+                ),
+            )
+            .with_state(kept);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     tokio::spawn(async move {
@@ -788,16 +798,20 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
     .execute(pool)
     .await?;
 
-    // Slack, and two Service Level Objective rules: one that picks the status's "Budget
-    // exhausted" (C_STATUS), and one with no change condition, which posts the error
-    // budget policy's changes only (C_POLICY).
+    // Slack, with its bot's user, which posting as the bot needs, and two Service Level
+    // Objective rules: one that picks the status's "Budget exhausted" (#slo-status, C_STATUS),
+    // and one with no change condition, which posts the error budget policy's changes only
+    // (#slo-policy, C_POLICY).
     let auth_table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
     let mut auth = serde_json::Map::new();
     auth.insert("projectId".to_string(), json!(project_id.to_string()));
     auth.insert("workspaceType".to_string(), json!("Slack"));
     auth.insert("workspaceProjectId".to_string(), json!("T_SLO"));
     auth.insert("authToken".to_string(), json!("xoxb-slo-token"));
-    auth.insert("miscData".to_string(), json!({}));
+    auth.insert(
+        "miscData".to_string(),
+        json!({ "botUserId": "U_ONEUPTIME" }),
+    );
     service
         .create(auth_table, auth, &InteractionProps::root(), Vec::new())
         .await?;
@@ -808,7 +822,7 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
                 "filterCondition": "All",
                 "filters": [{ "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Budget exhausted"] }],
                 "shouldPostToExistingChannel": true,
-                "existingChannelIds": ["C_STATUS"]
+                "existingChannelNames": "slo-status"
             }),
         ),
         (
@@ -817,7 +831,7 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
                 "filterCondition": "All",
                 "filters": [],
                 "shouldPostToExistingChannel": true,
-                "existingChannelIds": ["C_POLICY"]
+                "existingChannelNames": "slo-policy"
             }),
         ),
     ] {
