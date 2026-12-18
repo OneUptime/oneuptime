@@ -215,6 +215,43 @@ pub fn is_single_address(block: &NetworkAddressBlock) -> bool {
     block.prefix_length == block.family.bits()
 }
 
+/// The subnets of these lengths an address is in, each written as a block is (Node's
+/// `subnetsHolding`, #11518): what ranges kept by their text - a threat intel feed's - are
+/// looked up by, "198.51.100.77" being in "198.51.100.0/24" and in "198.51.0.0/16". The lengths
+/// are each family's own (`v4`, `v6`); one the family has not, or given twice, is left out, and
+/// there is none for what is not one address. An IPv4-mapped address is the IPv4 address it maps.
+pub fn subnets_holding(address: &str, v4: &[u32], v6: &[u32]) -> Vec<NetworkAddressBlock> {
+    let Some((family, groups)) = read_address(address) else {
+        return Vec::new();
+    };
+    let max_prefix = family.bits();
+    let lengths = match family {
+        AddressFamily::V4 => v4,
+        AddressFamily::V6 => v6,
+    };
+    let mut seen: Vec<u32> = Vec::new();
+    let mut blocks = Vec::new();
+    for &prefix_length in lengths {
+        if prefix_length > max_prefix || seen.contains(&prefix_length) {
+            continue;
+        }
+        seen.push(prefix_length);
+        let masked = mask_groups(&groups, prefix_length);
+        let address = groups_text(family, &masked);
+        blocks.push(NetworkAddressBlock {
+            family,
+            groups: masked,
+            prefix_length,
+            text: if prefix_length == max_prefix {
+                address
+            } else {
+                format!("{address}/{prefix_length}")
+            },
+        });
+    }
+    blocks
+}
+
 /// Whether every address of `inner` is in `outer`: the same family, a subnet at least as long,
 /// and its first address in `outer`; a block holds itself (Node's `containsBlock`).
 pub fn contains_block(outer: &NetworkAddressBlock, inner: &NetworkAddressBlock) -> bool {
@@ -226,6 +263,30 @@ pub fn contains_block(outer: &NetworkAddressBlock, inner: &NetworkAddressBlock) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_in_the_subnets_of_the_lengths_asked_for() {
+        let texts = |address: &str, v4: &[u32], v6: &[u32]| -> Vec<String> {
+            subnets_holding(address, v4, v6)
+                .into_iter()
+                .map(|block| block.text)
+                .collect()
+        };
+        assert_eq!(
+            texts("198.51.100.77", &[24, 16, 24, 33, 32], &[48]),
+            ["198.51.100.0/24", "198.51.0.0/16", "198.51.100.77"]
+        );
+        assert_eq!(
+            texts("::ffff:198.51.100.77", &[24], &[96]),
+            ["198.51.100.0/24"]
+        );
+        assert_eq!(
+            texts("2001:DB8:1:2::9", &[24], &[48, 129]),
+            ["2001:db8:1::/48"]
+        );
+        assert!(texts("db-1.acme.example", &[24], &[48]).is_empty());
+        assert!(texts("198.51.100.0/24", &[16], &[]).is_empty());
+    }
 
     fn text(value: &str) -> Option<String> {
         parse(value).map(|block| block.text)
