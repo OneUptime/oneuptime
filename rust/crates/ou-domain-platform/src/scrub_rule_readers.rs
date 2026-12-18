@@ -1127,11 +1127,12 @@ mod tests {
                 &[]
             )
         ));
-        // A Custom rule whose pattern ingest cannot run hides nothing.
+        // A Custom rule whose pattern no matcher runs hides every value it reads whole at ingest,
+        // so it takes what a filter of what it reads looks for.
         let mut broken = rule(Signal::Log, "custom");
         broken.custom_regex = Some("(".to_string());
         let broken = compile_scrub_rule_reading(broken, &none);
-        assert!(!does_scrub_rule_take_from(
+        assert!(does_scrub_rule_take_from(
             &broken,
             &reference(Signal::Log, FieldPart::Body, None, FieldUse::Search, &["("])
         ));
