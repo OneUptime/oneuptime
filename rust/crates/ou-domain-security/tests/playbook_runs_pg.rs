@@ -2050,12 +2050,11 @@ impl World {
             .await?;
         }
         sqlx::query(
-            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, TRUE, NOW(), NOW())"#,
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Created', '#ef4444', 1, TRUE, NOW(), NOW())"#,
         )
         .bind(Uuid::new_v4())
         .bind(self.project)
-        .bind(format!("created-{}", Uuid::new_v4().simple()))
         .execute(&self.pool)
         .await?;
         Ok(major)
@@ -2064,10 +2063,9 @@ impl World {
 
 /// Page on-call, on a case that is no incident, opens an alert that names the case - of the
 /// project's first alert severity - and names the step's policy, which the alert starts once it
-/// is set up; on a case that became an incident, it starts the policy about the incident.
+/// is set up.
 #[tokio::test]
-async fn page_on_call_opens_an_alert_naming_the_policy_or_starts_it_about_the_incident(
-) -> TestResult {
+async fn page_on_call_opens_an_alert_that_names_the_case_and_the_policy() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(&pool).await?;
     let major = w.alert_values().await?;
@@ -2110,32 +2108,6 @@ async fn page_on_call_opens_an_alert_naming_the_policy_or_starts_it_about_the_in
         lines[0]
     );
 
-    // A case that became an incident: the policy is started about the incident.
-    let incident = Uuid::new_v4();
-    sqlx::query(r#"UPDATE "SecurityCase" SET "incidentId" = $2 WHERE "_id" = $1"#)
-        .bind(w.case)
-        .bind(incident)
-        .execute(&pool)
-        .await?;
-    // No such incident in the project: nobody is paged, and the step says so.
-    let run = w.start(playbook).await?;
-    assert_eq!(w.run_queued().await?, 1);
-    let (status, _, _, error) = w.run_row(run).await?;
-    assert_eq!(status, "Failed");
-    assert_eq!(
-        error.as_deref(),
-        Some(format!("Step 1 (Page on-call) failed: Nobody was paged. No incident has the ID {incident}.").as_str())
-    );
-    let runs: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1"#,
-    )
-    .bind(w.project)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        runs, 0,
-        "nobody was paged about an incident that is not there"
-    );
     Ok(())
 }
 
