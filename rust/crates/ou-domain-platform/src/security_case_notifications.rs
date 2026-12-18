@@ -616,9 +616,47 @@ fn case_email_vars(facts: &Facts) -> Map<String, Value> {
     vars
 }
 
+/// The case in a few lines, as the notices say it.
+fn case_summary_markdown(facts: &Facts) -> MarkdownText {
+    security_case_summary_markdown(&CaseSummary {
+        number: &facts.number,
+        title: &facts.title,
+        url: &facts.url,
+        priority: &facts.priority,
+        status: &facts.status,
+        assignee: (facts.assignee != "Unassigned").then_some(facts.assignee.as_str()),
+        detection_count: facts.detection_count,
+        entities: &facts.entities,
+        mitre_tactics: &facts.mitre_tactics,
+    })
+}
+
+/// A case, as its summary says it (`SecurityCaseSummaryInput`).
+#[derive(Debug, Clone, Copy)]
+pub struct CaseSummary<'a> {
+    /// Its number, as the project writes it.
+    pub number: &'a str,
+    /// Its title.
+    pub title: &'a str,
+    /// Its page; empty for none.
+    pub url: &'a str,
+    /// Its priority, as the project names it.
+    pub priority: &'a str,
+    /// Its status, as the project names it.
+    pub status: &'a str,
+    /// Who it is assigned to, when anybody is.
+    pub assignee: Option<&'a str>,
+    /// How many detections it holds.
+    pub detection_count: i64,
+    /// The users, hosts and addresses it is about.
+    pub entities: &'a [SecurityEntity],
+    /// Its MITRE ATT&CK tactics.
+    pub mitre_tactics: &'a [String],
+}
+
 /// The case in a few lines, for an email, a Slack or Teams post, or a note
 /// (`securityCaseSummaryMarkdown`).
-fn case_summary_markdown(facts: &Facts) -> MarkdownText {
+pub fn security_case_summary_markdown(facts: &CaseSummary<'_>) -> MarkdownText {
     let mut lines: Vec<MarkdownText> = Vec::new();
     lines.push(if facts.url.is_empty() {
         FeedMarkdown::builder()
@@ -637,14 +675,13 @@ fn case_summary_markdown(facts: &Facts) -> MarkdownText {
             .text(&facts.title)
             .build()
     });
-    let assigned = if facts.assignee == "Unassigned" {
-        FeedMarkdown::as_markdown("Unassigned")
-    } else {
-        FeedMarkdown::builder()
+    let assigned = match facts.assignee {
+        None => FeedMarkdown::as_markdown("Unassigned"),
+        Some(assignee) => FeedMarkdown::builder()
             .lit("Assigned to **")
-            .text(&facts.assignee)
+            .text(assignee)
             .lit("**")
-            .build()
+            .build(),
     };
     lines.push(
         FeedMarkdown::builder()
