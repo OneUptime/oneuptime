@@ -63,6 +63,7 @@ use crate::server::{
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::telemetry_tools::run_telemetry_tool;
 use crate::toolbox::Toolbox;
+use crate::workflow_runs::McpWorkflowRuns;
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -123,6 +124,7 @@ pub struct PgMcpBackend {
     docs_reader: Option<Arc<dyn McpDocsReader>>,
     code_tasks: Option<Arc<CodeTaskApiState>>,
     ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
+    workflow_runs: Option<Arc<dyn McpWorkflowRuns>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -136,6 +138,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_docs_reader", &self.docs_reader.is_some())
             .field("has_code_tasks", &self.code_tasks.is_some())
             .field("has_ai_outcomes", &self.ai_outcomes.is_some())
+            .field("has_workflow_runs", &self.workflow_runs.is_some())
             .finish()
     }
 }
@@ -153,6 +156,7 @@ impl PgMcpBackend {
             docs_reader: None,
             code_tasks: None,
             ai_outcomes: None,
+            workflow_runs: None,
         }
     }
 
@@ -173,6 +177,7 @@ impl PgMcpBackend {
             docs_reader: None,
             code_tasks: None,
             ai_outcomes: None,
+            workflow_runs: None,
         }
     }
 
@@ -223,6 +228,14 @@ impl PgMcpBackend {
         self
     }
 
+    /// The workflow service's way of starting a run by hand: what `trigger_workflow` starts
+    /// one through, as its caller.
+    #[must_use]
+    pub fn with_workflow_runs(mut self, workflow_runs: Arc<dyn McpWorkflowRuns>) -> Self {
+        self.workflow_runs = Some(workflow_runs);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -245,6 +258,7 @@ impl PgMcpBackend {
             products: self.server_products.as_ref(),
             code_tasks: self.code_tasks.as_deref(),
             ai_outcomes: self.ai_outcomes.as_deref(),
+            workflow_runs: self.workflow_runs.as_deref(),
         }
     }
 

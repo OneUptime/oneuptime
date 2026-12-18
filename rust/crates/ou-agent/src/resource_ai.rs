@@ -369,10 +369,9 @@ pub fn evaluate_resource_argv(
             &["terminate_backend", "vacuum"],
             &["terminate_backend"],
         ),
-        // Node's Cloud AI agent ran only its closed catalog of cloud operations
-        // (`cloud <operation> [RESOURCE] [--flag value]...`, CloudOperationCatalog), never an
-        // aws, az or gcloud command, and that catalog is not in this build: every command is
-        // refused, as Node refused one for a type it had no policy for.
+        // Judged above by Node's closed catalog of cloud operations (`cloud <operation>
+        // [RESOURCE] [--flag value]...`, ou_resource_policy::cloud), never as an aws, az or
+        // gcloud command.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
         | AiResourceType::GoogleCloudProject => {
@@ -1861,8 +1860,22 @@ impl ResourceAiIngestClient {
         job_id: &str,
         result: &ResourceCommandExecutionResult,
     ) -> Result<(), AgentError> {
+        self.submit_job_result_with_output(
+            job_id,
+            result,
+            crate::openstack_ai::format_resource_output(result),
+        )
+        .await
+    }
+
+    /// The job's result with `output` as the text OneUptime stores and the model reads.
+    pub async fn submit_job_result_with_output(
+        &self,
+        job_id: &str,
+        result: &ResourceCommandExecutionResult,
+        formatted_output: String,
+    ) -> Result<(), AgentError> {
         let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
-        let formatted_output = crate::openstack_ai::format_resource_output(result);
         let mut wire = json!({
             "success": result.success,
             "exitCode": if result.exit_code >= 0 {
@@ -2984,7 +2997,8 @@ pub async fn execute_resource_guarded_command(
             | AiResourceType::VMwareVCenter
             | AiResourceType::CephCluster
     );
-    if program_override.is_some() && !spawns_cli {
+    // A cloud command is one call of the catalog, never a program: nothing stands in for it.
+    if program_override.is_some() && !spawns_cli && !guarded.resource_type.is_cloud() {
         return execute_guarded_command(guarded, program_override).await;
     }
     let binary = program_override.unwrap_or(guarded.program.as_str());
@@ -3146,21 +3160,13 @@ pub async fn execute_resource_guarded_command(
             )
             .await
         }
-        // Never a free-form aws, az or gcloud command: the policy refuses every cloud command
-        // until Node's operation catalog is ported, and so does the executor.
+        // Never a free-form aws, az or gcloud command: one operation of the catalog, carried
+        // out as the API calls it maps to.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some(format!(
-                "{}: it runs only its catalog of cloud operations, and this agent does not carry it yet, so it runs no command.",
-                refusal_prefix(Some(guarded.resource_type))
-            )),
-        },
+        | AiResourceType::GoogleCloudProject => {
+            crate::cloud_ai::execute(config, env, guarded).await
+        }
     }
 }
 
@@ -3201,12 +3207,12 @@ pub async fn handle_resource_command_job_with_env(
     job_heartbeat_interval: Duration,
 ) -> Result<ResourceCommandExecutionResult, AgentError> {
     let checked = PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets)
-        .and_then(
-            |guarded| match executor_refusal(config, &guarded, executor_protected_targets) {
+        .and_then(|guarded| {
+            match executor_refusal(config, env, &guarded, executor_protected_targets) {
                 Some(refusal) => Err(refusal),
                 None => Ok(guarded),
-            },
-        );
+            }
+        });
     let (outcome, was_stopped) = match checked {
         Ok(guarded) => {
             // Check initial lease / stop signal before executing.
@@ -3283,7 +3289,15 @@ pub async fn handle_resource_command_job_with_env(
     };
 
     if !was_stopped {
-        client.submit_job_result(&job.job_id, &outcome).await?;
+        // A cloud command's output is its own lines, the first of which the server reads (the
+        // write path, the value a change replaced), never a program's labelled streams.
+        if config.resource_type.is_some_and(AiResourceType::is_cloud) {
+            client
+                .submit_job_result_with_output(&job.job_id, &outcome, outcome.stdout.clone())
+                .await?;
+        } else {
+            client.submit_job_result(&job.job_id, &outcome).await?;
+        }
     }
     Ok(outcome)
 }
@@ -3293,9 +3307,13 @@ pub async fn handle_resource_command_job_with_env(
 /// one it cannot identify (Node's `HostExecutor.getProtectedProcessRefusal`).
 fn executor_refusal(
     config: &ResourceAiConfig,
+    env: &EnvSource,
     guarded: &GuardedCommand,
     executor_protected_targets: &[String],
 ) -> Option<String> {
+    if guarded.resource_type.is_cloud() {
+        return crate::cloud_ai::prepare_refusal(config, env, guarded);
+    }
     if guarded.resource_type != AiResourceType::Host || guarded.tier == ResourceCommandTier::Read {
         return None;
     }
@@ -3360,11 +3378,14 @@ async fn run_resource_ai_loop(
     // What this agent never changes: the configured targets and what its executor protects of
     // itself (its own units, engine and process tree). Every check of a change asks with this
     // list, and the posture reports it.
-    let protected_targets = crate::host_ai::executor_protected_targets(
-        config.resource_type,
-        &config.protected_targets,
-        &ctx.env,
-    );
+    let protected_targets = merge_targets(&[
+        &crate::host_ai::executor_protected_targets(
+            config.resource_type,
+            &config.protected_targets,
+            &ctx.env,
+        ),
+        &crate::cloud_ai::protected_targets(&config, &ctx.env),
+    ]);
     let posture = config.build_posture(&protected_targets);
 
     // Build Proxmox guest power-task poller up front so it runs even while registration retries.
@@ -5497,8 +5518,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_cloud_agent_never_runs_a_cloud_cli_command() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn a_cloud_agent_runs_only_its_catalog_and_never_a_change_while_read_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let (canary, mark) = canary_program(dir.path(), "aws")?;
         let (base, _results) = result_recording_server().await?;
@@ -5507,10 +5528,27 @@ mod tests {
             "ingestion-key",
             build_http_client(None, Duration::from_secs(5), true)?,
         );
-        for (resource_type, identifier) in [
-            ("AwsAccount", "123456789012"),
-            ("AzureSubscription", "00000000-0000-4000-8000-000000000001"),
-            ("GoogleCloudProject", "prod-project"),
+        let aws_change =
+            "cloud stop-instance arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
+        for (resource_type, identifier, read, change) in [
+            (
+                "AwsAccount",
+                "123456789012",
+                "cloud describe arn:aws:ecs:us-east-1:123456789012:service/prod/web",
+                aws_change,
+            ),
+            (
+                "AzureSubscription",
+                "00000000-0000-4000-8000-000000000001",
+                "cloud read-logs /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Web/sites/web",
+                "cloud reboot-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1",
+            ),
+            (
+                "GoogleCloudProject",
+                "prod-project",
+                "cloud recent-events //run.googleapis.com/projects/prod-project/locations/us-central1/services/web",
+                "cloud scale-in //run.googleapis.com/projects/prod-project/locations/us-central1/services/web --count 1",
+            ),
         ] {
             let Some(parsed) = AiResourceType::parse(resource_type) else {
                 return Err(format!("{resource_type} is not a resource type").into());
@@ -5526,21 +5564,74 @@ mod tests {
                 "Cloud AI agent",
                 &canary,
                 &[
-                    // What the cloud CLI would read as a change, sent as a read.
+                    // What a cloud CLI would read as deleting or exporting a log group: no
+                    // operation of the catalog, so the policy denies it.
                     (
                         "cloud logs delete-log-group --log-group-name prod",
-                        "has no command policy",
+                        "cloud read-logs takes --filter, --minutes and --limit, not --log-group-name",
                     ),
                     (
                         "cloud logs create-export-task --log-group-name prod --destination other-bucket",
-                        "has no command policy",
+                        "not --log-group-name",
                     ),
-                    ("cloud describe instances", "has no command policy"),
-                    ("cloud whoami", "has no command policy"),
+                    (
+                        "cloud delete-instance i-0123456789abcdef0",
+                        "deleting, terminating or purging anything is never available",
+                    ),
+                    (
+                        "cloud get-secret-value prod/db",
+                        "secrets and keys are never read or changed",
+                    ),
+                    ("cloud s3 cp s3://prod ./", "storage and database contents are never read or written"),
+                    ("cloud aws s3 ls", "cloud is not the aws CLI and never runs one"),
                     ("aws s3 ls", "is not a program the Cloud AI agent runs"),
+                    // A read of the catalog runs on OneUptime, never on the agent.
+                    (
+                        read,
+                        "runs on OneUptime through the account's read-only connection, not on the agent",
+                    ),
+                    // A change sent as a read is not approved for what it does.
+                    (change, "but this agent's policy reads it as"),
                 ],
             )
             .await?;
+            // A change is never run for an investigation, nor for a fix while the agent is
+            // read-only (ONEUPTIME_AI_ALLOW_WRITES unset).
+            let policy = evaluate_resource_argv(parsed, &tokenize_resource_command(change)?);
+            assert!(policy.tier.is_write(), "{change}: {policy:?}");
+            for (origin, why) in [
+                ("AiInvestigation", "an investigation may only run read-only commands"),
+                (
+                    "AiRemediation",
+                    "this agent is read-only (ONEUPTIME_AI_ALLOW_WRITES is not set)",
+                ),
+            ] {
+                let job = resource_job(
+                    "change-1",
+                    origin,
+                    resource_type,
+                    identifier,
+                    change,
+                    policy.tier.as_str(),
+                )?;
+                let outcome = handle_resource_command_job_with_env(
+                    &cfg,
+                    &EnvSource::new(),
+                    &client,
+                    &job,
+                    None,
+                    &[],
+                    Some(&canary),
+                    Duration::from_secs(10),
+                )
+                .await?;
+                let error = outcome.error.unwrap_or_default();
+                assert!(!outcome.success, "{change} ran");
+                assert!(
+                    error.starts_with("Refused by the Cloud AI agent: ") && error.contains(why),
+                    "{origin} {change}: {error}"
+                );
+            }
         }
         assert!(
             !mark.exists(),
