@@ -242,6 +242,24 @@ async fn billing_goes_to_one_stripe_provider_and_only_with_billing() -> TestResu
     Ok(())
 }
 
+/// Core's plan change tells the module's marketplace billing of a marketplace-billed
+/// project's new plan (`getProjectBillingHooks`). What it hands over reads the billing
+/// settings the module keeps: before they are read, with billing off, nothing is done
+/// (`tests/vercel_marketplace.rs` moves a resource's plan with them).
+#[tokio::test]
+async fn a_marketplace_billed_plan_change_is_told_to_the_modules_billing() -> TestResult {
+    let module = OneUptimeEnterprise::default();
+    let hooks = module
+        .project_billing_hooks()
+        .ok_or("no project billing hooks")?;
+    for marketplace in ["Vercel", "AWS"] {
+        hooks
+            .after_marketplace_plan_change(uuid::Uuid::new_v4(), marketplace, "price_growth")
+            .await;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     let mut parts = Parts::new(&[("BILLING_ENABLED", "true")]).await?;

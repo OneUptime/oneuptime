@@ -4126,3 +4126,63 @@ fn rbac_owner_only_column_create_names_its_user() -> Result<(), Box<dyn std::err
     assert_eq!(refused.http_status(), 400);
     Ok(())
 }
+
+/// SortValidator through a relation (#15417): a column of the related record is held to the read a
+/// filter through the relation is held to - one every reader of the relation reads orders the list
+/// for them all, any other only for who may read it on the related record - and a protected one,
+/// or one of a record every read may name, is never sorted by.
+#[test]
+fn rbac_sort_permission_through_a_relation() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let props = tenant_user(U1, P1, Vec::new());
+    let incidents_only =
+        HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectIncident")], &[]);
+    // A state's place is read through the relation by whoever reads the incident.
+    let by_state =
+        object(json!({"currentIncidentState": {"order": {"direction": "DESC", "nulls": "LAST"}}}));
+    assert_eq!(
+        rbac.check_sort_permission(incident, &by_state, &props, &incidents_only),
+        Ok(())
+    );
+    // The rule that declared an incident describes itself only to who may read the rule.
+    let by_rule = object(json!({"alertIncidentRule": {"description": "ASC"}}));
+    let refused = rbac
+        .check_sort_permission(incident, &by_rule, &props, &incidents_only)
+        .err()
+        .ok_or("refused")?;
+    assert!(
+        refused.to_string().starts_with(
+            "You do not have permissions to sort on - description of Alert Incident Rule through alertIncidentRule."
+        ),
+        "{refused}"
+    );
+    let rule_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("ReadAlertIncidentRule"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        rbac.check_sort_permission(incident, &by_rule, &props, &rule_reader),
+        Ok(())
+    );
+    // A secret of a related record is no order, whoever asks - through a relation every read
+    // may name too.
+    let owner = HeldPermissions::from_rows(&[UserPermission::allow("ProjectOwner")], &[]);
+    let refused = rbac
+        .check_sort_permission(
+            incident,
+            &object(json!({"createdByUser": {"password": "ASC"}})),
+            &props,
+            &owner,
+        )
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "Cannot sort by protected column 'password' on User."
+    );
+    Ok(())
+}

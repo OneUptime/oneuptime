@@ -17,6 +17,8 @@
 pub mod monitor;
 pub mod monitor_records;
 pub mod reads;
+pub mod service_monitor;
+pub mod service_recommendations;
 pub mod slo;
 pub mod status_page;
 pub mod website;
@@ -265,9 +267,10 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
 }
 
 /// The setup actions this server runs, in the toolbox's order.
-pub static SETUP_ACTIONS: [&dyn SetupAction; 4] = [
+pub static SETUP_ACTIONS: [&dyn SetupAction; 5] = [
     &website::SetUpWebsiteMonitoring,
     &monitor::SetUpMonitor,
+    &service_monitor::SetUpServiceMonitor,
     &slo::SetUpSlo,
     &status_page::PublishStatusPage,
 ];
