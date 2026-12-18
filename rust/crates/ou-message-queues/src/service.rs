@@ -17,7 +17,8 @@ pub const LONG_TEXT_LENGTH: usize = 500;
 pub fn sighting_system(system: &str, identity: &MessageQueueIdentity) -> String {
     match normalize_messaging_system(system) {
         Some(specific)
-            if messaging_identity_system(&specific).as_deref() == Some(identity.system.as_str()) =>
+            if messaging_identity_system(&specific).as_deref()
+                == Some(identity.system.as_str()) =>
         {
             specific
         }
