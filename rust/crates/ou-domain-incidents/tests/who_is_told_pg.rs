@@ -191,13 +191,14 @@ fn state_of(pool: &PgPool, clock: Arc<ManualClock>) -> Arc<IncidentsDomainState>
 async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_by() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = Uuid::new_v4();
-    // Calls are off in the project; texts are on. On OneUptime Cloud, with nothing left to pay
-    // for them.
+    // Calls are off in the project; texts, WhatsApp and Telegram are on. On OneUptime Cloud,
+    // with nothing left to pay for them.
     exec(
         &pool,
         r#"INSERT INTO "Project" ("_id", "name", "slug", "enableSmsNotifications", "enableCallNotifications",
+               "enableWhatsAppNotifications", "enableTelegramNotifications",
                "smsOrCallCurrentBalanceInUSDCents", "enableAutoRechargeSmsOrCallBalance", "createdAt", "updatedAt", "version")
-           VALUES ($1, 'Acme', 'acme-' || $1::text, TRUE, FALSE, 0, FALSE, NOW(), NOW(), 1)"#,
+           VALUES ($1, 'Acme', 'acme-' || $1::text, TRUE, FALSE, TRUE, TRUE, 0, FALSE, NOW(), NOW(), 1)"#,
         &[project],
     )
     .await?;
