@@ -50,7 +50,10 @@ pub mod telemetry_ai;
 mod writes;
 
 pub(crate) use present::is_valid_branch_name;
-pub(crate) use writes::{MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH};
+pub(crate) use source_links::{match_frames, normalize_path, Frame};
+pub(crate) use writes::{
+    read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -144,7 +147,8 @@ pub struct CodeTaskApiState {
     readers: RepositoryReaders,
     /// What tells a run's open pages that it changed.
     live: Option<CodeTaskLive>,
-    /// What reads the traces and logs a person adds to a request, as they may read them.
+    /// What reads the traces, logs and profiles a person adds to a request, as they may read
+    /// them.
     telemetry: Option<Arc<dyn TelemetryReads>>,
 }
 
@@ -185,8 +189,8 @@ impl CodeTaskApiState {
         self
     }
 
-    /// Reads the traces and logs a person adds to a request with `telemetry`; without it, both
-    /// are refused, saying so.
+    /// Reads the traces, logs and profiles a person adds to a request with `telemetry`; without
+    /// it, each is refused, saying so.
     pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
         self.telemetry = Some(telemetry);
         self
@@ -243,7 +247,7 @@ impl CodeTaskApiState {
         &self.pool
     }
 
-    /// What reads the traces and logs a person may read.
+    /// What reads the traces, logs and profiles a person may read.
     pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
         self.telemetry.as_ref()
     }
@@ -268,7 +272,12 @@ impl CodeTaskApiState {
         }
     }
 
-    fn access<'a>(&'a self, props: &'a InteractionProps, project_id: Uuid) -> access::Access<'a> {
+    /// What Code reads of the project's repositories, with `props`' permissions.
+    pub(crate) fn access<'a>(
+        &'a self,
+        props: &'a InteractionProps,
+        project_id: Uuid,
+    ) -> access::Access<'a> {
         access::Access {
             db: &self.db,
             props,

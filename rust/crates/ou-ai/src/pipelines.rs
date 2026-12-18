@@ -2008,11 +2008,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/profile-fix-suggestion",
-            post(suggested_fix_offer),
+            post(investigation_fix::investigation_profile_fix_suggestion),
         )
         .route(
             "/ai-investigation/create-profile-fix-task",
-            post(suggested_fix_create),
+            post(investigation_fix::investigation_create_profile_fix_task),
         )
         .route(
             "/ai-investigation/telemetry-improvement-suggestion",
@@ -2306,11 +2306,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/profile-fix-suggestion",
-            post(suggested_fix_offer),
+            post(investigation_fix::investigation_profile_fix_suggestion),
         )
         .route(
             "/ai-investigation/create-profile-fix-task",
-            post(suggested_fix_create),
+            post(investigation_fix::investigation_create_profile_fix_task),
         )
         .route(
             "/ai-investigation/telemetry-improvement-suggestion",
@@ -2491,49 +2491,10 @@ async fn chat_providers(
 
 // --- Fixes OneUptime AI offers from an investigation, a trace, a profile or a service ---
 
-/// Why the fix OneUptime AI offers beside a profile's slow function neither shows nor starts:
-/// Node's `ProfileFixTaskTrigger`, what it would fix, in which repository, and whether one is on
-/// its way, is not ported to this server (#14464). The page that asks offers nothing when it is
-/// refused. The fix pull request of an investigation, a trace's performance fix and a service's
-/// logging or tracing are served ([`investigation_fix`]).
-pub const SUGGESTED_FIXES_NOT_SERVED_MESSAGE: &str =
-    "OneUptime AI's fixes from a profile are not served by this OneUptime server yet.";
-
-/// What the card's fix pull request routes answer on a server whose AI store is not on
-/// PostgreSQL, where Code's repositories and runs are not read.
-pub const INVESTIGATION_FIXES_NOT_WIRED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace or a service are read from PostgreSQL, which this server's AI store is not on.";
-
-/// What the page asking whether to offer one of those fixes is told (Node's
-/// `code-fix-suggestion`, `performance-fix-suggestion`, `profile-fix-suggestion` and
-/// `telemetry-improvement-suggestion`), once the person may read the project. No model is
-/// asked: the page asks each time it shows a trace, a profile's function or a service.
-async fn suggested_fix_offer(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
-    Err(AiError::BadData(
-        SUGGESTED_FIXES_NOT_SERVED_MESSAGE.to_string(),
-    ))
-}
-
-/// What asking for one of those fixes is told (Node's `create-fix-task`,
-/// `create-performance-fix-task`, `create-profile-fix-task` and
-/// `create-telemetry-improvement-task`), once the person may write in the project: no task is
-/// created, so none waits for a Runner with no repository and no context.
-async fn suggested_fix_create(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    Err(AiError::BadData(format!(
-        "{SUGGESTED_FIXES_NOT_SERVED_MESSAGE} No task was created."
-    )))
-}
+/// What the fix routes - of an investigation, a trace, a service and a profile's function -
+/// answer on a server whose AI store is not on PostgreSQL, where Code's repositories and runs
+/// are not read.
+pub const INVESTIGATION_FIXES_NOT_WIRED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace, a service or a profile are read from PostgreSQL, which this server's AI store is not on.";
 
 async fn first_responder_page_now(
     State(state): State<Arc<AiState>>,
