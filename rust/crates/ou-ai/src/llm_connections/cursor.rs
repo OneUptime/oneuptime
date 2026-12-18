@@ -1207,3 +1207,116 @@ pub async fn test_connection(
         Err(error) => from_error(provider, &TestFailure::Provider(error), &secrets, elapsed()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        parse_time(text).unwrap_or_default()
+    }
+
+    fn window(start: &str, end: &str) -> UsageWindow {
+        UsageWindow {
+            start_day: at(start),
+            end_day: at(end),
+        }
+    }
+
+    #[test]
+    fn ranges_are_clipped_merged_where_they_touch_and_newest_first() {
+        let merged = merge_windows(
+            &[
+                window("2026-10-19T10:00:00Z", "2026-10-19T12:00:00Z"),
+                window("2026-10-19T12:00:00Z", "2026-10-19T13:00:00Z"),
+                window("2026-10-18T00:00:00Z", "2026-10-18T05:00:00Z"),
+                window("2026-10-17T00:00:00Z", "2026-10-17T01:00:00Z"),
+            ],
+            Some(window("2026-10-17T00:30:00Z", "2026-10-19T12:30:00Z")),
+        );
+        assert_eq!(
+            merged,
+            vec![
+                window("2026-10-19T10:00:00Z", "2026-10-19T12:30:00Z"),
+                window("2026-10-18T00:00:00Z", "2026-10-18T05:00:00Z"),
+                window("2026-10-17T00:30:00Z", "2026-10-17T01:00:00Z"),
+            ]
+        );
+        // A cut in the middle leaves both sides; one that misses leaves the range.
+        assert_eq!(
+            subtract_window(
+                &[window("2026-10-19T00:00:00Z", "2026-10-19T10:00:00Z")],
+                window("2026-10-19T03:00:00Z", "2026-10-19T04:00:00Z")
+            ),
+            vec![
+                window("2026-10-19T04:00:00Z", "2026-10-19T10:00:00Z"),
+                window("2026-10-19T00:00:00Z", "2026-10-19T03:00:00Z"),
+            ]
+        );
+        assert_eq!(
+            subtract_window(
+                &[window("2026-10-19T00:00:00Z", "2026-10-19T10:00:00Z")],
+                window("2026-10-20T00:00:00Z", "2026-10-20T01:00:00Z")
+            ),
+            vec![window("2026-10-19T00:00:00Z", "2026-10-19T10:00:00Z")]
+        );
+    }
+
+    #[test]
+    fn a_plan_never_queues_more_than_eight_ranges_nor_before_the_backfill() {
+        let pending: Vec<PendingWindow> = (0..12)
+            .map(|day| PendingWindow {
+                start: format!("2026-10-{:02}T00:00:00.000Z", day + 1),
+                end: format!("2026-10-{:02}T01:00:00.000Z", day + 1),
+            })
+            .collect();
+        let state = PullState {
+            window_end: Some("2026-10-19T15:00:00.000Z".to_string()),
+            settled_day: Some("2026-10-18T00:00:00.000Z".to_string()),
+            pending_windows: pending,
+            ..PullState::default()
+        };
+        let planned = plan(at("2026-10-19T15:30:00Z"), &state, 30);
+        assert_eq!(planned.pending.len(), 8);
+        // The newest first.
+        assert_eq!(
+            planned.window,
+            window("2026-10-12T00:00:00Z", "2026-10-12T01:00:00Z")
+        );
+        // A last read older than the backfill reads every day again.
+        let stale = PullState {
+            window_end: Some("2026-08-01T00:00:00.000Z".to_string()),
+            ..PullState::default()
+        };
+        assert_eq!(
+            plan(at("2026-10-19T15:30:00Z"), &stale, 30).pending,
+            vec![window("2026-09-20T00:00:00Z", "2026-10-19T15:00:00Z")]
+        );
+    }
+
+    #[test]
+    fn a_days_activity_is_cursors_word_or_any_use_it_shows() {
+        let row = |value: serde_json::Value| value.as_object().cloned().unwrap_or_default();
+        assert!(is_active_day(&row(json!({ "isActive": true }))));
+        assert!(!is_active_day(&row(
+            json!({ "isActive": false, "chatRequests": 4 })
+        )));
+        assert!(is_active_day(&row(json!({ "totalTabsAccepted": 2 }))));
+        assert!(!is_active_day(&row(json!({ "chatRequests": 0 }))));
+        assert_eq!(
+            read_reason(Some(
+                r#"{"error":"Forbidden","message":"Enterprise access required"}"#
+            )),
+            "Enterprise access required"
+        );
+        assert_eq!(
+            read_reason(Some(r#"{"error":"Unauthorized"}"#)),
+            "Unauthorized"
+        );
+        assert_eq!(read_reason(Some("not json")), "");
+        assert_eq!(
+            format_hour(at("2026-10-19T14:00:00Z").timestamp_millis()),
+            "2026-10-19T14:00 UTC"
+        );
+    }
+}
