@@ -38,7 +38,7 @@ fn id_in(text: &str, key: &str) -> TestResult<Uuid> {
     )?)
 }
 
-async fn count(pool: &PgPool, sql: &str, id: Uuid) -> TestResult<i64> {
+async fn count(pool: &PgPool, sql: &'static str, id: Uuid) -> TestResult<i64> {
     Ok(sqlx::query_scalar::<_, i64>(sql)
         .bind(id)
         .fetch_one(pool)
