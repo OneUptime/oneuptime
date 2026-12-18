@@ -35,11 +35,18 @@ async fn start_slack() -> Result<(String, Posts), std::io::Error> {
                  State(posts): State<Posts>,
                  body: Bytes| async move {
                     let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                    if method == "chat.postMessage" {
-                        let channel = sent["channel"].as_str().unwrap_or_default();
-                        posts.lock().push((channel.to_string(), sent.to_string()));
+                    match method.as_str() {
+                        "chat.postMessage" => {
+                            let channel = sent["channel"].as_str().unwrap_or_default();
+                            posts.lock().push((channel.to_string(), sent.to_string()));
+                            Json(json!({
+                                "ok": true, "channel": sent["channel"], "ts": "1700000000.000100",
+                            }))
+                        }
+                        // The bot is in every channel.
+                        "conversations.members" => Json(json!({ "ok": true, "members": ["U_BOT"] })),
+                        _ => Json(json!({ "ok": true })),
                     }
-                    Json(json!({ "ok": true, "ts": "1700000000.000100" }))
                 },
             ),
         )
@@ -115,7 +122,8 @@ impl Project {
             "workspaceType": "Slack",
             "workspaceProjectId": "T_ACME",
             "authToken": "xoxb-acme",
-            "miscData": {},
+            // The bot's user, which posting as the bot needs.
+            "miscData": { "botUserId": "U_BOT" },
         });
         service
             .create(
