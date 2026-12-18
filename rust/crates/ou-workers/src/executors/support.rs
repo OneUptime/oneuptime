@@ -12,10 +12,11 @@ use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::PgInstallationHealthFindings;
 use ou_admin::health_history::HealthCheck;
-use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
@@ -129,6 +130,13 @@ pub struct ExecutorDeps {
     /// keeps the tokens it reads between runs; one made from these stores for each run where
     /// none is set.
     pub workspace_bot_posts: Option<WorkspaceBotPosts>,
+    /// Where a job claims what only one server may do, once: the cache every server shares.
+    /// Where none is set, the process's own.
+    pub claims: Option<Arc<dyn AtomicCacheBackend>>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`): the
+    /// collections and scans that connect OneUptime's own workers to a project's stores.
+    /// Nothing where none is set, as on a self-hosted server.
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -155,8 +163,10 @@ impl fmt::Debug for ExecutorDeps {
                 &self.workspace_bot_posts.is_some(),
             )
             .field("branding", &self.branding)
+            .field("trial_gate", &self.trial_gate)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
+            .field("has_claims", &self.claims.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -183,7 +193,16 @@ impl ExecutorDeps {
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             workspace_user_groups: None,
             workspace_bot_posts: None,
+            claims: None,
+            trial_gate: Arc::new(NothingHeldBack),
         }
+    }
+
+    /// The same stores, holding a trial without a card back as `gate` says.
+    #[must_use]
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
     }
 
     /// A value a column keeps encrypted at rest, as its readers see it: read with the server's
@@ -295,6 +314,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_workspace_bot_posts(mut self, workspace_bot_posts: WorkspaceBotPosts) -> Self {
         self.workspace_bot_posts = Some(workspace_bot_posts);
+        self
+    }
+
+    /// The same stores, claiming what only one server may do in `claims`.
+    #[must_use]
+    pub fn with_claims(mut self, claims: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.claims = Some(claims);
         self
     }
 

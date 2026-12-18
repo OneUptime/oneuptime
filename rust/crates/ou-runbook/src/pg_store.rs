@@ -23,6 +23,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_security::RateLimitStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -373,6 +374,35 @@ pub enum StepRunnerResolution {
 
 /// Prefix of OpenSSL / `SaltedAES` base64 ciphertext (`base64("Salted__")`).
 const SALTED_AES_PREFIX: &str = "U2FsdGVkX1";
+
+/// A telemetry ingestion key presented to register an agent: the project it is of, its type
+/// (`Server`, `Browser`, `Mobile`) and the service it is pinned to, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedIngestKey {
+    /// The key's project.
+    pub project_id: Uuid,
+    /// `TelemetryIngestionKey.keyType`; none on keys made before types, which are server keys.
+    pub key_type: Option<String>,
+    /// `TelemetryIngestionKey.pinnedServiceName`, when the key is held to one service.
+    pub pinned_service_name: Option<String>,
+}
+
+impl PresentedIngestKey {
+    fn of_row(project_id: Uuid, row: &sqlx::postgres::PgRow) -> Self {
+        let text = |column: &str| {
+            row.try_get::<Option<String>, _>(column)
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            project_id,
+            key_type: text("keyType"),
+            pinned_service_name: text("pinnedServiceName"),
+        }
+    }
+}
 
 /// PostgreSQL-backed store for Runbooks, Executions, Runners, RunnerJobs,
 /// Kubernetes AI Agents, Resource AI Agents, External MCP Servers, Telemetry
@@ -1332,6 +1362,9 @@ impl PgRunbookStore {
         .bind(&short_name)
         .execute(&self.pool)
         .await?;
+        // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
+        // registration made one.
+        write_discovered_line_in(&self.pool, "KubernetesCluster", &id.to_string()).await;
         Ok(id)
     }
 
@@ -2625,10 +2658,23 @@ impl PgRunbookStore {
         token: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        Ok(self
+            .resolve_telemetry_ingest_key(token, now)
+            .await?
+            .map(|key| key.project_id))
+    }
+
+    /// The telemetry ingestion key `token` is, as an agent's registration presents it: its
+    /// project, its type and the service it is pinned to (`TelemetryIngest`'s policy).
+    pub async fn resolve_telemetry_ingest_key(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PresentedIngestKey>, PgRunbookStoreError> {
         let token_hash = sha256_hex(token);
         let rows = sqlx::query(
             r#"
-            SELECT "projectId", "secretKey", "secretKeyHash"
+            SELECT "projectId", "secretKey", "secretKeyHash", "keyType", "pinnedServiceName"
             FROM "TelemetryIngestionKey"
             WHERE "isEnabled" = true
               AND "deletedAt" IS NULL
@@ -2654,7 +2700,7 @@ impl PgRunbookStore {
                 .decrypt_secret_column(Some(secret_key.clone()))
                 .is_some_and(|plain| timing_safe_equal(token, &plain));
             if hash_matches || timing_safe_equal(token, &secret_key) || decrypted_matches {
-                return Ok(Some(project_id));
+                return Ok(Some(PresentedIngestKey::of_row(project_id, &row)));
             }
         }
 
@@ -2664,7 +2710,7 @@ impl PgRunbookStore {
         if self.encryption_secret.is_some() {
             let enc_rows = sqlx::query(
                 r#"
-                SELECT "projectId", "secretKey"
+                SELECT "projectId", "secretKey", "keyType", "pinnedServiceName"
                 FROM "TelemetryIngestionKey"
                 WHERE "isEnabled" = true
                   AND "deletedAt" IS NULL
@@ -2681,7 +2727,7 @@ impl PgRunbookStore {
                 let secret_key: String = row.try_get("secretKey")?;
                 if let Some(plain) = self.decrypt_secret_column(Some(secret_key)) {
                     if timing_safe_equal(token, &plain) {
-                        return Ok(Some(project_id));
+                        return Ok(Some(PresentedIngestKey::of_row(project_id, &row)));
                     }
                 }
             }

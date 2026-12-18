@@ -22,6 +22,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use ou_blob::{BlobError, BlobStore};
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1197,10 +1198,11 @@ impl SourceMapsStore for PgSourceMapsStore {
         let new_id = Uuid::new_v4();
         let slug = Slug::get_slug(service_name, Some(MAX_SHORT_TEXT_LEN));
         let now = Utc::now();
+        // Described by its name, as ingest's `telemetryServiceFromName` makes one.
         let insert_res = sqlx::query(
             r#"INSERT INTO "Service"
-                 ("_id", "projectId", "name", "slug", "telemetryServiceName", "lastSeenAt", "version", "createdByActorType")
-               VALUES ($1, $2::uuid, $3, $4, $3, $5, 1, 'System')"#,
+                 ("_id", "projectId", "name", "slug", "description", "telemetryServiceName", "lastSeenAt", "version", "createdByActorType")
+               VALUES ($1, $2::uuid, $3, $4, $3, $3, $5, 1, 'System')"#,
         )
         .bind(new_id)
         .bind(project_id)
@@ -1211,7 +1213,12 @@ impl SourceMapsStore for PgSourceMapsStore {
         .await;
 
         match insert_res {
-            Ok(_) => Ok(new_id.to_string()),
+            Ok(_) => {
+                let id = new_id.to_string();
+                // Its feed says how it came, as `ServiceService` wrote it.
+                write_discovered_line_in(&self.pool, "Service", &id).await;
+                Ok(id)
+            }
             Err(err) => {
                 // Concurrent upload may have created the service simultaneously.
                 if let Some(existing) = self.find_service_id(project_id, service_name).await? {

@@ -9,7 +9,7 @@ use axum::Router;
 use common::{ndjson, send_json, MockClickHouse, TEST_TENANT_ID};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
-use ou_analytics_api::reads::{read_rows, RowsAsk};
+use ou_analytics_api::reads::{function_focus, function_list, profile_types, read_rows, RowsAsk};
 use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, SortOrder};
@@ -469,6 +469,78 @@ async fn rows_read_for_a_person_are_the_rows_they_would_read_themselves() -> Tes
         matches!(refused, Err(AnalyticsApiError::NotAuthorized(_))),
         "{refused:?}"
     );
+    assert_eq!(mock.request_count(), asked);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_profile_read_for_a_person_is_held_to_what_their_profiler_reads() -> TestResult {
+    let Some((_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[]))).await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+    let callers = Arc::new(AuthenticatedCallers::new(
+        resolver(),
+        Arc::new(PgResourceScopeStore::new(pool)),
+    ));
+    let state = AnalyticsApiState::new(client, callers);
+    let person = |rows: Vec<UserPermission>| {
+        let mut props = InteractionProps::for_user(USER, Some(TEST_TENANT_ID));
+        props
+            .user_tenant_access_permission
+            .insert(TEST_TENANT_ID.to_string(), access(rows));
+        props
+    };
+    let window = json!({
+        "startTime": "2026-12-10T09:00:00.000Z", "endTime": "2026-12-10T10:00:00.000Z",
+        "profileTypes": ["cpu"],
+    });
+    let labelled = person(vec![labelled_grant(
+        "ReadTelemetryServiceProfiles",
+        &[LABEL_1],
+    )]);
+
+    // The functions of the services the first label reaches.
+    let list = function_list(&state, &labelled, &window).await?;
+    assert_eq!(list["functions"], json!([]));
+    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    assert!(sent.contains(SERVICE_1), "{sent}");
+    for unread in [SERVICE_2, SERVICE_3, FOREIGN_SERVICE] {
+        assert!(!sent.contains(unread), "{unread}: {sent}");
+    }
+
+    // One function, and the kinds of profile, the same way.
+    let mut one = window.clone();
+    one["functionName"] = json!("parse");
+    let focus = function_focus(&state, &labelled, &one).await?;
+    assert_eq!(focus["totalValue"], json!(0));
+    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    assert!(
+        sent.contains(SERVICE_1) && !sent.contains(SERVICE_2),
+        "{sent}"
+    );
+    let types = profile_types(&state, &labelled, &window).await?;
+    assert_eq!(types["profileTypes"], json!([]));
+    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    assert!(
+        sent.contains(SERVICE_1) && !sent.contains(SERVICE_2),
+        "{sent}"
+    );
+
+    // A role that reads no profiles is refused before anything is asked.
+    let asked = mock.request_count();
+    let stranger = person(vec![labelled_grant("ReadTelemetryServiceLog", &[LABEL_1])]);
+    for refused in [
+        function_list(&state, &stranger, &window).await,
+        function_focus(&state, &stranger, &one).await,
+        profile_types(&state, &stranger, &window).await,
+    ] {
+        assert!(
+            matches!(refused, Err(AnalyticsApiError::NotAuthorized(_))),
+            "{refused:?}"
+        );
+    }
     assert_eq!(mock.request_count(), asked);
     Ok(())
 }

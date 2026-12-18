@@ -34,6 +34,7 @@ use ou_billing::{
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_config::EnvSource;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
     InteractionProps, ModelEventEmitters, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay,
@@ -1407,6 +1408,7 @@ pub struct AppDatabase {
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     relays: HookRelays,
+    trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl AppDatabase {
@@ -1475,6 +1477,9 @@ impl AppDatabase {
             MonitorPlanCheck::from_env(env, billing_enabled),
             &relays,
         )?;
+        // What a trial without a card is held back from (`ou_db_pg::trial_features`):
+        // nothing on a self-hosted server.
+        let mut trial_gate: Arc<dyn TrialFeatureGate> = Arc::new(NothingHeldBack);
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
                 billing_settings,
@@ -1492,7 +1497,12 @@ impl AppDatabase {
                 "TelemetryIngestionKey",
                 Arc::new(TelemetryIngestionKeyPaygHooks::new(Arc::clone(&admission))),
             )?;
-            hooks.register_additional("Monitor", Arc::new(MonitorPaygHooks::new(admission)))?;
+            hooks.register_additional(
+                "Monitor",
+                Arc::new(MonitorPaygHooks::new(Arc::clone(&admission))),
+            )?;
+            trial_gate = admission as Arc<dyn TrialFeatureGate>;
+            crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
         let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
@@ -1588,7 +1598,15 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             relays,
+            trial_gate,
         })
+    }
+
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`):
+    /// on OneUptime Cloud, the features that connect out or run code until the
+    /// project pays; nothing on a self-hosted server.
+    pub fn trial_gate(&self) -> Arc<dyn TrialFeatureGate> {
+        Arc::clone(&self.trial_gate)
     }
 
     /// The config every `PgService` the app builds is built from.

@@ -153,6 +153,30 @@ impl Caller {
         Ok(session)
     }
 
+    /// `AccessTokenService.getDatabaseCommonInteractionPropsByUserAndProject`: what
+    /// `user_id` holds in `project_id`, a project the request may not name, read as a
+    /// request of theirs naming it would read it. `None` when they are no member of it.
+    pub(crate) async fn user_in_project(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<Session>, DbError> {
+        let resolver = self.auth.resolver.as_ref();
+        let Some(access) = resolver
+            .get_user_tenant_permissions(user_id, project_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut props = InteractionProps::for_user(user_id, Some(project_id));
+        props.user_global_access_permission =
+            Some(resolver.get_user_global_permissions(user_id).await?);
+        props
+            .user_tenant_access_permission
+            .insert(project_id.to_ascii_lowercase(), access);
+        Ok(Some(Session::new(props)))
+    }
+
     /// `UserMiddleware.getPublicRouteUserMiddleware`'s `userAuthorization?.userId`: the
     /// person signed in, if anyone is. A public route never acts as its caller, so a
     /// session token it cannot use (one that does not verify, has expired or whose
