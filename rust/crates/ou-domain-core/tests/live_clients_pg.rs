@@ -603,7 +603,8 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
 
 /// Verifies Wave 3 live PG wiring in `ou-domain-core`:
 /// - `LiveCloudConnectionClient::run_ai_access_test` checks live `KubernetesAiAgent` / `ResourceAiAgent` status honestly
-/// - `/api/kubernetes-cluster/ai-access/{status,test,logs,insights}` reads real agent posture, `RunnerJob`/`AIRun`, and `AutoRemediationSuggestion`
+/// - `/api/kubernetes-cluster/ai-access/{status,test,logs,insights}` reads real agent posture, `RunnerJob`/`AIRun`, and `AutoRemediationSuggestion`:
+///   the logs and insights as statuses and dates only, as Node's did, and no finding of the project's in a scope's insights
 /// - `/api/resource-ai-access/{agent-key,organization-keys}` mints & persists `ouca_<account>_<64hex>` SHA-256 hashes in `CloudAccount.aiAgentKeys`
 #[tokio::test]
 async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
@@ -816,7 +817,21 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
         logs_json["investigations"].as_array().map(Vec::len),
         Some(1)
     );
-    assert_eq!(logs_json["investigations"][0]["output"], "OOMKilled");
+    let investigation = &logs_json["investigations"][0];
+    assert_eq!(investigation["_id"], runner_job_id.to_string());
+    assert_eq!(investigation["aiRunId"], ai_run_id.to_string());
+    assert_eq!(investigation["runType"], "Investigation");
+    assert_eq!(investigation["status"], "Completed");
+    assert_eq!(investigation["exitCode"], 0);
+    // Statuses and dates only, as Node's AI Logs: never the command, its output, the run's
+    // title or its TL;DR.
+    for key in ["script", "output", "errorMessage", "title", "analysisTldr"] {
+        assert!(investigation.get(key).is_none(), "{key} in {investigation}");
+    }
+    assert!(
+        !logs_json.to_string().contains("OOMKilled"),
+        "logs={logs_json}"
+    );
 
     let (st, insights_json) = send_json(
         &app,
@@ -829,7 +844,38 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK, "insights={insights_json}");
     assert_eq!(insights_json["insights"].as_array().map(Vec::len), Some(1));
-    assert_eq!(insights_json["insights"][0]["title"], "OOM rule");
+    let fix = &insights_json["insights"][0];
+    assert_eq!(fix["_id"], suggestion_id.to_string());
+    assert_eq!(fix["title"], "OOM rule");
+    assert_eq!(fix["status"], "Pending");
+    assert_eq!(fix["insightType"], "MemoryIncrease");
+    // A fix's status and dates, never its rationale (Node's AiActivityInsightsReader.readFixes).
+    assert!(fix.get("summary").is_none(), "fix={fix}");
+    assert!(
+        !insights_json.to_string().contains("512Mi"),
+        "insights={insights_json}"
+    );
+
+    // A scope with no fix of its own lists none: not the project's latest findings.
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" ("_id", "projectId", "fingerprint", "title", "detailMarkdown", "triageSummaryMarkdown", "insightType", "severity", "status", "occurrenceCount", "firstSeenAt", "lastSeenAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'fp-checkout-latency', 'Latency drift on checkout', 'p99 rose 3x', 'Checkout p99 tripled', 'LatencyRegression', 'High', 'Open', 4, now(), now(), 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (st, resource_insights) = send_json(
+        &app,
+        Method::POST,
+        "/api/resource-ai-access/insights",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "resourceType": "AwsAccount", "resourceId": cloud_acct_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "resource insights={resource_insights}");
+    assert_eq!(resource_insights["insights"], json!([]));
 
     // 3. Mint & persist `ouca_<account>_<64hex>` key into CloudAccount.aiAgentKeys.
     let (st, key_json) = send_json(

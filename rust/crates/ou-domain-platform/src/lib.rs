@@ -48,6 +48,7 @@ pub mod request_transport;
 pub mod rule_run;
 pub mod rule_run_permission;
 pub mod scrub_rule_helpers;
+pub mod scrub_rule_readers;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
