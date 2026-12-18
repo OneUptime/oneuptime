@@ -448,7 +448,7 @@ async fn find_or_create_by_identity(
 ) -> Result<Option<(Uuid, bool)>, sqlx::Error> {
     let Some(identity) = to_message_queue_identity(
         &sighting.identity.system,
-        sighting.identity.broker_scope.as_deref(),
+        Some(sighting.identity.broker_scope.as_str()),
         &sighting.identity.destination,
     ) else {
         return Ok(None);
@@ -507,9 +507,8 @@ async fn find_or_create_by_identity(
     .bind(truncate_to_length(&system, SHORT_TEXT_LENGTH))
     .bind(truncate_to_length(&destination, LONG_TEXT_LENGTH))
     .bind(
-        identity
-            .broker_scope
-            .as_deref()
+        Some(identity.broker_scope.as_str())
+            .filter(|scope| !scope.is_empty())
             .map(|scope| truncate_to_length(scope, SHORT_TEXT_LENGTH)),
     )
     .bind(clean_broker_address(sighting.broker_address))

@@ -756,7 +756,7 @@ impl MessagingEntityKeys {
             &self.project_id,
             &identity.system,
             &identity.destination,
-            identity.broker_scope.as_deref(),
+            Some(identity.broker_scope.as_str()),
         ))
     }
 
