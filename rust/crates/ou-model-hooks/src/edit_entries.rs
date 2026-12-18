@@ -1,8 +1,9 @@
-//! What an edit changed of an incident or an alert, as one entry of its feed that its Slack,
-//! Microsoft Teams, Mattermost and Matrix channels hear (the end of Node's
-//! `IncidentService.onUpdateSuccess` and `AlertService.onUpdateSuccess`, with `EventFieldChange`
-//! and `CustomFieldFeedChange`): a section for each thing that is another than before, and the
-//! updates those are, for the rules that choose them. An edit that changes nothing says nothing.
+//! What an edit changed of an incident, an alert or a monitor, as one entry of its feed that its
+//! Slack, Microsoft Teams, Mattermost and Matrix channels hear (the end of Node's
+//! `IncidentService.onUpdateSuccess`, `AlertService.onUpdateSuccess` and
+//! `MonitorService.onUpdateSuccess`, with `EventFieldChange` and `CustomFieldFeedChange`): a
+//! section for each thing that is another than before, and the updates those are, for the rules
+//! that choose them. An edit that changes nothing says nothing.
 
 use crate::feed::{columns, text_of, BLUE_500, GRAY_500};
 use crate::incident_feed::FeedApiKeyActor;
@@ -19,12 +20,23 @@ use serde_json::{json, Map, Value};
 const MAX_CUSTOM_FIELDS: usize = 20;
 const MAX_CUSTOM_FIELD_LENGTH: usize = 200;
 
+/// How a text of a record is shown in its section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// As typed, on one line: a title, a name.
+    Line,
+    /// As the Markdown it was written in.
+    Markdown,
+    /// As typed, its line breaks kept: a monitor's description (`FeedMarkdown.multilineText`).
+    Lines,
+}
+
 /// A text column of a record: what its section is headed, and what it says when it is emptied.
 struct TextColumn {
     column: &'static str,
     heading: &'static str,
     when_empty: &'static str,
-    is_markdown: bool,
+    shown: Shown,
 }
 
 /// A record's one related record of a list of the project's: its severity, its postmortem status.
@@ -39,10 +51,16 @@ struct Picked {
 /// What an edit of a kind of record can change.
 struct Edits {
     entry_type: &'static str,
-    custom_fields: &'static str,
-    texts: [TextColumn; 4],
+    /// The table of the project's custom fields of the kind; none for a kind whose entry does not
+    /// tell of them.
+    custom_fields: Option<&'static str>,
+    texts: &'static [TextColumn],
     picked: &'static [Picked],
+    /// Whether its entry tells of the monitors it affects.
+    tells_monitors: bool,
     has_monitor_status: bool,
+    /// How its entry opens, with the record's name and whether a person or a key made the change.
+    opening: fn(&RecordName, bool) -> MarkdownText,
 }
 
 const fn texts(description: &'static str) -> [TextColumn; 4] {
@@ -51,33 +69,63 @@ const fn texts(description: &'static str) -> [TextColumn; 4] {
             column: "title",
             heading: "Title",
             when_empty: "No title provided.",
-            is_markdown: false,
+            shown: Shown::Line,
         },
         TextColumn {
             column: "rootCause",
             heading: "📄 Root Cause",
             when_empty: "Root cause removed.",
-            is_markdown: true,
+            shown: Shown::Markdown,
         },
         TextColumn {
             column: "description",
             heading: description,
             when_empty: "No description provided.",
-            is_markdown: true,
+            shown: Shown::Markdown,
         },
         TextColumn {
             column: "remediationNotes",
             heading: "🎯 Remediation Notes",
             when_empty: "Remediation notes removed.",
-            is_markdown: true,
+            shown: Shown::Markdown,
         },
     ]
 }
 
+/// "✏️ Updated [Incident INC-7](…)." after the name of who made the change, which its message
+/// opens with; "**[Incident INC-7](…) was updated.**" for a change nobody made by hand.
+fn record_opening(name: &RecordName, has_author: bool) -> MarkdownText {
+    let name = name.markdown();
+    if has_author {
+        FeedMarkdown::template(&["✏️ Updated ", "."], &[MarkdownArg::Markdown(&name)])
+    } else {
+        FeedMarkdown::template(&["**", " was updated.**"], &[MarkdownArg::Markdown(&name)])
+    }
+}
+
+/// A monitor's: "✏️ Updated Monitor **[API](…)**.", else "Monitor **[API](…) was updated.**".
+fn monitor_opening(name: &RecordName, has_author: bool) -> MarkdownText {
+    let link = FeedMarkdown::link(MarkdownArg::Text(&name.number), &name.link);
+    if has_author {
+        FeedMarkdown::template(
+            &["✏️ Updated Monitor **", "**."],
+            &[MarkdownArg::Markdown(&link)],
+        )
+    } else {
+        FeedMarkdown::template(
+            &["Monitor **", " was updated.**"],
+            &[MarkdownArg::Markdown(&link)],
+        )
+    }
+}
+
+const INCIDENT_TEXTS: [TextColumn; 4] = texts("Incident Description");
+const ALERT_TEXTS: [TextColumn; 4] = texts("Alert Description");
+
 const INCIDENT: Edits = Edits {
     entry_type: "IncidentUpdated",
-    custom_fields: "IncidentCustomField",
-    texts: texts("Incident Description"),
+    custom_fields: Some("IncidentCustomField"),
+    texts: &INCIDENT_TEXTS,
     picked: &[
         Picked {
             column: "postmortemStatusId",
@@ -92,26 +140,55 @@ const INCIDENT: Edits = Edits {
             kind: WorkspaceUpdateKind::SeverityChanges,
         },
     ],
+    tells_monitors: true,
     has_monitor_status: true,
+    opening: record_opening,
 };
 
 const ALERT: Edits = Edits {
     entry_type: "AlertUpdated",
-    custom_fields: "AlertCustomField",
-    texts: texts("Alert Description"),
+    custom_fields: Some("AlertCustomField"),
+    texts: &ALERT_TEXTS,
     picked: &[Picked {
         column: "alertSeverityId",
         relation: "alertSeverity",
         heading: "⚠️ Alert Severity",
         kind: WorkspaceUpdateKind::SeverityChanges,
     }],
+    tells_monitors: true,
     has_monitor_status: false,
+    opening: record_opening,
+};
+
+/// A monitor's name and description, both shown as typed, and its labels (`MONITOR_FIELDS`).
+const MONITOR: Edits = Edits {
+    entry_type: "MonitorUpdated",
+    custom_fields: None,
+    texts: &[
+        TextColumn {
+            column: "name",
+            heading: "Name",
+            when_empty: "No name provided.",
+            shown: Shown::Line,
+        },
+        TextColumn {
+            column: "description",
+            heading: "Monitor Description",
+            when_empty: "No description provided.",
+            shown: Shown::Lines,
+        },
+    ],
+    picked: &[],
+    tells_monitors: false,
+    has_monitor_status: false,
+    opening: monitor_opening,
 };
 
 const fn edits_of(record: WorkspaceEventType) -> Option<&'static Edits> {
     match record {
         WorkspaceEventType::Incident => Some(&INCIDENT),
         WorkspaceEventType::Alert => Some(&ALERT),
+        WorkspaceEventType::Monitor => Some(&MONITOR),
         _ => None,
     }
 }
@@ -123,7 +200,9 @@ fn is_told(edits: &Edits, column: &str) -> bool {
             .picked
             .iter()
             .any(|picked| picked.column == column || picked.relation == column)
-        || matches!(column, "labels" | "customFields" | "monitors" | "monitor")
+        || column == "labels"
+        || edits.custom_fields.is_some() && column == "customFields"
+        || edits.tells_monitors && matches!(column, "monitors" | "monitor")
         || edits.has_monitor_status
             && matches!(column, "changeMonitorStatusToId" | "changeMonitorStatusTo")
 }
@@ -136,11 +215,17 @@ pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map
     if !written.keys().any(|column| is_told(edits, column)) {
         return None;
     }
-    let mut select = columns(&["_id", "projectId", "customFields"]);
-    for text in &edits.texts {
+    let mut select = columns(&["_id", "projectId"]);
+    if edits.custom_fields.is_some() {
+        select.insert("customFields".to_string(), json!(true));
+    }
+    for text in edits.texts {
         select.insert(text.column.to_string(), json!(true));
     }
-    let mut relations: Vec<&str> = vec!["labels", "monitors", "monitor"];
+    let mut relations: Vec<&str> = vec!["labels"];
+    if edits.tells_monitors {
+        relations.extend(["monitors", "monitor"]);
+    }
     relations.extend(edits.picked.iter().map(|picked| picked.relation));
     if edits.has_monitor_status {
         relations.push("changeMonitorStatusTo");
@@ -191,7 +276,7 @@ fn section(heading: &str, said: MarkdownArg<'_>) -> String {
 }
 
 fn text_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said) {
-    for text in &edits.texts {
+    for text in edits.texts {
         let read = |row: &PgRow| {
             let value = text_of(row, text.column).unwrap_or_default();
             value.replace("\r\n", "\n").trim().to_string()
@@ -200,17 +285,21 @@ fn text_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said) {
         if now == read(before) {
             continue;
         }
-        let markdown = FeedMarkdown::as_markdown(&now);
+        let markdown = match text.shown {
+            Shown::Markdown => FeedMarkdown::as_markdown(&now),
+            Shown::Lines => FeedMarkdown::multiline_text(&now),
+            Shown::Line => MarkdownText::default(),
+        };
         said.add(
             WorkspaceUpdateKind::Edits,
             section(
                 text.heading,
                 if now.is_empty() {
                     MarkdownArg::Text(text.when_empty)
-                } else if text.is_markdown {
-                    MarkdownArg::Markdown(&markdown)
-                } else {
+                } else if text.shown == Shown::Line {
                     MarkdownArg::Text(&now)
+                } else {
+                    MarkdownArg::Markdown(&markdown)
                 },
             ),
         );
@@ -479,8 +568,9 @@ impl Said {
 }
 
 impl RecordFeeds {
-    /// Writes in an incident's or an alert's feed what an edit changed of it, and posts it in its
-    /// channels. `before` is the record as [`select_to_tell`] read it before the edit.
+    /// Writes in an incident's, an alert's or a monitor's feed what an edit changed of it, and
+    /// posts it in its channels. `before` is the record as [`select_to_tell`] read it before the
+    /// edit.
     pub async fn tell_edited(
         &self,
         service: &PgService,
@@ -528,31 +618,42 @@ impl RecordFeeds {
         let mut said = Said::default();
         text_changes(edits, before, after, &mut said);
         label_changes(before, after, &mut said);
-        if before.get("customFields") != after.get("customFields") {
-            let fields = custom_fields(service, edits, &record.project_id).await?;
-            custom_field_changes(&fields, before, after, &mut said);
+        if let Some(table) = edits.custom_fields {
+            if before.get("customFields") != after.get("customFields") {
+                let fields = custom_fields(service, table, &record.project_id).await?;
+                custom_field_changes(&fields, before, after, &mut said);
+            }
         }
         picked_changes(edits, before, after, &mut said);
-        monitor_changes(self, record, before, after, &mut said);
+        if edits.tells_monitors {
+            monitor_changes(self, record, before, after, &mut said);
+        }
         if edits.has_monitor_status {
             monitor_status_changes(before, after, &mut said);
         }
         if said.kinds.is_empty() {
             return Ok(());
         }
-        let name = self.name(service, record).await?.markdown();
-        let has_author = props.user_id.as_deref().is_some_and(|id| !id.is_empty())
-            || FeedApiKeyActor::from_props(props).api_key_id.is_some();
-        let opening = if has_author {
-            FeedMarkdown::template(&["✏️ Updated ", "."], &[MarkdownArg::Markdown(&name)])
+        let name = self.name(service, record).await?;
+        let user_id = props.user_id.clone().filter(|id| !id.is_empty());
+        // A monitor's entries are credited to a person alone: an API key's change has no author
+        // (`MonitorFeedService.createMonitorFeedItem`).
+        let is_monitor = record.event_type == WorkspaceEventType::Monitor;
+        let api_key = if is_monitor {
+            FeedApiKeyActor::default()
         } else {
-            FeedMarkdown::template(&["**", " was updated.**"], &[MarkdownArg::Markdown(&name)])
+            FeedApiKeyActor::from_props(props)
         };
-        let entry = RecordEntry::new(edits.entry_type, format!("{opening}{}", said.sections))
+        let has_author = user_id.is_some() || api_key.api_key_id.is_some();
+        let opening = (edits.opening)(&name, has_author);
+        let mut entry = RecordEntry::new(edits.entry_type, format!("{opening}{}", said.sections))
             .color(GRAY_500)
-            .made_by(None, props)
-            .posted_with_author()
-            .as_updates(said.kinds);
+            .made_by_actor(user_id, api_key)
+            .posted_with_author();
+        // A monitor's rules choose no updates: its entries go wherever its messages go.
+        if !is_monitor {
+            entry = entry.as_updates(said.kinds);
+        }
         self.write(service, record, entry).await;
         Ok(())
     }
@@ -614,10 +715,10 @@ impl RecordFeeds {
 
 async fn custom_fields(
     service: &PgService,
-    edits: &Edits,
+    table: &str,
     project_id: &str,
 ) -> Result<Vec<CustomField>, DbError> {
-    let Some(table) = find_table(edits.custom_fields) else {
+    let Some(table) = find_table(table) else {
         return Ok(Vec::new());
     };
     let found = service
@@ -717,6 +818,77 @@ mod tests {
             "\n\n**📝 Custom Fields**:\n\n- **Impact**: Yes\n- **Due**: 2026-12-25\n- **Team**: cleared"
         );
         assert_eq!(said.kinds, [WorkspaceUpdateKind::CustomFields]);
+    }
+
+    #[test]
+    fn a_monitor_s_edit_says_its_name_and_description_as_typed_and_its_labels() {
+        let before = row(json!({
+            "name": "API", "description": "Checks the API", "labels": [],
+            "customFields": { "Team": "SRE" },
+        }));
+        let after = row(json!({
+            "name": "API *v2*", "description": "Checks\r\nthe *API*",
+            "labels": [{ "_id": "l1", "name": "eu" }], "customFields": { "Team": "Web" },
+        }));
+        let mut said = Said::default();
+        text_changes(&MONITOR, &before, &after, &mut said);
+        label_changes(&before, &after, &mut said);
+        assert_eq!(
+            said.sections,
+            "\n\n**Name**:\n\nAPI \\*v2\\*\
+             \n\n**Monitor Description**:\n\nChecks\nthe \\*API\\*\
+             \n\n**🏷️ Labels**:\n\n- eu"
+        );
+        assert_eq!(said.kinds, [WorkspaceUpdateKind::Edits]);
+        let mut emptied = Said::default();
+        text_changes(&MONITOR, &after, &row(json!({ "name": "" })), &mut emptied);
+        assert_eq!(
+            emptied.sections,
+            "\n\n**Name**:\n\nNo name provided.\n\n**Monitor Description**:\n\nNo description provided."
+        );
+    }
+
+    #[test]
+    fn a_monitor_s_entry_opens_with_its_name_linked() {
+        let name = RecordName::new(
+            "Monitor",
+            "API [eu]",
+            "https://ou.test/dashboard/p/monitors/m",
+        );
+        assert_eq!(
+            monitor_opening(&name, true).as_str(),
+            "✏️ Updated Monitor **[API \\[eu\\]](https://ou.test/dashboard/p/monitors/m)**."
+        );
+        assert_eq!(
+            monitor_opening(&name, false).as_str(),
+            "Monitor **[API \\[eu\\]](https://ou.test/dashboard/p/monitors/m) was updated.**"
+        );
+        let incident = RecordName::new(
+            "Incident",
+            "INC-7",
+            "https://ou.test/dashboard/p/incidents/i",
+        );
+        assert_eq!(
+            record_opening(&incident, false).as_str(),
+            "**[Incident INC-7](https://ou.test/dashboard/p/incidents/i) was updated.**"
+        );
+    }
+
+    #[test]
+    fn a_monitor_s_edit_reads_its_texts_and_labels_alone() {
+        let monitor = WorkspaceEventType::Monitor;
+        assert_eq!(
+            select_to_tell(monitor, &row(json!({ "customFields": {} }))),
+            None
+        );
+        assert_eq!(
+            select_to_tell(monitor, &row(json!({ "monitorSteps": {} }))),
+            None
+        );
+        let select = select_to_tell(monitor, &row(json!({ "labels": [] }))).unwrap_or_default();
+        let mut read: Vec<&str> = select.keys().map(String::as_str).collect();
+        read.sort_unstable();
+        assert_eq!(read, ["_id", "description", "labels", "name", "projectId"]);
     }
 
     #[test]

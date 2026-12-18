@@ -290,3 +290,13 @@ fn the_docker_swarm_policy_says_what_node_says() -> TestResult {
 fn the_proxmox_policy_says_what_node_says() -> TestResult {
     holds_to_node(include_str!("fixtures/proxmox.json"))
 }
+
+#[test]
+fn the_govc_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/govc.json"))
+}
+
+#[test]
+fn the_ceph_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/ceph.json"))
+}

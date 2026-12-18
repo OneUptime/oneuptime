@@ -7,10 +7,12 @@
 //! enforces it on the argv it received before it spawns anything, as Node's agent did with its
 //! byte-identical copy. It is pure, and builds wherever Rust's standard library does.
 
+pub mod ceph;
 pub mod core;
 mod docker;
 pub mod docker_engine;
 pub mod docker_swarm;
+pub mod govc;
 pub mod host;
 pub mod policy;
 pub mod proxmox;

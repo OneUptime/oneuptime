@@ -430,6 +430,7 @@ export const INSTALLATION_HEALTH_CHECK_COMPONENTS: Readonly<
     InstallationHealthComponent.Delivery,
   [InstallationHealthCheck.Version]: null,
   // The checklist's steps are about several parts, each its own.
+  [InstallationHealthCheck.WorkspaceApps]: null,
   [InstallationHealthCheck.ServerSetup]: null,
 };
 

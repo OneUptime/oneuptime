@@ -277,6 +277,20 @@ async fn answer(
                 }
                 response
             }
+            // Merge requests people linked: 7 merged (as a squash), 8 open.
+            ("GET", "/projects/101/merge_requests/7") => json_answer(
+                StatusCode::OK,
+                json!({
+                    "iid": 7,
+                    "state": "merged",
+                    "merge_commit_sha": null,
+                    "squash_commit_sha": "89abcdef0123456789abcdef0123456789abcdef",
+                    "merged_at": "2026-12-02T10:00:00Z",
+                }),
+            ),
+            ("GET", "/projects/101/merge_requests/8") => {
+                json_answer(StatusCode::OK, json!({"iid": 8, "state": "opened"}))
+            }
             ("GET", "/projects/101/repository/files/src%2Fa.ts")
                 if query.contains("ref=develop&") =>
             {
@@ -356,6 +370,11 @@ async fn answer(
                     json!({"tree": [{"type": "blob", "path": file}], "truncated": is_first}),
                 )
             }
+            // A pull request a person linked: 12, open.
+            ("GET", "/repos/ada/app/pulls/12") => json_answer(
+                StatusCode::OK,
+                json!({"number": 12, "state": "open", "merged": false}),
+            ),
             ("GET", "/repos/ada/app/contents/jobs/run.go")
                 if query.contains("ref=release%2F1&") =>
             {

@@ -54,6 +54,9 @@ use ou_domain_platform::data_observability::metric_rows::{
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
+use ou_domain_platform::security_case_pull_request_follower::{
+    SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
+};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -403,6 +406,21 @@ pub async fn start_with_auth(
         &deps,
         Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
     );
+    // The pull requests people link to security cases, followed on their code hosts with the
+    // reader that checked them when they were linked; a change shows on the case's page at once.
+    executors.register_job(
+        FOLLOW_LINKED_PULL_REQUESTS_JOB,
+        Arc::new(
+            SecurityCasePullRequestFollower::new(
+                pool.clone(),
+                Arc::new(crate::database::linked_pull_request_reader(
+                    env,
+                    &composition.database.service(),
+                )),
+            )
+            .with_realtime(composition.database.emitters().realtime),
+        ),
+    );
     register_wave4_executors(
         &mut executors,
         pool.clone(),
@@ -725,6 +743,12 @@ fn executor_deps_watching(
         .with_extended_channel_source(Some(Arc::new(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
+            ),
+        )))
+        .with_workspace_app_source(Some(Arc::new(
+            ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+                composition.datastores.postgres.clone(),
+                |name| composition.env.get(name).map(str::to_string),
             ),
         ))),
     );
@@ -1352,8 +1376,20 @@ fn pull_request_sync(
         Some(ai_service),
         crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
     ));
-    if let Some(github_app) = crate::features::github_app(env) {
-        sync = sync.with_github_app(Arc::new(github_app));
+    let github_app = crate::features::github_app(env).map(Arc::new);
+    // What a merged or closed pull request teaches its repository is kept in the shared cache.
+    sync = sync.with_lessons(
+        ou_ai::code_fix::lessons::capture::LessonCapture::new(
+            ou_ai::code_fix::lessons::store::LessonStore::new(
+                composition.datastores.cache_backend(),
+            ),
+            composition.datastores.postgres.clone(),
+            composition.database.service(),
+        )
+        .with_github_app(github_app.clone()),
+    );
+    if let Some(github_app) = github_app {
+        sync = sync.with_github_app(github_app);
     }
     sync
 }
