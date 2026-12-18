@@ -11,6 +11,7 @@ pub mod ceph;
 pub mod cloud;
 pub mod cloud_catalog;
 pub mod core;
+pub mod database;
 mod docker;
 pub mod docker_engine;
 pub mod docker_swarm;
