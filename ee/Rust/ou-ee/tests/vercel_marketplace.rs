@@ -2733,7 +2733,7 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
         .webhook("deployment.succeeded", deployed)
         .await?;
     assert!(monitors_in(&cloud, &project).await?.is_empty());
-    assert!(cloud.asked().is_empty());
+    assert!(without_monitors.asked().is_empty(), "the domain is not looked up");
     // Disconnected with no monitor: the connection is forgotten.
     let disconnected =
         json!({ "installationId": INSTALLATION, "resourceId": first["id"], "projectId": "prj_1" });
