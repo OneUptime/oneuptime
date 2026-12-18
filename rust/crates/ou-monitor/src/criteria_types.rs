@@ -24,6 +24,9 @@ use crate::server_process_watch::{
     ProcessPresence,
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+pub use ou_monitor_text::monitor_types::{
+    is_metric_backed_monitor_type, METRIC_BACKED_MONITOR_TYPES,
+};
 use serde_json::{Map, Value};
 
 /// Monitor type constants matching Node's `MonitorType` enum values verbatim.
@@ -61,23 +64,6 @@ pub mod monitor_type {
     pub const STORAGE_ARRAY: &str = "Storage Array";
     pub const IOT_DEVICE: &str = "IoT Device";
 }
-
-/// All 13 metric-backed monitor types (`MonitorTypeHelper.getMetricBackedMonitorTypes`).
-pub const METRIC_BACKED_MONITOR_TYPES: [&str; 13] = [
-    monitor_type::METRICS,
-    monitor_type::KUBERNETES,
-    monitor_type::DOCKER,
-    monitor_type::HOST,
-    monitor_type::PODMAN,
-    monitor_type::DOCKER_SWARM,
-    monitor_type::PROXMOX,
-    monitor_type::OPENSTACK,
-    monitor_type::VMWARE,
-    monitor_type::XCP_NG,
-    monitor_type::CEPH,
-    monitor_type::STORAGE_ARRAY,
-    monitor_type::IOT_DEVICE,
-];
 
 /// All 19 telemetry & infrastructure monitor types evaluated on schedule against ClickHouse.
 pub const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
@@ -122,11 +108,6 @@ pub const INFRASTRUCTURE_MONITOR_TYPES: [&str; 12] = [
 /// Returns `true` if `mt` is an infrastructure monitor type.
 pub fn is_infrastructure_monitor_type(mt: &str) -> bool {
     INFRASTRUCTURE_MONITOR_TYPES.contains(&mt)
-}
-
-/// Returns `true` if `mt` is a metric-backed monitor type.
-pub fn is_metric_backed_monitor_type(mt: &str) -> bool {
-    METRIC_BACKED_MONITOR_TYPES.contains(&mt)
 }
 
 /// Returns `true` if `mt` is evaluated by `TelemetryMonitorEvaluator` against ClickHouse.

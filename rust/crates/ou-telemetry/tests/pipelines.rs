@@ -25,7 +25,7 @@ use ou_telemetry::pipelines::{
 };
 use ou_telemetry::pipelines::{
     compared_scrub_rule_key, does_scrub_rule_find, does_scrub_rule_find_under_key,
-    is_sensitive_attribute_key, ScrubRuleKeyMatcher,
+    is_sensitive_attribute_key, ScrubRuleKeyMatcher, LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH,
 };
 use ou_telemetry::scrub_built_in_patterns::{
     does_key_name, utf16_ranges_to_bytes, BuiltInFinder, CREDIT_CARD_PATTERN_SOURCE,
@@ -438,11 +438,16 @@ async fn fail_closed_scrubbing_all_10_patterns_3_actions_and_sidecars() -> TestR
         log.attributes.get("api_key").map(String::as_str),
         Some(SCRUB_REDACTED_TEXT)
     );
-    // Sidecars populated: SecurityAddressVaultV1, SecurityUserVaultV1, ScrubRuleValueCountV1
-    assert!(!sidecars.address_vault.is_empty());
-    assert_eq!(sidecars.address_vault[0].address, "203.0.113.7");
-    assert!(!sidecars.user_vault.is_empty());
+    // What the rules changed is counted; a Hash rule keeps nothing of what it hid, neither the
+    // address nor the user behind their tokens.
     assert!(!sidecars.value_counts.is_empty());
+    assert!(log
+        .attributes
+        .get("enduser.id")
+        .is_some_and(|token| token.starts_with("[HASHED:")));
+    let kept = format!("{sidecars:?}");
+    assert!(!kept.contains("203.0.113.7"), "{kept}");
+    assert!(!kept.contains("alice@example.com"), "{kept}");
 
     // Trace scrubbing covers name, status_message, attributes, events, links!
     let compiled_traces = TraceScrubRuleService::load_compiled(&store, "proj-1").await?;
@@ -476,7 +481,12 @@ async fn fail_closed_scrubbing_all_10_patterns_3_actions_and_sidecars() -> TestR
         span.attributes.get("password").map(String::as_str),
         Some(SCRUB_REDACTED_TEXT)
     );
-    assert!(!trace_sidecars.address_vault.is_empty());
+    assert!(span
+        .links
+        .first()
+        .and_then(|link| link["attributes"]["client.ip"].as_str())
+        .is_some_and(|token| token.starts_with("[HASHED:")));
+    assert!(!format!("{trace_sidecars:?}").contains("198.51.100.9"));
 
     // Verify canonicalize_ip, hash token non-all-digit guarantee, and mask helpers
     assert_eq!(canonicalize_ip("::ffff:192.0.2.5"), "192.0.2.5");
@@ -1253,8 +1263,9 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         || 0.0
     ));
 
-    // 3. Scrubbing edge cases: empty/invalid custom regex skipped, empty NamedKeys skipped,
-    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email
+    // 3. Scrubbing edge cases: empty custom regex skipped, empty NamedKeys skipped,
+    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email.
+    //    (A custom regex no matcher runs hides values whole: its own test below.)
     let edge_scrub = compile_scrub_rules(vec![
         ScrubRule {
             id: "empty-custom".into(),
@@ -1266,17 +1277,6 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             service_id: None,
             attribute_keys: vec![],
             sort_order: 1,
-        },
-        ScrubRule {
-            id: "invalid-custom".into(),
-            name: "does not compile".into(),
-            pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("(".into()),
-            scrub_action: ScrubActionType::Redact,
-            fields_to_scrub: ScrubFieldsTarget::Both,
-            service_id: None,
-            attribute_keys: vec![],
-            sort_order: 2,
         },
         ScrubRule {
             id: "empty-named".into(),
@@ -4698,8 +4698,8 @@ fn an_ip_address_rule_hides_what_data_security_calls_an_ip_address() {
     }
 }
 
-/// An address is one spelling for every way it is written, for its Hash token, its mask and the
-/// address vault (`ScrubIpAddress.canonicalize`, `ScrubIpAddress.mask`).
+/// An address is one spelling for every way it is written, for its Hash token and its mask
+/// (`ScrubIpAddress.canonicalize`, `ScrubIpAddress.mask`).
 #[test]
 fn an_address_is_one_spelling_however_it_is_written() {
     for (written, canonical) in [
@@ -4725,7 +4725,7 @@ fn an_address_is_one_spelling_however_it_is_written() {
         scrub_mask_value("１９２．０．２．１", ScrubPatternType::IpAddress),
         "***.***.***.***"
     );
-    // A Hash rule's token and the vault's address are those of the address written plainly.
+    // A Hash rule's token is that of the address written plainly.
     let rules = compile_scrub_rules(vec![scrub_rule_of(
         ScrubPatternType::IpAddress,
         ScrubActionType::Hash,
@@ -4740,14 +4740,8 @@ fn an_address_is_one_spelling_however_it_is_written() {
         log.body.as_deref(),
         Some(format!("GET http://[{token}]/a").as_str())
     );
-    assert_eq!(
-        sidecars
-            .address_vault
-            .iter()
-            .map(|entry| entry.address.as_str())
-            .collect::<Vec<_>>(),
-        ["2001:db8::1"]
-    );
+    // Nothing of the address is kept beside its token.
+    assert!(!format!("{sidecars:?}").contains("2001:db8::1"));
 }
 
 /// A Named Attributes rule hides the whole value of an event's or a link's attribute it names, a
@@ -4954,4 +4948,160 @@ fn a_sensitive_keys_rule_hides_the_secrets_inside_a_spans_json_texts_lists_and_m
             "payload": r#"{"client_secret":"[REDACTED]","scope":"read"}"#,
         })
     );
+}
+
+#[test]
+fn a_custom_pattern_with_a_look_around_hides_what_it_hid_in_node() {
+    // Saved under Node, whose matcher ran look-aheads and look-behinds: the rule still hides
+    // what it hid there, and only that.
+    assert_eq!(
+        custom_scrub(r"(?<=password=)\S+", "login password=hunter2 user=ada").as_deref(),
+        Some("login password=[REDACTED] user=ada")
+    );
+    assert_eq!(
+        custom_scrub(
+            r"(?<=token: )\w+(?= end)",
+            "token: abc123 end, token: zz9 more"
+        )
+        .as_deref(),
+        Some("token: [REDACTED] end, token: zz9 more")
+    );
+    // A negative look-behind: a key that is not a public one.
+    assert_eq!(
+        custom_scrub(r"(?<!pk_)key_[0-9]+", "key_1 pk_key_2 key_3").as_deref(),
+        Some("[REDACTED] pk_key_2 [REDACTED]")
+    );
+    // A look-behind of any length, as JavaScript's.
+    assert_eq!(
+        custom_scrub(r"(?<=secret\s*=\s*)\w+", "secret =  s3cr3t; secret=x").as_deref(),
+        Some("secret =  [REDACTED]; secret=[REDACTED]")
+    );
+    // Nothing to hide: the text stays as it was.
+    assert_eq!(
+        custom_scrub(r"(?<=password=)\S+", "no secrets here").as_deref(),
+        Some("no secrets here")
+    );
+
+    // The readers lookup asks the same matcher.
+    let rule = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(?<=password=)\S+".into()),
+        scrub_action: ScrubActionType::Mask,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    assert!(does_scrub_rule_find(&rule[0], "password=hunter2"));
+    assert!(!does_scrub_rule_find(&rule[0], "hunter2"));
+
+    // Attributes and a span's texts are read the same way.
+    let mut log = make_log(
+        "ok",
+        "INFO",
+        9,
+        &[("http.url", "/login?password=hunter2"), ("user", "ada")],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rule, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        log.attributes.get("http.url").map(String::as_str),
+        Some("/login?password=h*****2")
+    );
+    assert_eq!(log.attributes.get("user").map(String::as_str), Some("ada"));
+    let mut span = make_span("GET /login?password=hunter2", "SPAN_KIND_SERVER", &[]);
+    TraceScrubRuleService::scrub_span(&mut span, &rule, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(span.name.as_deref(), Some("GET /login?password=h*****2"));
+}
+
+#[test]
+fn a_custom_pattern_no_matcher_here_runs_hides_every_value_it_reads() {
+    // A back-reference, which Node's matcher refused too, or a pattern nothing compiles: the
+    // rule is not skipped as though it hid nothing; each value it reads is hidden whole.
+    for pattern in [r"(\w)\1", r"(?<k>\w)\k<k>", "(?<=a"] {
+        assert_eq!(
+            custom_scrub(pattern, "aa bb password=hunter2").as_deref(),
+            Some("[REDACTED]"),
+            "{pattern}"
+        );
+        assert_eq!(custom_scrub(pattern, "").as_deref(), Some(""), "{pattern}");
+    }
+    let rule = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(\w)\1".into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Attributes,
+        service_id: None,
+        attribute_keys: vec!["http.url".into()],
+        sort_order: 1,
+    }]);
+    let mut log = make_log(
+        "body is not read",
+        "INFO",
+        9,
+        &[("http.url", "/a?b=c"), ("user", "ada")],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rule, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(log.body.as_deref(), Some("body is not read"));
+    assert_eq!(
+        log.attributes.get("http.url").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(log.attributes.get("user").map(String::as_str), Some("ada"));
+}
+
+#[test]
+fn a_look_around_search_that_cannot_finish_hides_the_value_whole() {
+    // Every `a` may be read two ways: past the matcher's limit, the value is hidden whole
+    // (Node's "a scrub rule scrubs the whole value"), and quickly.
+    let started = Instant::now();
+    let long = format!("keep {}!", "a".repeat(64));
+    assert_eq!(
+        custom_scrub(r"(?:a|(?=a)a)*b", &long).as_deref(),
+        Some("[REDACTED]")
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Within its limit the same pattern hides only its match.
+    assert_eq!(
+        custom_scrub(r"(?:a|(?=a)a)*b", "x aab y").as_deref(),
+        Some("x [REDACTED] y")
+    );
+
+    // A pattern that keeps running past its limit takes a batch's work no further: after
+    // LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH such searches it hides what it reads whole, unread.
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(?:a|(?=a)a)*b".into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Attributes,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let overruns = usize::try_from(LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH).unwrap_or(usize::MAX);
+    let keys: Vec<String> = (0..overruns).map(|n| format!("a{n}")).collect();
+    let mut attributes: Vec<(&str, &str)> =
+        keys.iter().map(|k| (k.as_str(), long.as_str())).collect();
+    attributes.push(("z", "x aab y"));
+    let mut log = make_log("ok", "INFO", 9, &attributes);
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    for key in &keys {
+        assert_eq!(
+            log.attributes.get(key).map(String::as_str),
+            Some(SCRUB_REDACTED_TEXT)
+        );
+    }
+    assert_eq!(
+        log.attributes.get("z").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
 }

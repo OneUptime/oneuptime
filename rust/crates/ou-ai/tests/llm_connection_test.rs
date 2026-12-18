@@ -433,6 +433,207 @@ async fn an_azure_test_says_which_credential_or_role_is_missing() -> Result<(), 
     Ok(())
 }
 
+const VERTEX_ACCOUNT: &str = "reader@my-project-123456.iam.gserviceaccount.com";
+
+/// A service account key of the test's own, made when it runs: no key is committed.
+fn vertex_key() -> Result<String, String> {
+    use aws_lc_rs::encoding::AsDer as _;
+    use base64::Engine as _;
+    let pair = aws_lc_rs::signature::RsaKeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        .map_err(|error| error.to_string())?;
+    let der: aws_lc_rs::encoding::Pkcs8V1Der<'_> =
+        pair.as_der().map_err(|error| error.to_string())?;
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    Ok(json!({
+        "type": "service_account",
+        "client_email": VERTEX_ACCOUNT,
+        "private_key": format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"),
+        "token_uri": "https://oauth2.googleapis.com/token"
+    })
+    .to_string())
+}
+
+/// Cloud Monitoring with a day of Gemini in us-central1, or a sign-in Google refuses.
+fn vertex_project(refuse: bool) -> Arc<FakeApi> {
+    FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        if path == "/token" {
+            if refuse {
+                return Ok(answer(
+                    400,
+                    &json!({ "error": "invalid_grant", "error_description": "Invalid JWT Signature." }),
+                ));
+            }
+            return Ok(answer(
+                200,
+                &json!({ "access_token": "vertex-token-0123456789", "expires_in": 3599, "token_type": "Bearer" }),
+            ));
+        }
+        if request.header_value("Authorization") != Some("Bearer vertex-token-0123456789") {
+            return Ok(answer(
+                401,
+                &json!({ "error": { "status": "UNAUTHENTICATED" } }),
+            ));
+        }
+        let filter = query_of(request, "filter").unwrap_or_default();
+        let resource =
+            json!({ "labels": { "model_user_id": "gemini-2.5-flash", "location": "us-central1" } });
+        let hour = |end: &str, value: &str| json!({ "interval": { "startTime": "", "endTime": end }, "value": { "int64Value": value } });
+        Ok(match path.as_str() {
+            "/v3/projects/my-project-123456/timeSeries" if filter.contains("token_count") => {
+                answer(
+                    200,
+                    &json!({ "timeSeries": [
+                        { "metric": { "labels": { "type": "input" } }, "resource": resource,
+                          "points": [hour("2026-12-17T10:00:00Z", "4000"), hour("2026-12-17T11:00:00Z", "1000")] },
+                        { "metric": { "labels": { "type": "output" } }, "resource": resource,
+                          "points": [hour("2026-12-17T10:00:00Z", "800")] }
+                    ]}),
+                )
+            }
+            "/v3/projects/my-project-123456/timeSeries" => answer(
+                200,
+                &json!({ "timeSeries": [
+                    { "metric": { "labels": {} }, "resource": resource,
+                      "points": [hour("2026-12-17T10:00:00Z", "9")] }
+                ]}),
+            ),
+            other => answer(404, &json!({ "error": format!("no {other}") })),
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_vertex_ai_project_is_tested_as_its_service_account() -> Result<(), String> {
+    let key = vertex_key()?;
+    let settings = validate_settings(
+        TestedProvider::GoogleVertexAi,
+        object(json!({ "projectId": "my-project-123456" })),
+        object(json!({ "serviceAccountJson": key })),
+        true,
+    )?;
+    let api = vertex_project(false);
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    let counts = result.counts.clone().unwrap_or_default();
+    assert_eq!(
+        (
+            counts.models,
+            counts.projects,
+            counts.people,
+            counts.api_keys
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(counts.input_tokens, 5000.0);
+    assert_eq!(counts.output_tokens, 800.0);
+    assert_eq!(counts.requests, 9.0);
+    assert_eq!(counts.resources, None);
+
+    let requests = api.requests();
+    assert_eq!(requests.len(), 3, "one sign-in for both reads");
+    let sign_in = &requests[0];
+    assert_eq!(sign_in.url, "https://oauth2.googleapis.com/token");
+    assert_eq!(
+        field_of(sign_in, "grant_type").as_deref(),
+        Some("urn:ietf:params:oauth:grant-type:jwt-bearer")
+    );
+    let tokens = &requests[1];
+    assert!(
+        tokens.url.starts_with(
+            "https://monitoring.googleapis.com/v3/projects/my-project-123456/timeSeries?"
+        ),
+        "{}",
+        tokens.url
+    );
+    assert_eq!(
+        query_of(tokens, "filter").as_deref(),
+        Some("metric.type=\"aiplatform.googleapis.com/publisher/online_serving/token_count\"")
+    );
+    // The last 7 UTC days, up to the last whole hour.
+    assert_eq!(
+        query_of(tokens, "interval.startTime").as_deref(),
+        Some("2026-12-12T00:00:00.000Z")
+    );
+    assert_eq!(
+        query_of(tokens, "interval.endTime").as_deref(),
+        Some("2026-12-18T05:00:00.000Z")
+    );
+    assert_eq!(
+        query_of(tokens, "aggregation.alignmentPeriod").as_deref(),
+        Some("3600s")
+    );
+    let grouped: Vec<String> = url::Url::parse(&tokens.url)
+        .map(|url| {
+            url.query_pairs()
+                .filter(|(name, _)| name == "aggregation.groupByFields")
+                .map(|(_, value)| value.into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        grouped,
+        [
+            "resource.label.model_user_id",
+            "resource.label.location",
+            "metric.label.type"
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_vertex_ai_key_google_refuses_says_what_to_do() -> Result<(), String> {
+    let key = vertex_key()?;
+    let settings = validate_settings(
+        TestedProvider::GoogleVertexAi,
+        object(json!({ "projectId": "my-project-123456" })),
+        object(json!({ "serviceAccountJson": key })),
+        true,
+    )?;
+    let result = test_connection(&settings, vertex_project(true).as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail, "{result:?}");
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(
+        answered["failureKind"],
+        json!("authentication"),
+        "{answered}"
+    );
+    assert_eq!(
+        result.message,
+        format!("Google Cloud Monitoring refused the service account {VERTEX_ACCOUNT} (400, invalid_grant) while signing in: Invalid JWT Signature. The key may have been deleted or disabled, or may have expired: create a new key and save it again.")
+    );
+    assert!(!result.message.contains("PRIVATE KEY"));
+
+    // Settings Google would refuse are refused before anyone is asked.
+    for (config, secrets, said) in [
+        (
+            json!({ "projectId": "My Project" }),
+            json!({ "serviceAccountJson": key }),
+            "Project ID must be a Google Cloud project id: 6-30 lowercase letters, digits and hyphens, such as my-project-123456.",
+        ),
+        (
+            json!({ "projectId": "my-project-123456" }),
+            json!({ "serviceAccountJson": "not json" }),
+            "Service account key (JSON) must be a JSON object.",
+        ),
+        (
+            json!({ "projectId": "my-project-123456" }),
+            json!({ "serviceAccountJson": "{}" }),
+            "Service account JSON must contain client_email and private_key as strings.",
+        ),
+    ] {
+        let refused = validate_settings(
+            TestedProvider::GoogleVertexAi,
+            object(config),
+            object(secrets),
+            true,
+        );
+        assert_eq!(refused.err().as_deref(), Some(said));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_refused_key_fails_and_never_says_the_key() -> Result<(), String> {
     let api = FakeApi::new(|_, _| {
