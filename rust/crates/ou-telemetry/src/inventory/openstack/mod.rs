@@ -10,6 +10,7 @@
 //! kept, so a batch may say as little as it has.
 
 pub mod control_plane;
+pub mod events;
 mod finish;
 mod folds;
 pub mod instances;
@@ -587,6 +588,8 @@ async fn write_parts(
     if finish::has_container_cluster_project_to_join(due) {
         cloud.reconcile_container_cluster_projects(pool).await?;
     }
+    // A part this scrape just told the inventory about may have an event waiting.
+    events::apply_pending_state_changes(pool, project_id, cloud_id, Utc::now()).await;
     if !large_clouds::is_recount_due(cloud_id) {
         cloud.mark_seen(pool, None).await;
         return Ok(None);
