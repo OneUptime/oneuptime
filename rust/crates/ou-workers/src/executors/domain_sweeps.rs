@@ -353,20 +353,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (25)
+            // DataSecurity (19): the other six run in `ou-domain-platform`
             "DataSecurity:AiEvaluateIssue"
             | "DataSecurity:AssessExposure"
             | "DataSecurity:DecideDataTypes"
-            | "DataSecurity:Discover"
             | "DataSecurity:DiscoverDataTypes"
-            | "DataSecurity:DiscoverProject"
             | "DataSecurity:DraftRecords"
             | "DataSecurity:DraftRecordsOfProcessing"
-            | "DataSecurity:EvaluateAll"
-            | "DataSecurity:EvaluateProject"
-            | "DataSecurity:GroupIssues"
             | "DataSecurity:JudgeFindings"
-            | "DataSecurity:NotifyOwners"
             | "DataSecurity:ProposeOwnerRules"
             | "DataSecurity:ProposeProjectStoreOwners"
             | "DataSecurity:ProposeStoreOwners"

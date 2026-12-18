@@ -34,6 +34,9 @@ const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const DEFAULT_GOOGLE_MEET_API_BASE: &str = "https://meet.googleapis.com/v2";
 const VIDEO_CALL_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const TOKEN_REFRESH_MARGIN_SECS: i64 = 120;
+/// How long after a call starts its provider is first asked for its transcript
+/// (`CALL_TRANSCRIPT_FIRST_FETCH_AFTER_MS`).
+const FIRST_TRANSCRIPT_FETCH_AFTER: ChronoDuration = ChronoDuration::minutes(10);
 
 /// Endpoints and OAuth client credentials used by video-call creation and transcripts.
 #[derive(Debug, Clone)]
@@ -112,8 +115,6 @@ pub struct CreatedVideoCall {
     pub join_url: String,
     /// External provider meeting / space ID (used later for transcripts).
     pub external_meeting_id: Option<String>,
-    /// OAuth account ID whose sign-in owns this meeting's transcript (Zoom/Google/Microsoft).
-    pub transcript_sign_in_account_id: Option<String>,
 }
 
 /// Infers `VideoCallProvider` from a pasted join URL (`#14449` Finding 3).
@@ -619,7 +620,7 @@ pub async fn create_meeting_for_connection(
     title: &str,
     record_and_transcribe: bool,
 ) -> Result<CreatedVideoCall, String> {
-    let (provider, access_token, api_base, account_id, config) =
+    let (provider, access_token, api_base, _, config) =
         resolve_connection_access_token(service, endpoints, account_locks, connection_id).await?;
     let client = http_client()?;
     let topic = if title.trim().is_empty() {
@@ -673,16 +674,24 @@ pub async fn create_meeting_for_connection(
                 provider,
                 join_url,
                 external_meeting_id: ext_id,
-                transcript_sign_in_account_id: account_id,
             }
         }
         "GoogleMeet" => {
             let base = endpoints.google_meet_api_base_url.trim_end_matches('/');
             let url = format!("{base}/spaces");
+            let access_type = non_empty_str(&config, "accessType")
+                .filter(|access| ["TRUSTED", "OPEN"].contains(access))
+                .unwrap_or("TRUSTED");
+            let mut space = json!({ "accessType": access_type, "entryPointAccess": "ALL" });
+            if record_and_transcribe {
+                // Every time people meet in it is transcribed, on Workspace editions that can.
+                space["artifactConfig"] =
+                    json!({ "transcriptionConfig": { "autoTranscriptionGeneration": "ON" } });
+            }
             let resp = client
                 .post(&url)
                 .bearer_auth(&access_token)
-                .json(&json!({}))
+                .json(&json!({ "config": space }))
                 .send()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -707,7 +716,6 @@ pub async fn create_meeting_for_connection(
                 provider,
                 join_url,
                 external_meeting_id: space_name,
-                transcript_sign_in_account_id: account_id,
             }
         }
         "MicrosoftTeams" => {
@@ -746,7 +754,6 @@ pub async fn create_meeting_for_connection(
                 provider,
                 join_url,
                 external_meeting_id: ext_id,
-                transcript_sign_in_account_id: account_id,
             }
         }
         other => return Err(format!("Cannot create meeting for provider '{other}'.")),
@@ -765,128 +772,6 @@ pub async fn create_meeting_for_connection(
     .await;
 
     Ok(created)
-}
-
-/// Resolves a Google Meet `conferenceRecords/{id}` name from a `spaces/{id}` name
-/// (`GET /v2/conferenceRecords?filter=space.name="{space}"`, `#14449` Finding 5).
-pub async fn lookup_google_meet_conference_by_space(
-    endpoints: &VideoCallProviderEndpoints,
-    access_token: &str,
-    space_or_conference: &str,
-) -> Result<Option<String>, String> {
-    let trimmed = space_or_conference.trim();
-    if trimmed.starts_with("conferenceRecords/") {
-        return Ok(Some(trimmed.to_owned()));
-    }
-    let space_name = if trimmed.starts_with("spaces/") {
-        trimmed.to_owned()
-    } else {
-        format!("spaces/{trimmed}")
-    };
-    let client = http_client()?;
-    let base = endpoints.google_meet_api_base_url.trim_end_matches('/');
-    let mut url = Url::parse(&format!("{base}/conferenceRecords")).map_err(|e| e.to_string())?;
-    url.query_pairs_mut()
-        .append_pair("filter", &format!("space.name=\"{space_name}\""));
-    let resp = client
-        .get(url)
-        .bearer_auth(access_token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Google Meet conferenceRecords lookup returned HTTP {}",
-            resp.status()
-        ));
-    }
-    let payload: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let conf_name = payload
-        .get("conferenceRecords")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|rec| rec.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Ok(conf_name)
-}
-
-/// Fetches a Google Meet transcript by resolving `spaces/...` -> `conferenceRecords/...` first
-/// and then reading `/{conferenceRecord}/transcripts` and `/entries` (`#14449` Finding 5).
-pub async fn fetch_google_meet_transcript_text(
-    endpoints: &VideoCallProviderEndpoints,
-    access_token: &str,
-    space_or_conference: &str,
-) -> Result<Option<String>, String> {
-    let Some(conference_name) =
-        lookup_google_meet_conference_by_space(endpoints, access_token, space_or_conference)
-            .await?
-    else {
-        return Ok(None);
-    };
-    let client = http_client()?;
-    let base = endpoints.google_meet_api_base_url.trim_end_matches('/');
-    let list_url = format!("{base}/{conference_name}/transcripts");
-    let resp = client
-        .get(&list_url)
-        .bearer_auth(access_token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Google Meet transcripts list returned HTTP {}",
-            resp.status()
-        ));
-    }
-    let list_json: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let Some(transcript_name) = list_json
-        .get("transcripts")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|t| t.get("name"))
-        .and_then(Value::as_str)
-    else {
-        return Ok(None);
-    };
-    let entries_url = format!("{base}/{transcript_name}/entries");
-    let entries_resp = client
-        .get(&entries_url)
-        .bearer_auth(access_token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !entries_resp.status().is_success() {
-        return Err(format!(
-            "Google Meet transcript entries returned HTTP {}",
-            entries_resp.status()
-        ));
-    }
-    let entries_json: Value = entries_resp.json().await.map_err(|e| e.to_string())?;
-    let lines: Vec<String> = entries_json
-        .get("transcriptEntries")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|e| {
-                    let text = e.get("text").and_then(Value::as_str)?.trim();
-                    if text.is_empty() {
-                        return None;
-                    }
-                    let speaker = e
-                        .get("participant")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Speaker");
-                    Some(format!("{speaker}: {text}"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if lines.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(lines.join("\n")))
-    }
 }
 
 /// Builds a Slack huddle URL (`https://app.slack.com/huddle/{teamId}/{channelId}`)
@@ -1084,6 +969,8 @@ impl ModelHooks for VideoCallCreateHooks {
         .await
         .map_err(DbError::BadData)?;
 
+        let can_ask_for_transcript = matches!(created.provider.as_str(), "Zoom" | "GoogleMeet")
+            && created.external_meeting_id.is_some();
         create_by
             .data
             .insert("provider".to_owned(), Value::String(created.provider));
@@ -1099,23 +986,18 @@ impl ModelHooks for VideoCallCreateHooks {
                 .data
                 .insert("externalMeetingId".to_owned(), Value::String(ext_id));
         }
-        if self.is_incident {
-            if let Some(acct_id) = created.transcript_sign_in_account_id {
-                create_by.data.insert(
-                    "transcriptSignInAccountId".to_owned(),
-                    Value::String(acct_id),
-                );
-            }
-            if record_and_transcribe {
-                create_by.data.insert(
-                    "transcriptFetchStatus".to_owned(),
-                    Value::String("Pending".to_owned()),
-                );
-                create_by.data.insert(
-                    "transcriptFetchNextAttemptAt".to_owned(),
-                    Value::String((Utc::now() + ChronoDuration::minutes(5)).to_rfc3339()),
-                );
-            }
+        // Its transcript is asked for once the call is over
+        // (`VideoCall:GetIncidentCallTranscripts`). Microsoft Teams lets apps read only those of
+        // meetings on a calendar, which this one is not on.
+        if record_and_transcribe && can_ask_for_transcript {
+            create_by.data.insert(
+                "transcriptFetchStatus".to_owned(),
+                Value::String("Waiting".to_owned()),
+            );
+            create_by.data.insert(
+                "transcriptFetchNextAttemptAt".to_owned(),
+                Value::String((Utc::now() + FIRST_TRANSCRIPT_FETCH_AFTER).to_rfc3339()),
+            );
         }
         Ok(OnCreate::new(create_by))
     }

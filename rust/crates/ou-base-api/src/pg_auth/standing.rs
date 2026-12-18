@@ -279,7 +279,7 @@ impl PgAuthResolver {
     }
 
     /// `GlobalConfigService.getRequireSsoForLogin`: the server's own Require SSO to Sign In.
-    async fn global_require_sso(&self) -> Result<bool, DbError> {
+    pub(super) async fn global_require_sso(&self) -> Result<bool, DbError> {
         let pool = self.pool.clone();
         self.require_sso
             .get_or_load(

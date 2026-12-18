@@ -217,7 +217,8 @@ fn server_alert_tests(
             .with_env(env.clone())
             .with_billing_enabled(crate::billing_enabled(env))
             .with_enterprise_edition(edition.is_enterprise())
-            .with_mail_service(mail_service);
+            .with_mail_service(mail_service)
+            .with_trial_gate(database.trial_gate());
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
 }
 

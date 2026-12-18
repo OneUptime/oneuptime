@@ -9,6 +9,9 @@
 //!   `AlwaysAskWrites` Data Security human-approval refusals, tenant/RBAC permission checks,
 //!   and 10-attempt restricted-column stripping on read retries.
 
+use crate::always_ask::{
+    asks_in_every_mode_refusal, describe_writes_that_ask_a_person, find_always_ask_changes,
+};
 use async_trait::async_trait;
 use ou_db_pg::UserPermission;
 use ou_schema_ir::{ch_tables, find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
@@ -371,9 +374,7 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "add_monitors_to_status_page",
     "who_is_told",
     // Closed loop (ClosedLoopTools)
-    "list_ai_insights",
     "list_code_tasks",
-    "list_auto_remediation_suggestions",
     "get_ai_outcomes",
     "get_pull_request_production_verdict",
     // Each waits on its run route holding what Node checked before a run: #14674, #14675.
@@ -440,13 +441,21 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         return held;
     }
     match toolset {
-        "sre" => name.starts_with("sre_") || name == "get_ai_investigation",
+        "sre" => {
+            name.starts_with("sre_")
+                || matches!(
+                    name,
+                    "get_ai_investigation"
+                        | "list_ai_insights"
+                        | "list_auto_remediation_suggestions"
+                )
+        }
         "closed-loop" => matches!(
             name,
             "get_ai_investigation"
                 | "list_ai_insights"
                 | "list_code_tasks"
-                | "list_auto_remediations"
+                | "list_auto_remediation_suggestions"
                 | "record_deployment"
                 | "start_code_task"
                 | "trigger_runbook"
@@ -461,6 +470,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "resolve_incident"
                         | "add_incident_note"
                         | "oneuptime_move_in_list"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "alerts" => {
@@ -472,6 +482,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "resolve_alert"
                         | "add_alert_note"
                         | "oneuptime_move_in_list"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "monitors" => {
@@ -491,7 +502,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                     | "ServiceLevelObjective"
                     | "TelemetryException"
                     | "Host"
-            ) || name == "record_deployment"
+            ) || matches!(name, "record_deployment" | "list_ai_insights")
         }
         "on-call" => {
             table.starts_with("OnCallDuty")
@@ -744,74 +755,6 @@ fn collation_key(name: &str) -> Vec<u32> {
             other => 100 + u32::from(other),
         })
         .collect()
-}
-
-// ============================================================================
-// 2. AlwaysAskWrites Safety Guard (Data Security Human-Approval Refusal)
-// ============================================================================
-
-/// How the refusal of a write OneUptime asks a person about, in every mode, begins
-/// (`ASKS_IN_EVERY_MODE_REFUSAL_PREFIX`): the tool handler reads it to tell the agent not to
-/// retry, nor to make the change another way.
-///
-/// Which writes those are is the port's own short list below; Node reads them from
-/// `AIAlwaysAskChanges`, with the page each is made on, which is not ported (follow-up), and
-/// the words after this opening are the port's own until it is.
-pub const ASKS_IN_EVERY_MODE_REFUSAL_PREFIX: &str =
-    "Not done: OneUptime asks a person before this, in every mode.";
-
-/// What the agent is told to do after that refusal (`ASKS_IN_EVERY_MODE_SUGGESTION`).
-pub const ASKS_IN_EVERY_MODE_SUGGESTION: &str = "Do not retry this tool, and do not make the same change another way. Tell the person it needs their approval in OneUptime, and give them the page the error names: its own button, or Ask AI there, shows them the change first.";
-
-/// Checks whether a record write violates `AlwaysAskWrites` (high-risk Data Security mutations).
-pub fn check_always_ask_writes(
-    table_name: &str,
-    operation: McpOperation,
-    data: Option<&Map<String, Value>>,
-) -> Result<(), String> {
-    match (table_name, operation) {
-        ("DataSecurityIssue", McpOperation::Update) => {
-            if let Some(status) = data
-                .and_then(|d| d.get("status"))
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-            {
-                if matches!(
-                    status.as_str(),
-                    "accepted" | "riskaccepted" | "risk_accepted"
-                ) {
-                    return Err(format!(
-                        "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Accepting a Data Security risk cannot be done over MCP. Open Data Security → Issues in OneUptime."
-                    ));
-                }
-            }
-        }
-        ("DataSecurityFinding", McpOperation::Update) => {
-            let suppressed_bool = data
-                .and_then(|d| d.get("isSuppressed"))
-                .and_then(Value::as_bool)
-                == Some(true);
-            let suppressed_status = data
-                .and_then(|d| d.get("status"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case("suppressed"));
-            if suppressed_bool || suppressed_status {
-                return Err(format!(
-                    "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Suppressing a Data Security finding must be reviewed in the OneUptime UI."
-                ));
-            }
-        }
-        (
-            "DataSecurityResidencyRule" | "DataSecurityComplianceSetting",
-            McpOperation::Create | McpOperation::Update | McpOperation::Delete,
-        ) => {
-            return Err(format!(
-                "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Changing Data Security compliance/residency policy ({table_name}) must be done by a person in OneUptime."
-            ));
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 // ============================================================================
@@ -1091,7 +1034,7 @@ impl McpCatalog {
                     })
                 })
                 .collect();
-            return Some(json!({
+            let mut described = json!({
                 "kind": "postgres",
                 "tableName": pg.table_name,
                 "singularName": pg.singular_name,
@@ -1101,7 +1044,11 @@ impl McpCatalog {
                 "tenantColumn": pg.tenant_column,
                 "accessControlColumn": pg.access_control_column,
                 "columns": cols
-            }));
+            });
+            if let Some(asks) = describe_writes_that_ask_a_person(pg.table_name) {
+                described["asksAPerson"] = Value::String(asks);
+            }
+            return Some(described);
         }
         if let Some(ch) = ou_schema_ir::find_ch_table(table_name) {
             let cols: Vec<Value> = ch
@@ -1740,6 +1687,20 @@ pub fn extract_update_data(arguments: &Map<String, Value>) -> Option<Map<String,
     extract_record_data(None, arguments)
 }
 
+/// The columns a create or an update tool writes; a delete writes none.
+pub(crate) fn extract_written(
+    table_name: &str,
+    operation: McpOperation,
+    arguments: &Map<String, Value>,
+) -> Map<String, Value> {
+    match operation {
+        McpOperation::Create => extract_create_data(table_name, arguments),
+        McpOperation::Update => extract_update_data(arguments),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
 /// The owners a create of an incident or an alert starts with, as the create's misc data
 /// (`buildCreateData`, `readOwnerIds`): each list of user or team IDs, each ID once, refused
 /// before anything is saved when one is not an ID. Empty for any other table.
@@ -1940,13 +1901,23 @@ impl McpToolBackend for InMemoryMcpBackend {
     ) -> Result<Value, String> {
         Self::enforce_rbac(tool, ctx)?;
 
-        // Always-Ask Data Security writes guard
+        // What a person is asked before, in every mode (always_ask)
         if let Some(ref table_name) = tool.table_name {
-            let written = match tool.operation {
-                McpOperation::Create => extract_create_data(table_name, arguments),
-                _ => extract_update_data(arguments),
-            };
-            check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
+            let stored = ctx
+                .project_id
+                .clone()
+                .zip(arguments.get("id").and_then(Value::as_str))
+                .and_then(|(project, id)| {
+                    let records = self.records.read();
+                    let record = records.get(&(project, table_name.clone()))?.get(id)?;
+                    record.as_object().cloned()
+                });
+            let written = extract_written(table_name, tool.operation, arguments);
+            let found =
+                find_always_ask_changes(table_name, tool.operation, &written, stored.as_ref());
+            if let Some(each) = found.first() {
+                return Err(asks_in_every_mode_refusal(each.change, &tool.name, None));
+            }
         }
 
         // Built-in discovery & meta tools

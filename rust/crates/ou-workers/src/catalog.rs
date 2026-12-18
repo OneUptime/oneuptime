@@ -537,7 +537,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// what discovery found and provision alert policies' monitors through the services' hooks,
 /// its network controller and device management connections' reads store what Meraki and the
 /// device management services list,
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
+/// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
+/// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
 /// to, `ou_telemetry_jobs` meters telemetry usage and publishes it as metrics, erases the
 /// session recordings people ask to have erased, publishes the session replay budgets and works
@@ -608,6 +610,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryUsage:MeterTelemetryUsage",
     "TelemetryUsage:PublishTelemetryUsageMetrics",
+    "VideoCall:DeleteTranscriptsOfRemovedSignIns",
+    "VideoCall:GetIncidentCallTranscripts",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].
