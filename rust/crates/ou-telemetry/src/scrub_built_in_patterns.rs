@@ -51,7 +51,7 @@ use ou_data_classifier::text_readings::{
     find_detector_ranges, find_in_every_reading, merge_ranges, ReadingNeeds, TextRange,
     TextReadings,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// An Email Address rule's own pattern (`SCRUB_RULE_BUILT_IN_PATTERNS`): each part of the address
@@ -427,6 +427,25 @@ impl BuiltInFinder {
         if text.is_empty() || !self.may_find_in(text, hinted) {
             return Vec::new();
         }
+        // On ASCII with no "%", no "+" and no "--", an address has one reading, as written, which
+        // its own pattern alone reads (`findEmailAddressRanges`): read on the text's own bytes, a
+        // 16 MiB log line among them.
+        if self == Self::Email
+            && text.is_ascii()
+            && !text.contains(['%', '+'])
+            && !text.contains("--")
+        {
+            return EMAIL_PATTERN
+                .ascii
+                .as_ref()
+                .map(|ascii| {
+                    ascii
+                        .find_iter(text)
+                        .map(|found| (found.start(), found.end()))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
         let units = JsString::from(text);
         utf16_ranges_to_bytes(text, &self.find_in_units(units.as_js(), hinted))
     }
@@ -505,23 +524,48 @@ pub fn utf16_ranges_to_bytes(text: &str, ranges: &[(usize, usize)]) -> Vec<(usiz
     if ranges.is_empty() {
         return Vec::new();
     }
-    let mut boundaries: Vec<(usize, usize)> = Vec::with_capacity(text.len() + 1);
+    // Text of ASCII alone: a code unit is a byte.
+    if text.is_ascii() {
+        return ranges
+            .iter()
+            .copied()
+            .filter(|&(start, end)| start < end && end <= text.len())
+            .collect();
+    }
+    // Every bound, in order, placed in one pass over the text: where a character starts at it, or
+    // where the text ends.
+    let mut bounds: Vec<usize> = ranges
+        .iter()
+        .flat_map(|&(start, end)| [start, end])
+        .collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    let mut placed: HashMap<usize, usize> = HashMap::with_capacity(bounds.len());
+    let mut pending = bounds.iter().peekable();
     let mut units = 0usize;
     for (byte, character) in text.char_indices() {
-        boundaries.push((units, byte));
+        while let Some(&&bound) = pending.peek() {
+            if bound > units {
+                break;
+            }
+            if bound == units {
+                placed.insert(bound, byte);
+            }
+            pending.next();
+        }
+        if pending.peek().is_none() {
+            break;
+        }
         units += character.len_utf16();
     }
-    boundaries.push((units, text.len()));
-    let byte_at = |unit: usize| {
-        boundaries
-            .binary_search_by_key(&unit, |&(at, _)| at)
-            .ok()
-            .and_then(|index| boundaries.get(index))
-            .map(|&(_, byte)| byte)
-    };
+    for &bound in pending {
+        if bound == units {
+            placed.insert(bound, text.len());
+        }
+    }
     ranges
         .iter()
-        .filter_map(|&(start, end)| Some((byte_at(start)?, byte_at(end)?)))
+        .filter_map(|&(start, end)| Some((*placed.get(&start)?, *placed.get(&end)?)))
         .filter(|(start, end)| start < end)
         .collect()
 }
