@@ -609,6 +609,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_HOST",
       type: SettingType.String,
+      description:
+        "A ClickHouse endpoint the server sends its reads to: dashboards, searches and the analytics API. Inserts, deletes, migrations, what acts on what it reads, and the reads of ClickHouse's own system tables still go to CLICKHOUSE_HOST. Unset, everything goes to CLICKHOUSE_HOST.",
+      helm: "externalClickhouse.readReplica.host",
     },
     {
       name: "CLICKHOUSE_READ_MAX_BYTES_TO_READ",
@@ -625,20 +628,29 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_PASSWORD.",
+      helm: "externalClickhouse.readReplica.password",
     },
     {
       name: "CLICKHOUSE_READ_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description: "The port of CLICKHOUSE_READ_HOST; unset, CLICKHOUSE_PORT.",
+      helm: "externalClickhouse.readReplica.port",
     },
     {
       name: "CLICKHOUSE_READ_USER",
       type: SettingType.String,
+      description: "CLICKHOUSE_READ_USERNAME's other name, which it wins over.",
       isSecret: true,
     },
     {
       name: "CLICKHOUSE_READ_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_USER.",
       isSecret: true,
+      helm: "externalClickhouse.readReplica.username",
     },
     {
       name: "CLICKHOUSE_SHARDING_KEY",
@@ -714,7 +726,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. Unset or 0, no limit.",
+        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. The queue's listeners and the sessions that hold a job's lock keep theirs open. 0, no limit.",
+      defaultValue: "300000",
       min: 0,
     },
     {

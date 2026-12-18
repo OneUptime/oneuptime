@@ -107,7 +107,10 @@ impl CoreDomainConfig {
     /// - `BILLING_ENABLED`, exactly `true`, and
     ///   `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` (10, from 0);
     /// - the `NOTIFICATION_VERIFICATION_*` codes' expiry (15 minutes),
-    ///   attempts (5) and resend cooldown (60 seconds).
+    ///   attempts (5) and resend cooldown (60 seconds);
+    /// - the Slack and Microsoft Teams apps' settings (`SLACK_APP_*`,
+    ///   `MICROSOFT_TEAMS_APP_*`, `MICROSOFT_TEAMS_CLOUD`), with
+    ///   `ENCRYPTION_SECRET`, which their health entries are marked with.
     ///
     /// Whether master admins must sign in with two-factor authentication is
     /// no setting: it is read from `GlobalConfig` whenever it is asked, as
@@ -156,6 +159,13 @@ impl CoreDomainConfig {
             update_channel: ou_workers::update_check::ReleaseChannel::from_setting(
                 env.get("UPDATE_CHANNEL"),
             ),
+            slack_app: ou_notifications::workspace_app_health::SlackAppSettings::from_lookup(
+                |name| env.get(name).map(str::to_string),
+            ),
+            microsoft_teams_app:
+                ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::from_lookup(
+                    |name| env.get(name).map(str::to_string),
+                ),
         }
     }
 }

@@ -256,3 +256,61 @@ async fn a_batch_larger_than_a_post_may_be_goes_in_several() -> TestResult {
     assert_eq!(seen, [0, 1, 2, 3, 4, 5, 6, 7]);
     Ok(())
 }
+
+/// What a process hands the writers is counted as Node's writer client counted it: the bytes as
+/// written (`raw`) and, gzipped, as sent (`gzip`), and each batch split before it was posted, by
+/// table; the write-ahead log's flush of it counts too. The counters are this process's, and
+/// nextest runs each test in a process of its own.
+#[tokio::test]
+async fn what_is_handed_to_the_writers_is_counted_by_its_bytes_and_its_splits() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{
+        FANIN_FLUSH_COUNT, PERSISTED_ROWS, WRITER_FORWARD_BYTES, WRITER_FORWARD_SPLITS_COUNT,
+    };
+    let writer = writer(|_| 200).await?;
+    let directory = tempfile::tempdir()?;
+    let rows: String = (0..8).map(|n| format!("{{\"row\":{n}}}\n")).collect();
+    let log = log_of(&directory, &[("LogItemV3", &rows)])?;
+    let settings = [
+        ("TELEMETRY_WRITER_MAX_BODY_BYTES", "25"),
+        ("TELEMETRY_WRITER_COMPRESS", "false"),
+    ];
+    forwarding(&writer.url, &settings)?
+        .flush_wal_detailed(&log)
+        .await?;
+    let posted: usize = writer.posts.lock().iter().map(|post| post.body.len()).sum();
+    let bytes = |encoding: &'static str| {
+        WRITER_FORWARD_BYTES.sum_of(&[("db.collection.name", "LogItemV3"), ("encoding", encoding)])
+    };
+    assert_eq!(bytes("raw"), posted as f64);
+    assert_eq!(bytes("gzip"), 0.0);
+    // Eight rows in posts of two: halved three times.
+    assert_eq!(
+        WRITER_FORWARD_SPLITS_COUNT.sum_of(&[("db.collection.name", "LogItemV3")]),
+        3.0
+    );
+    assert_eq!(
+        FANIN_FLUSH_COUNT.sum_of(&[("db.collection.name", "LogItemV3"), ("outcome", "success")]),
+        1.0
+    );
+    // The writers, not this process, put the rows in ClickHouse.
+    assert_eq!(
+        PERSISTED_ROWS.sum_of(&[("db.collection.name", "LogItemV3")]),
+        0.0
+    );
+
+    // A batch large enough to be gzipped counts as sent, too.
+    let big: String = (0..200)
+        .map(|n| format!("{{\"row\":{n},\"padding\":\"{}\"}}\n", "x".repeat(40)))
+        .collect();
+    let directory = tempfile::tempdir()?;
+    let log = log_of(&directory, &[("SpanItemV3", &big)])?;
+    forwarding(&writer.url, &[])?
+        .flush_wal_detailed(&log)
+        .await?;
+    let gzipped =
+        WRITER_FORWARD_BYTES.sum_of(&[("db.collection.name", "SpanItemV3"), ("encoding", "gzip")]);
+    let raw =
+        WRITER_FORWARD_BYTES.sum_of(&[("db.collection.name", "SpanItemV3"), ("encoding", "raw")]);
+    assert!(gzipped > 0.0 && gzipped < raw, "{gzipped} {raw}");
+    Ok(())
+}

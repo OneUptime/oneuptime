@@ -647,8 +647,11 @@ pub fn clickhouse_client_with_env(
     config.tls_client_pem = settings.tls.as_ref().and_then(|tls| tls.client_pem.clone());
     config.insert_settings = ClickHouseInsertSettings::from_env(env);
     // How inserts are compressed, the requests open at once, how long an
-    // idle connection is kept and the ceilings of reads (#14400).
-    for warning in config.apply_env(env) {
+    // idle connection is kept and the ceilings of reads (#14400), and where
+    // reads go when CLICKHOUSE_READ_HOST names an endpoint (#14692).
+    let mut warnings = config.apply_env(env);
+    config.read_endpoint = settings.read_endpoint(env, &mut warnings);
+    for warning in warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     ClickHouseClient::new(config)

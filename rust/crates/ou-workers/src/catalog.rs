@@ -530,8 +530,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// read, its cloud cost reports read each reader's costs from ClickHouse, its cloud cost views
 /// get a group per value of their tag or per owner team, its cloud savings make changes in
 /// customers' clouds (stops, resizes, clean-ups), its cloud tag watch catches the resources
-/// missing a required tag and tells their people, it publishes the telemetry ingestion budgets
-/// as metrics, its
+/// missing a required tag and tells their people, its cloud stream reader reads the event hubs
+/// an Azure connection streams its metrics and logs to, it publishes the telemetry ingestion
+/// budgets as metrics, its
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their
 /// certificates and `HOST`'s from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
@@ -543,9 +544,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
-/// to and closes a closed case's alerts in them, runs scheduled hunts as the people who set
-/// them, and, for Data Security, finds each project's data stores, evaluates them, samples their
-/// content, groups their issues and tells their owners
+/// to and closes a closed case's alerts in them, follows the pull requests linked to security
+/// cases on their code hosts, runs scheduled hunts as the people who set them, and, for Data
+/// Security, finds each project's data stores, evaluates them, samples their content, groups
+/// their issues and tells their owners
 /// (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
@@ -577,6 +579,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:WatchCloudTags",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "CloudStream:ReadDueEventHubs",
+    "CloudStream:ReadEventHubs",
     "CoreSSL:EnsurePrimaryHostCertificate",
     "DashboardCerts:CheckOrderStatus",
     "DashboardCerts:CheckSslProvisioningStatus",
@@ -622,6 +626,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Rum:PublishSessionReplayBudgetMetrics",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "SecurityCases:CloseSourceAlerts",
+    "SecurityCases:FollowLinkedPullRequests",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
     "SecurityHunts:RunScheduledHunts",

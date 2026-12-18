@@ -10,6 +10,8 @@
 //! event it did not take. A destination that fell more than a day behind starts again from there.
 //! What OneUptime read from a SIEM is never sent back to it, and the setup test's events to none.
 
+pub mod catalog;
+pub mod destination_test;
 pub mod send;
 pub mod siems;
 

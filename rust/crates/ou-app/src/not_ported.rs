@@ -140,7 +140,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
+        answer: "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet.",
         routes: &[
             "GET /api/setup-health",
             "GET /api/setup-health/record",
@@ -167,7 +167,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/bi-connections/:id/refresh-alert",
             "POST /api/data-observability/bi-connections/:id/sync",
             "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/data-products/:id/sync",
             "POST /api/data-observability/lineage/expand",
             "POST /api/data-observability/lineage/map",
             "POST /api/data-observability/pipelines/lineage",
@@ -394,13 +393,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Testing a destination is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-destination/test",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -491,10 +483,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "Monitor",
-        when: &[When::Create, When::Update],
+        when: &[When::Create],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
+        missing: "Wrote a new monitor's first status in its feed in Node's words, and posted it in the Slack, Microsoft Teams, Mattermost and Matrix channels its notification rules open, right after its \"Monitor Created\" message.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicy",
@@ -526,10 +518,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
+        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
     },
     NotPortedHook {
         table: "VMwareVCenter",

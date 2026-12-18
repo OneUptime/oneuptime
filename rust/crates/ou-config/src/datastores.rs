@@ -129,6 +129,60 @@ impl fmt::Debug for ClickHouseSettings {
     }
 }
 
+/// The ClickHouse endpoint the server's reads go to, beside the primary
+/// that takes every other statement (`CLICKHOUSE_READ_*`, the Node release's
+/// `readDataSourceOptions`, #14692).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClickHouseReadEndpoint {
+    /// `CLICKHOUSE_READ_HOST` and `CLICKHOUSE_READ_PORT` (default the
+    /// primary's port), over HTTP or HTTPS as the primary is.
+    pub url: String,
+    /// `CLICKHOUSE_READ_USERNAME`, or `CLICKHOUSE_READ_USER` (default the
+    /// primary's user).
+    pub username: String,
+    /// `CLICKHOUSE_READ_PASSWORD` (default the primary's).
+    pub password: String,
+}
+
+impl fmt::Debug for ClickHouseReadEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClickHouseReadEndpoint")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl ClickHouseSettings {
+    /// The endpoint reads go to, when `CLICKHOUSE_READ_HOST` names one, as
+    /// the Node release read it: the primary's port, user and password where
+    /// the read endpoint has none of its own. A port that is none is a
+    /// warning, and the primary's.
+    pub fn read_endpoint(
+        &self,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Option<ClickHouseReadEndpoint> {
+        let host = env.get_non_empty("CLICKHOUSE_READ_HOST")?;
+        let scheme = self.url.split("://").next().unwrap_or("http");
+        // `from_env` says what is wrong with the primary's port.
+        let primary_port = env.parse_port("CLICKHOUSE_PORT", 8123, &mut Vec::new());
+        let port = env.parse_port("CLICKHOUSE_READ_PORT", primary_port, warnings);
+        Some(ClickHouseReadEndpoint {
+            url: format!("{scheme}://{host}:{port}"),
+            username: env
+                .get_non_empty("CLICKHOUSE_READ_USERNAME")
+                .or_else(|| env.get_non_empty("CLICKHOUSE_READ_USER"))
+                .unwrap_or_else(|| self.username.clone()),
+            password: env
+                .get("CLICKHOUSE_READ_PASSWORD")
+                .filter(|value| !value.is_empty())
+                .map_or_else(|| self.password.clone(), ToString::to_string),
+        })
+    }
+}
+
 /// Where the datastores are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,6 +297,11 @@ pub const NODE_LOCK_TIMEOUT_MS: u64 = 3_000;
 /// `idle_in_transaction_session_timeout` of the same PostgreSQL.
 pub const NODE_IDLE_IN_TRANSACTION_TIMEOUT_MS: u64 = 60_000;
 
+/// After how long idle PostgreSQL ends a session of the server when
+/// `DATABASE_IDLE_SESSION_TIMEOUT_MS` is unset: Node's 5 minutes, above the
+/// pool's own 30 s, so the pool closes a healthy idle connection first.
+pub const NODE_IDLE_SESSION_TIMEOUT_MS: u64 = 300_000;
+
 /// How long the server's pool keeps an idle connection when
 /// `DATABASE_IDLE_TIMEOUT_MS` is unset: Node's 30 s.
 pub const NODE_IDLE_TIMEOUT_MS: u64 = 30_000;
@@ -261,13 +320,13 @@ pub const NODE_KEEPALIVE_INITIAL_DELAY_MS: u64 = 10_000;
 /// the pool's own timings. Unset, most are Node's (#14725): an idle
 /// connection is kept 30 s, a connection is replaced at 10 minutes old,
 /// PostgreSQL probes one idle 10 s, statements run without JIT, a statement
-/// waits at most 3 s for a lock, and a transaction may sit idle a minute -
-/// the last two as the PostgreSQL of Docker Compose and of the chart already
-/// set for every session. `statement_timeout` and `idle_session_timeout`
-/// stay off unless they are set: what runs longer than Node's limits, and the
-/// sessions that hold an advisory lock while their job works, are not ready
-/// for them yet (#14725). They hold the server's pool, never `oneuptime
-/// migrate`'s.
+/// waits at most 3 s for a lock, a transaction may sit idle a minute - these
+/// two as the PostgreSQL of Docker Compose and of the chart already set for
+/// every session - and PostgreSQL ends a session idle 5 minutes (the queue's
+/// listeners and the sessions that hold a job's advisory lock keep theirs
+/// open). `statement_timeout` stays off unless it is set: what runs longer
+/// than Node's 30 s is not ready for it yet (#14725). They hold the server's
+/// pool, never `oneuptime migrate`'s.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostgresSessionSettings {
     /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; 0 or unset, none.
@@ -278,7 +337,7 @@ pub struct PostgresSessionSettings {
     /// `idle_in_transaction_session_timeout`; unset, Node's minute; 0, none.
     pub idle_in_transaction_session_timeout_ms: u64,
     /// `DATABASE_IDLE_SESSION_TIMEOUT_MS`: `idle_session_timeout`
-    /// (PostgreSQL 14 or later); 0 or unset, none.
+    /// (PostgreSQL 14 or later); unset, Node's 5 minutes; 0, none.
     pub idle_session_timeout_ms: u64,
     /// `DATABASE_DISABLE_JIT`: `jit = off`, as unset (Node's default); false,
     /// the server's own.
@@ -315,7 +374,8 @@ impl PostgresSessionSettings {
             lock_timeout_ms: read("DATABASE_LOCK_TIMEOUT_MS").unwrap_or(NODE_LOCK_TIMEOUT_MS),
             idle_in_transaction_session_timeout_ms: read("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS")
                 .unwrap_or(NODE_IDLE_IN_TRANSACTION_TIMEOUT_MS),
-            idle_session_timeout_ms: read("DATABASE_IDLE_SESSION_TIMEOUT_MS").unwrap_or(0),
+            idle_session_timeout_ms: read("DATABASE_IDLE_SESSION_TIMEOUT_MS")
+                .unwrap_or(NODE_IDLE_SESSION_TIMEOUT_MS),
             keepalive_initial_delay_ms: read("DATABASE_KEEPALIVE_INITIAL_DELAY_MS")
                 .unwrap_or(NODE_KEEPALIVE_INITIAL_DELAY_MS),
             idle_timeout_ms: Some(read("DATABASE_IDLE_TIMEOUT_MS").unwrap_or(NODE_IDLE_TIMEOUT_MS)),
@@ -433,6 +493,69 @@ mod tests {
         assert_eq!(config.clickhouse.database, "telemetry");
         assert_eq!(config.clickhouse.cluster, "prod");
         assert_eq!(config.clickhouse.sharding_key.as_deref(), Some("rand()"));
+    }
+
+    #[test]
+    fn clickhouse_reads_go_to_the_endpoint_clickhouse_read_host_names() {
+        let endpoint_of = |pairs: &[(&str, &str)]| {
+            let mut all = vec![
+                ("CLICKHOUSE_HOST", "ch.internal"),
+                ("CLICKHOUSE_PORT", "8443"),
+                ("CLICKHOUSE_IS_HOST_HTTPS", "true"),
+                ("CLICKHOUSE_USER", "writer"),
+                ("CLICKHOUSE_PASSWORD", "t0ken"),
+            ];
+            all.extend_from_slice(pairs);
+            let env = env(&all);
+            let mut warnings = Vec::new();
+            let endpoint = DatastoreConfig::from_env(&env)
+                .clickhouse
+                .read_endpoint(&env, &mut warnings);
+            (
+                endpoint.map(|at| (at.url, at.username, at.password)),
+                warnings.len(),
+            )
+        };
+        let at = |url: &str, user: &str, password: &str| {
+            Some((url.to_string(), user.to_string(), password.to_string()))
+        };
+        // No host, or a blank one: none, whatever else is set.
+        assert_eq!(endpoint_of(&[("CLICKHOUSE_READ_PORT", "9000")]), (None, 0));
+        assert_eq!(endpoint_of(&[("CLICKHOUSE_READ_HOST", "  ")]), (None, 0));
+        // Only a host: the primary's scheme, port, user and password.
+        assert_eq!(
+            endpoint_of(&[("CLICKHOUSE_READ_HOST", " reads.internal ")]),
+            (at("https://reads.internal:8443", "writer", "t0ken"), 0)
+        );
+        assert_eq!(
+            endpoint_of(&[
+                ("CLICKHOUSE_READ_HOST", "reads.internal"),
+                ("CLICKHOUSE_READ_PORT", "9443"),
+                ("CLICKHOUSE_READ_USER", "older-name"),
+                ("CLICKHOUSE_READ_PASSWORD", "r3ad"),
+            ]),
+            (at("https://reads.internal:9443", "older-name", "r3ad"), 0)
+        );
+        // CLICKHOUSE_READ_USERNAME wins over CLICKHOUSE_READ_USER, as in Node; a
+        // port that is none warns and is the primary's.
+        assert_eq!(
+            endpoint_of(&[
+                ("CLICKHOUSE_READ_HOST", "reads.internal"),
+                ("CLICKHOUSE_READ_USER", "older-name"),
+                ("CLICKHOUSE_READ_USERNAME", "reader"),
+                ("CLICKHOUSE_READ_PORT", "0"),
+            ]),
+            (at("https://reads.internal:8443", "reader", "t0ken"), 1)
+        );
+        // The password is never in what is logged.
+        let env = env(&[
+            ("CLICKHOUSE_READ_HOST", "reads.internal"),
+            ("CLICKHOUSE_READ_PASSWORD", "r3ad-secret"),
+        ]);
+        let endpoint = DatastoreConfig::from_env(&env)
+            .clickhouse
+            .read_endpoint(&env, &mut Vec::new());
+        assert!(!format!("{endpoint:?}").contains("r3ad-secret"));
     }
 
     #[test]
@@ -561,12 +684,13 @@ mod tests {
     }
 
     /// What an install that sets none of them gets (#14725): Node's pool
-    /// timings, JIT off, keepalive probes, lock and idle transaction limits,
-    /// and no statement or idle session limit yet.
+    /// timings, JIT off, keepalive probes, lock, idle transaction and idle
+    /// session limits, and no statement limit yet.
     fn unset_session() -> PostgresSessionSettings {
         PostgresSessionSettings {
             lock_timeout_ms: 3_000,
             idle_in_transaction_session_timeout_ms: 60_000,
+            idle_session_timeout_ms: 300_000,
             disable_jit: true,
             keepalive_initial_delay_ms: 10_000,
             idle_timeout_ms: Some(30_000),
@@ -576,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn unset_session_settings_take_nodes_defaults_but_the_statement_and_idle_session_limits() {
+    fn unset_session_settings_take_nodes_defaults_but_the_statement_limit() {
         let mut warnings = Vec::new();
         let session = PostgresSessionSettings::from_env(&EnvSource::new(), &mut warnings);
         assert_eq!(session, unset_session());
@@ -585,6 +709,7 @@ mod tests {
             vec![
                 ("lock_timeout", "3000".to_string()),
                 ("idle_in_transaction_session_timeout", "60000".to_string()),
+                ("idle_session_timeout", "300000".to_string()),
                 ("tcp_keepalives_idle", "10".to_string()),
                 ("jit", "off".to_string())
             ]
@@ -595,6 +720,7 @@ mod tests {
             &env(&[
                 ("DATABASE_LOCK_TIMEOUT_MS", ""),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", ""),
+                ("DATABASE_IDLE_SESSION_TIMEOUT_MS", ""),
                 ("DATABASE_DISABLE_JIT", ""),
                 ("DATABASE_KEEPALIVE_INITIAL_DELAY_MS", ""),
                 ("DATABASE_IDLE_TIMEOUT_MS", ""),
@@ -613,6 +739,7 @@ mod tests {
             &env(&[
                 ("DATABASE_LOCK_TIMEOUT_MS", "0"),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", "0"),
+                ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "0"),
                 ("DATABASE_DISABLE_JIT", "false"),
                 ("DATABASE_KEEPALIVE_INITIAL_DELAY_MS", "0"),
                 ("DATABASE_IDLE_TIMEOUT_MS", "0"),
@@ -621,9 +748,9 @@ mod tests {
             &mut warnings,
         );
         assert!(warnings.is_empty());
-        // No lock or idle transaction limit, JIT as PostgreSQL has it, the
-        // operating system's keepalive, and connections kept for ever and at
-        // any age.
+        // No lock, idle transaction or idle session limit, JIT as PostgreSQL
+        // has it, the operating system's keepalive, and connections kept for
+        // ever and at any age.
         assert!(session.startup_options().is_empty());
         assert_eq!(session.idle_timeout_ms, Some(0));
         assert_eq!(session.max_lifetime_ms, Some(0));
@@ -678,7 +805,14 @@ mod tests {
             ]),
             &mut warnings,
         );
-        assert_eq!(session, unset_session());
+        // 0 is a whole number: no idle session limit.
+        assert_eq!(
+            session,
+            PostgresSessionSettings {
+                idle_session_timeout_ms: 0,
+                ..unset_session()
+            }
+        );
         let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(
             keys,

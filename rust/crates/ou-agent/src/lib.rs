@@ -8,7 +8,9 @@ pub mod config;
 pub mod containers;
 pub mod data_observability;
 pub mod database_identity;
+pub mod docker_ai;
 pub mod framework;
+pub mod govc_ai;
 pub mod health;
 pub mod host;
 pub mod host_ai;
@@ -22,6 +24,7 @@ pub mod proxmox;
 pub mod redact;
 pub mod resource_ai;
 pub mod severity;
+pub mod spawn_sandbox;
 
 use crate::config::CollectorKind;
 use crate::containers::{ContainerCollector, DockerSwarmCollector};
