@@ -255,7 +255,11 @@ pub fn number_to_string(value: f64) -> String {
         if digits.len() == 1 {
             format!("{digits}e{exponent_sign}{magnitude}")
         } else {
-            format!("{}.{}e{exponent_sign}{magnitude}", &digits[..1], &digits[1..])
+            format!(
+                "{}.{}e{exponent_sign}{magnitude}",
+                &digits[..1],
+                &digits[1..]
+            )
         }
     };
     format!("{sign}{body}")

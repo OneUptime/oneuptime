@@ -341,14 +341,15 @@ impl TtsEngine {
         } else {
             text
         };
-        let clean_text = ou_config::js::substring(
-            ou_config::js::trim(&source.replace('\0', " ")),
-            4096,
-        );
+        let clean_text =
+            ou_config::js::substring(ou_config::js::trim(&source.replace('\0', " ")), 4096);
         let info = self.inspect();
 
         if info.active_engine == TtsBackendKind::Piper {
-            if let Ok(pcm) = self.run_piper(&clean_text, language, &info.piper_voices).await {
+            if let Ok(pcm) = self
+                .run_piper(&clean_text, language, &info.piper_voices)
+                .await
+            {
                 return pcm;
             }
         }
@@ -424,7 +425,11 @@ impl TtsEngine {
         read_wav(tmp_file)
     }
 
-    async fn run_espeak(&self, text: &str, language: Option<&str>) -> Result<Vec<i16>, GatewayError> {
+    async fn run_espeak(
+        &self,
+        text: &str,
+        language: Option<&str>,
+    ) -> Result<Vec<i16>, GatewayError> {
         let clean_lang = language
             .map(ou_config::js::trim)
             .filter(|language| is_safe_language(language))
@@ -443,7 +448,12 @@ impl TtsEngine {
         result
     }
 
-    async fn espeak_to(&self, lang: &str, tmp_file: &Path, text: &str) -> Result<Vec<i16>, GatewayError> {
+    async fn espeak_to(
+        &self,
+        lang: &str,
+        tmp_file: &Path,
+        text: &str,
+    ) -> Result<Vec<i16>, GatewayError> {
         let mut child = Command::new(&self.espeak_binary)
             .arg("-v")
             .arg(lang)

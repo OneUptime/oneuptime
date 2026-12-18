@@ -42,6 +42,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# Certificates for the TLS tests are made when they run: no key is committed.
-rcgen.workspace = true
+# A certificate authority made as the TLS tests run (no key is committed), and
+# a test run again in a child with NODE_EXTRA_CA_CERTS set.
+ou-http-kit = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

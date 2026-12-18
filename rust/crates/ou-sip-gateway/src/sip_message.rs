@@ -191,7 +191,9 @@ pub fn parse_sip_message(raw: &[u8]) -> Result<SipMessage, GatewayError> {
         },
     };
 
-    let mut lines = header_part.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let mut lines = header_part
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
     let start_line = js::trim_string(lines.next().unwrap_or_default());
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -292,7 +294,11 @@ pub fn serialize_sip_response(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Vec<u8> {
-    serialize(format!("SIP/2.0 {status_code} {reason_phrase}"), headers, body)
+    serialize(
+        format!("SIP/2.0 {status_code} {reason_phrase}"),
+        headers,
+        body,
+    )
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -418,7 +424,10 @@ mod tests {
         assert_eq!(parse_cseq_header(Some("12INVITE")), None);
         assert_eq!(parse_cseq_header(Some("INVITE")), None);
         assert_eq!(declared_content_length("SIP/2.0 200 OK\r\nl: 12"), 12);
-        assert_eq!(declared_content_length("SIP/2.0 200 OK\r\nContent-Length :7x"), 7);
+        assert_eq!(
+            declared_content_length("SIP/2.0 200 OK\r\nContent-Length :7x"),
+            7
+        );
         assert_eq!(declared_content_length("SIP/2.0 200 OK\r\nLorem: 5"), 0);
     }
 }

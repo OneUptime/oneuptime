@@ -84,7 +84,8 @@ pub fn detect_dtmf_from_pcm16(samples: &[i16], sample_rate: f64) -> Option<char>
     }
 
     // Twist: the row and column tones must be about as loud as each other.
-    let twist = best_row_power.max(best_col_power) / 1e-9_f64.max(best_row_power.min(best_col_power));
+    let twist =
+        best_row_power.max(best_col_power) / 1e-9_f64.max(best_row_power.min(best_col_power));
     if twist > 12.0 {
         return None;
     }

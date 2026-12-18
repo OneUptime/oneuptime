@@ -56,7 +56,13 @@ fn wav_buffer(sample_rate: u32, channels: u16, frames: &[Vec<i16>]) -> Vec<u8> {
     buf.extend_from_slice(&data_size.to_le_bytes());
     for frame in frames {
         for channel in 0..usize::from(channels) {
-            buf.extend_from_slice(&frame.get(channel).copied().unwrap_or_default().to_le_bytes());
+            buf.extend_from_slice(
+                &frame
+                    .get(channel)
+                    .copied()
+                    .unwrap_or_default()
+                    .to_le_bytes(),
+            );
         }
     }
     buf
@@ -68,8 +74,14 @@ fn g711_round_trips_mulaw_and_alaw_accurately() {
         let mu = mulaw_to_linear(linear_to_mulaw(sample));
         let a = alaw_to_linear(linear_to_alaw(sample));
         let tolerance = f64::from(sample.abs()).mul_add(0.08, 0.0).max(48.0);
-        assert!(f64::from((mu - sample).abs()) <= tolerance, "{sample} -> {mu}");
-        assert!(f64::from((a - sample).abs()) <= tolerance, "{sample} -> {a}");
+        assert!(
+            f64::from((mu - sample).abs()) <= tolerance,
+            "{sample} -> {mu}"
+        );
+        assert!(
+            f64::from((a - sample).abs()) <= tolerance,
+            "{sample} -> {a}"
+        );
     }
     let pcm = generate_sine_tone_pcm16(20.0, 440.0, 8000.0, 12_000.0);
     assert_eq!(decode_mulaw(&encode_mulaw(&pcm)).len(), pcm.len());
@@ -80,8 +92,9 @@ fn g711_round_trips_mulaw_and_alaw_accurately() {
 fn a_16khz_stereo_wav_reads_as_8khz_mono() -> TestResult {
     let frames: Vec<Vec<i16>> = (0..320)
         .map(|i| {
-            let value = (10_000.0 * (2.0 * std::f64::consts::PI * 440.0 * f64::from(i) / 16_000.0).sin())
-                .round() as i16;
+            let value = (10_000.0
+                * (2.0 * std::f64::consts::PI * 440.0 * f64::from(i) / 16_000.0).sin())
+            .round() as i16;
             vec![value, value]
         })
         .collect();
@@ -89,7 +102,10 @@ fn a_16khz_stereo_wav_reads_as_8khz_mono() -> TestResult {
     assert_eq!(pcm.len(), 160);
     assert!((i32::from(pcm[10]) - i32::from(frames[20][0])).abs() < 10);
     let invalid = parse_wav_to_pcm16_mono8k(b"not-a-wav");
-    assert_eq!(invalid.err().map(|e| e.to_string()).as_deref(), Some("Invalid WAV header."));
+    assert_eq!(
+        invalid.err().map(|e| e.to_string()).as_deref(),
+        Some("Invalid WAV header.")
+    );
     Ok(())
 }
 
@@ -99,8 +115,16 @@ fn goertzel_finds_the_12_keys_raw_and_through_mulaw_and_alaw() -> TestResult {
         let key = digit.chars().next();
         let raw = generate_dtmf_tone_pcm16(digit, 60.0, 8000.0)?;
         assert_eq!(detect_dtmf_from_pcm16(&raw, 8000.0), key, "{digit}");
-        assert_eq!(detect_dtmf_from_pcm16(&decode_mulaw(&encode_mulaw(&raw)), 8000.0), key, "{digit}");
-        assert_eq!(detect_dtmf_from_pcm16(&decode_alaw(&encode_alaw(&raw)), 8000.0), key, "{digit}");
+        assert_eq!(
+            detect_dtmf_from_pcm16(&decode_mulaw(&encode_mulaw(&raw)), 8000.0),
+            key,
+            "{digit}"
+        );
+        assert_eq!(
+            detect_dtmf_from_pcm16(&decode_alaw(&encode_alaw(&raw)), 8000.0),
+            key,
+            "{digit}"
+        );
     }
     Ok(())
 }
@@ -109,7 +133,10 @@ fn goertzel_finds_the_12_keys_raw_and_through_mulaw_and_alaw() -> TestResult {
 fn goertzel_rejects_silence_and_one_tone_and_takes_a_key_once() -> TestResult {
     assert_eq!(detect_dtmf_from_pcm16(&[0; 160], 8000.0), None);
     assert_eq!(
-        detect_dtmf_from_pcm16(&generate_sine_tone_pcm16(60.0, 440.0, 8000.0, 10_000.0), 8000.0),
+        detect_dtmf_from_pcm16(
+            &generate_sine_tone_pcm16(60.0, 440.0, 8000.0, 10_000.0),
+            8000.0
+        ),
         None
     );
     assert_eq!(detect_dtmf_from_pcm16(&[0; 40], 8000.0), None);
@@ -200,7 +227,10 @@ fn compact_headers_and_coalesced_or_split_tcp_streams() -> TestResult {
     assert_eq!(first[0].status_code, Some(180));
     assert_eq!(first[0].header("call-id"), Some("call-42@pbx.local"));
     assert_eq!(extract_tag_from_header(first[0].header("to")), "xyz");
-    assert_eq!(parse_cseq_header(first[0].header("cseq")), Some((1, "INVITE".to_string())));
+    assert_eq!(
+        parse_cseq_header(first[0].header("cseq")),
+        Some((1, "INVITE".to_string()))
+    );
 
     let mut rest = remainder;
     rest.extend_from_slice(&combined[split_at..]);
@@ -229,11 +259,19 @@ fn md5_and_sha256_digest_answers_are_right() -> TestResult {
     });
     let ha1 = common::digest_hex(false, "1001:asterisk:secret");
     let ha2 = common::digest_hex(false, "INVITE:sip:+15551234567@asterisk");
-    let expected = common::digest_hex(false, &format!("{ha1}:deadbeef:00000001:11223344:auth:{ha2}"));
-    assert!(answer.contains(&format!("response=\"{expected}\"")), "{answer}");
+    let expected = common::digest_hex(
+        false,
+        &format!("{ha1}:deadbeef:00000001:11223344:auth:{ha2}"),
+    );
+    assert!(
+        answer.contains(&format!("response=\"{expected}\"")),
+        "{answer}"
+    );
     assert!(answer.contains("opaque=\"op1\""));
 
-    let sha = parse_sip_digest_challenge(r#"Digest realm="cucm.corp", nonce="nonce99", algorithm=SHA-256"#)?;
+    let sha = parse_sip_digest_challenge(
+        r#"Digest realm="cucm.corp", nonce="nonce99", algorithm=SHA-256"#,
+    )?;
     let answer = build_sip_digest_authorization(&DigestAnswerInput {
         challenge: &sha,
         username: "svc",
@@ -246,7 +284,10 @@ fn md5_and_sha256_digest_answers_are_right() -> TestResult {
     let ha1 = common::digest_hex(true, "svc:cucm.corp:pw");
     let ha2 = common::digest_hex(true, "INVITE:sip:5000@cucm.corp");
     let expected = common::digest_hex(true, &format!("{ha1}:nonce99:{ha2}"));
-    assert!(answer.contains(&format!("response=\"{expected}\"")), "{answer}");
+    assert!(
+        answer.contains(&format!("response=\"{expected}\"")),
+        "{answer}"
+    );
     assert!(answer.contains("algorithm=SHA-256"));
     Ok(())
 }
@@ -254,7 +295,11 @@ fn md5_and_sha256_digest_answers_are_right() -> TestResult {
 #[tokio::test]
 async fn tts_lists_paired_piper_models_picks_by_language_and_speaks_a_tone() -> TestResult {
     let dir = tempfile::tempdir()?;
-    for name in ["en_US-lessac-medium", "de_DE-thorsten-low", "fr_FR-siwis-medium"] {
+    for name in [
+        "en_US-lessac-medium",
+        "de_DE-thorsten-low",
+        "fr_FR-siwis-medium",
+    ] {
         std::fs::write(dir.path().join(format!("{name}.onnx")), "mock")?;
         std::fs::write(dir.path().join(format!("{name}.onnx.json")), "{}")?;
     }
@@ -267,7 +312,11 @@ async fn tts_lists_paired_piper_models_picks_by_language_and_speaks_a_tone() -> 
     assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
     assert_eq!(
         info.piper_voices,
-        vec!["de_DE-thorsten-low.onnx", "en_US-lessac-medium.onnx", "fr_FR-siwis-medium.onnx"]
+        vec![
+            "de_DE-thorsten-low.onnx",
+            "en_US-lessac-medium.onnx",
+            "fr_FR-siwis-medium.onnx"
+        ]
     );
     assert!(info.orphaned_piper_voices.is_empty());
     assert_eq!(info.warning, None);
@@ -319,13 +368,20 @@ fn tts_reports_orphaned_models_a_missing_piper_and_a_piper_it_cannot_use() -> Te
     assert!(info.piper_voices.is_empty());
     assert_eq!(info.orphaned_piper_voices, vec!["fr_FR-orphan.onnx"]);
     assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
-    assert!(info.warning.unwrap_or_default().to_lowercase().contains("missing paired .onnx.json"));
+    assert!(info
+        .warning
+        .unwrap_or_default()
+        .to_lowercase()
+        .contains("missing paired .onnx.json"));
 
     // 2. TTS_ENGINE=piper with no model and its pair.
     let info = engine(TtsPreference::Only(TtsBackendKind::Piper), &fake_piper).inspect();
     assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
     let warning = info.warning.unwrap_or_default();
-    assert!(warning.contains("TTS_ENGINE=piper requested") && warning.contains("no valid .onnx"), "{warning}");
+    assert!(
+        warning.contains("TTS_ENGINE=piper requested") && warning.contains("no valid .onnx"),
+        "{warning}"
+    );
 
     // 3. A model, its pair and a Piper: Piper speaks.
     std::fs::write(dir.path().join("fr_FR-siwis-medium.onnx"), "mock")?;
@@ -335,19 +391,33 @@ fn tts_reports_orphaned_models_a_missing_piper_and_a_piper_it_cannot_use() -> Te
     assert!(info.piper_binary_available);
     assert_eq!(info.piper_voices, vec!["fr_FR-siwis-medium.onnx"]);
     assert_eq!(info.orphaned_piper_voices, vec!["fr_FR-orphan.onnx"]);
-    assert!(info.warning.unwrap_or_default().contains("fr_FR-orphan.onnx"));
+    assert!(info
+        .warning
+        .unwrap_or_default()
+        .contains("fr_FR-orphan.onnx"));
 
     // 4. Models, and no Piper to run them.
     let info = engine(TtsPreference::Auto, "/nonexistent-piper-binary").inspect();
     assert!(!info.piper_binary_available);
     assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
-    assert!(info.warning.unwrap_or_default().to_lowercase().contains("binary is not available on path"));
+    assert!(info
+        .warning
+        .unwrap_or_default()
+        .to_lowercase()
+        .contains("binary is not available on path"));
 
     // 5. TTS_ENGINE=piper, and no Piper.
-    let info = engine(TtsPreference::Only(TtsBackendKind::Piper), "/nonexistent-piper-binary").inspect();
+    let info = engine(
+        TtsPreference::Only(TtsBackendKind::Piper),
+        "/nonexistent-piper-binary",
+    )
+    .inspect();
     assert!(!info.piper_binary_available);
     let warning = info.warning.unwrap_or_default();
-    assert!(warning.contains("TTS_ENGINE=piper requested") && warning.contains("binary is unavailable"), "{warning}");
+    assert!(
+        warning.contains("TTS_ENGINE=piper requested") && warning.contains("binary is unavailable"),
+        "{warning}"
+    );
     Ok(())
 }
 
@@ -383,16 +453,25 @@ async fn piper_speaks_and_a_failing_piper_falls_back() -> TestResult {
             espeak_binary: Some("/nonexistent-espeak-binary".to_string()),
         })
     };
-    let spoken = engine(&piper).synthesize_to_pcm16_mono8k("Hello", Some("en-US")).await;
+    let spoken = engine(&piper)
+        .synthesize_to_pcm16_mono8k("Hello", Some("en-US"))
+        .await;
     assert_eq!(spoken.len(), 4000);
     assert!(spoken.iter().all(|sample| *sample == 1000));
 
     // Piper fails: the tone, as Node fell back to it.
-    let tone = engine(&failing).synthesize_to_pcm16_mono8k("Hello", None).await;
+    let tone = engine(&failing)
+        .synthesize_to_pcm16_mono8k("Hello", None)
+        .await;
     assert_eq!(tone.len(), 1600);
     let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir())?
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("oneuptime-piper-"))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("oneuptime-piper-")
+        })
         .collect();
     assert!(leftovers.is_empty(), "temporary WAVs left: {leftovers:?}");
     Ok(())
@@ -402,15 +481,39 @@ async fn piper_speaks_and_a_failing_piper_falls_back() -> TestResult {
 fn hmac_bodies_are_signed_and_checked() {
     let body = r#"{"to":"+15550001"}"#;
     let signature = sign_gateway_body(body, "s3cr3t");
-    assert!(verify_gateway_signature(body, Some(&signature), Some("s3cr3t")));
-    assert!(!verify_gateway_signature(body, Some(&signature), Some("wrong")));
-    assert!(!verify_gateway_signature(body, Some("invalid"), Some("s3cr3t")));
+    assert!(verify_gateway_signature(
+        body,
+        Some(&signature),
+        Some("s3cr3t")
+    ));
+    assert!(!verify_gateway_signature(
+        body,
+        Some(&signature),
+        Some("wrong")
+    ));
+    assert!(!verify_gateway_signature(
+        body,
+        Some("invalid"),
+        Some("s3cr3t")
+    ));
     assert!(verify_gateway_signature(body, None, None));
-    assert!(verify_gateway_signature(body, Some(&format!("  {signature} ")), Some("s3cr3t")));
-    assert!(!verify_gateway_signature(body, Some(&signature.to_uppercase()), Some("s3cr3t")));
+    assert!(verify_gateway_signature(
+        body,
+        Some(&format!("  {signature} ")),
+        Some("s3cr3t")
+    ));
+    assert!(!verify_gateway_signature(
+        body,
+        Some(&signature.to_uppercase()),
+        Some("s3cr3t")
+    ));
 }
 
-async fn gateway(secret: Option<&str>, tts: TtsPreference, voices: Option<String>) -> Result<(SipVoiceGatewayServer, String), common::TestError> {
+async fn gateway(
+    secret: Option<&str>,
+    tts: TtsPreference,
+    voices: Option<String>,
+) -> Result<(SipVoiceGatewayServer, String), common::TestError> {
     let server = SipVoiceGatewayServer::new(GatewayServerConfig {
         port: 0,
         host: Some("127.0.0.1".to_string()),
@@ -425,7 +528,12 @@ async fn gateway(secret: Option<&str>, tts: TtsPreference, voices: Option<String
 
 #[tokio::test]
 async fn serves_healthz_and_voices_and_refuses_bad_signatures_and_missing_fields() -> TestResult {
-    let (server, url) = gateway(Some(SECRET), TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (server, url) = gateway(
+        Some(SECRET),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
 
     let (status, health) = get_json(&format!("{url}/healthz")).await?;
     assert_eq!(status, 200);
@@ -457,21 +565,43 @@ async fn serves_healthz_and_voices_and_refuses_bad_signatures_and_missing_fields
     .await?;
     let (_, voices) = get_json(&format!("{diagnosed_url}/voices")).await?;
     assert_eq!(voices["orphanedPiperVoices"], json!(["fr_FR-broken.onnx"]));
-    assert!(voices["warning"].as_str().unwrap_or_default().contains("fr_FR-broken.onnx"));
+    assert!(voices["warning"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("fr_FR-broken.onnx"));
     let (_, health) = get_json(&format!("{diagnosed_url}/healthz")).await?;
-    assert!(health["ttsWarning"].as_str().unwrap_or_default().contains("fr_FR-broken.onnx"));
+    assert!(health["ttsWarning"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("fr_FR-broken.onnx"));
     diagnosed.stop().await;
 
     let body = json!({"to": "+15551234", "message": "Test"});
     assert_eq!(post_json(&format!("{url}/call"), &body, None).await?.0, 403);
-    assert_eq!(post_json(&format!("{url}/call"), &body, Some("wrong-secret")).await?.0, 403);
-    let (status, answer) = post_json(&format!("{url}/call"), &json!({"to": "+15551234"}), Some(SECRET)).await?;
+    assert_eq!(
+        post_json(&format!("{url}/call"), &body, Some("wrong-secret"))
+            .await?
+            .0,
+        403
+    );
+    let (status, answer) = post_json(
+        &format!("{url}/call"),
+        &json!({"to": "+15551234"}),
+        Some(SECRET),
+    )
+    .await?;
     assert_eq!(status, 400);
-    assert_eq!(answer, json!({"ok": false, "error": "Both \"to\" and \"message\" are required."}));
+    assert_eq!(
+        answer,
+        json!({"ok": false, "error": "Both \"to\" and \"message\" are required."})
+    );
 
     // What Node answered the rest with.
     let (status, answer) = get_json(&format!("{url}/unknown")).await?;
-    assert_eq!((status, answer), (404, json!({"ok": false, "error": "Not Found"})));
+    assert_eq!(
+        (status, answer),
+        (404, json!({"ok": false, "error": "Not Found"}))
+    );
     let raw = "{not json";
     let response = common::http()?
         .post(format!("{url}/call"))
@@ -480,13 +610,26 @@ async fn serves_healthz_and_voices_and_refuses_bad_signatures_and_missing_fields
         .send()
         .await?;
     assert_eq!(response.status().as_u16(), 400);
-    assert_eq!(response.json::<Value>().await?, json!({"ok": false, "error": "Invalid JSON payload."}));
+    assert_eq!(
+        response.json::<Value>().await?,
+        json!({"ok": false, "error": "Invalid JSON payload."})
+    );
     let (status, answer) = post_json(&format!("{url}/test"), &json!({}), Some(SECRET)).await?;
-    assert_eq!((status, answer), (500, json!({"ok": false, "error": "SIP PBX host is not configured."})));
+    assert_eq!(
+        (status, answer),
+        (
+            500,
+            json!({"ok": false, "error": "SIP PBX host is not configured."})
+        )
+    );
     let (status, _) = post_json(&format!("{url}/other"), &json!({}), Some(SECRET)).await?;
     assert_eq!(status, 404);
     let big = "x".repeat(1024 * 1024 + 1);
-    let response = common::http()?.post(format!("{url}/call")).body(big).send().await?;
+    let response = common::http()?
+        .post(format!("{url}/call"))
+        .body(big)
+        .send()
+        .await?;
     assert_eq!(response.status().as_u16(), 500);
     assert_eq!(
         response.json::<Value>().await?,
@@ -498,9 +641,15 @@ async fn serves_healthz_and_voices_and_refuses_bad_signatures_and_missing_fields
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_callbacks() -> TestResult {
+async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_callbacks(
+) -> TestResult {
     let callbacks = HttpRecorder::start().await?;
-    let (server, url) = gateway(Some(SECRET), TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (server, url) = gateway(
+        Some(SECRET),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
 
     let pbx = udp().await?;
     let rtp = udp().await?;
@@ -511,7 +660,11 @@ async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_ca
     let digest_verified = Arc::new(AtomicBool::new(false));
 
     let rtp_task = {
-        let (rtp, received_rtp, client_rtp) = (Arc::clone(&rtp), Arc::clone(&received_rtp), Arc::clone(&client_rtp));
+        let (rtp, received_rtp, client_rtp) = (
+            Arc::clone(&rtp),
+            Arc::clone(&received_rtp),
+            Arc::clone(&client_rtp),
+        );
         tokio::spawn(async move {
             let mut dtmf_sent = false;
             while let Some((packet, _)) = recv_from(&rtp, Duration::from_secs(30)).await {
@@ -540,32 +693,66 @@ async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_ca
     let realm = "pbx.airgap.local";
     let nonce = "nonce-401-xyz";
     let pbx_task = {
-        let (pbx, client_rtp, methods, digest_verified) =
-            (Arc::clone(&pbx), Arc::clone(&client_rtp), Arc::clone(&methods), Arc::clone(&digest_verified));
+        let (pbx, client_rtp, methods, digest_verified) = (
+            Arc::clone(&pbx),
+            Arc::clone(&client_rtp),
+            Arc::clone(&methods),
+            Arc::clone(&digest_verified),
+        );
         tokio::spawn(async move {
             while let Some((buf, from)) = recv_from(&pbx, Duration::from_secs(30)).await {
-                let Ok(msg) = parse_sip_message(&buf) else { continue };
-                let Some(method) = msg.method.clone() else { continue };
+                let Ok(msg) = parse_sip_message(&buf) else {
+                    continue;
+                };
+                let Some(method) = msg.method.clone() else {
+                    continue;
+                };
                 methods.update(|seen| seen.push(method.clone()));
                 let to = msg.header("to").unwrap_or_default().to_string();
                 if method == "INVITE" {
                     let Some(auth) = msg.header("authorization").map(str::to_string) else {
                         let challenge = format!("Digest realm=\"{realm}\", nonce=\"{nonce}\", qop=\"auth\", algorithm=MD5");
                         let _ = pbx
-                            .send_to(&reply(&msg, 401, "Unauthorized", &format!("{to};tag=pbx401"), &[("WWW-Authenticate", &challenge)], None), from)
+                            .send_to(
+                                &reply(
+                                    &msg,
+                                    401,
+                                    "Unauthorized",
+                                    &format!("{to};tag=pbx401"),
+                                    &[("WWW-Authenticate", &challenge)],
+                                    None,
+                                ),
+                                from,
+                            )
                             .await;
                         continue;
                     };
                     let uri = msg.request_uri.clone().unwrap_or_default();
                     digest_verified.store(
-                        verify_digest(&auth, false, "oneuptime-trunk", "pbx-trunk-pass", realm, nonce, "INVITE", &uri, true),
+                        verify_digest(
+                            &auth,
+                            false,
+                            "oneuptime-trunk",
+                            "pbx-trunk-pass",
+                            realm,
+                            nonce,
+                            "INVITE",
+                            &uri,
+                            true,
+                        ),
                         Ordering::SeqCst,
                     );
                     if let Ok(offer) = parse_sdp_answer(&msg.body) {
-                        client_rtp.set(format!("{}:{}", offer.remote_ip, offer.remote_rtp_port).parse().ok());
+                        client_rtp.set(
+                            format!("{}:{}", offer.remote_ip, offer.remote_rtp_port)
+                                .parse()
+                                .ok(),
+                        );
                     }
                     let tagged = format!("{to};tag=pbx200");
-                    let _ = pbx.send_to(&reply(&msg, 180, "Ringing", &tagged, &[], None), from).await;
+                    let _ = pbx
+                        .send_to(&reply(&msg, 180, "Ringing", &tagged, &[], None), from)
+                        .await;
                     let sdp = [
                         "v=0".to_string(),
                         "o=mockpbx 1 1 IN IP4 127.0.0.1".to_string(),
@@ -580,10 +767,22 @@ async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_ca
                     ]
                     .join("\r\n");
                     let _ = pbx
-                        .send_to(&reply(&msg, 200, "OK", &tagged, &[("Content-Type", "application/sdp")], Some(&sdp)), from)
+                        .send_to(
+                            &reply(
+                                &msg,
+                                200,
+                                "OK",
+                                &tagged,
+                                &[("Content-Type", "application/sdp")],
+                                Some(&sdp),
+                            ),
+                            from,
+                        )
                         .await;
                 } else if method == "BYE" {
-                    let _ = pbx.send_to(&reply(&msg, 200, "OK", &to, &[], None), from).await;
+                    let _ = pbx
+                        .send_to(&reply(&msg, 200, "OK", &to, &[], None), from)
+                        .await;
                 }
             }
         })
@@ -623,16 +822,30 @@ async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_ca
     assert_eq!(answer["outcome"], "answered");
     assert_eq!(answer["sipStatusCode"], 200);
     assert_eq!(answer["dtmfDigit"], "1");
-    assert_eq!(answer["statusMessage"], "Call answered; callee pressed DTMF 1.");
+    assert_eq!(
+        answer["statusMessage"],
+        "Call answered; callee pressed DTMF 1."
+    );
     assert!(answer["durationSeconds"].as_u64().unwrap_or_default() >= 1);
     // The keys of Node's answer, in its order.
-    let keys: Vec<&String> = answer.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+    let keys: Vec<&String> = answer
+        .as_object()
+        .map(|o| o.keys().collect())
+        .unwrap_or_default();
     assert_eq!(keys.len(), 7, "{answer}");
 
     assert!(digest_verified.load(Ordering::SeqCst));
-    assert!(eventually(Duration::from_secs(2), || methods.get().contains(&"BYE".to_string())).await);
+    assert!(
+        eventually(Duration::from_secs(2), || methods
+            .get()
+            .contains(&"BYE".to_string()))
+        .await
+    );
     let seen = methods.get();
-    assert!(seen.contains(&"INVITE".to_string()) && seen.contains(&"ACK".to_string()), "{seen:?}");
+    assert!(
+        seen.contains(&"INVITE".to_string()) && seen.contains(&"ACK".to_string()),
+        "{seen:?}"
+    );
 
     let packets = received_rtp.get();
     assert!(packets.len() >= 3);
@@ -642,18 +855,34 @@ async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_ca
     // The first frame carries the marker.
     assert_eq!(packets[0][1] & 0x80, 0x80);
 
-    let ack = callbacks.wait_for("/action/ack", Duration::from_secs(2)).await.ok_or("no ack callback")?;
-    assert!(verify_gateway_signature(&ack.raw_body, ack.signature.as_deref(), Some(SECRET)));
+    let ack = callbacks
+        .wait_for("/action/ack", Duration::from_secs(2))
+        .await
+        .ok_or("no ack callback")?;
+    assert!(verify_gateway_signature(
+        &ack.raw_body,
+        ack.signature.as_deref(),
+        Some(SECRET)
+    ));
     assert_eq!(ack.json, json!({"callId": "call-udp-e2e-1", "digit": "1"}));
     assert_eq!(ack.raw_body, r#"{"callId":"call-udp-e2e-1","digit":"1"}"#);
 
-    let status_cb = callbacks.wait_for("/status", Duration::from_secs(2)).await.ok_or("no status callback")?;
-    assert!(verify_gateway_signature(&status_cb.raw_body, status_cb.signature.as_deref(), Some(SECRET)));
+    let status_cb = callbacks
+        .wait_for("/status", Duration::from_secs(2))
+        .await
+        .ok_or("no status callback")?;
+    assert!(verify_gateway_signature(
+        &status_cb.raw_body,
+        status_cb.signature.as_deref(),
+        Some(SECRET)
+    ));
     assert_eq!(status_cb.json["callId"], "call-udp-e2e-1");
     assert_eq!(status_cb.json["status"], "answered");
     assert_eq!(status_cb.json["dtmfDigit"], "1");
     assert_eq!(status_cb.json["sipStatusCode"], 200);
-    assert!(status_cb.raw_body.starts_with(r#"{"callId":"call-udp-e2e-1","status":"answered","statusMessage":"#));
+    assert!(status_cb
+        .raw_body
+        .starts_with(r#"{"callId":"call-udp-e2e-1","status":"answered","statusMessage":"#));
     assert!(callbacks.find("/action/escalate").is_none());
 
     pbx_task.abort();
@@ -665,7 +894,12 @@ async fn a_udp_call_answers_a_401_plays_g711_takes_rfc4733_1_and_posts_signed_ca
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn in_band_dtmf_2_is_found_in_pcmu_when_the_pbx_sends_no_rfc4733() -> TestResult {
     let callbacks = HttpRecorder::start().await?;
-    let (server, url) = gateway(Some(SECRET), TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (server, url) = gateway(
+        Some(SECRET),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
     let pbx = udp().await?;
     let rtp = udp().await?;
     let pbx_rtp_port = port_of(&rtp)?;
@@ -676,9 +910,13 @@ async fn in_band_dtmf_2_is_found_in_pcmu_when_the_pbx_sends_no_rfc4733() -> Test
         tokio::spawn(async move {
             let mut sent = false;
             while recv_from(&rtp, Duration::from_secs(30)).await.is_some() {
-                let (false, Some(to)) = (sent, client_rtp.get()) else { continue };
+                let (false, Some(to)) = (sent, client_rtp.get()) else {
+                    continue;
+                };
                 sent = true;
-                let Ok(tone) = generate_dtmf_tone_pcm16("2", 100.0, 8000.0) else { return };
+                let Ok(tone) = generate_dtmf_tone_pcm16("2", 100.0, 8000.0) else {
+                    return;
+                };
                 let encoded = encode_mulaw(&tone);
                 for frame in 0..5_u16 {
                     let start = usize::from(frame) * 160;
@@ -699,22 +937,40 @@ async fn in_band_dtmf_2_is_found_in_pcmu_when_the_pbx_sends_no_rfc4733() -> Test
         let (pbx, client_rtp) = (Arc::clone(&pbx), Arc::clone(&client_rtp));
         tokio::spawn(async move {
             while let Some((buf, from)) = recv_from(&pbx, Duration::from_secs(30)).await {
-                let Ok(msg) = parse_sip_message(&buf) else { continue };
+                let Ok(msg) = parse_sip_message(&buf) else {
+                    continue;
+                };
                 let to = msg.header("to").unwrap_or_default().to_string();
                 match msg.method.as_deref() {
                     Some("INVITE") => {
                         if let Ok(offer) = parse_sdp_answer(&msg.body) {
-                            client_rtp.set(format!("{}:{}", offer.remote_ip, offer.remote_rtp_port).parse().ok());
+                            client_rtp.set(
+                                format!("{}:{}", offer.remote_ip, offer.remote_rtp_port)
+                                    .parse()
+                                    .ok(),
+                            );
                         }
                         let sdp = format!(
                             "v=0\r\no=legacy 1 1 IN IP4 127.0.0.1\r\ns=LegacyPBX\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {pbx_rtp_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
                         );
                         let _ = pbx
-                            .send_to(&reply(&msg, 200, "OK", &format!("{to};tag=legacy1"), &[("Content-Type", "application/sdp")], Some(&sdp)), from)
+                            .send_to(
+                                &reply(
+                                    &msg,
+                                    200,
+                                    "OK",
+                                    &format!("{to};tag=legacy1"),
+                                    &[("Content-Type", "application/sdp")],
+                                    Some(&sdp),
+                                ),
+                                from,
+                            )
                             .await;
                     }
                     Some("BYE") => {
-                        let _ = pbx.send_to(&reply(&msg, 200, "OK", &to, &[], None), from).await;
+                        let _ = pbx
+                            .send_to(&reply(&msg, 200, "OK", &to, &[], None), from)
+                            .await;
                     }
                     _ => {}
                 }
@@ -744,7 +1000,10 @@ async fn in_band_dtmf_2_is_found_in_pcmu_when_the_pbx_sends_no_rfc4733() -> Test
         .wait_for("/action/escalate", Duration::from_secs(2))
         .await
         .ok_or("no escalate callback")?;
-    assert_eq!(escalate.json, json!({"callId": "call-inband-2", "digit": "2"}));
+    assert_eq!(
+        escalate.json,
+        json!({"callId": "call-inband-2", "digit": "2"})
+    );
 
     pbx_task.abort();
     rtp_task.abort();
@@ -756,17 +1015,26 @@ async fn in_band_dtmf_2_is_found_in_pcmu_when_the_pbx_sends_no_rfc4733() -> Test
 async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> TestResult {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let callbacks = HttpRecorder::start().await?;
-    let (server, url) = gateway(Some(SECRET), TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (server, url) = gateway(
+        Some(SECRET),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let tcp_port = listener.local_addr()?.port();
     let pbx_task = tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0_u8; 4096];
                 loop {
-                    let Ok(len) = stream.read(&mut chunk).await else { return };
+                    let Ok(len) = stream.read(&mut chunk).await else {
+                        return;
+                    };
                     if len == 0 {
                         return;
                     }
@@ -776,8 +1044,17 @@ async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> Te
                     for msg in messages {
                         let to = msg.header("to").unwrap_or_default().to_string();
                         let answer = match msg.method.as_deref() {
-                            Some("OPTIONS") => reply(&msg, 200, "OK", &format!("{to};tag=opt1"), &[], None),
-                            Some("INVITE") => reply(&msg, 486, "Busy Here", &format!("{to};tag=busy1"), &[], None),
+                            Some("OPTIONS") => {
+                                reply(&msg, 200, "OK", &format!("{to};tag=opt1"), &[], None)
+                            }
+                            Some("INVITE") => reply(
+                                &msg,
+                                486,
+                                "Busy Here",
+                                &format!("{to};tag=busy1"),
+                                &[],
+                                None,
+                            ),
                             _ => continue,
                         };
                         let _ = stream.write_all(&answer).await;
@@ -788,7 +1065,8 @@ async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> Te
     });
 
     let sip = json!({"pbxHost": "127.0.0.1", "pbxPort": tcp_port, "transport": "tcp"});
-    let (status, answer) = post_json(&format!("{url}/test"), &json!({"sip": sip}), Some(SECRET)).await?;
+    let (status, answer) =
+        post_json(&format!("{url}/test"), &json!({"sip": sip}), Some(SECRET)).await?;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["ok"], true);
     assert_eq!(answer["statusCode"], 200);
@@ -808,13 +1086,20 @@ async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> Te
     )
     .await?;
     assert_eq!(status, 202);
-    assert_eq!(answer, json!({"ok": true, "callId": "call-tcp-busy-1", "status": "calling"}));
+    assert_eq!(
+        answer,
+        json!({"ok": true, "callId": "call-tcp-busy-1", "status": "calling"})
+    );
 
     let busy = callbacks
         .wait_for("/status-busy", Duration::from_secs(3))
         .await
         .ok_or("no busy callback")?;
-    assert!(verify_gateway_signature(&busy.raw_body, busy.signature.as_deref(), Some(SECRET)));
+    assert!(verify_gateway_signature(
+        &busy.raw_body,
+        busy.signature.as_deref(),
+        Some(SECRET)
+    ));
     assert_eq!(
         busy.json,
         json!({
@@ -857,7 +1142,9 @@ async fn a_pbx_that_never_answers_is_a_no_answer_and_an_unreachable_tcp_pbx_a_50
 
     // Nothing listens: the connection is refused before the call starts, as
     // Node let the error answer the request.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
     let (status, answer) = post_json(
         &format!("{url}/call"),
         &json!({
@@ -870,7 +1157,10 @@ async fn a_pbx_that_never_answers_is_a_no_answer_and_an_unreachable_tcp_pbx_a_50
     )
     .await?;
     assert_eq!(status, 500);
-    assert_eq!(answer["error"], format!("connect ECONNREFUSED 127.0.0.1:{closed}"));
+    assert_eq!(
+        answer["error"],
+        format!("connect ECONNREFUSED 127.0.0.1:{closed}")
+    );
 
     let (status, answer) = post_json(
         &format!("{url}/test"),
@@ -879,13 +1169,17 @@ async fn a_pbx_that_never_answers_is_a_no_answer_and_an_unreachable_tcp_pbx_a_50
     )
     .await?;
     assert_eq!(status, 500);
-    assert_eq!(answer["error"], format!("connect ECONNREFUSED 127.0.0.1:{closed}"));
+    assert_eq!(
+        answer["error"],
+        format!("connect ECONNREFUSED 127.0.0.1:{closed}")
+    );
     server.stop().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_its_challenge() -> TestResult {
+async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_its_challenge(
+) -> TestResult {
     let (server, url) = gateway(None, TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
     let pbx = udp().await?;
     let rtp = udp().await?;
@@ -895,7 +1189,9 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
         let (pbx, bye_answered) = (Arc::clone(&pbx), Arc::clone(&bye_answered));
         tokio::spawn(async move {
             while let Some((buf, from)) = recv_from(&pbx, Duration::from_secs(30)).await {
-                let Ok(msg) = parse_sip_message(&buf) else { continue };
+                let Ok(msg) = parse_sip_message(&buf) else {
+                    continue;
+                };
                 let to = msg.header("to").unwrap_or_default().to_string();
                 if msg.is_response {
                     if msg.header("cseq").is_some_and(|cseq| cseq.ends_with("BYE")) {
@@ -908,14 +1204,35 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
                 }
                 if msg.header("to").unwrap_or_default().contains("+1999") {
                     let _ = pbx
-                        .send_to(&reply(&msg, 407, "Proxy Authentication Required", &format!("{to};tag=p"), &[("Proxy-Authenticate", "Digest realm=\"r\", nonce=\"n\"")], None), from)
+                        .send_to(
+                            &reply(
+                                &msg,
+                                407,
+                                "Proxy Authentication Required",
+                                &format!("{to};tag=p"),
+                                &[("Proxy-Authenticate", "Digest realm=\"r\", nonce=\"n\"")],
+                                None,
+                            ),
+                            from,
+                        )
                         .await;
                     continue;
                 }
-                let sdp = format!("v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio {pbx_rtp_port} RTP/AVP 8\r\n");
+                let sdp =
+                    format!("v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio {pbx_rtp_port} RTP/AVP 8\r\n");
                 let tagged = format!("{to};tag=hangs-up");
                 let _ = pbx
-                    .send_to(&reply(&msg, 200, "OK", &tagged, &[("Content-Type", "application/sdp")], Some(&sdp)), from)
+                    .send_to(
+                        &reply(
+                            &msg,
+                            200,
+                            "OK",
+                            &tagged,
+                            &[("Content-Type", "application/sdp")],
+                            Some(&sdp),
+                        ),
+                        from,
+                    )
                     .await;
                 // The callee hangs up while the alert is spoken.
                 tokio::time::sleep(Duration::from_millis(60)).await;
@@ -952,10 +1269,21 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
     .await?;
     assert_eq!(status, 200);
     assert_eq!(answer["outcome"], "answered");
-    assert_eq!(answer["statusMessage"], "Call answered and alert message spoken.");
+    assert_eq!(
+        answer["statusMessage"],
+        "Call answered and alert message spoken."
+    );
     assert!(answer.get("dtmfDigit").is_none(), "{answer}");
-    assert!(started.elapsed() < Duration::from_secs(4), "the hang-up did not end the call");
-    assert!(eventually(Duration::from_secs(1), || bye_answered.load(Ordering::SeqCst) == 200).await);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the hang-up did not end the call"
+    );
+    assert!(
+        eventually(Duration::from_secs(1), || bye_answered
+            .load(Ordering::SeqCst)
+            == 200)
+        .await
+    );
 
     let (status, answer) = post_json(
         &format!("{url}/call"),
@@ -971,7 +1299,10 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
     assert_eq!(status, 200);
     assert_eq!(answer["outcome"], "failed");
     assert_eq!(answer["sipStatusCode"], 407);
-    assert_eq!(answer["statusMessage"], "SIP authentication failed (HTTP/SIP 407).");
+    assert_eq!(
+        answer["statusMessage"],
+        "SIP authentication failed (HTTP/SIP 407)."
+    );
 
     pbx_task.abort();
     server.stop().await;

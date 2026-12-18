@@ -24,7 +24,9 @@ use uuid::Uuid;
 use ou_config::js::is_whitespace;
 
 use crate::callbacks::post_signed;
-use crate::client::{random_branch, random_tag, SipBridgeLegInput, SipBridgeLegResult, SipClient, BridgeStatus};
+use crate::client::{
+    random_branch, random_tag, BridgeStatus, SipBridgeLegInput, SipBridgeLegResult, SipClient,
+};
 use crate::js;
 use crate::rtp::RtpSession;
 use crate::sdp::{
@@ -266,7 +268,10 @@ fn build_negotiated_sdp_answer(
         "s=OneUptime Inbound SIP Gateway".to_string(),
         format!("c=IN IP4 {local_ip}"),
         "t=0 0".to_string(),
-        format!("m=audio {local_rtp_port} {media_profile} {}", payload_types.join(" ")),
+        format!(
+            "m=audio {local_rtp_port} {media_profile} {}",
+            payload_types.join(" ")
+        ),
         if offer.codec == NegotiatedCodec::Pcma {
             "a=rtpmap:8 PCMA/8000".to_string()
         } else {
@@ -453,7 +458,10 @@ impl SipInboundServer {
         let mode = self.inner.config.transport;
         let port = self.inner.config.listen_port;
 
-        if matches!(mode, SipInboundTransportMode::Udp | SipInboundTransportMode::Both) {
+        if matches!(
+            mode,
+            SipInboundTransportMode::Udp | SipInboundTransportMode::Both
+        ) {
             let socket = Arc::new(UdpSocket::bind((bind_host.as_str(), port)).await?);
             self.inner
                 .udp_port
@@ -492,7 +500,10 @@ impl SipInboundServer {
             *lock(&self.inner.udp_task) = Some(task);
         }
 
-        if matches!(mode, SipInboundTransportMode::Tcp | SipInboundTransportMode::Both) {
+        if matches!(
+            mode,
+            SipInboundTransportMode::Tcp | SipInboundTransportMode::Both
+        ) {
             let listener = TcpListener::bind((bind_host.as_str(), port)).await?;
             self.inner
                 .tcp_port
@@ -518,8 +529,10 @@ impl SipInboundServer {
 
     /// Ends every call and stops listening (`stop`).
     pub async fn stop(&self) {
-        let dialogs: Vec<Arc<ActiveInboundDialog>> =
-            lock(&self.inner.dialogs).drain().map(|(_, dialog)| dialog).collect();
+        let dialogs: Vec<Arc<ActiveInboundDialog>> = lock(&self.inner.dialogs)
+            .drain()
+            .map(|(_, dialog)| dialog)
+            .collect();
         for dialog in dialogs {
             dialog.remote_ended.store(true, Ordering::SeqCst);
             dialog.abort.cancel();
@@ -632,7 +645,11 @@ impl InboundInner {
             .map_or_else(|| format!("1 {method}"), str::to_string);
         let tagged_to = || format!("{to};tag={}", random_tag());
 
-        let respond = |code: u16, reason: &'static str, to_value: String, extra: Vec<(&'static str, String)>, body: Option<String>| {
+        let respond = |code: u16,
+                       reason: &'static str,
+                       to_value: String,
+                       extra: Vec<(&'static str, String)>,
+                       body: Option<String>| {
             let mut headers: Vec<(&str, String)> = vec![
                 ("Via", via.clone()),
                 ("From", from.clone()),
@@ -641,20 +658,26 @@ impl InboundInner {
                 ("CSeq", cseq.clone()),
             ];
             headers.extend(extra);
-            let borrowed: Vec<(&str, &str)> =
-                headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+            let borrowed: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
             serialize_sip_response(code, reason, &borrowed, body.as_deref())
         };
 
         if !self.is_peer_allowed(&peer_ip) {
-            sender.send(&respond(403, "Forbidden", tagged_to(), Vec::new(), None)).await;
+            sender
+                .send(&respond(403, "Forbidden", tagged_to(), Vec::new(), None))
+                .await;
             return;
         }
 
         match method.as_str() {
             "OPTIONS" => {
                 let allow = vec![("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS".to_string())];
-                sender.send(&respond(200, "OK", tagged_to(), allow, None)).await;
+                sender
+                    .send(&respond(200, "OK", tagged_to(), allow, None))
+                    .await;
                 return;
             }
             "ACK" => return,
@@ -668,13 +691,21 @@ impl InboundInner {
                 let to_value = existing
                     .as_ref()
                     .map_or_else(|| to.clone(), |dialog| dialog.to_header_with_tag.clone());
-                sender.send(&respond(200, "OK", to_value, Vec::new(), None)).await;
+                sender
+                    .send(&respond(200, "OK", to_value, Vec::new(), None))
+                    .await;
                 return;
             }
             "INVITE" => {}
             _ => {
                 sender
-                    .send(&respond(405, "Method Not Allowed", tagged_to(), Vec::new(), None))
+                    .send(&respond(
+                        405,
+                        "Method Not Allowed",
+                        tagged_to(),
+                        Vec::new(),
+                        None,
+                    ))
                     .await;
                 return;
             }
@@ -686,11 +717,19 @@ impl InboundInner {
         }
 
         // 1. 100 Trying.
-        sender.send(&respond(100, "Trying", to.clone(), Vec::new(), None)).await;
+        sender
+            .send(&respond(100, "Trying", to.clone(), Vec::new(), None))
+            .await;
 
         let Ok(sdp_offer) = parse_sdp_answer(&msg.body) else {
             sender
-                .send(&respond(488, "Not Acceptable Here", tagged_to(), Vec::new(), None))
+                .send(&respond(
+                    488,
+                    "Not Acceptable Here",
+                    tagged_to(),
+                    Vec::new(),
+                    None,
+                ))
                 .await;
             return;
         };
@@ -699,7 +738,11 @@ impl InboundInner {
         let srtp_mode = self
             .config
             .srtp_mode
-            .or(self.config.outbound_sip.as_ref().and_then(|sip| sip.srtp_mode))
+            .or(self
+                .config
+                .outbound_sip
+                .as_ref()
+                .and_then(|sip| sip.srtp_mode))
             .unwrap_or_default();
         let remote_crypto = sdp_offer.crypto_attributes.first();
         let offer_requires_srtp =
@@ -727,7 +770,13 @@ impl InboundInner {
         };
         if not_acceptable {
             sender
-                .send(&respond(488, "Not Acceptable Here", tagged_to(), Vec::new(), None))
+                .send(&respond(
+                    488,
+                    "Not Acceptable Here",
+                    tagged_to(),
+                    Vec::new(),
+                    None,
+                ))
                 .await;
             return;
         }
@@ -802,7 +851,13 @@ impl InboundInner {
 
         // 2. 180 Ringing, then 200 OK with the SDP answer.
         sender
-            .send(&respond(180, "Ringing", to_with_tag.clone(), Vec::new(), None))
+            .send(&respond(
+                180,
+                "Ringing",
+                to_with_tag.clone(),
+                Vec::new(),
+                None,
+            ))
             .await;
         let sdp_answer = build_negotiated_sdp_answer(
             &local_ip,
@@ -818,7 +873,13 @@ impl InboundInner {
             ("Content-Type", "application/sdp".to_string()),
         ];
         sender
-            .send(&respond(200, "OK", to_with_tag, ok_headers, Some(sdp_answer)))
+            .send(&respond(
+                200,
+                "OK",
+                to_with_tag,
+                ok_headers,
+                Some(sdp_answer),
+            ))
             .await;
 
         // 3. The Incoming Call Policy, and what it says to do.
@@ -830,11 +891,16 @@ impl InboundInner {
         ));
     }
 
-    async fn post_signed_webhook(&self, url: &str, payload: &impl Serialize) -> Vec<InboundCallAction> {
+    async fn post_signed_webhook(
+        &self,
+        url: &str,
+        payload: &impl Serialize,
+    ) -> Vec<InboundCallAction> {
         let Ok(raw_body) = serde_json::to_string(payload) else {
             return vec![InboundCallAction::Hangup];
         };
-        let Some(response) = post_signed(url, raw_body, self.config.gateway_secret.as_deref()).await
+        let Some(response) =
+            post_signed(url, raw_body, self.config.gateway_secret.as_deref()).await
         else {
             return vec![InboundCallAction::Hangup];
         };
@@ -1009,7 +1075,10 @@ mod tests {
             extract_sip_contact_uri("\"A\" <sip:a@10.0.0.1:5060;transport=tcp>;expires=60"),
             "sip:a@10.0.0.1:5060;transport=tcp"
         );
-        assert_eq!(extract_sip_contact_uri("sip:a@10.0.0.1;tag=x"), "sip:a@10.0.0.1");
+        assert_eq!(
+            extract_sip_contact_uri("sip:a@10.0.0.1;tag=x"),
+            "sip:a@10.0.0.1"
+        );
         assert_eq!(extract_sip_contact_uri("<mailto:a@b> sips:z@q"), "sips:z@q");
         assert_eq!(extract_sip_contact_uri("nothing"), "");
         assert_eq!(normalize_ip("::ffff:10.0.0.1"), "10.0.0.1");

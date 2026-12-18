@@ -19,7 +19,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::digest::{build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput};
+use crate::digest::{
+    build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput,
+};
 use crate::js;
 use crate::rtp::{bridge_rtp_sessions, RtpSession};
 use crate::sdp::{
@@ -82,7 +84,11 @@ fn negotiate_outbound_srtp(
         let local = local_offers
             .iter()
             .find(|local| local.tag == remote.tag && local.suite == remote.suite)
-            .or_else(|| local_offers.iter().find(|local| local.suite == remote.suite));
+            .or_else(|| {
+                local_offers
+                    .iter()
+                    .find(|local| local.suite == remote.suite)
+            });
         if let Some(local) = local {
             return Ok(Some((
                 SrtpContext::new(local.suite, &local.master_key, &local.master_salt, None)?,
@@ -459,7 +465,13 @@ impl SipClient {
         )
     }
 
-    fn dialog<'a>(&self, transport: &'a SipTransport, to: &str, from: Option<&str>, call_id: String) -> Dialog<'a> {
+    fn dialog<'a>(
+        &self,
+        transport: &'a SipTransport,
+        to: &str,
+        from: Option<&str>,
+        call_id: String,
+    ) -> Dialog<'a> {
         let domain = self.endpoint.domain_or_host();
         let to_user = strip_non_sip_user_chars(to);
         let from_user = self.caller_user(from);
@@ -568,9 +580,8 @@ impl SipClient {
         let ring_timeout = Duration::from_millis(js::timer_delay_ms(
             input.ring_timeout_ms.unwrap_or(30_000.0),
         ));
-        let dtmf_timeout = Duration::from_millis(js::timer_delay_ms(
-            input.dtmf_timeout_ms.unwrap_or(8_000.0),
-        ));
+        let dtmf_timeout =
+            Duration::from_millis(js::timer_delay_ms(input.dtmf_timeout_ms.unwrap_or(8_000.0)));
         let repeat_count = js::loop_count(js::max(1.0, input.repeat_count.unwrap_or(1.0)));
 
         let transport = Arc::new(open_sip_transport(&self.endpoint, 10_000).await?);
@@ -580,13 +591,26 @@ impl SipClient {
             .clone()
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| format!("{}@{}", Uuid::new_v4(), transport.local_address));
-        let dialog = self.dialog(&transport, &input.to, input.from.as_deref(), call_id.clone());
+        let dialog = self.dialog(
+            &transport,
+            &input.to,
+            input.from.as_deref(),
+            call_id.clone(),
+        );
 
         let signals = Arc::new(CallSignals::default());
         let bye_listener = self.listen_for_bye(&transport, &dialog, &rtp, &signals);
 
         let result = self
-            .run_call(&dialog, &rtp, &signals, &input, ring_timeout, dtmf_timeout, repeat_count)
+            .run_call(
+                &dialog,
+                &rtp,
+                &signals,
+                &input,
+                ring_timeout,
+                dtmf_timeout,
+                repeat_count,
+            )
             .await;
 
         bye_listener.abort();
@@ -829,7 +853,8 @@ impl SipClient {
             if signals.ended() {
                 break;
             }
-            rtp.stream_pcm16_audio(&pcm_audio, input.frame_interval_ms).await?;
+            rtp.stream_pcm16_audio(&pcm_audio, input.frame_interval_ms)
+                .await?;
             if signals.ended() {
                 break;
             }
@@ -970,8 +995,15 @@ impl SipClient {
         };
 
         let mut cseq: u64 = 1;
-        let mut outcome =
-            Self::ring(dialog, cseq, None, &sdp_offer, ring_timeout, input.abort.as_ref()).await;
+        let mut outcome = Self::ring(
+            dialog,
+            cseq,
+            None,
+            &sdp_offer,
+            ring_timeout,
+            input.abort.as_ref(),
+        )
+        .await;
         cseq += 1;
         let mut final_resp = match outcome {
             RingOutcome::AbortedByCaller => return Ok(canceled),
@@ -981,7 +1013,10 @@ impl SipClient {
         };
         let mut status = final_resp.as_ref().map_or(500, |resp| resp.code());
 
-        if let Some(resp) = final_resp.clone().filter(|_| status == 401 || status == 407) {
+        if let Some(resp) = final_resp
+            .clone()
+            .filter(|_| status == 401 || status == 407)
+        {
             let resp_to = resp
                 .header("to")
                 .filter(|to| !to.is_empty())

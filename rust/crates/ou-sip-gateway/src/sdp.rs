@@ -9,9 +9,7 @@ use rand::RngCore;
 use ou_config::js::is_whitespace;
 
 use crate::js;
-use crate::srtp::{
-    SipSrtpMode, SrtpCryptoSuite, SRTP_KEY_MATERIAL_LENGTH, SRTP_MASTER_KEY_LENGTH,
-};
+use crate::srtp::{SipSrtpMode, SrtpCryptoSuite, SRTP_KEY_MATERIAL_LENGTH, SRTP_MASTER_KEY_LENGTH};
 use crate::GatewayError;
 
 /// The G.711 codec a call carries.
@@ -54,7 +52,11 @@ pub struct ParsedSdpAnswer {
     pub crypto_attributes: Vec<SdpCryptoAttribute>,
 }
 
-fn crypto_attribute_of(tag: u64, suite: SrtpCryptoSuite, material: &[u8]) -> Option<SdpCryptoAttribute> {
+fn crypto_attribute_of(
+    tag: u64,
+    suite: SrtpCryptoSuite,
+    material: &[u8],
+) -> Option<SdpCryptoAttribute> {
     let key = material.get(..SRTP_MASTER_KEY_LENGTH)?;
     let salt = material.get(SRTP_MASTER_KEY_LENGTH..SRTP_KEY_MATERIAL_LENGTH)?;
     Some(SdpCryptoAttribute {
@@ -135,7 +137,10 @@ fn match_crypto_line(line: &str) -> Option<(&str, &str, &str)> {
         return None;
     }
     let rest = &line[9..];
-    let digits_end = rest.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(rest.len());
+    let digits_end = rest
+        .bytes()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
     if digits_end == 0 {
         return None;
     }
@@ -232,7 +237,10 @@ pub fn build_sdp_offer(input: &SdpOfferInput) -> String {
         "s=OneUptime Alert Call".to_string(),
         format!("c=IN IP4 {}", input.local_ip),
         "t=0 0".to_string(),
-        format!("m=audio {} {media_profile} 0 8 {dtmf_pt}", input.local_rtp_port),
+        format!(
+            "m=audio {} {media_profile} 0 8 {dtmf_pt}",
+            input.local_rtp_port
+        ),
         "a=rtpmap:0 PCMU/8000".to_string(),
         "a=rtpmap:8 PCMA/8000".to_string(),
         format!("a=rtpmap:{dtmf_pt} telephone-event/8000"),
@@ -259,7 +267,10 @@ fn match_audio_media(line: &str) -> Option<(&str, &str, &str)> {
     if after.len() == rest.len() {
         return None;
     }
-    let digits_end = after.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(after.len());
+    let digits_end = after
+        .bytes()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(after.len());
     if digits_end == 0 {
         return None;
     }
@@ -320,7 +331,10 @@ fn match_rtpmap(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let rest = &line[9..];
-    let digits_end = rest.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(rest.len());
+    let digits_end = rest
+        .bytes()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
     if digits_end == 0 {
         return None;
     }
@@ -441,15 +455,27 @@ mod tests {
         );
         assert_eq!(match_audio_media("m=audio 5004 RTP/AVP"), None);
         assert_eq!(match_audio_media("m=audio 5004/2 RTP/AVP 0"), None);
-        assert_eq!(match_connection_ip4("c=IN IP4 10.0.0.1/127"), Some("10.0.0.1"));
-        assert_eq!(match_connection_ip4("c=in ip4 pbx.local"), Some("pbx.local"));
+        assert_eq!(
+            match_connection_ip4("c=IN IP4 10.0.0.1/127"),
+            Some("10.0.0.1")
+        );
+        assert_eq!(
+            match_connection_ip4("c=in ip4 pbx.local"),
+            Some("pbx.local")
+        );
         assert_eq!(match_connection_ip4("c=IN IP6 ::1"), None);
-        assert_eq!(match_rtpmap("a=rtpmap:96 telephone-event/8000"), Some(("96", "telephone-event")));
+        assert_eq!(
+            match_rtpmap("a=rtpmap:96 telephone-event/8000"),
+            Some(("96", "telephone-event"))
+        );
         assert_eq!(
             match_crypto_line("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:abc=|2^20|1:32"),
             Some(("1", "AES_CM_128_HMAC_SHA1_80", "abc="))
         );
-        assert_eq!(match_crypto_line("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:abc!"), None);
+        assert_eq!(
+            match_crypto_line("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:abc!"),
+            None
+        );
     }
 
     #[test]

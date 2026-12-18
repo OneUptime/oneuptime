@@ -112,12 +112,15 @@ fn boolean(env: &EnvSource, name: &str, fallback: bool) -> bool {
 impl GatewaySettings {
     /// Reads the settings from `env`; an error for a port no socket takes.
     pub fn from_env(env: &EnvSource) -> Result<Self, GatewayError> {
-        let pbx_host = ou_config::js::trim(&set(env, "SIP_PBX_HOST").unwrap_or_default()).to_string();
-        let transport =
-            SipTransportKind::parse_lenient(&set(env, "SIP_TRANSPORT").unwrap_or_else(|| "udp".into()));
+        let pbx_host =
+            ou_config::js::trim(&set(env, "SIP_PBX_HOST").unwrap_or_default()).to_string();
+        let transport = SipTransportKind::parse_lenient(
+            &set(env, "SIP_TRANSPORT").unwrap_or_else(|| "udp".into()),
+        );
         let tts_engine =
             TtsPreference::parse_lenient(&set(env, "TTS_ENGINE").unwrap_or_else(|| "auto".into()));
-        let piper_voices_dir = set(env, "PIPER_VOICES_DIR").unwrap_or_else(|| "/voices".to_string());
+        let piper_voices_dir =
+            set(env, "PIPER_VOICES_DIR").unwrap_or_else(|| "/voices".to_string());
         let rtp_port_min = number(env, "RTP_PORT_MIN", 10_000.0);
         let rtp_port_max = number(env, "RTP_PORT_MAX", 10_200.0);
         let srtp_mode =
@@ -344,7 +347,10 @@ mod tests {
             ("RTP_PORT_MIN", "20000"),
             ("RTP_PORT_MAX", "20100"),
             ("GATEWAY_SECRET", "s"),
-            ("INCOMING_CALL_WEBHOOK_URL", " http://app:3002/notification/incoming-call/voice "),
+            (
+                "INCOMING_CALL_WEBHOOK_URL",
+                " http://app:3002/notification/incoming-call/voice ",
+            ),
             ("SIP_LISTEN_PORT", "5070"),
             ("SIP_LISTEN_TRANSPORT", "tcp"),
             ("SIP_INBOUND_ALLOWED_IPS", "10.0.0.1, ,10.0.0.9"),
@@ -355,7 +361,10 @@ mod tests {
         ]))?;
         assert_eq!(settings.port, 3600);
         assert_eq!(settings.bind_host, "127.0.0.1");
-        let sip = settings.default_sip.as_ref().ok_or_else(|| GatewayError::Message("no PBX".into()))?;
+        let sip = settings
+            .default_sip
+            .as_ref()
+            .ok_or_else(|| GatewayError::Message("no PBX".into()))?;
         assert_eq!(sip.pbx_host, "pbx.corp");
         assert_eq!(sip.pbx_port, 5061.0);
         assert_eq!(sip.transport, SipTransportKind::Tls);
@@ -366,7 +375,10 @@ mod tests {
         assert_eq!(sip.local_ip.as_deref(), Some("10.0.0.2"));
         assert_eq!(sip.srtp_mode, Some(SipSrtpMode::Required));
         assert_eq!(sip.rtp_port_min, Some(20_000.0));
-        assert_eq!(settings.tts_engine, TtsPreference::Only(crate::tts::TtsBackendKind::EspeakNg));
+        assert_eq!(
+            settings.tts_engine,
+            TtsPreference::Only(crate::tts::TtsBackendKind::EspeakNg)
+        );
         assert_eq!(settings.piper_voices_dir, "/models");
         assert_eq!(settings.gateway_secret.as_deref(), Some("s"));
         assert_eq!(
@@ -394,7 +406,10 @@ mod tests {
             ("SIP_PUBLIC_HOST", "pub.example"),
             ("SIP_REGISTER_CONTACT_HOST", "ignored"),
         ]))?;
-        let sip = settings.default_sip.as_ref().ok_or_else(|| GatewayError::Message("no PBX".into()))?;
+        let sip = settings
+            .default_sip
+            .as_ref()
+            .ok_or_else(|| GatewayError::Message("no PBX".into()))?;
         assert_eq!(sip.pbx_port, 5060.0);
         // Not trimmed before it is compared, as Node compared it.
         assert_eq!(sip.transport, SipTransportKind::Udp);

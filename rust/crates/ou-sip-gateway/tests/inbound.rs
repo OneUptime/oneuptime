@@ -80,7 +80,13 @@ async fn options(port: u16, call_id: &str) -> Result<SipMessage, common::TestErr
         "OPTIONS",
         &format!("sip:127.0.0.1:{port}"),
         &[
-            ("Via", &format!("SIP/2.0/UDP 127.0.0.1:{};branch=z9hG4bKopt", port_of(&sock)?)),
+            (
+                "Via",
+                &format!(
+                    "SIP/2.0/UDP 127.0.0.1:{};branch=z9hG4bKopt",
+                    port_of(&sock)?
+                ),
+            ),
             ("From", "<sip:wazo@127.0.0.1>;tag=f1"),
             ("To", "<sip:oneuptime@127.0.0.1>"),
             ("Call-ID", call_id),
@@ -89,14 +95,19 @@ async fn options(port: u16, call_id: &str) -> Result<SipMessage, common::TestErr
         None,
     );
     sock.send_to(&request, ("127.0.0.1", port)).await?;
-    let (buf, _) = recv_from(&sock, Duration::from_secs(2)).await.ok_or("no answer")?;
+    let (buf, _) = recv_from(&sock, Duration::from_secs(2))
+        .await
+        .ok_or("no answer")?;
     Ok(parse_sip_message(&buf)?)
 }
 
 #[tokio::test]
 async fn options_is_answered_and_peers_not_allowed_are_refused() -> TestResult {
     let hooks = HttpRecorder::start().await?;
-    let mut blocked = config(format!("{}/voice", hooks.base_url), SipInboundTransportMode::Udp);
+    let mut blocked = config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    );
     blocked.allowed_ips = vec!["10.99.99.99".to_string()];
     let server = SipInboundServer::new(blocked);
     let (udp_port, tcp_port) = server.start().await?;
@@ -107,13 +118,19 @@ async fn options_is_answered_and_peers_not_allowed_are_refused() -> TestResult {
     assert!(refused.header("to").unwrap_or_default().contains(";tag="));
     server.stop().await;
 
-    let mut allowed = config(format!("{}/voice", hooks.base_url), SipInboundTransportMode::Udp);
+    let mut allowed = config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    );
     allowed.allowed_ips = vec!["127.0.0.1".to_string()];
     let server = SipInboundServer::new(allowed);
     let (udp_port, _) = server.start().await?;
     let answered = options(udp_port, "opt-ok@127.0.0.1").await?;
     assert_eq!(answered.status_code, Some(200));
-    assert!(answered.header("allow").unwrap_or_default().contains("INVITE"));
+    assert!(answered
+        .header("allow")
+        .unwrap_or_default()
+        .contains("INVITE"));
     assert_eq!(answered.header("call-id"), Some("opt-ok@127.0.0.1"));
     server.stop().await;
     Ok(())
@@ -122,7 +139,10 @@ async fn options_is_answered_and_peers_not_allowed_are_refused() -> TestResult {
 #[tokio::test]
 async fn other_methods_get_405_and_an_offer_without_audio_488() -> TestResult {
     let hooks = HttpRecorder::start().await?;
-    let server = SipInboundServer::new(config(format!("{}/voice", hooks.base_url), SipInboundTransportMode::Udp));
+    let server = SipInboundServer::new(config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    ));
     let (port, _) = server.start().await?;
     let sock = udp().await?;
     let via = format!("SIP/2.0/UDP 127.0.0.1:{};branch=z9hG4bKx", port_of(&sock)?);
@@ -141,7 +161,9 @@ async fn other_methods_get_405_and_an_offer_without_audio_488() -> TestResult {
         );
         sock.send_to(&request, ("127.0.0.1", port)).await?;
         loop {
-            let (buf, _) = recv_from(&sock, Duration::from_secs(2)).await.ok_or("no answer")?;
+            let (buf, _) = recv_from(&sock, Duration::from_secs(2))
+                .await
+                .ok_or("no answer")?;
             let answer = parse_sip_message(&buf)?;
             if answer.code() >= 200 {
                 assert_eq!(answer.code(), expected, "{method}");
@@ -155,7 +177,8 @@ async fn other_methods_get_405_and_an_offer_without_audio_488() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu_to_pcma() -> TestResult {
+async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu_to_pcma(
+) -> TestResult {
     // 1. The PBX of the responders: #1 is busy, #2 answers in PCMA.
     let pbx = udp().await?;
     let eng2_rtp = udp().await?;
@@ -171,34 +194,71 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
         })
     };
     let pbx_task = {
-        let (pbx, eng2_rtp, sent_bye) = (Arc::clone(&pbx), Arc::clone(&eng2_rtp), Arc::clone(&eng2_sent_bye));
+        let (pbx, eng2_rtp, sent_bye) = (
+            Arc::clone(&pbx),
+            Arc::clone(&eng2_rtp),
+            Arc::clone(&eng2_sent_bye),
+        );
         tokio::spawn(async move {
             while let Some((buf, from)) = recv_from(&pbx, Duration::from_secs(30)).await {
-                let Ok(msg) = parse_sip_message(&buf) else { continue };
+                let Ok(msg) = parse_sip_message(&buf) else {
+                    continue;
+                };
                 if msg.method.as_deref() != Some("INVITE") {
                     continue;
                 }
                 let to = msg.header("to").unwrap_or_default().to_string();
-                if extract_sip_user(msg.request_uri.as_deref().unwrap_or_default()) == "+15550001001" {
-                    let _ = pbx.send_to(&reply(&msg, 486, "Busy Here", &format!("{to};tag=eng1busy"), &[], None), from).await;
+                if extract_sip_user(msg.request_uri.as_deref().unwrap_or_default())
+                    == "+15550001001"
+                {
+                    let _ = pbx
+                        .send_to(
+                            &reply(
+                                &msg,
+                                486,
+                                "Busy Here",
+                                &format!("{to};tag=eng1busy"),
+                                &[],
+                                None,
+                            ),
+                            from,
+                        )
+                        .await;
                     continue;
                 }
-                let Ok(offer) = parse_sdp_answer(&msg.body) else { continue };
+                let Ok(offer) = parse_sdp_answer(&msg.body) else {
+                    continue;
+                };
                 let gateway_rtp = format!("{}:{}", offer.remote_ip, offer.remote_rtp_port);
                 let sdp = format!(
                     "v=0\r\no=wazo 1 1 IN IP4 127.0.0.1\r\ns=Engineer2\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {eng2_rtp_port} RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n"
                 );
                 let tagged = format!("{to};tag=eng2ok");
                 let _ = pbx
-                    .send_to(&reply(&msg, 200, "OK", &tagged, &[("Content-Type", "application/sdp")], Some(&sdp)), from)
+                    .send_to(
+                        &reply(
+                            &msg,
+                            200,
+                            "OK",
+                            &tagged,
+                            &[("Content-Type", "application/sdp")],
+                            Some(&sdp),
+                        ),
+                        from,
+                    )
                     .await;
-                let (pbx, eng2_rtp, sent_bye) = (Arc::clone(&pbx), Arc::clone(&eng2_rtp), Arc::clone(&sent_bye));
+                let (pbx, eng2_rtp, sent_bye) = (
+                    Arc::clone(&pbx),
+                    Arc::clone(&eng2_rtp),
+                    Arc::clone(&sent_bye),
+                );
                 let caller_from = msg.header("from").unwrap_or_default().to_string();
                 let call_id = msg.header("call-id").unwrap_or_default().to_string();
                 tokio::spawn(async move {
                     // Two PCMA frames from the responder to the caller, then a hang-up.
                     tokio::time::sleep(Duration::from_millis(30)).await;
-                    let alaw = encode_alaw(&generate_sine_tone_pcm16(20.0, 600.0, 8000.0, 10_000.0));
+                    let alaw =
+                        encode_alaw(&generate_sine_tone_pcm16(20.0, 600.0, 8000.0, 10_000.0));
                     let packet = encode_rtp_packet(8, true, 10, 160, 0x2222_2222, &alaw);
                     let _ = eng2_rtp.send_to(&packet, &gateway_rtp).await;
                     tokio::time::sleep(Duration::from_millis(90)).await;
@@ -242,7 +302,10 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
     });
 
     // 3. The gateway.
-    let mut inbound_config = config(format!("{}/voice", hooks.base_url), SipInboundTransportMode::Udp);
+    let mut inbound_config = config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    );
     inbound_config.frame_interval_ms = Some(5.0);
     inbound_config.outbound_sip = Some(outbound(port_of(&pbx)?));
     let server = SipInboundServer::new(inbound_config);
@@ -257,8 +320,12 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
     let gateway_rtp: Arc<Shared<Option<String>>> = Shared::new(None);
     let caller_got_bye = Arc::new(AtomicBool::new(false));
     let caller_rtp_task = {
-        let (sock, received, gateway_rtp, got_bye) =
-            (Arc::clone(&caller_rtp), Arc::clone(&caller_received), Arc::clone(&gateway_rtp), Arc::clone(&caller_got_bye));
+        let (sock, received, gateway_rtp, got_bye) = (
+            Arc::clone(&caller_rtp),
+            Arc::clone(&caller_received),
+            Arc::clone(&gateway_rtp),
+            Arc::clone(&caller_got_bye),
+        );
         tokio::spawn(async move {
             let mulaw = encode_mulaw(&generate_sine_tone_pcm16(20.0, 440.0, 8000.0, 10_000.0));
             let mut seq: u16 = 1;
@@ -290,23 +357,33 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
         "INVITE",
         &format!("sip:+14155550100@127.0.0.1:{inbound_port}"),
         &[
-            ("Via", &format!("SIP/2.0/UDP 127.0.0.1:{caller_sip_port};branch=z9hG4bKinv1")),
+            (
+                "Via",
+                &format!("SIP/2.0/UDP 127.0.0.1:{caller_sip_port};branch=z9hG4bKinv1"),
+            ),
             ("From", "<sip:+19998887777@wazo.local>;tag=caller1"),
             ("To", "<sip:+14155550100@127.0.0.1>"),
             ("Call-ID", "inbound-call-1@wazo.local"),
             ("CSeq", "1 INVITE"),
-            ("Contact", &format!("<sip:+19998887777@127.0.0.1:{caller_sip_port}>")),
+            (
+                "Contact",
+                &format!("<sip:+19998887777@127.0.0.1:{caller_sip_port}>"),
+            ),
             ("Content-Type", "application/sdp"),
         ],
         Some(&offer),
     );
-    caller_sip.send_to(&invite, ("127.0.0.1", inbound_port)).await?;
+    caller_sip
+        .send_to(&invite, ("127.0.0.1", inbound_port))
+        .await?;
 
     let mut saw_200 = false;
     let mut provisional = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < deadline {
-        let Some((buf, _)) = recv_from(&caller_sip, Duration::from_secs(10)).await else { break };
+        let Some((buf, _)) = recv_from(&caller_sip, Duration::from_secs(10)).await else {
+            break;
+        };
         let msg = parse_sip_message(&buf)?;
         if msg.is_response && msg.code() < 200 {
             provisional.push(msg.code());
@@ -314,17 +391,26 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
             saw_200 = true;
             assert_eq!(msg.header("content-type"), Some("application/sdp"));
             let contact = msg.header("contact").unwrap_or_default().to_string();
-            assert_eq!(contact, format!("<sip:+14155550100@127.0.0.1:{inbound_port}>"));
+            assert_eq!(
+                contact,
+                format!("<sip:+14155550100@127.0.0.1:{inbound_port}>")
+            );
             let answer = parse_sdp_answer(&msg.body)?;
             assert_eq!(answer.media_protocol, "RTP/AVP");
             assert_eq!(answer.codec_payload_type, 0);
             assert_eq!(answer.telephone_event_payload_type, Some(101));
-            gateway_rtp.set(Some(format!("{}:{}", answer.remote_ip, answer.remote_rtp_port)));
+            gateway_rtp.set(Some(format!(
+                "{}:{}",
+                answer.remote_ip, answer.remote_rtp_port
+            )));
             let ack = serialize_sip_request(
                 "ACK",
                 &format!("sip:+14155550100@127.0.0.1:{inbound_port}"),
                 &[
-                    ("Via", &format!("SIP/2.0/UDP 127.0.0.1:{caller_sip_port};branch=z9hG4bKack1")),
+                    (
+                        "Via",
+                        &format!("SIP/2.0/UDP 127.0.0.1:{caller_sip_port};branch=z9hG4bKack1"),
+                    ),
                     ("From", "<sip:+19998887777@wazo.local>;tag=caller1"),
                     ("To", msg.header("to").unwrap_or_default()),
                     ("Call-ID", "inbound-call-1@wazo.local"),
@@ -332,17 +418,32 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
                 ],
                 None,
             );
-            caller_sip.send_to(&ack, ("127.0.0.1", inbound_port)).await?;
+            caller_sip
+                .send_to(&ack, ("127.0.0.1", inbound_port))
+                .await?;
         } else if !msg.is_response && msg.method.as_deref() == Some("BYE") {
             caller_got_bye.store(true, Ordering::SeqCst);
             assert_eq!(
                 msg.request_uri.as_deref(),
                 Some(format!("sip:+19998887777@127.0.0.1:{caller_sip_port}").as_str())
             );
-            assert_eq!(msg.header("to"), Some("<sip:+19998887777@wazo.local>;tag=caller1"));
+            assert_eq!(
+                msg.header("to"),
+                Some("<sip:+19998887777@wazo.local>;tag=caller1")
+            );
             assert_eq!(msg.header("cseq"), Some("1 BYE"));
             caller_sip
-                .send_to(&reply(&msg, 200, "OK", msg.header("to").unwrap_or_default(), &[], None), ("127.0.0.1", inbound_port))
+                .send_to(
+                    &reply(
+                        &msg,
+                        200,
+                        "OK",
+                        msg.header("to").unwrap_or_default(),
+                        &[],
+                        None,
+                    ),
+                    ("127.0.0.1", inbound_port),
+                )
                 .await?;
             break;
         }
@@ -352,7 +453,11 @@ async fn an_inbound_call_greets_escalates_past_a_busy_responder_and_bridges_pcmu
 
     // The webhook chain, signed.
     let voice = hooks.find("/voice").ok_or("no /voice webhook")?;
-    assert!(verify_gateway_signature(&voice.raw_body, voice.signature.as_deref(), Some(SECRET)));
+    assert!(verify_gateway_signature(
+        &voice.raw_body,
+        voice.signature.as_deref(),
+        Some(SECRET)
+    ));
     assert_eq!(
         voice.json,
         json!({"callId": "inbound-call-1@wazo.local", "from": "+19998887777", "to": "+14155550100"})
@@ -392,22 +497,35 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
     let cancel_cseq: Arc<Shared<Option<String>>> = Shared::new(None);
     let eng_pbx = udp().await?;
     let pbx_task = {
-        let (pbx, saw_invite, saw_cancel, cancel_cseq) =
-            (Arc::clone(&eng_pbx), Arc::clone(&saw_invite), Arc::clone(&saw_cancel), Arc::clone(&cancel_cseq));
+        let (pbx, saw_invite, saw_cancel, cancel_cseq) = (
+            Arc::clone(&eng_pbx),
+            Arc::clone(&saw_invite),
+            Arc::clone(&saw_cancel),
+            Arc::clone(&cancel_cseq),
+        );
         tokio::spawn(async move {
             while let Some((buf, from)) = recv_from(&pbx, Duration::from_secs(30)).await {
-                let Ok(msg) = parse_sip_message(&buf) else { continue };
+                let Ok(msg) = parse_sip_message(&buf) else {
+                    continue;
+                };
                 let to = msg.header("to").unwrap_or_default().to_string();
                 match msg.method.as_deref() {
                     Some("INVITE") => {
                         saw_invite.store(true, Ordering::SeqCst);
                         // It rings and rings.
-                        let _ = pbx.send_to(&reply(&msg, 180, "Ringing", &format!("{to};tag=ring1"), &[], None), from).await;
+                        let _ = pbx
+                            .send_to(
+                                &reply(&msg, 180, "Ringing", &format!("{to};tag=ring1"), &[], None),
+                                from,
+                            )
+                            .await;
                     }
                     Some("CANCEL") => {
                         cancel_cseq.set(msg.header("cseq").map(str::to_string));
                         saw_cancel.store(true, Ordering::SeqCst);
-                        let _ = pbx.send_to(&reply(&msg, 200, "OK", &to, &[], None), from).await;
+                        let _ = pbx
+                            .send_to(&reply(&msg, 200, "OK", &to, &[], None), from)
+                            .await;
                     }
                     _ => {}
                 }
@@ -427,7 +545,10 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
         }
     });
 
-    let mut inbound_config = config(format!("{}/voice", hooks.base_url), SipInboundTransportMode::Tcp);
+    let mut inbound_config = config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Tcp,
+    );
     inbound_config.outbound_sip = Some(SipEndpointConfig {
         from_number: None,
         ..outbound(port_of(&eng_pbx)?)
@@ -442,7 +563,10 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
         "INVITE",
         &format!("sip:+14155550100@127.0.0.1:{tcp_port}"),
         &[
-            ("Via", &format!("SIP/2.0/TCP 127.0.0.1:{local_port};branch=z9hG4bKtcp1")),
+            (
+                "Via",
+                &format!("SIP/2.0/TCP 127.0.0.1:{local_port};branch=z9hG4bKtcp1"),
+            ),
             ("From", "<sip:+18881112222@pbx.local>;tag=tcpcaller"),
             ("To", "<sip:+14155550100@127.0.0.1>"),
             ("Call-ID", "tcp-cancel-call@pbx.local"),
@@ -477,7 +601,10 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
         "BYE",
         &format!("sip:+14155550100@127.0.0.1:{tcp_port}"),
         &[
-            ("Via", &format!("SIP/2.0/TCP 127.0.0.1:{local_port};branch=z9hG4bKtcpbye")),
+            (
+                "Via",
+                &format!("SIP/2.0/TCP 127.0.0.1:{local_port};branch=z9hG4bKtcpbye"),
+            ),
             ("From", "<sip:+18881112222@pbx.local>;tag=tcpcaller"),
             ("To", &answered_to),
             ("Call-ID", "tcp-cancel-call@pbx.local"),
@@ -507,7 +634,9 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
             .into_iter()
             .find(|m| m.is_response && m.header("cseq") == Some("2 BYE"));
         if bye_ok.is_none() {
-            if let Ok(Ok(len)) = tokio::time::timeout(Duration::from_millis(200), client.read(&mut chunk)).await {
+            if let Ok(Ok(len)) =
+                tokio::time::timeout(Duration::from_millis(200), client.read(&mut chunk)).await
+            {
                 buf.extend_from_slice(&chunk[..len]);
             }
         }
@@ -526,7 +655,10 @@ async fn a_webhook_that_fails_or_answers_no_json_hangs_up() -> TestResult {
     let hooks = HttpRecorder::start().await?;
     // TwiML, which is no action array: the call ends at once.
     hooks.respond_with(|_, _| "<Response><Hangup/></Response>".to_string());
-    let server = SipInboundServer::new(config(format!("{}/voice", hooks.base_url), SipInboundTransportMode::Udp));
+    let server = SipInboundServer::new(config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    ));
     let (port, _) = server.start().await?;
     let caller = udp().await?;
     let caller_port = port_of(&caller)?;
@@ -534,7 +666,10 @@ async fn a_webhook_that_fails_or_answers_no_json_hangs_up() -> TestResult {
         "INVITE",
         &format!("sip:200@127.0.0.1:{port}"),
         &[
-            ("Via", &format!("SIP/2.0/UDP 127.0.0.1:{caller_port};branch=z9hG4bKw")),
+            (
+                "Via",
+                &format!("SIP/2.0/UDP 127.0.0.1:{caller_port};branch=z9hG4bKw"),
+            ),
             ("From", "sip:300@pbx;tag=c"),
             ("To", "<sip:200@127.0.0.1>"),
             ("Call-ID", "webhook-fails@pbx"),
@@ -549,7 +684,8 @@ async fn a_webhook_that_fails_or_answers_no_json_hangs_up() -> TestResult {
         let msg = parse_sip_message(&buf)?;
         if msg.is_response && msg.code() == 200 {
             let sdp = parse_sdp_answer(&msg.body)?;
-            answer = Some(json!({"pt": sdp.codec_payload_type, "te": sdp.telephone_event_payload_type}));
+            answer =
+                Some(json!({"pt": sdp.codec_payload_type, "te": sdp.telephone_event_payload_type}));
         }
         if msg.method.as_deref() == Some("BYE") {
             // No Contact: the BYE goes to the From's URI.

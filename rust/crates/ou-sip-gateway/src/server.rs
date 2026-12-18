@@ -153,13 +153,17 @@ fn json_response(status: u16, body: &impl Serialize) -> Response<Full<Bytes>> {
     let payload = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
     let length = payload.len();
     let mut response = Response::new(Full::new(Bytes::from(payload)));
-    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let headers = response.headers_mut();
     headers.insert(
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static("application/json"),
     );
-    headers.insert(http::header::CONTENT_LENGTH, http::HeaderValue::from(length));
+    headers.insert(
+        http::header::CONTENT_LENGTH,
+        http::HeaderValue::from(length),
+    );
     response
 }
 
@@ -174,7 +178,13 @@ fn signature_header(request: &Request<Incoming>) -> Option<String> {
         .headers()
         .get_all("x-oneuptime-signature")
         .iter()
-        .map(|value| value.as_bytes().iter().map(|byte| char::from(*byte)).collect())
+        .map(|value| {
+            value
+                .as_bytes()
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect()
+        })
         .collect();
     if values.is_empty() {
         None
@@ -195,7 +205,10 @@ pub fn resolve_sip_config(
     let base_text = |value: Option<&String>| value.filter(|text| !text.is_empty()).cloned();
 
     let pbx_host = js::truthy_text_of(field("pbxHost"))
-        .or_else(|| base.map(|base| base.pbx_host.clone()).filter(|host| !host.is_empty()))
+        .or_else(|| {
+            base.map(|base| base.pbx_host.clone())
+                .filter(|host| !host.is_empty())
+        })
         .unwrap_or_default();
     let pbx_port = match field("pbxPort").filter(|value| js::truthy(value)) {
         Some(value) => js::number_of(value),
@@ -424,7 +437,10 @@ async fn route(
         .collect()
         .await
         .map_err(|error| {
-            if error.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
+            if error
+                .downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some()
+            {
                 GatewayError::Message("Request body exceeds 1 MB limit.".to_string())
             } else {
                 GatewayError::Message(error.to_string())
@@ -441,10 +457,11 @@ async fn route(
         return Ok(error_response(403, "Invalid HMAC signature."));
     }
 
-    let parsed: Value = match serde_json::from_str(if raw_body.is_empty() { "{}" } else { &raw_body }) {
-        Ok(value) => value,
-        Err(_) => return Ok(error_response(400, "Invalid JSON payload.")),
-    };
+    let parsed: Value =
+        match serde_json::from_str(if raw_body.is_empty() { "{}" } else { &raw_body }) {
+            Ok(value) => value,
+            Err(_) => return Ok(error_response(400, "Invalid JSON payload.")),
+        };
     // `JSON.parse(...) || {}`, and only an object's fields read as fields.
     let empty = Map::new();
     let fields = parsed.as_object().unwrap_or(&empty);
@@ -467,7 +484,10 @@ async fn route(
             truthy_string(fields.get("to")),
             truthy_string(fields.get("message")),
         ) else {
-            return Ok(error_response(400, "Both \"to\" and \"message\" are required."));
+            return Ok(error_response(
+                400,
+                "Both \"to\" and \"message\" are required.",
+            ));
         };
         let sip = resolve_sip_config(state.config.default_sip.as_ref(), fields.get("sip"))?;
         let call_id =
@@ -488,8 +508,15 @@ async fn route(
                 let secret = secret.clone();
                 Box::pin(async move {
                     if let Some(url) = action_url {
-                        post_callback(&url, &DtmfActionCallback { call_id: &call_id, digit: &digit }, secret.as_deref())
-                            .await;
+                        post_callback(
+                            &url,
+                            &DtmfActionCallback {
+                                call_id: &call_id,
+                                digit: &digit,
+                            },
+                            secret.as_deref(),
+                        )
+                        .await;
                     }
                 })
             })
@@ -511,7 +538,13 @@ async fn route(
         let secret = state.config.gateway_secret.clone();
 
         if fields.get("sync").is_some_and(js::truthy) {
-            let result = execute_call(&client, input, status_callback_url.as_deref(), secret.as_deref()).await?;
+            let result = execute_call(
+                &client,
+                input,
+                status_callback_url.as_deref(),
+                secret.as_deref(),
+            )
+            .await?;
             return Ok(json_response(
                 200,
                 &CallBody {
@@ -523,7 +556,13 @@ async fn route(
 
         // The call goes on after the 202.
         tokio::spawn(async move {
-            let _ = execute_call(&client, input, status_callback_url.as_deref(), secret.as_deref()).await;
+            let _ = execute_call(
+                &client,
+                input,
+                status_callback_url.as_deref(),
+                secret.as_deref(),
+            )
+            .await;
         });
         return Ok(json_response(
             202,
@@ -554,7 +593,10 @@ async fn execute_call(
                 status: result.outcome,
                 status_message: &result.status_message,
                 sip_status_code: result.sip_status_code,
-                dtmf_digit: result.dtmf_digit.as_deref().filter(|digit| !digit.is_empty()),
+                dtmf_digit: result
+                    .dtmf_digit
+                    .as_deref()
+                    .filter(|digit| !digit.is_empty()),
                 duration_seconds: result.duration_seconds,
             },
             secret,

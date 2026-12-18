@@ -19,7 +19,9 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::client::{random_branch, random_tag};
-use crate::digest::{build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput};
+use crate::digest::{
+    build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput,
+};
 use crate::js;
 use crate::sip_message::{serialize_sip_request, SipMessage};
 use crate::transport::{open_sip_transport, wait_for_message, SipEndpointConfig, SipTransport};
@@ -191,34 +193,44 @@ impl std::fmt::Debug for SipRegistrar {
 }
 
 fn now_iso(offset_ms: u64) -> String {
-    let at = Utc::now() + chrono::Duration::milliseconds(i64::try_from(offset_ms).unwrap_or(i64::MAX / 2));
+    let at = Utc::now()
+        + chrono::Duration::milliseconds(i64::try_from(offset_ms).unwrap_or(i64::MAX / 2));
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 impl SipRegistrar {
     pub fn new(config: SipRegistrarConfig) -> Self {
         let domain = ou_config::js::trim(config.sip.domain_or_host()).to_string();
-        let aor_source = [config.sip.username.as_deref(), config.sip.from_number.as_deref()]
-            .into_iter()
-            .flatten()
-            .find(|value| !value.is_empty())
-            .unwrap_or("oneuptime");
+        let aor_source = [
+            config.sip.username.as_deref(),
+            config.sip.from_number.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .unwrap_or("oneuptime");
         let aor_user: String = ou_config::js::trim(aor_source)
             .chars()
             .filter(|ch| !ou_config::js::is_whitespace(*ch))
             .collect();
         let auth_username = ou_config::js::trim(
-            [config.auth_username.as_deref(), config.sip.username.as_deref()]
-                .into_iter()
-                .flatten()
-                .find(|value| !value.is_empty())
-                .unwrap_or(&aor_user),
+            [
+                config.auth_username.as_deref(),
+                config.sip.username.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|value| !value.is_empty())
+            .unwrap_or(&aor_user),
         )
         .to_string();
         let expires = js::max(1.0, config.expires_seconds.unwrap_or(300.0).floor());
         let request_timeout_ms = js::max(200.0, config.request_timeout_ms.unwrap_or(5000.0));
         let initial_backoff_ms = js::max(50.0, config.initial_backoff_ms.unwrap_or(2000.0));
-        let max_backoff_ms = js::max(initial_backoff_ms, config.max_backoff_ms.unwrap_or(60_000.0));
+        let max_backoff_ms = js::max(
+            initial_backoff_ms,
+            config.max_backoff_ms.unwrap_or(60_000.0),
+        );
         let refresh_ratio = js::min(0.95, js::max(0.1, config.refresh_ratio.unwrap_or(0.8)));
         let jitter_ratio = js::min(0.25, js::max(0.0, config.jitter_ratio.unwrap_or(0.05)));
         let degraded_failure_threshold =
@@ -352,7 +364,9 @@ impl SipRegistrar {
     fn sanitize_error(&self, error: &GatewayError) -> String {
         let message = error.to_string();
         match self.inner.config.sip.password.as_deref() {
-            Some(password) if !password.is_empty() => message.split(password).collect::<Vec<_>>().join("***"),
+            Some(password) if !password.is_empty() => {
+                message.split(password).collect::<Vec<_>>().join("***")
+            }
             _ => message,
         }
     }
@@ -470,11 +484,14 @@ impl SipRegistrar {
     ) -> Result<u64, GatewayError> {
         let config = &self.inner.config;
         let contact_host = ou_config::js::trim(
-            [config.contact_host.as_deref(), config.sip.local_ip.as_deref()]
-                .into_iter()
-                .flatten()
-                .find(|value| !value.is_empty())
-                .unwrap_or(&transport.local_address),
+            [
+                config.contact_host.as_deref(),
+                config.sip.local_ip.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|value| !value.is_empty())
+            .unwrap_or(&transport.local_address),
         )
         .to_string();
         let contact_port = config
@@ -543,7 +560,8 @@ impl SipRegistrar {
 
             if code == 423 && current_expires > 0 && !interval_retried {
                 interval_retried = true;
-                let Some(min_expires) = response.header("min-expires").and_then(positive_int) else {
+                let Some(min_expires) = response.header("min-expires").and_then(positive_int)
+                else {
                     return Err(GatewayError::Message(
                         "SIP REGISTER rejected with 423 Interval Too Brief without Min-Expires header."
                             .to_string(),
@@ -567,7 +585,8 @@ impl SipRegistrar {
                         "SIP REGISTER received {code} without authentication challenge header."
                     )));
                 };
-                let Some(password) = config.sip.password.as_deref().filter(|p| !p.is_empty()) else {
+                let Some(password) = config.sip.password.as_deref().filter(|p| !p.is_empty())
+                else {
                     return Err(GatewayError::Message(format!(
                         "SIP REGISTER received {code} Digest challenge, but SIP password is not configured."
                     )));

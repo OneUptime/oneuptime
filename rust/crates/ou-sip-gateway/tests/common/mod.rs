@@ -55,7 +55,9 @@ impl HttpRecorder {
         let base_url = format!("http://{}", listener.local_addr()?);
         let requests: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
         let responder: Arc<Mutex<Responder>> =
-            Arc::new(Mutex::new(Arc::new(|_: &str, _: &Value| r#"{"ok":true}"#.to_string())));
+            Arc::new(Mutex::new(Arc::new(|_: &str, _: &Value| {
+                r#"{"ok":true}"#.to_string()
+            })));
         let (task_requests, task_responder) = (Arc::clone(&requests), Arc::clone(&responder));
         let task = tokio::spawn(async move {
             loop {
@@ -65,42 +67,44 @@ impl HttpRecorder {
                 let requests = Arc::clone(&task_requests);
                 let responder = Arc::clone(&task_responder);
                 tokio::spawn(async move {
-                    let service = service_fn(move |request: http::Request<hyper::body::Incoming>| {
-                        let requests = Arc::clone(&requests);
-                        let responder = Arc::clone(&responder);
-                        async move {
-                            let path = request.uri().path().to_string();
-                            let signature = request
-                                .headers()
-                                .get("x-oneuptime-signature")
-                                .and_then(|value| value.to_str().ok())
-                                .map(str::to_string);
-                            let body = request
-                                .into_body()
-                                .collect()
-                                .await
-                                .map(|collected| collected.to_bytes())
-                                .unwrap_or_default();
-                            let raw_body = String::from_utf8_lossy(&body).into_owned();
-                            let json = serde_json::from_str(&raw_body).unwrap_or(Value::Null);
-                            let answer = {
-                                let responder = lock(&responder).clone();
-                                responder(&path, &json)
-                            };
-                            lock(&requests).push(Recorded {
-                                path,
-                                signature,
-                                raw_body,
-                                json,
-                            });
-                            let mut response = http::Response::new(Full::new(Bytes::from(answer)));
-                            response.headers_mut().insert(
-                                http::header::CONTENT_TYPE,
-                                http::HeaderValue::from_static("application/json"),
-                            );
-                            Ok::<_, Infallible>(response)
-                        }
-                    });
+                    let service =
+                        service_fn(move |request: http::Request<hyper::body::Incoming>| {
+                            let requests = Arc::clone(&requests);
+                            let responder = Arc::clone(&responder);
+                            async move {
+                                let path = request.uri().path().to_string();
+                                let signature = request
+                                    .headers()
+                                    .get("x-oneuptime-signature")
+                                    .and_then(|value| value.to_str().ok())
+                                    .map(str::to_string);
+                                let body = request
+                                    .into_body()
+                                    .collect()
+                                    .await
+                                    .map(|collected| collected.to_bytes())
+                                    .unwrap_or_default();
+                                let raw_body = String::from_utf8_lossy(&body).into_owned();
+                                let json = serde_json::from_str(&raw_body).unwrap_or(Value::Null);
+                                let answer = {
+                                    let responder = lock(&responder).clone();
+                                    responder(&path, &json)
+                                };
+                                lock(&requests).push(Recorded {
+                                    path,
+                                    signature,
+                                    raw_body,
+                                    json,
+                                });
+                                let mut response =
+                                    http::Response::new(Full::new(Bytes::from(answer)));
+                                response.headers_mut().insert(
+                                    http::header::CONTENT_TYPE,
+                                    http::HeaderValue::from_static("application/json"),
+                                );
+                                Ok::<_, Infallible>(response)
+                            }
+                        });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
@@ -129,7 +133,9 @@ impl HttpRecorder {
     }
 
     pub fn find(&self, path: &str) -> Option<Recorded> {
-        self.recorded().into_iter().find(|request| request.path == path)
+        self.recorded()
+            .into_iter()
+            .find(|request| request.path == path)
     }
 
     /// The first request to `path`, waiting up to `limit` for it.
@@ -160,14 +166,21 @@ pub fn http() -> Result<reqwest::Client, TestError> {
 
 /// POSTs `body` as JSON to `url`, signed with `secret` when there is one:
 /// the status and the JSON answered.
-pub async fn post_json(url: &str, body: &Value, secret: Option<&str>) -> Result<(u16, Value), TestError> {
+pub async fn post_json(
+    url: &str,
+    body: &Value,
+    secret: Option<&str>,
+) -> Result<(u16, Value), TestError> {
     let raw = body.to_string();
     let mut request = http()?
         .post(url)
         .header(http::header::CONTENT_TYPE, "application/json")
         .body(raw.clone());
     if let Some(secret) = secret {
-        request = request.header("X-OneUptime-Signature", ou_sip_gateway::sign_gateway_body(&raw, secret));
+        request = request.header(
+            "X-OneUptime-Signature",
+            ou_sip_gateway::sign_gateway_body(&raw, secret),
+        );
     }
     let response = request.send().await?;
     let status = response.status().as_u16();
@@ -275,7 +288,12 @@ pub fn digest_param(header: &str, name: &str) -> Option<String> {
     if let Some(quoted) = rest.strip_prefix('"') {
         Some(quoted[..quoted.find('"')?].to_string())
     } else {
-        Some(rest[..rest.find(|c: char| c == ',' || c.is_whitespace()).unwrap_or(rest.len())].to_string())
+        Some(
+            rest[..rest
+                .find(|c: char| c == ',' || c.is_whitespace())
+                .unwrap_or(rest.len())]
+                .to_string(),
+        )
     }
 }
 

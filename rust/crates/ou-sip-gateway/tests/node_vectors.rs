@@ -15,14 +15,16 @@ use ou_sip_gateway::digest::{
     build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput,
 };
 use ou_sip_gateway::g711::{
-    alaw_to_linear, decode_alaw, decode_mulaw, encode_alaw, encode_mulaw,
-    generate_dtmf_tone_pcm16, generate_sine_tone_pcm16, linear_to_alaw, linear_to_mulaw,
-    mulaw_to_linear, parse_wav_to_pcm16_mono8k,
+    alaw_to_linear, decode_alaw, decode_mulaw, encode_alaw, encode_mulaw, generate_dtmf_tone_pcm16,
+    generate_sine_tone_pcm16, linear_to_alaw, linear_to_mulaw, mulaw_to_linear,
+    parse_wav_to_pcm16_mono8k,
 };
 use ou_sip_gateway::goertzel::{detect_dtmf_from_pcm16, GoertzelDtmfStream};
 use ou_sip_gateway::inbound::extract_sip_user;
 use ou_sip_gateway::rtp::{encode_rfc4733_event_packet, encode_rtp_packet, Rfc4733Event};
-use ou_sip_gateway::sdp::{build_sdp_offer, parse_sdp_answer, parse_sdp_crypto_line, SdpCryptoAttribute, SdpOfferInput};
+use ou_sip_gateway::sdp::{
+    build_sdp_offer, parse_sdp_answer, parse_sdp_crypto_line, SdpCryptoAttribute, SdpOfferInput,
+};
 use ou_sip_gateway::sip_message::{
     extract_sip_stream_messages, extract_tag_from_header, parse_cseq_header, parse_sip_message,
     serialize_sip_request, serialize_sip_response, SipMessage,
@@ -90,9 +92,17 @@ fn g711_encodes_and_decodes_every_value_as_node_did() -> TestResult {
         mulaw.push(linear_to_mulaw(sample));
         alaw.push(linear_to_alaw(sample));
     }
-    assert_eq!(hex::encode(Sha256::digest(&mulaw)), str_of(g711, "mulawEncodeSha256")?);
-    assert_eq!(hex::encode(Sha256::digest(&alaw)), str_of(g711, "alawEncodeSha256")?);
-    let mulaw_decode: Vec<i64> = (0..=255_u8).map(|b| i64::from(mulaw_to_linear(b))).collect();
+    assert_eq!(
+        hex::encode(Sha256::digest(&mulaw)),
+        str_of(g711, "mulawEncodeSha256")?
+    );
+    assert_eq!(
+        hex::encode(Sha256::digest(&alaw)),
+        str_of(g711, "alawEncodeSha256")?
+    );
+    let mulaw_decode: Vec<i64> = (0..=255_u8)
+        .map(|b| i64::from(mulaw_to_linear(b)))
+        .collect();
     let alaw_decode: Vec<i64> = (0..=255_u8).map(|b| i64::from(alaw_to_linear(b))).collect();
     assert_eq!(mulaw_decode, samples_of(g711, "mulawDecode")?);
     assert_eq!(alaw_decode, samples_of(g711, "alawDecode")?);
@@ -114,7 +124,11 @@ fn tones_are_the_samples_node_made() -> TestResult {
             generate_dtmf_tone_pcm16(str_of(tone, "digit")?, f64_of(tone, "ms")?, 8000.0)?
         };
         assert_eq!(pcm.len() as f64, f64_of(tone, "length")?, "{tone}");
-        assert_eq!(to_i64(&pcm[..pcm.len().min(12)]), samples_of(tone, "head")?, "{tone}");
+        assert_eq!(
+            to_i64(&pcm[..pcm.len().min(12)]),
+            samples_of(tone, "head")?,
+            "{tone}"
+        );
         assert_eq!(sha256_of_samples(&pcm), str_of(tone, "sha256")?, "{tone}");
     }
     assert!(generate_dtmf_tone_pcm16("x", 20.0, 8000.0).is_err());
@@ -130,7 +144,11 @@ fn wav_files_read_to_the_samples_node_read() -> TestResult {
         let pcm = parse_wav_to_pcm16_mono8k(&bytes)?;
         let name = str_of(wav, "name")?;
         assert_eq!(pcm.len() as f64, f64_of(wav, "length")?, "{name}");
-        assert_eq!(to_i64(&pcm[..pcm.len().min(16)]), samples_of(wav, "head")?, "{name}");
+        assert_eq!(
+            to_i64(&pcm[..pcm.len().min(16)]),
+            samples_of(wav, "head")?,
+            "{name}"
+        );
         assert_eq!(sha256_of_samples(&pcm), str_of(wav, "sha256")?, "{name}");
     }
     assert!(parse_wav_to_pcm16_mono8k(b"not-a-wav").is_err());
@@ -196,9 +214,19 @@ fn dtmf_is_found_where_node_found_it() -> TestResult {
     assert!(goertzel["silence"].is_null());
     assert_eq!(detect_dtmf_from_pcm16(&[0; 160], 8000.0), None);
     let short = generate_dtmf_tone_pcm16("5", 9.0, 8000.0)?;
-    assert_eq!(detect_dtmf_from_pcm16(&short, 8000.0).map(String::from).as_deref(), goertzel["short"].as_str());
+    assert_eq!(
+        detect_dtmf_from_pcm16(&short, 8000.0)
+            .map(String::from)
+            .as_deref(),
+        goertzel["short"].as_str()
+    );
     let single = generate_sine_tone_pcm16(60.0, 697.0, 8000.0, 16_000.0);
-    assert_eq!(detect_dtmf_from_pcm16(&single, 8000.0).map(String::from).as_deref(), goertzel["single"].as_str());
+    assert_eq!(
+        detect_dtmf_from_pcm16(&single, 8000.0)
+            .map(String::from)
+            .as_deref(),
+        goertzel["single"].as_str()
+    );
     Ok(())
 }
 
@@ -235,7 +263,11 @@ fn sip_messages_parse_and_frame_as_node_did() -> TestResult {
         let raw = str_of(case, "raw")?;
         match parse_sip_message(raw.as_bytes()) {
             Ok(message) => assert_eq!(message_json(&message), case["ok"], "{raw:?}"),
-            Err(error) => assert_eq!(Some(error.to_string().as_str()), case["error"].as_str(), "{raw:?}"),
+            Err(error) => assert_eq!(
+                Some(error.to_string().as_str()),
+                case["error"].as_str(),
+                "{raw:?}"
+            ),
         }
     }
     for case in array_of(&v, "badStartLines")? {
@@ -253,7 +285,12 @@ fn sip_messages_parse_and_frame_as_node_did() -> TestResult {
             &[("v", "SIP/2.0/TCP 1"), ("i", "c1"), ("CSeq", "1 INVITE")],
             None,
         ),
-        serialize_sip_request("BYE", "sip:a@b", &[("Call-ID", "c1"), ("l", "3")], Some("xyz")),
+        serialize_sip_request(
+            "BYE",
+            "sip:a@b",
+            &[("Call-ID", "c1"), ("l", "3")],
+            Some("xyz"),
+        ),
         serialize_sip_request("INFO", "sip:a@b", &[("content-LENGTH", "2")], Some("hé")),
     ];
     let expected: Vec<&str> = array_of(&v, "serialized")?
@@ -276,12 +313,20 @@ fn sip_messages_parse_and_frame_as_node_did() -> TestResult {
             })
             .collect();
         assert_eq!(Value::Array(statuses), case["statuses"], "cut {cut}");
-        assert_eq!(hex::encode(remainder), str_of(case, "remainderHex")?, "cut {cut}");
+        assert_eq!(
+            hex::encode(remainder),
+            str_of(case, "remainderHex")?,
+            "cut {cut}"
+        );
     }
 
     for pair in array_of(&v, "tags")? {
         let header = pair[0].as_str().unwrap_or_default();
-        assert_eq!(extract_tag_from_header(Some(header)), pair[1].as_str().unwrap_or_default(), "{header:?}");
+        assert_eq!(
+            extract_tag_from_header(Some(header)),
+            pair[1].as_str().unwrap_or_default(),
+            "{header:?}"
+        );
     }
     for pair in array_of(&v, "cseqs")? {
         let header = pair[0].as_str().unwrap_or_default();
@@ -293,7 +338,13 @@ fn sip_messages_parse_and_frame_as_node_did() -> TestResult {
                 assert_eq!(Some(method.as_str()), want["method"].as_str());
                 // Node read the digits as a double; this reads them as a u64,
                 // saturating, which no sequence number of the gateway's reaches.
-                assert_eq!(seq as f64, want["seq"].as_f64().unwrap_or_default().min(u64::MAX as f64));
+                assert_eq!(
+                    seq as f64,
+                    want["seq"]
+                        .as_f64()
+                        .unwrap_or_default()
+                        .min(u64::MAX as f64)
+                );
             }
         }
     }
@@ -306,14 +357,34 @@ fn digest_challenges_and_answers_are_nodes() -> TestResult {
     for case in array_of(&v, "digest")? {
         let header = str_of(case, "header")?;
         match parse_sip_digest_challenge(header) {
-            Err(error) => assert_eq!(Some(error.to_string().as_str()), case["error"].as_str(), "{header}"),
+            Err(error) => assert_eq!(
+                Some(error.to_string().as_str()),
+                case["error"].as_str(),
+                "{header}"
+            ),
             Ok(challenge) => {
                 let parsed = &case["parsed"];
-                assert_eq!(Some(challenge.realm.as_str()), parsed["realm"].as_str(), "{header}");
-                assert_eq!(Some(challenge.nonce.as_str()), parsed["nonce"].as_str(), "{header}");
+                assert_eq!(
+                    Some(challenge.realm.as_str()),
+                    parsed["realm"].as_str(),
+                    "{header}"
+                );
+                assert_eq!(
+                    Some(challenge.nonce.as_str()),
+                    parsed["nonce"].as_str(),
+                    "{header}"
+                );
                 assert_eq!(challenge.qop.as_deref(), parsed["qop"].as_str(), "{header}");
-                assert_eq!(challenge.opaque.as_deref(), parsed["opaque"].as_str(), "{header}");
-                assert_eq!(Some(challenge.algorithm.as_str()), parsed["algorithm"].as_str(), "{header}");
+                assert_eq!(
+                    challenge.opaque.as_deref(),
+                    parsed["opaque"].as_str(),
+                    "{header}"
+                );
+                assert_eq!(
+                    Some(challenge.algorithm.as_str()),
+                    parsed["algorithm"].as_str(),
+                    "{header}"
+                );
                 let auth = build_sip_digest_authorization(&DigestAnswerInput {
                     challenge: &challenge,
                     username: "1001",
@@ -347,7 +418,12 @@ fn srtp_keys_packets_and_replay_decisions_are_nodes() -> TestResult {
         let derived = derive_srtp_key(&key, &salt, label, f64_of(case, "len")? as usize, r)?;
         assert_eq!(hex::encode(derived), str_of(case, "hex")?, "{case}");
     }
-    let iv = build_aes_cm_iv(&hex::decode("F0F1F2F3F4F5F6F7F8F9FAFBFCFD")?, 0xdead_beef, 0x0102_0304, 0xabcd);
+    let iv = build_aes_cm_iv(
+        &hex::decode("F0F1F2F3F4F5F6F7F8F9FAFBFCFD")?,
+        0xdead_beef,
+        0x0102_0304,
+        0xabcd,
+    );
     assert_eq!(hex::encode(iv), str_of(srtp, "iv")?);
     let session_key: [u8; 16] = hex::decode("2B7E151628AED2A6ABF7158809CF4F3C")?
         .try_into()
@@ -362,7 +438,8 @@ fn srtp_keys_packets_and_replay_decisions_are_nodes() -> TestResult {
     );
     assert_eq!(hex::encode(keystream), str_of(srtp, "aescm")?);
 
-    let mut senders: std::collections::HashMap<String, SrtpContext> = std::collections::HashMap::new();
+    let mut senders: std::collections::HashMap<String, SrtpContext> =
+        std::collections::HashMap::new();
     for case in array_of(srtp, "packets")? {
         let name = str_of(case, "suite")?.to_string();
         let rtp = hex::decode(str_of(case, "rtpHex")?)?;
@@ -397,7 +474,11 @@ fn srtp_keys_packets_and_replay_decisions_are_nodes() -> TestResult {
 
     for pair in array_of(&v, "scrub")? {
         let text = pair[0].as_str().unwrap_or_default();
-        assert_eq!(scrub_sdp_crypto_keys(text), pair[1].as_str().unwrap_or_default(), "{text:?}");
+        assert_eq!(
+            scrub_sdp_crypto_keys(text),
+            pair[1].as_str().unwrap_or_default(),
+            "{text:?}"
+        );
     }
     Ok(())
 }
@@ -418,17 +499,42 @@ fn sdp_offers_and_answers_are_nodes() -> TestResult {
     for case in array_of(&v, "sdpAnswers")? {
         let sdp = str_of(case, "sdp")?;
         match parse_sdp_answer(sdp) {
-            Err(error) => assert_eq!(Some(error.to_string().as_str()), case["error"].as_str(), "{sdp}"),
+            Err(error) => assert_eq!(
+                Some(error.to_string().as_str()),
+                case["error"].as_str(),
+                "{sdp}"
+            ),
             Ok(parsed) => {
                 let want = &case["parsed"];
-                assert_eq!(Some(parsed.remote_ip.as_str()), want["remoteIp"].as_str(), "{sdp}");
-                assert_eq!(Some(parsed.remote_rtp_port), want["remoteRtpPort"].as_u64(), "{sdp}");
+                assert_eq!(
+                    Some(parsed.remote_ip.as_str()),
+                    want["remoteIp"].as_str(),
+                    "{sdp}"
+                );
+                assert_eq!(
+                    Some(parsed.remote_rtp_port),
+                    want["remoteRtpPort"].as_u64(),
+                    "{sdp}"
+                );
                 assert_eq!(Some(parsed.codec.as_str()), want["codec"].as_str(), "{sdp}");
-                assert_eq!(Some(u64::from(parsed.codec_payload_type)), want["codecPayloadType"].as_u64(), "{sdp}");
-                assert_eq!(parsed.telephone_event_payload_type, want["telephoneEventPayloadType"].as_u64(), "{sdp}");
-                assert_eq!(Some(parsed.media_protocol.as_str()), want["mediaProtocol"].as_str(), "{sdp}");
+                assert_eq!(
+                    Some(u64::from(parsed.codec_payload_type)),
+                    want["codecPayloadType"].as_u64(),
+                    "{sdp}"
+                );
+                assert_eq!(
+                    parsed.telephone_event_payload_type,
+                    want["telephoneEventPayloadType"].as_u64(),
+                    "{sdp}"
+                );
+                assert_eq!(
+                    Some(parsed.media_protocol.as_str()),
+                    want["mediaProtocol"].as_str(),
+                    "{sdp}"
+                );
                 assert_eq!(Some(parsed.is_srtp), want["isSrtp"].as_bool(), "{sdp}");
-                let cryptos: Vec<Value> = parsed.crypto_attributes.iter().map(crypto_json).collect();
+                let cryptos: Vec<Value> =
+                    parsed.crypto_attributes.iter().map(crypto_json).collect();
                 assert_eq!(Value::Array(cryptos), want["cryptoAttributes"], "{sdp}");
             }
         }
@@ -470,7 +576,10 @@ fn sdp_offers_and_answers_are_nodes() -> TestResult {
 #[test]
 fn rtp_packets_and_sip_users_are_nodes() -> TestResult {
     let v = vectors()?;
-    let want: Vec<&str> = array_of(&v, "rtp")?.iter().filter_map(Value::as_str).collect();
+    let want: Vec<&str> = array_of(&v, "rtp")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     let got = [
         // Node masked the sequence number to 16 bits and the timestamp to 32.
         encode_rtp_packet(0, true, 0xffff, 1, 0xdead_beef, &[1, 2, 3]),
@@ -512,7 +621,11 @@ fn rtp_packets_and_sip_users_are_nodes() -> TestResult {
 
     for pair in array_of(&v, "sipUsers")? {
         let header = pair[0].as_str().unwrap_or_default();
-        assert_eq!(extract_sip_user(header), pair[1].as_str().unwrap_or_default(), "{header:?}");
+        assert_eq!(
+            extract_sip_user(header),
+            pair[1].as_str().unwrap_or_default(),
+            "{header:?}"
+        );
     }
     Ok(())
 }

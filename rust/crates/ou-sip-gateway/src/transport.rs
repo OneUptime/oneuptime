@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{broadcast, Mutex};
@@ -206,9 +206,8 @@ fn tls_error(error: std::io::Error) -> GatewayError {
 /// `ca: [...tls.rootCertificates, customCaPem]` did.
 fn tls_roots(custom_ca_pem: Option<&str>) -> TrustRoots {
     match custom_ca_pem.filter(|pem| !pem.is_empty()) {
-        Some(pem) => TrustRoots::web_pki().with_extra(
-            CertificateDer::pem_slice_iter(pem.as_bytes()).map_while(Result::ok),
-        ),
+        Some(pem) => TrustRoots::web_pki()
+            .with_extra(CertificateDer::pem_slice_iter(pem.as_bytes()).map_while(Result::ok)),
         None => TrustRoots::of_process(),
     }
 }
@@ -387,9 +386,11 @@ pub async fn open_sip_transport(
             } else {
                 CertificateCheck::Required
             };
-            let mut tls_config =
-                ou_http_kit::node_tls_config_with(check, &tls_roots(config.custom_ca_pem.as_deref()))
-                    .map_err(GatewayError::Message)?;
+            let mut tls_config = ou_http_kit::node_tls_config_with(
+                check,
+                &tls_roots(config.custom_ca_pem.as_deref()),
+            )
+            .map_err(GatewayError::Message)?;
             // SIP over TLS asks for no application protocol.
             tls_config.alpn_protocols.clear();
             let server_name = match host.parse::<IpAddr>() {
@@ -422,7 +423,11 @@ pub async fn open_sip_transport(
                 .map_or_else(|| ip.to_string(), |mapped| mapped.to_string()),
         },
     };
-    let local_port = if local.port() == 0 { 5060 } else { local.port() };
+    let local_port = if local.port() == 0 {
+        5060
+    } else {
+        local.port()
+    };
 
     let (mut read_half, write_half) = tokio::io::split(stream);
     let closed = Arc::new(AtomicBool::new(false));

@@ -198,7 +198,10 @@ pub fn derive_srtp_session_keys(
 /// `(salt * 2^16) XOR (SSRC * 2^64) XOR (index * 2^16)`, index = ROC || SEQ.
 pub fn build_aes_cm_iv(session_salt: &[u8], ssrc: u32, roc: u32, seq: u16) -> [u8; 16] {
     let mut iv = [0_u8; 16];
-    for (slot, byte) in iv.iter_mut().zip(session_salt.iter().take(SRTP_MASTER_SALT_LENGTH)) {
+    for (slot, byte) in iv
+        .iter_mut()
+        .zip(session_salt.iter().take(SRTP_MASTER_SALT_LENGTH))
+    {
         *slot = *byte;
     }
     for (slot, byte) in iv[4..8].iter_mut().zip(ssrc.to_be_bytes()) {
@@ -309,7 +312,8 @@ impl SrtpContext {
     }
 
     fn compute_auth_tag(&self, authenticated: &[u8], roc: u32) -> Vec<u8> {
-        let Ok(mut mac) = <Hmac<Sha1> as Mac>::new_from_slice(&self.session_keys.session_auth_key) else {
+        let Ok(mut mac) = <Hmac<Sha1> as Mac>::new_from_slice(&self.session_keys.session_auth_key)
+        else {
             // HMAC takes a key of any length.
             return Vec::new();
         };
@@ -465,8 +469,14 @@ mod tests {
 
     #[test]
     fn modes_read_leniently() {
-        assert_eq!(SipSrtpMode::parse_lenient("REQUIRED"), SipSrtpMode::Required);
-        assert_eq!(SipSrtpMode::parse_lenient("optional"), SipSrtpMode::Optional);
+        assert_eq!(
+            SipSrtpMode::parse_lenient("REQUIRED"),
+            SipSrtpMode::Required
+        );
+        assert_eq!(
+            SipSrtpMode::parse_lenient("optional"),
+            SipSrtpMode::Optional
+        );
         assert_eq!(SipSrtpMode::parse_lenient(" required"), SipSrtpMode::Off);
         assert!(!is_supported_srtp_suite("aes_cm_128_hmac_sha1_80"));
     }

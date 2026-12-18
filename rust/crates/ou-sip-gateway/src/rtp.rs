@@ -199,7 +199,14 @@ impl RtpInner {
                 return;
             }
             let pt = payload_type.unwrap_or(u64::from(st.codec_pt));
-            let raw = encode_rtp_packet(pt, marker, st.sequence_number, st.timestamp, self.ssrc, payload);
+            let raw = encode_rtp_packet(
+                pt,
+                marker,
+                st.sequence_number,
+                st.timestamp,
+                self.ssrc,
+                payload,
+            );
             let packet = match st.srtp_send.as_mut() {
                 Some(tx) => match tx.protect(&raw) {
                     Ok(protected) => protected,
@@ -242,7 +249,8 @@ impl RtpInner {
             let timestamp = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
             let mut offset = 12 + csrc_count * 4;
             if has_extension && offset + 4 <= packet.len() {
-                let words = usize::from(u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]));
+                let words =
+                    usize::from(u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]));
                 offset += 4 + words * 4;
             }
             if offset >= packet.len() {
@@ -256,8 +264,8 @@ impl RtpInner {
             };
 
             let mut digits = Vec::new();
-            let is_telephone_event = st.telephone_event_pt == Some(u64::from(payload_type))
-                && frame.payload.len() >= 4;
+            let is_telephone_event =
+                st.telephone_event_pt == Some(u64::from(payload_type)) && frame.payload.len() >= 4;
             if is_telephone_event {
                 // One key per event: its packets share the event's timestamp.
                 if let Some(digit) = rfc4733_digit(frame.payload[0]) {
@@ -277,8 +285,11 @@ impl RtpInner {
                 }
             }
 
-            let raw_listeners: Vec<RawListener> =
-                st.raw_listeners.iter().map(|(_, l)| Arc::clone(l)).collect();
+            let raw_listeners: Vec<RawListener> = st
+                .raw_listeners
+                .iter()
+                .map(|(_, l)| Arc::clone(l))
+                .collect();
             (frame, raw_listeners, digits, st.dtmf_listeners.clone())
         };
 
@@ -294,7 +305,8 @@ impl RtpInner {
 
     fn stop_playback(&self) {
         self.state().playback_stopped = true;
-        self.stop_signal.send_modify(|generation| *generation = generation.wrapping_add(1));
+        self.stop_signal
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
     fn close(&self) {
@@ -309,7 +321,8 @@ impl RtpInner {
             st.raw_listeners.clear();
             st.socket = None;
         }
-        self.stop_signal.send_modify(|generation| *generation = generation.wrapping_add(1));
+        self.stop_signal
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         if let Some(receiver) = lock(&self.receiver).take() {
             receiver.abort();
         }
@@ -330,7 +343,10 @@ impl std::fmt::Debug for RtpSession {
             .field("remote_ip", &st.remote_ip)
             .field("remote_port", &st.remote_port)
             .field("codec", &st.codec)
-            .field("srtp", &(st.srtp_send.is_some() && st.srtp_receive.is_some()))
+            .field(
+                "srtp",
+                &(st.srtp_send.is_some() && st.srtp_receive.is_some()),
+            )
             .finish()
     }
 }
@@ -457,7 +473,10 @@ impl RtpSession {
 
     /// Calls `listener` with every packet received; returns its id for
     /// [`Self::remove_raw_listener`].
-    pub fn on_raw_frame(&self, listener: impl Fn(&IncomingRtpFrame) + Send + Sync + 'static) -> u64 {
+    pub fn on_raw_frame(
+        &self,
+        listener: impl Fn(&IncomingRtpFrame) + Send + Sync + 'static,
+    ) -> u64 {
         let mut st = self.inner.state();
         st.next_listener_id += 1;
         let id = st.next_listener_id;
@@ -559,7 +578,11 @@ impl RtpSession {
         } else {
             encode_mulaw(pcm16)
         };
-        let silence = if codec == NegotiatedCodec::Pcma { 0xd5 } else { 0xff };
+        let silence = if codec == NegotiatedCodec::Pcma {
+            0xd5
+        } else {
+            0xff
+        };
         let interval = Duration::from_millis(js::timer_delay_ms(
             frame_interval_ms.unwrap_or(RTP_FRAME_INTERVAL_MS),
         ));
