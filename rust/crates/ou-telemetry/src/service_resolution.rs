@@ -96,6 +96,12 @@ pub const SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES: i32 = 4;
 
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
+/// `HOST_PROXMOX_LINK_CACHE_NAMESPACE`: a host linked to its Proxmox guest's cluster, or
+/// found linked already, is not looked at again for a day. A miss is not remembered: the
+/// guest inventory may not have been read yet.
+const HOST_PROXMOX_LINK_CACHE_NAMESPACE: &str = "host-proxmox-guest-link";
+/// `HOST_PROXMOX_LINK_CACHE_EXPIRY_SECONDS`.
+const HOST_PROXMOX_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
 const MAX_LABEL_NAME_LENGTH: usize = 100;
 /// How long a resolution is kept, in this process and in the shared cache.
@@ -627,6 +633,19 @@ pub trait TelemetryServiceStore: Send + Sync {
     ) {
     }
 
+    /// The read and the write of `tryLinkHostToProxmoxGuest`: the host `host_id` is linked
+    /// to the cluster of the project's Proxmox guest called what the host is (`host_name`,
+    /// whatever its case), unless it has a cluster already, which is never changed. Whether
+    /// the host is linked now; a host that is gone, or a name no guest has (yet), is not.
+    async fn link_host_to_proxmox_guest(
+        &self,
+        _project_id: &str,
+        _host_id: &str,
+        _host_name: &str,
+    ) -> Result<bool, ServiceResolutionError> {
+        Ok(false)
+    }
+
     /// Best-effort: puts labels, by name, on a resource's row.
     async fn attach_resource_labels(
         &self,
@@ -1056,6 +1075,60 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .await;
     }
 
+    async fn link_host_to_proxmox_guest(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+    ) -> Result<bool, ServiceResolutionError> {
+        let linked: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "proxmoxClusterId"::text FROM "Host"
+               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+        )
+        .bind(host_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        let Some(linked) = linked else {
+            return Ok(false);
+        };
+        if linked.is_some() {
+            return Ok(true);
+        }
+        // `ProxmoxResourceService.findGuestClusterIdByName`: `findWithSameText`, the name
+        // trimmed and compared whatever its case.
+        let name = host_name.trim().to_lowercase();
+        if name.is_empty() {
+            return Ok(false);
+        }
+        let cluster: Option<String> = sqlx::query_scalar(
+            r#"SELECT "proxmoxClusterId"::text FROM "ProxmoxResource"
+               WHERE "projectId" = $1::uuid AND "kind" = 'Guest' AND LOWER("name") = $2
+                 AND "proxmoxClusterId" IS NOT NULL AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        let Some(cluster) = cluster else {
+            return Ok(false);
+        };
+        // A link made meanwhile, by a person or another replica, stands.
+        sqlx::query(
+            r#"UPDATE "Host" SET "proxmoxClusterId" = $1::uuid, "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2::uuid AND "proxmoxClusterId" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(&cluster)
+        .bind(host_id)
+        .execute(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(true)
+    }
+
     async fn attach_resource_labels(
         &self,
         project_id: &str,
@@ -1299,6 +1372,14 @@ impl TelemetryServiceResolver {
                         signal,
                     )
                     .await;
+                if resource.kind == NonServiceResourceKind::Host {
+                    self.link_host_to_proxmox_guest(
+                        project_id,
+                        &resolution.service_id,
+                        &resource.identifier,
+                    )
+                    .await;
+                }
             }
             kept.push((resource, resolution));
         }
@@ -1692,6 +1773,35 @@ impl TelemetryServiceResolver {
 
     /// Whether the maintenance of `entity_id` is this process's to do now: at most once a
     /// window, on one process.
+    /// `tryLinkHostToProxmoxGuest`: a host called what a Proxmox guest of its project is
+    /// called is (almost certainly) the agent running inside that guest, so the host is
+    /// linked to the guest's cluster and their pages show each other. On the host's
+    /// maintenance fence, so at most one look a host a window; a link made, or found, is
+    /// remembered for a day, a miss not at all. Best effort: finding a host never waits on
+    /// the Proxmox inventory.
+    async fn link_host_to_proxmox_guest(&self, project_id: &str, host_id: &str, host_name: &str) {
+        let cache_key = format!("{HOST_PROXMOX_LINK_CACHE_NAMESPACE}:{project_id}:{host_id}");
+        if self.shared.get(&cache_key).await.ok().flatten().is_some() {
+            return;
+        }
+        match self
+            .store
+            .link_host_to_proxmox_guest(project_id, host_id, host_name)
+            .await
+        {
+            Ok(true) => {
+                let _ = self
+                    .shared
+                    .set(&cache_key, "1".to_string(), HOST_PROXMOX_LINK_CACHE_TTL)
+                    .await;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!("Host -> Proxmox guest link failed for host {host_id}: {err}");
+            }
+        }
+    }
+
     pub(crate) async fn claim_maintenance_fence(
         &self,
         scope: &str,

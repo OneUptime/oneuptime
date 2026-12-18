@@ -1,8 +1,11 @@
 //! `ProxmoxResource` and the cluster's counts, from the agent's exporter and from Proxmox
 //! VE's own push.
 
-use crate::harness::{harness, minutes_ago, resource_metrics, says, text, Harness, TestResult};
+use crate::harness::{
+    harness, minutes_ago, resource_metrics, says, text, Harness, Reading, TestResult,
+};
 use chrono::Utc;
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceStore};
 use serde_json::{json, Value};
 
 const CLUSTER: [(&str, &str); 2] = [
@@ -233,5 +236,115 @@ async fn a_reading_is_filed_under_the_cluster_and_its_name_stored_in_lower_case(
         .row(r#"SELECT "name" FROM "MetricType" WHERE "projectId" = $1"#)
         .await?;
     assert_eq!(text(&metric, "name"), "pve_up");
+    Ok(())
+}
+
+/// A host's link to its Proxmox guest's cluster (`tryLinkHostToProxmoxGuest`).
+const HOSTS: &str = r#"SELECT LOWER("hostIdentifier") AS "host", "proxmoxClusterId"::text AS "cluster"
+    FROM "Host" WHERE "projectId" = $1 ORDER BY LOWER("hostIdentifier")"#;
+
+const CPU: [Reading<'static>; 1] = [("system.cpu.utilization", 0.5, &[("state", "user")])];
+
+#[tokio::test]
+async fn a_host_called_what_a_guest_is_called_is_linked_to_its_cluster() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    h.scrape(
+        &CLUSTER,
+        &[
+            ("pve_up", 1.0, &[("id", "cluster/pve-prod")]),
+            (
+                "pve_guest_info",
+                1.0,
+                &[("id", "qemu/100"), ("name", "web"), ("node", "pve1")],
+            ),
+        ],
+    )
+    .await?;
+    let cluster = h
+        .row(r#"SELECT "_id"::text AS "id" FROM "ProxmoxCluster" WHERE "projectId" = $1"#)
+        .await?;
+
+    // The agent inside the guest reports under the guest's name, whatever its case; a host
+    // no guest is called is linked to nothing.
+    h.scrape(&[("host.name", "WEB")], &CPU).await?;
+    h.scrape(&[("host.name", "db-1")], &CPU).await?;
+    assert_eq!(
+        h.rows(HOSTS).await?,
+        vec![
+            json!({"host": "db-1", "cluster": null}),
+            json!({"host": "web", "cluster": text(&cluster, "id")}),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_s_cluster_is_never_changed_and_a_miss_is_tried_again() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let store = PgTelemetryServiceStore::new(h.pool.clone());
+    h.scrape(&[("host.name", "web")], &CPU).await?;
+    let host = h
+        .row(r#"SELECT "_id"::text AS "id" FROM "Host" WHERE "projectId" = $1"#)
+        .await?;
+    let host_id = text(&host, "id");
+
+    // No guest is called so yet: not linked, and nothing is written.
+    assert!(
+        !store
+            .link_host_to_proxmox_guest(&h.project_id, host_id, "web")
+            .await?
+    );
+    assert_eq!(h.row(HOSTS).await?["cluster"], Value::Null);
+
+    // Two clusters each hold a guest of that name: the host takes the first found, and keeps
+    // it once the other's guest is the only one left.
+    h.scrape(
+        &CLUSTER,
+        &[(
+            "pve_guest_info",
+            1.0,
+            &[("id", "qemu/100"), ("name", "Web"), ("node", "pve1")],
+        )],
+    )
+    .await?;
+    h.scrape(
+        &[("proxmox.cluster.name", "pve-dr"), CLUSTER[1]],
+        &[(
+            "pve_guest_info",
+            1.0,
+            &[("id", "qemu/200"), ("name", "web"), ("node", "dr1")],
+        )],
+    )
+    .await?;
+    let prod = h
+        .row(r#"SELECT "_id"::text AS "id" FROM "ProxmoxCluster" WHERE "projectId" = $1 AND "name" = 'pve-prod'"#)
+        .await?;
+    assert!(
+        store
+            .link_host_to_proxmox_guest(&h.project_id, host_id, "web")
+            .await?
+    );
+    assert_eq!(h.row(HOSTS).await?["cluster"], json!(text(&prod, "id")));
+    sqlx::query(
+        r#"UPDATE "ProxmoxResource" SET "deletedAt" = NOW() WHERE "externalId" = 'qemu/100'"#,
+    )
+    .execute(&h.pool)
+    .await?;
+    assert!(
+        store
+            .link_host_to_proxmox_guest(&h.project_id, host_id, "web")
+            .await?
+    );
+    assert_eq!(h.row(HOSTS).await?["cluster"], json!(text(&prod, "id")));
+
+    // A host that is gone is linked to nothing.
+    sqlx::query(r#"UPDATE "Host" SET "deletedAt" = NOW(), "proxmoxClusterId" = NULL"#)
+        .execute(&h.pool)
+        .await?;
+    assert!(
+        !store
+            .link_host_to_proxmox_guest(&h.project_id, host_id, "web")
+            .await?
+    );
     Ok(())
 }
