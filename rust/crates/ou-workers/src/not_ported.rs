@@ -276,7 +276,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind or on another release, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
     ),
     partial(
         "LlmObservability:PullConnection",
