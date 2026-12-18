@@ -321,6 +321,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         ),
         Some(true)
     );
+    // An AI job's output is stored with what a model is never shown masked too.
+    assert_eq!(
+        has(
+            "ou_runbook::server_api::build_router",
+            "redacts_ai_job_text_for_models"
+        ),
+        Some(true)
+    );
 
     let seeded = seed(&pool, &env).await?;
     let router = &server.router;
