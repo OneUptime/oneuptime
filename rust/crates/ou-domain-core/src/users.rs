@@ -18,7 +18,7 @@ use crate::{
     assert_credentials_present, assert_master_admin, assert_master_admin_or_master_api_key,
     assert_permitted_in_project, assert_tenant_scoped, authenticate, client_ip,
     generate_random_secret_uuid, no_cache_json, no_store_json, parse_json_object, parse_uuid,
-    secret_hint, ClientPeer, DomainError,
+    secret_hint, ClientPeer, DomainError, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -3284,6 +3284,44 @@ fn assert_custom_channels_available(state: &CoreDomainState) -> Result<(), Domai
         .map_err(|refusal| DomainError::PaymentRequired(refusal.message().to_string()))
 }
 
+/// What a person's test of a custom channel names no channel with (`readTestChannelId`).
+pub const CHOOSE_A_CUSTOM_CHANNEL_MESSAGE: &str = "Choose a custom channel to test.";
+
+/// What a test of a channel deleted since the page was opened is refused with.
+pub const CUSTOM_CHANNEL_GONE_MESSAGE: &str = "This custom channel no longer exists.";
+
+/// What a test of a channel a master admin turned off is refused with: `"<name> is turned off."`.
+fn custom_channel_turned_off_message(name: Option<&str>) -> String {
+    let name = name.filter(|name| !name.trim().is_empty());
+    format!("{} is turned off.", name.unwrap_or("This custom channel"))
+}
+
+/// The project a test to oneself is sent in, as a real page would be (Node's
+/// `TestSendAccess.assertSenderIsMemberOf`): one its sender is still a member of. One they
+/// are not in, or none, is refused like another project's data.
+fn assert_sender_is_member_of(
+    props: &InteractionProps,
+    project_id: Option<Uuid>,
+) -> Result<Uuid, DomainError> {
+    let is_member = |project: &Uuid| {
+        let member_of = props.user_global_access_permission.as_ref();
+        member_of.is_some_and(|access| {
+            access
+                .project_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&project.to_string()))
+        })
+    };
+    project_id
+        .filter(is_member)
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string()))
+}
+
+/// `POST /api/custom-notification-channel/test` (Node's `CustomNotificationChannelAPI`): a test
+/// a person sends to themselves through a channel that is on, in a project they are a member of
+/// - to see a page reach them. Asked in Node's order: a person, with a credential that may
+/// write (`TestSendAccess.assertMaySendTestToSelf`); the Enterprise feature; the channel, which
+/// must still exist and be on; then their membership of the project the body names.
 async fn custom_channel_test(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3292,32 +3330,23 @@ async fn custom_channel_test(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
-        "Only Project Owners or Admins can test custom notification channels.",
-    )?;
     assert_custom_channels_available(&state)?;
-    let channel_id = payload
-        .get("customNotificationChannelId")
-        .or_else(|| payload.get("channelId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("channelId is required.".to_string()))?;
+    let body_id = |key: &str| {
+        let id = payload.get(key).and_then(Value::as_str).map(str::trim);
+        id.and_then(|id| Uuid::parse_str(id).ok())
+    };
+    let cid = body_id("customNotificationChannelId")
+        .ok_or_else(|| DomainError::BadData(CHOOSE_A_CUSTOM_CHANNEL_MESSAGE.to_string()))?;
 
     if let Some(pool) = state.store.pg_pool() {
-        let cid = Uuid::parse_str(channel_id).map_err(|_| {
-            DomainError::NotFound("Custom notification channel not found.".to_string())
-        })?;
         let row = sqlx::query(
             r#"SELECT "name", "webhookUrl", "secret", "transport", "deliveryHealth",
                       "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
                       "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
-                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
+                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem",
+                      COALESCE("isEnabled", false) AS "isEnabled"
                FROM "CustomNotificationChannel"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -3326,24 +3355,28 @@ async fn custom_channel_test(
         .await
         .map_err(|e| DomainError::Internal(e.to_string()))?;
         let Some(row) = row else {
-            return Err(DomainError::NotFound(
-                "Custom notification channel not found.".to_string(),
+            return Err(DomainError::BadData(
+                CUSTOM_CHANNEL_GONE_MESSAGE.to_string(),
             ));
         };
+        if !row.try_get::<bool, _>("isEnabled").unwrap_or(false) {
+            let name: Option<String> = row.try_get("name").ok().flatten();
+            return Err(DomainError::BadData(custom_channel_turned_off_message(
+                name.as_deref(),
+            )));
+        }
+        let project = assert_sender_is_member_of(&props, body_id("projectId"))?;
+        let project_id = project.to_string();
         let channel_cfg = custom_channel_config_from_row(&state, cid, &row);
-        let project_label = if let Ok(pid) = Uuid::parse_str(&project_id) {
-            sqlx::query_scalar::<_, String>(
-                r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let project_label = sqlx::query_scalar::<_, String>(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
         let person = load_custom_channel_person(pool, props.user_id.as_deref()).await;
         let test_payload = build_custom_channel_test_payload(&CustomChannelTestInput {
             sent_at: Utc::now(),
@@ -3367,21 +3400,20 @@ async fn custom_channel_test(
             Utc::now(),
         )
         .await;
+        // `sendTestAnswer`: what the Notification Methods page shows.
         return Ok(Json(json!({
             "ok": outcome.delivered,
-            "delivered": outcome.delivered,
-            "projectId": project_id,
-            "channelId": channel_id,
+            "responseStatusCode": outcome.status_code.filter(|code| *code != 0),
             "statusMessage": outcome.status_message,
-            "attempts": outcome.attempts,
-            "statusCode": outcome.status_code,
         })));
     }
 
+    // A server without its records sends nothing: the test is only checked.
+    assert_sender_is_member_of(&props, body_id("projectId"))?;
     Ok(Json(json!({
         "ok": true,
-        "projectId": project_id,
-        "channelId": channel_id,
+        "responseStatusCode": Value::Null,
+        "statusMessage": "",
     })))
 }
 
