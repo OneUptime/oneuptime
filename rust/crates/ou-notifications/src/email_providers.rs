@@ -1998,15 +1998,6 @@ fn check_answer(answer: &CheckAnswer) -> Answer<'_> {
     }
 }
 
-/// A number as JavaScript writes it: a whole one without its decimals.
-fn js_number(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        format!("{value:.0}")
-    } else {
-        value.to_string()
-    }
-}
-
 impl SendGridTransport {
     /// SendGrid: the API key's own scopes, which any key may read (`checkSendGrid`).
     pub async fn ask_about_credentials(&self) -> CredentialsCheckOutcome {
