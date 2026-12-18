@@ -221,8 +221,10 @@ pub fn parse_smpp_delivery_receipt(deliver_sm: &SmppDeliverSm) -> Option<SmppDel
     };
     let raw_text: String = if deliver_sm.data_coding == 0x08 {
         let units: Vec<u16> = payload
-            .chunks_exact(2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
