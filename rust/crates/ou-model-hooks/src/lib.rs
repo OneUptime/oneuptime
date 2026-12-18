@@ -508,6 +508,7 @@ pub fn register_model_hooks(
     )?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
+    resource_rules::register_new_resource_rule_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -644,6 +645,7 @@ mod tests {
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
         }
+        tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
