@@ -100,6 +100,10 @@ use crate::tls_certificates::{
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
     TLS_CERTIFICATES_CHECK,
 };
+use crate::twilio_callbacks::{
+    read_twilio_callbacks, twilio_callback_findings, TwilioCallbacks, TWILIO_CALLBACKS_CHECK,
+    TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_REFUSED,
+};
 use crate::update_available::{update_available_finding, UpdateSource};
 use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
@@ -155,6 +159,7 @@ pub const CHECKS_MADE: &[&str] = &[
     SHARED_VISITOR_ADDRESSES_CHECK,
     CUSTOM_CHANNELS_CHECK,
     EXTENDED_SENDING_CHANNELS_CHECK,
+    TWILIO_CALLBACKS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -197,6 +202,8 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
         EXTENDED_SENDING_CHANNEL_FAILING,
         EXTENDED_SENDING_CHANNELS_CHECK,
     ),
+    (TWILIO_CALLBACKS_REFUSED, TWILIO_CALLBACKS_CHECK),
+    (TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -941,6 +948,7 @@ impl PgInstallationHealthFindings {
             shared_addresses,
             custom_channels,
             extended_channels,
+            twilio_callbacks,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -1041,6 +1049,16 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(source.channels()).await)
             }),
             Box::pin(async {
+                let cache = self.cache.as_deref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if cache.as_valkey().is_some() && !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                Some(within_deadline(read_twilio_callbacks(&self.pool, cache, Utc::now())).await)
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -1093,6 +1111,7 @@ impl PgInstallationHealthFindings {
         self.judge_shared_addresses(&mut checks, shared_addresses);
         self.judge_custom_channels(&mut checks, custom_channels);
         self.judge_extended_channels(&mut checks, extended_channels);
+        self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1865,6 +1884,29 @@ impl PgInstallationHealthFindings {
             None => checks.not_made(
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
+            ),
+        }
+    }
+
+    /// Twilio's callbacks (`twilio-callbacks`, the Node release's
+    /// `twilioCallbackFindings`): refused, or not arriving. Not made without
+    /// the cache the refusals are counted in.
+    fn judge_twilio_callbacks(
+        &self,
+        checks: &mut Checks,
+        callbacks: Option<Result<Result<TwilioCallbacks, String>, UncheckedReason>>,
+    ) {
+        match callbacks {
+            Some(Ok(Ok(callbacks))) => {
+                for found in twilio_callback_findings(&callbacks, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(TWILIO_CALLBACKS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(TWILIO_CALLBACKS_CHECK, reason),
+            None => checks.not_made(
+                TWILIO_CALLBACKS_CHECK,
+                "this process has no cache to read Twilio's callbacks from",
             ),
         }
     }

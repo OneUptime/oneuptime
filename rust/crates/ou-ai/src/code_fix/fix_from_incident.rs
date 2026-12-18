@@ -85,7 +85,8 @@ impl FixSubject {
         self.kind.name()
     }
 
-    fn entity(self) -> RuleEntity {
+    /// The kind of record the AI rules match.
+    pub(crate) fn entity(self) -> RuleEntity {
         self.kind.rule_entity()
     }
 
@@ -492,7 +493,7 @@ pub struct ProjectSwitches {
 }
 
 /// The project's switches for the record's kind.
-async fn project_switches(
+pub(crate) async fn project_switches(
     pool: &PgPool,
     project_id: Uuid,
     entity: RuleEntity,
@@ -805,6 +806,22 @@ pub struct AutoFixDecision {
 /// repository they allow, and no fix of the record on its way. The investigation has already
 /// durably recommended a change in the code.
 pub fn should_auto_enqueue(input: AutoFixGateInput<'_>) -> AutoFixDecision {
+    automatic_gate(
+        input,
+        AutomaticFixPullRequest::CodeFix,
+        CodeFixTaskType::FixFromIncident,
+    )
+}
+
+/// The gates of a pull request OneUptime AI opens on its own for an incident or an alert
+/// (`pull_request`, of the recipe `recipe`): Enable AI, the record's fixing switch and the AI
+/// rules' switch for that pull request, a repository they allow, and no run of the recipe on
+/// its way for the record.
+pub(crate) fn automatic_gate(
+    input: AutoFixGateInput<'_>,
+    pull_request: AutomaticFixPullRequest,
+    recipe: CodeFixTaskType,
+) -> AutoFixDecision {
     let skip = |reason: String| AutoFixDecision {
         enqueue: false,
         reason,
@@ -822,21 +839,18 @@ pub fn should_auto_enqueue(input: AutoFixGateInput<'_>) -> AutoFixDecision {
     };
     let not_read = PullRequestRules::default();
     let rules = input.rules.unwrap_or(Some(&not_read));
-    let decision = decide(
-        project.is_fixing_on,
-        rules,
-        AutomaticFixPullRequest::CodeFix,
-    );
+    let decision = decide(project.is_fixing_on, rules, pull_request);
     if let Some(blocker) = decision.blocker {
-        return skip(describe(blocker, entity, AutomaticFixPullRequest::CodeFix));
+        return skip(describe(blocker, entity, pull_request));
     }
     if !input.has_connected_repository {
         return skip("project has no connected repository the AI rules allow".to_string());
     }
     if input.has_fix_on_its_way {
-        return skip(
-            "a non-terminal FixFromIncident run already exists for this subject".to_string(),
-        );
+        return skip(format!(
+            "a non-terminal {} run already exists for this subject",
+            recipe.as_str()
+        ));
     }
     AutoFixDecision {
         enqueue: true,
@@ -986,7 +1000,14 @@ async fn auto_enqueue(
     if let Some(ids) = to_stored_code_repository_ids(&decision.repositories) {
         task_context.insert("allowedCodeRepositoryIds".to_string(), json!(ids));
     }
-    let code_repository_id = resolve_repository(db, pool, project_id, subject, &task_context).await;
+    let code_repository_id = resolve_repository(
+        db,
+        pool,
+        project_id,
+        (subject, CodeFixTaskType::FixFromIncident),
+        &task_context,
+    )
+    .await;
     let run_id = enqueue(
         db,
         pool,
@@ -1005,15 +1026,15 @@ async fn auto_enqueue(
     Ok(Ok(run_id))
 }
 
-/// `CodeFixRunRepository.resolveForNewRun`: the repository the run is queued on - the one named
-/// like the record's monitor among those its context allows, or the only one - or none, when
-/// none resolves or the lookup fails: a queued run is never held back for it, and says so when
-/// it starts.
-async fn resolve_repository(
+/// `CodeFixRunRepository.resolveForNewRun`: the repository a new run of the record's fix of
+/// `recipe` is queued on - the one named like the record's monitor among those its context
+/// allows, or the only one - or none, when none resolves or the lookup fails: a queued run is
+/// never held back for it, and says so when it starts.
+pub(crate) async fn resolve_repository(
     db: &PgService,
     pool: &PgPool,
     project_id: Uuid,
-    subject: FixSubject,
+    (subject, recipe): (FixSubject, CodeFixTaskType),
     task_context: &Map<String, Value>,
 ) -> Option<Uuid> {
     let resolve = async {
@@ -1029,7 +1050,7 @@ async fn resolve_repository(
         Ok::<_, DbError>(resolve_by_name(service_name.as_deref(), &resolvable))
     };
     resolve.await.unwrap_or_else(|error| {
-        tracing::error!(%project_id, "Could not decide the repository of a new FixFromIncident run; it is queued without one: {error}");
+        tracing::error!(%project_id, "Could not decide the repository of a new {} run; it is queued without one: {error}", recipe.as_str());
         None
     })
 }

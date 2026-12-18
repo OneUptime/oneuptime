@@ -24,8 +24,8 @@ use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::executors::workspace_summaries;
 use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
+use crate::executors::{workspace_reaction_notes, workspace_summaries};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
@@ -274,15 +274,15 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "WorkspaceNotificationSummary:SendSummary" => {
                 workspace_summaries::send_workspace_summaries(&self.deps, &ctx.deadline).await?
             }
-            "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
-                platform_jobs::delete_transcripts_of_removed_video_sign_ins(
-                    &self.deps,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "VideoCall:GetIncidentCallTranscripts" => {
-                platform_jobs::get_incident_call_transcripts(&self.deps, &ctx.deadline).await?
+            // An incident call's transcript is got from its provider, read by OneUptime AI and
+            // posted, and taken back with its sign-in, by `ou_app::call_transcripts`, which the
+            // server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+            "VideoCall:GetIncidentCallTranscripts"
+            | "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the incidents' call transcripts (ou_app::call_transcripts), which this process did not register.",
+                    spec.name
+                )));
             }
             "VideoCall:KeepVideoCallSignInsAlive" => {
                 platform_jobs::keep_video_call_sign_ins_alive(&self.deps, &ctx.deadline).await?
@@ -291,8 +291,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::check_microsoft_teams_app(&self.deps, &ctx.deadline).await?
             }
             "MicrosoftTeams:SyncReactionNotes" => {
-                platform_jobs::sync_microsoft_teams_reaction_notes(&self.deps, &ctx.deadline)
-                    .await?
+                workspace_reaction_notes::sync_reaction_notes(&self.deps, &ctx.deadline).await?
             }
             "PushNotification:CheckExpoPushReceipts" => {
                 platform_jobs::check_expo_push_receipts(&self.deps, &ctx.deadline).await?

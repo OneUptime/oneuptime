@@ -373,20 +373,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (25)
+            // DataSecurity (19): the other six run in `ou-domain-platform`
             "DataSecurity:AiEvaluateIssue"
             | "DataSecurity:AssessExposure"
             | "DataSecurity:DecideDataTypes"
-            | "DataSecurity:Discover"
             | "DataSecurity:DiscoverDataTypes"
-            | "DataSecurity:DiscoverProject"
             | "DataSecurity:DraftRecords"
             | "DataSecurity:DraftRecordsOfProcessing"
-            | "DataSecurity:EvaluateAll"
-            | "DataSecurity:EvaluateProject"
-            | "DataSecurity:GroupIssues"
             | "DataSecurity:JudgeFindings"
-            | "DataSecurity:NotifyOwners"
             | "DataSecurity:ProposeOwnerRules"
             | "DataSecurity:ProposeProjectStoreOwners"
             | "DataSecurity:ProposeStoreOwners"
@@ -773,11 +767,11 @@ async fn cleanup_stale_cloud_resources(
 /// NEVER THE WHOLE INVENTORY AT ONCE (Node's rule for Proxmox and XCP-ng, `#7439`),
 /// here as in every inventory prune of this file: a child goes only while another
 /// child of the same parent is fresh. A parent whose reads stopped describing its
-/// objects - an agent that cannot read its API, ingest catching up on a backlog, or
-/// a server that does not write the inventory from telemetry yet (`#14502`) - has
-/// not lost every object, and pruning then would empty its pages for a fault that
-/// is not in it. Without it, every connected parent's inventory from before the
-/// upgrade went 15 minutes after it (`#14440`).
+/// objects - an agent that cannot read its API, or ingest catching up on a backlog -
+/// has not lost every object, and pruning then would empty its pages for a fault that
+/// is not in it. The one exception is a function's warm environments: its platform
+/// recycles them all, and a function its platform's own metrics keep alive has none
+/// once it scaled to zero (Node's rule, checked again for `#14502`).
 #[allow(clippy::too_many_arguments)]
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
@@ -798,17 +792,23 @@ async fn cleanup_connected_parent_children(
 
     let mut total_deleted = 0u64;
     let mut after_id: Option<Uuid> = None;
-    let del_sql = format!(
-        r#"DELETE FROM "{child_table}" AS c
-           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
-           WHERE c."{parent_fk_col}" = p.parent_id
-             AND c."lastSeenAt" < p.cutoff
-             AND EXISTS (
+    let while_one_is_fresh = if child_table == "ServerlessFunctionInstance" {
+        String::new()
+    } else {
+        format!(
+            r#" AND EXISTS (
                  SELECT 1 FROM "{child_table}" AS fresh
                  WHERE fresh."{parent_fk_col}" = p.parent_id
                    AND fresh."lastSeenAt" >= p.cutoff
                    AND fresh."deletedAt" IS NULL
              )"#
+        )
+    };
+    let del_sql = format!(
+        r#"DELETE FROM "{child_table}" AS c
+           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
+           WHERE c."{parent_fk_col}" = p.parent_id
+             AND c."lastSeenAt" < p.cutoff{while_one_is_fresh}"#
     );
     while !deadline.has_passed() {
         let parents = fetch_connected_parents(&deps.pool, parent_table, after_id).await?;
