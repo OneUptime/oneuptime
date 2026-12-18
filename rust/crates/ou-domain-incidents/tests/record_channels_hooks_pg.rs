@@ -19,7 +19,7 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::SqlxPgExecutor;
-use ou_db_pg::{CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
+use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
 use ou_domain_incidents::escalation::NotificationDispatcher;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
@@ -509,6 +509,24 @@ impl World {
             .await;
     }
 
+    /// What a record's feed says of the events of `event_type`, with each entry's colour, oldest
+    /// first: `feed` its table, `column` the record's column there.
+    async fn entries(
+        &self,
+        (feed, column, type_column): (&str, &str, &str),
+        record: &str,
+        event_type: &str,
+    ) -> TestResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{feed}"
+               WHERE "{column}" = $1::uuid AND "{type_column}" = $2 ORDER BY "createdAt", "_id""#
+        )))
+        .bind(record)
+        .bind(event_type)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The bodies sent to a path that contains `path`, in order.
     fn sent(&self, path: &str) -> Vec<Value> {
         self.workspaces
@@ -983,5 +1001,196 @@ async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResul
         invited(&world.sent("conversations.invite")),
         Vec::<String>::new()
     );
+    Ok(())
+}
+
+const INCIDENT_FEED: (&str, &str, &str) = ("IncidentFeed", "incidentId", "incidentFeedEventType");
+const ALERT_FEED: (&str, &str, &str) = ("AlertFeed", "alertId", "alertFeedEventType");
+
+/// An alert linked to an incident, then unlinked, is told in Node's words on both records'
+/// feeds (`IncidentAlertService.createLinkFeedItems`), and in the incident's channel by the person
+/// who linked it.
+#[tokio::test]
+async fn an_alert_linked_to_an_incident_is_told_on_both_feeds_and_in_the_incidents_channel(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let alert = world
+        .create(
+            "Alert",
+            json!({ "projectId": world.project, "title": "Disk full", "alertSeverityId": alert_severity }),
+            json!({}),
+        )
+        .await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    let posted = world.sent_soon("chat.postMessage", 1).await.len();
+
+    // Ada links the alert to the incident.
+    let link = world
+        .create(
+            "IncidentAlert",
+            json!({ "projectId": world.project, "incidentId": incident, "alertId": alert, "createdByUserId": ada }),
+            json!({}),
+        )
+        .await?;
+    let project = world.project;
+    let alert_page = format!("https://ou.test/dashboard/{project}/alerts/{alert}");
+    let incident_page = format!("https://ou.test/dashboard/{project}/incidents/{incident}");
+    let linked = world
+        .entries(INCIDENT_FEED, &incident, "AlertLinked")
+        .await?;
+    assert_eq!(linked.len(), 1, "{linked:?}");
+    let (said, color) = &linked[0];
+    assert!(said.starts_with("🔗 Linked **[Alert #1]("), "{said}");
+    assert!(said.contains(&format!("]({alert_page})**")), "{said}");
+    assert!(said.contains(")** to **[Incident #1]("), "{said}");
+    assert!(said.ends_with(")**: Disk full"), "{said}");
+    assert_eq!(color, "#ffbf53");
+    let on_alert = world
+        .entries(ALERT_FEED, &alert, "LinkedToIncident")
+        .await?;
+    assert_eq!(on_alert.len(), 1, "{on_alert:?}");
+    assert!(
+        on_alert[0].0.starts_with("🔗 Linked to **[Incident #1]("),
+        "{on_alert:?}"
+    );
+    assert!(
+        on_alert[0].0.contains(&format!("]({incident_page})**")),
+        "{on_alert:?}"
+    );
+    assert!(
+        on_alert[0].0.ends_with(")**: Checkout down"),
+        "{on_alert:?}"
+    );
+    // In the incident's channel, by Ada.
+    let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+    let told = posts[posted..]
+        .iter()
+        .map(words)
+        .find(|said| said.contains("Alert #1"))
+        .ok_or("the link is not told in the channel")?;
+    assert!(told.contains("ada") && told.contains("Linked"), "{told}");
+
+    // Unlinked.
+    let link_table = find_table("IncidentAlert").ok_or("IncidentAlert")?;
+    world
+        .service
+        .delete_by(
+            link_table,
+            DeleteBy::new(
+                json!({ "_id": link })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let unlinked = world
+        .entries(INCIDENT_FEED, &incident, "AlertUnlinked")
+        .await?;
+    assert_eq!(unlinked.len(), 1, "{unlinked:?}");
+    assert!(
+        unlinked[0].0.starts_with("Unlinked **[Alert #1]("),
+        "{unlinked:?}"
+    );
+    assert!(
+        unlinked[0].0.contains(")** from **[Incident #1]("),
+        "{unlinked:?}"
+    );
+    assert_eq!(unlinked[0].1, "#6b7280");
+    let off_alert = world
+        .entries(ALERT_FEED, &alert, "UnlinkedFromIncident")
+        .await?;
+    assert_eq!(off_alert.len(), 1, "{off_alert:?}");
+    assert!(
+        off_alert[0].0.starts_with("Unlinked from **[Incident #1]("),
+        "{off_alert:?}"
+    );
+    let posts = world.sent_soon("chat.postMessage", posted + 2).await;
+    assert!(
+        posts[posted..]
+            .iter()
+            .map(words)
+            .any(|said| said.contains("Unlinked")),
+        "{posts:?}"
+    );
+    Ok(())
+}
+
+/// An incident declared from alerts tells of them once, in one entry that is the first line of
+/// its feed (`createDeclaredFromAlertsFeedItem`), naming a private alert without its title; the
+/// links themselves write no entry of their own on it, and each alert's feed says which incident
+/// it was linked to.
+#[tokio::test]
+async fn an_incident_declared_from_alerts_tells_of_them_once() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    let mut alerts = Vec::new();
+    for (title, is_private) in [("Disk full", false), ("Payroll export failed", true)] {
+        alerts.push(
+            world
+                .create(
+                    "Alert",
+                    json!({ "projectId": world.project, "title": title, "isPrivate": is_private, "alertSeverityId": alert_severity }),
+                    json!({}),
+                )
+                .await?,
+        );
+    }
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({ "alertIdsToLink": alerts }),
+        )
+        .await?;
+
+    let declared = world
+        .entries(INCIDENT_FEED, &incident, "AlertLinked")
+        .await?;
+    assert_eq!(declared.len(), 1, "{declared:?}");
+    let (said, color) = &declared[0];
+    assert!(
+        said.starts_with("🔗 Declared from 2 alerts:\n\n- **[Alert #1]("),
+        "{said}"
+    );
+    assert!(said.contains(")**: Disk full\n- **[Alert #2]("), "{said}");
+    assert!(said.ends_with(")** (private alert)"), "{said}");
+    assert!(!said.contains("Payroll"), "{said}");
+    assert_eq!(color, "#ffbf53");
+    // The first line of its feed.
+    let first: String = sqlx::query_scalar(
+        r#"SELECT "incidentFeedEventType" FROM "IncidentFeed" WHERE "incidentId" = $1::uuid
+           ORDER BY "postedAt", "createdAt" LIMIT 1"#,
+    )
+    .bind(&incident)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(first, "AlertLinked");
+    for alert in &alerts {
+        let on_alert = world.entries(ALERT_FEED, alert, "LinkedToIncident").await?;
+        assert_eq!(on_alert.len(), 1, "{on_alert:?}");
+        assert!(
+            on_alert[0].0.ends_with(")**: Checkout down"),
+            "{on_alert:?}"
+        );
+    }
     Ok(())
 }

@@ -551,13 +551,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
-        table: "IncidentAlert",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Said in Node's words, in the incident's feed and the alert's, which alert was linked to or unlinked from which incident, and posted the incident's entry in its Slack, Microsoft Teams, Mattermost and Matrix channels.",
-    },
-    NotPortedHook {
         table: "IncidentVideoCall",
         when: &[When::Create, When::Delete],
         gap: Gap::Partial,
