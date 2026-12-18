@@ -972,11 +972,89 @@ describe("what the guide says matches the product", () => {
     return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
   };
 
-  test("Rust telemetry correlates serverless functions by resource.faas.name", () => {
-    const correlation: string = read(
-      "rust/crates/ou-telemetry/src/correlation.rs",
+  /*
+   * serverless_function (Node's resolveServerlessFunctionIdentity) decides
+   * which function a resource is of: its faas.name, or else its
+   * service.name on a serverless cloud.platform. Discovery registers the
+   * function with the facts the attribute table lists, and the ingest
+   * writes a service.name identity onto the telemetry as faas.name.
+   */
+  const between: (text: string, start: string, end: string) => string = (
+    text: string,
+    start: string,
+    end: string,
+  ): string => {
+    const from: number = text.indexOf(start);
+    expect({ start, found: from > -1 }).toEqual({ start, found: true });
+    const to: number = text.indexOf(end, from);
+    expect({ end, found: to > from }).toEqual({ end, found: true });
+    return text.slice(from, to);
+  };
+
+  test("ingest names a function by faas.name, or service.name on a serverless cloud.platform, and reads the attributes the table lists", () => {
+    const discovery: string = read(
+      "rust/crates/ou-telemetry/src/discovery/mod.rs",
     );
-    expect(correlation).toContain('"resource.faas.name"');
+    const identity: string = between(
+      discovery,
+      "pub fn serverless_function(",
+      "\n}\n",
+    );
+    for (const attribute of ["faas.name", "service.name"]) {
+      expect(identity).toContain(`"${attribute}"`);
+    }
+    expect(identity).toContain("is_faas_platform(");
+
+    const platforms: string = read(
+      "rust/crates/ou-telemetry/src/discovery/cloud_platform.rs",
+    );
+    const faasPlatforms: string = between(
+      platforms,
+      "const FAAS_PLATFORMS",
+      "];",
+    );
+    for (const value of FAAS_CLOUD_PLATFORM_VALUES) {
+      expect(faasPlatforms).toContain(`"${value}"`);
+    }
+    expect(platforms).toContain('"faas.instance"');
+
+    const registration: string = between(
+      discovery,
+      "if let Some((name, _)) = serverless_function(attributes) {",
+      "found.push(function);",
+    );
+    expect(registration).toContain("Kind::ServerlessFunction");
+    expect(registration).toContain('"faas.version"');
+    const facts: Array<[string, string]> = [
+      ["CLOUD_PROVIDER", "cloud.provider"],
+      ["CLOUD_REGION", "cloud.region"],
+      ["CLOUD_ACCOUNT", "cloud.account.id"],
+      ["RUNTIME_NAME", "process.runtime.name"],
+      ["RUNTIME_VERSION", "process.runtime.version"],
+    ];
+    for (const [fact, attribute] of facts) {
+      expect(registration).toContain(fact);
+      const definition: string =
+        discovery.split("\n").find((line: string): boolean => {
+          return line.startsWith(`const ${fact}:`);
+        }) || "";
+      expect({ fact, definition }).toEqual({
+        fact,
+        definition: expect.stringContaining(`&["${attribute}"]`),
+      });
+    }
+  });
+
+  test("ingest writes a service.name identity onto the telemetry as faas.name, as the guide says", () => {
+    const resolution: string = read(
+      "rust/crates/ou-telemetry/src/service_resolution.rs",
+    );
+    const stamp: string = between(
+      resolution,
+      "if let Some((name, true)) = discovery::serverless_function(attributes) {",
+      "}",
+    );
+    expect(stamp).toContain('stamps.insert("resource.faas.name".to_string()');
   });
 
   test("the Azure Functions guide follows the docs page's Azure Functions section", () => {

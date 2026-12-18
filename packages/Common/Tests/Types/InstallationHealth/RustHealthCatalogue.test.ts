@@ -51,6 +51,8 @@ import InstallationHealthUtil, {
   SERVED_CERTIFICATE_UNNAMED_ISSUER,
   TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
   TLS_REASON_LENGTH,
+  INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+  INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -579,6 +581,21 @@ const catalogue: () => Record<string, unknown> = (): Record<
             },
           ),
         ),
+        // The live updates connections refused, by the reason behind most of them (realtime_connections.rs).
+        realtimeConnectionErrors: {
+          upgradeNotForwarded:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS
+              .upgradeNotForwarded.words,
+          upgradeNotForwardedFix:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS
+              .upgradeNotForwarded.fix,
+          unknownSession:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
+              .words,
+          unknownSessionFix:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
+              .fix,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -823,6 +840,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
             },
           ),
         ),
+        // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
+        liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
         telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
         telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(

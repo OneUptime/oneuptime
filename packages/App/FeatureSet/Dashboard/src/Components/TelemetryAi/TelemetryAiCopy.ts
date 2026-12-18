@@ -988,10 +988,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every hour OneUptime checks your logs for repeated errors, unlogged failures and noisy lines, and files them in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
-      ),
     },
     {
       column: "enableAutomaticLogRemediation",

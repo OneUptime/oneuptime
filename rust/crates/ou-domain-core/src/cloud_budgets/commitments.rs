@@ -1116,6 +1116,8 @@ impl<'a> CommitmentEvaluator<'a> {
                 on_call_policy_ids: configuration.on_call_policy_ids.clone(),
                 owner_user_ids: configuration.owner_user_ids.clone(),
                 owner_teams_ids: configuration.owner_team_ids.clone(),
+                open_stack_cloud_ids: Vec::new(),
+                label_ids: Vec::new(),
             },
         )
         .await

@@ -270,6 +270,8 @@ pub fn describe_identity(env: &EnvSource) -> String {
 #[derive(Debug, Clone)]
 pub struct ArmAnswer {
     pub status: u16,
+    /// Header names lowercased.
+    pub headers: std::collections::BTreeMap<String, String>,
     pub json: Option<Map<String, Value>>,
 }
 
@@ -291,30 +293,76 @@ impl std::fmt::Debug for ArmClient<'_> {
     }
 }
 
-/// One Azure Resource Manager call (`ArmClient.request`).
+/// One ARM request (`ArmClient.request`'s data).
+#[derive(Debug, Clone, Copy)]
+pub struct ArmRequest<'a> {
+    pub method: CloudHttpMethod,
+    /// A resource id (and suffix), or a full `https://management.azure.com` URL (polling).
+    pub path: &'a str,
+    pub api_version: Option<&'a str>,
+    pub query: &'a [(&'a str, &'a str)],
+    pub body: Option<&'a Value>,
+    pub permission: &'a str,
+}
+
+/// One Azure Resource Manager call (`ArmClient.request`). A URL Azure points the agent at that is
+/// not Azure Resource Manager is never followed.
 pub async fn arm_request(
     run: &CloudCommandRun,
     client: &ArmClient<'_>,
-    method: CloudHttpMethod,
-    path: &str,
-    api_version: &str,
-    permission: &str,
+    request: ArmRequest<'_>,
 ) -> Result<ArmAnswer, CloudError> {
-    let token = client.token;
-    let identity_name = client.identity_name;
-    let describe_missing_permission = client.describe_missing_permission;
-    let mut url = url::Url::parse(&format!("{ARM_ENDPOINT}{path}"))
-        .map_err(|error| CloudError::Failed(error.to_string()))?;
-    with_query(&mut url, &[("api-version", api_version)]);
-    let headers = vec![
-        ("Authorization".to_string(), format!("Bearer {token}")),
+    let permission = request.permission;
+    let mut url = if request.path.starts_with("https://") {
+        let url =
+            url::Url::parse(request.path).map_err(|error| CloudError::Failed(error.to_string()))?;
+        let host = url.host_str().unwrap_or_default();
+        let with_port = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        };
+        if with_port != ARM_HOST || !url.username().is_empty() || url.password().is_some() {
+            return Err(CloudError::Api(CloudApiError {
+                status: 0,
+                code: None,
+                description: format!(
+                    "Azure pointed the agent at {}, which is not Azure Resource Manager, so the agent did not follow it.",
+                    shorten_cloud_text(&url.origin().ascii_serialization())
+                ),
+                is_access_denied: false,
+            }));
+        }
+        url
+    } else {
+        url::Url::parse(&format!("{ARM_ENDPOINT}{}", request.path))
+            .map_err(|error| CloudError::Failed(error.to_string()))?
+    };
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if let Some(version) = request.api_version {
+        pairs.push(("api-version", version));
+    }
+    pairs.extend(request.query.iter().copied());
+    if !pairs.is_empty() {
+        with_query(&mut url, &pairs);
+    }
+    let mut headers = vec![
+        (
+            "Authorization".to_string(),
+            format!("Bearer {}", client.token),
+        ),
         ("Accept".to_string(), "application/json".to_string()),
         ("User-Agent".to_string(), run.runtime.user_agent.clone()),
     ];
-    let body = (method == CloudHttpMethod::Post).then(String::new);
+    let body = match request.body {
+        Some(body) => {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+            Some(body.to_string())
+        }
+        None => (request.method == CloudHttpMethod::Post).then(String::new),
+    };
     let response = run
         .send(CloudSend {
-            method,
+            method: request.method,
             url: url.to_string(),
             headers,
             body,
@@ -330,6 +378,7 @@ pub async fn arm_request(
     if (200..300).contains(&response.status) {
         return Ok(ArmAnswer {
             status: response.status,
+            headers: response.headers.clone(),
             json: object,
         });
     }
@@ -362,7 +411,10 @@ pub async fn arm_request(
         return Err(CloudError::Api(CloudApiError {
             status: response.status,
             code,
-            description: format!("{head}. Azure did not accept the token of {identity_name}."),
+            description: format!(
+                "{head}. Azure did not accept the token of {}.",
+                client.identity_name
+            ),
             is_access_denied: false,
         }));
     }
@@ -375,12 +427,53 @@ pub async fn arm_request(
         status: response.status,
         code,
         description: if is_access_denied {
-            format!("{head}. {}", describe_missing_permission(permission))
+            format!(
+                "{head}. {}",
+                (client.describe_missing_permission)(permission)
+            )
         } else {
             format!("{head}.")
         },
         is_access_denied,
     }))
+}
+
+/// A token of the agent's own identity (`AzureTokenProvider.get`).
+pub async fn own_token(
+    run: &CloudCommandRun,
+    env: &EnvSource,
+) -> Result<AzureManagedIdentityToken, CloudError> {
+    request_managed_identity_token(
+        run,
+        env,
+        AzureIdentityChoice::Own {
+            client_id: &read_trimmed(env, AZURE_CLIENT_ID_ENV),
+        },
+    )
+    .await
+}
+
+/// A token of the write identity for one change, asked for by its resource ID and never kept
+/// (`requestAzureWriteToken`). Azure's token names the identity it was made for: a setting that
+/// says another object id is warned of, and Azure's word wins.
+pub async fn write_token(
+    run: &CloudCommandRun,
+    env: &EnvSource,
+    identity: &AzureWriteIdentity,
+) -> Result<AzureManagedIdentityToken, CloudError> {
+    let answer =
+        request_managed_identity_token(run, env, AzureIdentityChoice::Write { identity }).await?;
+    if let (Some(principal), Some(configured)) = (
+        answer.principal_id.as_deref(),
+        run.settings.azure_write_principal_id.as_deref(),
+    ) {
+        if principal != configured {
+            tracing::warn!(
+                "Azure's token of the write identity names object id {principal}, but {RESOURCE_AI_AZURE_WRITE_PRINCIPAL_ID_ENV} says {configured}: the agent goes by what Azure says. Run the setup command again to set it right."
+            );
+        }
+    }
+    Ok(answer)
 }
 
 /// What the subscription is called and its state, read with the agent's own identity
@@ -399,18 +492,12 @@ async fn read_subscription(
     env: &EnvSource,
     subscription_id: &str,
 ) -> Result<Subscription, CloudError> {
-    let token = request_managed_identity_token(
-        run,
-        env,
-        AzureIdentityChoice::Own {
-            client_id: &read_trimmed(env, AZURE_CLIENT_ID_ENV),
-        },
-    )
-    .await?;
+    let token = own_token(run, env).await?;
     let identity = describe_identity(env);
     let missing = |permission: &str| {
         format!("The agent's identity ({identity}) lacks {permission} on the subscription.")
     };
+    let path = format!("/subscriptions/{subscription_id}");
     let answer = arm_request(
         run,
         &ArmClient {
@@ -418,10 +505,14 @@ async fn read_subscription(
             identity_name: &identity,
             describe_missing_permission: &missing,
         },
-        CloudHttpMethod::Get,
-        &format!("/subscriptions/{subscription_id}"),
-        SUBSCRIPTIONS_API_VERSION,
-        "Microsoft.Resources/subscriptions/read",
+        ArmRequest {
+            method: CloudHttpMethod::Get,
+            path: &path,
+            api_version: Some(SUBSCRIPTIONS_API_VERSION),
+            query: &[],
+            body: None,
+            permission: "Microsoft.Resources/subscriptions/read",
+        },
     )
     .await?;
     Ok(Subscription {
@@ -507,13 +598,7 @@ async fn describe_write_identity(
             &identity.resource_group
         )
     );
-    let check = match request_managed_identity_token(
-        run,
-        env,
-        AzureIdentityChoice::Write { identity },
-    )
-    .await
-    {
+    let check = match write_token(run, env, identity).await {
         Ok(answer) => {
             let mut check = format!(
                 "the agent can sign in as it{}",

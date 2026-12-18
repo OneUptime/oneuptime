@@ -4529,7 +4529,7 @@ const DS_OCCURRENCES: Unserved = data_security_route!(
 );
 
 /// `APPLY_TO_SIMILAR_PERMISSIONS`.
-const DS_SIMILAR: Unserved = data_security_route!(
+pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4567,24 +4567,21 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_STORE_ACTIONS: [(&str, Unserved); 5] = [
     ("record-field", DS_OPERATE),
     ("draft-record", DS_OPERATE),
     ("respond", DS_OPERATE),
-    ("declared", DS_READ),
     ("response-actions", DS_READ),
     ("impact-assessment", DS_READ_ISSUES),
 ];
 
 /// `/data-store-finding/:id/:action`.
-static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 7] = [
+static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 5] = [
     ("scrub", DS_SCRUB),
     ("scrub-impact", DS_SCRUB),
     ("drop-metric-impact", DS_DROP_METRIC),
     ("drop-metric", DS_DROP_METRIC),
     ("occurrences", DS_OCCURRENCES),
-    ("similar", DS_SIMILAR),
-    ("apply-to-similar", DS_SIMILAR),
 ];
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.

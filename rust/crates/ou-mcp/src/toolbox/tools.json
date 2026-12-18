@@ -802,6 +802,28 @@
     }
   },
   {
+    "name": "get_change_details",
+    "title": "Get Change Details",
+    "description": "Inspect one change event by changeId (from recent_changes), including shipped commits, PRs, and touched files.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "changeId": {
+          "type": "string",
+          "description": "The change's id (changeId in recent_changes)."
+        }
+      },
+      "required": [
+        "changeId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "query_monitors",
     "title": "Query Monitor Health",
     "description": "Query monitors ordered problems-first with status, disabled/unchecked flags, owners, and status timelines.",
