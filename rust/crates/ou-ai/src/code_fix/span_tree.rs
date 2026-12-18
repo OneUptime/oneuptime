@@ -382,9 +382,10 @@ impl<'s> Tree<'s> {
     }
 
     fn children_of(&self, span_id: &str) -> &[&'s NormalizedSpan] {
-        self.children_index
-            .get(span_id)
-            .map_or(&[], |at| self.children[*at].1.as_slice())
+        match self.children_index.get(span_id) {
+            Some(at) => self.children[*at].1.as_slice(),
+            None => &[],
+        }
     }
 }
 
