@@ -240,7 +240,6 @@ pub async fn post_field_choices(
         let choices = caller
             .runs
             .connector(settings.provider)
-            .map_err(|error| bad_data(error.message()))?
             .list_field_choices(&settings, REQUEST_TIMEOUT)
             .await
             .map_err(|error| bad_data(error.message()))?

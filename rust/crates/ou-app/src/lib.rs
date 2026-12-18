@@ -217,7 +217,9 @@ pub struct AppServer {
 /// Node read them as its modules loaded (#14400): the requests of one mail
 /// config in flight at once (`MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG`), and how
 /// long a shared cache generation read from Valkey is gone by
-/// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+/// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`). What is wrong with the core
+/// routes' own settings is said here too, once, though each part of the
+/// server that serves them reads them ([`core_domain::setting_warnings`]).
 pub fn apply_process_settings(env: &EnvSource) {
     let mut warnings = Vec::new();
     let default = ou_notifications::email::DEFAULT_MAX_IN_FLIGHT_PER_CONFIG;
@@ -233,6 +235,7 @@ pub fn apply_process_settings(env: &EnvSource) {
     );
     let shared_read_ttl = ou_cache::generations::shared_read_ttl_from_env(env, &mut warnings);
     ou_cache::generations::set_shared_read_ttl(shared_read_ttl);
+    warnings.extend(core_domain::setting_warnings(env));
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
