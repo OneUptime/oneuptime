@@ -381,6 +381,35 @@ fn str_may_hold_an_ip_address(text: &str) -> bool {
     false
 }
 
+/// The runs of digits and dots of an ASCII text that may hold an IPv4 address - three dots and four
+/// digits at least - as byte ranges, left to right.
+fn ipv4_runs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let bytes = text.as_bytes();
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            let start = at;
+            let (mut dots, mut digits) = (0usize, 0usize);
+            while let Some(&byte) = bytes.get(at) {
+                match byte {
+                    b'.' => dots += 1,
+                    b'0'..=b'9' => digits += 1,
+                    _ => break,
+                }
+                at += 1;
+            }
+            if at == start {
+                at += 1;
+                continue;
+            }
+            if dots >= 3 && digits >= 4 {
+                return Some((start, at));
+            }
+        }
+        None
+    })
+}
+
 /// Where an IP Address rule's matches are (`ScrubIpAddress.findRanges`, #10393): exactly what
 /// Data Security calls an IP address - a public or a documentation IPv4 or IPv6 address, found by
 /// the type's own detectors as written and with its percent-escapes read (#10467), right after a
@@ -485,6 +514,20 @@ impl BuiltInFinder {
                         .collect()
                 })
                 .unwrap_or_default();
+        }
+        // On ASCII with no colon, no "%" and no "+", the text has one reading and holds no IPv6
+        // address, and an IPv4 address lies within a run of digits and dots, which is all the
+        // IPv4 detector reads around one: read run by run, a 16 MiB log line among them.
+        if self == Self::IpAddress && text.is_ascii() && !text.contains([':', '%', '+']) {
+            return ipv4_runs(text)
+                .flat_map(|(start, end)| {
+                    let run = &text[start..end];
+                    let units = JsString::from(run);
+                    find_ip_address_ranges(units.as_js())
+                        .into_iter()
+                        .map(move |(from, to)| (start + from, start + to))
+                })
+                .collect();
         }
         let units = JsString::from(text);
         utf16_ranges_to_bytes(text, &self.find_in_units(units.as_js(), hinted))
@@ -734,6 +777,27 @@ mod tests {
             ["536221234"]
         );
         assert!(hidden(BuiltInFinder::Ssn, "ref 536221234 ok", false).is_empty());
+    }
+
+    /// Read run by run, an ASCII text's IPv4 addresses are what the detectors find in the whole.
+    #[test]
+    fn an_ascii_texts_ipv4_addresses_are_found_run_by_run() {
+        assert_eq!(
+            ipv4_runs("a 1.2.3.4 b 10.0.0.1. c 1.2.3 d 198.51.100.42").collect::<Vec<_>>(),
+            [(2, 9), (12, 21), (32, 45)]
+        );
+        for text in [
+            "client 8.8.8.8 sent, peer 10.0.0.1 and 203.0.113.7.",
+            "release 1.2.3.4.5 and v1.22.333.4444, at 198.51.100.23",
+            "x8.8.8.8y 1.1.1.1.1 255.255.255.255 0.0.0.0 93.184.216.34",
+        ] {
+            let units = JsString::from(text);
+            assert_eq!(
+                BuiltInFinder::IpAddress.find(text, false),
+                find_ip_address_ranges(units.as_js()),
+                "{text}"
+            );
+        }
     }
 
     #[test]
