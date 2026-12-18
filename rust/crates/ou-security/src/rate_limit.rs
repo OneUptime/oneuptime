@@ -2158,6 +2158,106 @@ impl OnCallCalendarFeedRateLimit {
 }
 
 // ============================================================================
+// 4b. SecurityBlocklistFeedRateLimit (`blfeed:rl:`, 60s, fail-open)
+// ============================================================================
+
+/// Scopes for `SecurityBlocklistFeedRateLimit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityBlocklistFeedRateLimitScope {
+    /// The feed's counter, per address: what one firewall gets.
+    Feed,
+    /// The address's own counter, across feeds.
+    Ip,
+}
+
+/// What a firewall that fetches a feed too often is told
+/// (`SecurityBlocklistFeedRateLimit.RATE_LIMITED_MESSAGE`).
+pub const SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE: &str = "This feed was fetched too often from your address. Fetch it at most once a minute; the firewall keeps the list it has until then.";
+
+/// Fail-open limiter of the blocklist feed routes, which a firewall reads with no session and
+/// no API key (`SecurityBlocklistFeedRateLimit.ts`): 60 fetches a minute per feed and address,
+/// and 600 a minute per address across feeds, so stepping through feed ids buys no fresh
+/// allowance. Keyed by the feed's id, which is in every feed URL, never by a secret. When the
+/// counters cannot be reached every fetch goes on: the secret still guards the feed.
+#[derive(Debug, Clone)]
+pub struct SecurityBlocklistFeedRateLimit {
+    store: Arc<dyn RateLimitStore>,
+}
+
+impl SecurityBlocklistFeedRateLimit {
+    /// Key prefix (`blfeed:rl:`).
+    pub const KEY_PREFIX: &'static str = "blfeed:rl:";
+    /// The fixed window (`SECURITY_BLOCKLIST_FEED_RATE_LIMIT_WINDOW_SECONDS`).
+    pub const WINDOW_SECONDS: u64 = 60;
+    /// Fetches of one feed from one address per window
+    /// (`SECURITY_BLOCKLIST_FEED_RATE_LIMIT_PER_FEED`).
+    pub const PER_FEED: u64 = 60;
+    /// Fetches from one address per window, across feeds
+    /// (`SECURITY_BLOCKLIST_FEED_RATE_LIMIT_PER_IP`).
+    pub const PER_IP: u64 = 600;
+
+    /// Counts in `store`.
+    pub fn new(store: Arc<dyn RateLimitStore>) -> Self {
+        Self { store }
+    }
+
+    /// The feed a request names, as a key segment (`resolveFeedKey`): its id in lower case,
+    /// or one shared bucket, `invalid`, for a path whose feed id is no UUID.
+    pub fn resolve_feed_key(raw_feed_id: &str) -> String {
+        let trimmed = raw_feed_id.trim();
+        // `ObjectID.isValidUUID`: eight, four, four, four and twelve hex digits, joined by `-`.
+        let is_uuid = trimmed.len() == 36
+            && trimmed.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            });
+        if is_uuid {
+            trimmed.to_ascii_lowercase()
+        } else {
+            "invalid".to_string()
+        }
+    }
+
+    /// Counts one fetch on both counters (`consume`), either of which refuses it.
+    pub async fn consume(
+        &self,
+        feed_key: &str,
+        client_ip: &str,
+    ) -> RateLimitDecision<SecurityBlocklistFeedRateLimitScope> {
+        let now_ms = self.store.now_ms();
+        let win = Self::WINDOW_SECONDS;
+        let idx = window_index_for(now_ms, win);
+        let ttl = win.saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+        let counters = [
+            ClientCounterSpec {
+                scope: SecurityBlocklistFeedRateLimitScope::Feed,
+                limit: Self::PER_FEED,
+                ipv6_network_limit: None,
+                key_prefix: format!("{}f:{feed_key}:", Self::KEY_PREFIX),
+                window_index: idx,
+            },
+            ClientCounterSpec {
+                scope: SecurityBlocklistFeedRateLimitScope::Ip,
+                limit: Self::PER_IP,
+                ipv6_network_limit: None,
+                key_prefix: format!("{}i:", Self::KEY_PREFIX),
+                window_index: idx,
+            },
+        ];
+        match count_client_request(self.store.as_ref(), client_ip, ttl, &[], &counters).await {
+            Ok(None) => RateLimitDecision::Allowed,
+            Ok(Some(refusal)) => RateLimitDecision::RateLimited {
+                scope: refusal.scope,
+                retry_after_seconds: seconds_until_window_end(now_ms, win),
+                ipv6_network_64: refusal.ipv6_network_64,
+                is_first_rejection_in_window: refusal.is_first_refusal_in_window,
+            },
+            Err(_) => RateLimitDecision::CounterUnavailable,
+        }
+    }
+}
+
+// ============================================================================
 // 5. PublicDashboardRateLimit (`pdash:rl:` / `pspage:rl:`)
 // ============================================================================
 

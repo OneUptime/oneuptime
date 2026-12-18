@@ -617,7 +617,8 @@ mod tests {
         assert_eq!(named("Host", None), "Host");
         assert_eq!(named("KubernetesCluster", Some("prod")), "k8s/prod");
         assert_eq!(named("RealUserMonitor", Some("shop")), "rum/shop");
-        assert_eq!(named("IoTFleet", Some("meters")), "iot/meters");
+        // Node files an IoT fleet's telemetry as `ServiceType.IoTDevice`.
+        assert_eq!(named("IoTDevice", Some("meters")), "iot/meters");
         assert_eq!(named("DatabaseServer", Some("pg-1")), "database/pg-1");
         assert_eq!(named("VMwareVCenter", Some(" ")), "vCenter");
         assert_eq!(named("Unknown", None), "Unknown Service");
