@@ -1229,6 +1229,245 @@ async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestRes
     Ok(())
 }
 
+/// A project and a server ingestion key of it, `limit` requests a minute set on the key or none:
+/// the project's id and the key.
+async fn project_with_key(
+    pool: &sqlx::PgPool,
+    limit: Option<i32>,
+) -> Result<(Uuid, String), Box<dyn std::error::Error>> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Agent Caps', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("agent-caps-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+    let key = format!("tik-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
+              "secretKeyHash", "isEnabled", "keyType", "requestsPerMinuteLimit")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Collectors', $3, $4, TRUE, 'Server', $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(&key)
+    .bind(sha256_hex(&key))
+    .bind(limit)
+    .execute(pool)
+    .await?;
+    Ok((project_id, key))
+}
+
+/// `count` Kubernetes AI agents of the project, each of a cluster of its own, made `age` ago.
+async fn seed_kubernetes_ai_agents(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    count: i32,
+    age: ChronoDuration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tag = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        r#"WITH clusters AS (
+             INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "clusterIdentifier", "slug")
+             SELECT gen_random_uuid(), 1, $1, 'seeded-' || $3 || '-' || n, 'seeded-' || $3 || '-' || n,
+                    'seeded-' || $3 || '-' || n
+             FROM generate_series(1, $2) AS n
+             RETURNING "_id"
+           )
+           INSERT INTO "KubernetesAiAgent" ("_id", "createdAt", "updatedAt", "version", "projectId", "kubernetesClusterId", "connectionStatus")
+           SELECT gen_random_uuid(), $4, $4, 1, $1, "_id", 'disconnected' FROM clusters"#,
+    )
+    .bind(project_id)
+    .bind(count)
+    .bind(&tag)
+    .bind(Utc::now() - age)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn live_agents(
+    pool: &sqlx::PgPool,
+    table: &str,
+    project_id: Uuid,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A registration is held to what an ingestion key may create (`TelemetryIngest`,
+/// `assertAgentMayBeCreated`, `assertLegacyRunnerIsNotOnline`): a key makes only its requests a
+/// minute to the registration routes - 429 past them, and nothing is made; a project holds at
+/// most 250 Kubernetes AI agents and 250 resource AI agents and gets at most 30 new ones an hour -
+/// 403 `agent_cap_reached` in Node's words, and nothing is made - its resource agents silent for
+/// seven days making room first; and a cluster's AI agent waits while the cluster's previous
+/// in-cluster Runner is online - 403 `legacy_runner_online`, to retry in 20 seconds.
+#[tokio::test]
+async fn agent_registrations_are_held_to_what_an_ingestion_key_may_create() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let server = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook-agent-caps:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = server.router();
+    let register = |key: String, route: &'static str, body: Value| {
+        let router = router.clone();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(route)
+                .header("content-type", "application/json")
+                .header("x-oneuptime-token", key)
+                .body(Body::from(body.to_string()))?;
+            let resp = router.oneshot(req).await?;
+            let status = resp.status();
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .map(ToString::to_string);
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<_, Box<dyn std::error::Error>>((status, answer, retry_after))
+        }
+    };
+    let cluster = |name: &str| json!({ "clusterName": name });
+    const K8S: &str = "/kubernetes-ai-agent-ingest/register";
+    const RESOURCE: &str = "/resource-ai-agent-ingest/register";
+
+    // A key that may make two requests a minute makes two registrations, and no third.
+    let (limited, key) = project_with_key(&pool, Some(2)).await?;
+    for name in ["rate-1", "rate-2"] {
+        let (status, answer, _) = register(key.clone(), K8S, cluster(name)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let (status, answer, retry_after) = register(key.clone(), K8S, cluster("rate-3")).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(
+        answer["message"],
+        "Too many telemetry requests for this ingestion key. Please retry later."
+    );
+    assert!(retry_after.is_some_and(|secs| secs
+        .parse::<u64>()
+        .is_ok_and(|secs| (1..=60).contains(&secs))));
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", limited).await?, 2);
+
+    // Thirty Kubernetes AI agents made this hour: the thirty-first waits for a later hour.
+    let (capped, key) = project_with_key(&pool, None).await?;
+    seed_kubernetes_ai_agents(&pool, capped, 30, ChronoDuration::minutes(5)).await?;
+    let (status, answer, _) = register(key.clone(), K8S, cluster("new-cluster")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "agent_cap_reached");
+    assert_eq!(
+        answer["message"],
+        "30 Kubernetes AI agents connected to this project in the last hour, which is its limit (30). The agent connects on a later retry."
+    );
+    // Made earlier, they count toward the 250 a project holds.
+    sqlx::query(r#"UPDATE "KubernetesAiAgent" SET "createdAt" = NOW() - INTERVAL '2 hours' WHERE "projectId" = $1"#)
+        .bind(capped)
+        .execute(&pool)
+        .await?;
+    seed_kubernetes_ai_agents(&pool, capped, 220, ChronoDuration::hours(3)).await?;
+    let (status, answer, _) = register(key.clone(), K8S, cluster("new-cluster")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "agent_cap_reached");
+    assert_eq!(
+        answer["message"],
+        "This project already has 250 Kubernetes AI agents, which is its limit (250). Delete the clusters you no longer use under Kubernetes; the agent then connects on its next retry."
+    );
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", capped).await?, 250);
+
+    // 250 resource AI agents heard from lately: no room. Ten silent for eight days make room.
+    sqlx::query(
+        r#"INSERT INTO "ResourceAiAgent" ("_id", "createdAt", "updatedAt", "version", "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt")
+           SELECT gen_random_uuid(), NOW() - INTERVAL '2 hours', NOW(), 1, $1, 'Host', gen_random_uuid(), 'seeded-' || n, 'connected', NOW()
+           FROM generate_series(1, 250) AS n"#,
+    )
+    .bind(capped)
+    .execute(&pool)
+    .await?;
+    let host = json!({ "resourceType": "Host", "resourceIdentifier": "new-host.internal" });
+    let (status, answer, _) = register(key.clone(), RESOURCE, host.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "agent_cap_reached");
+    assert_eq!(
+        answer["message"],
+        "This project already has 250 resource AI agents, which is its limit (250). An agent not heard from in 7 days makes room for a new one; to make room now, delete the resources you no longer use in OneUptime. The agent connects on its next retry."
+    );
+    assert_eq!(live_agents(&pool, "ResourceAiAgent", capped).await?, 250);
+    sqlx::query(
+        r#"UPDATE "ResourceAiAgent" SET "lastAliveAt" = NOW() - INTERVAL '8 days'
+           WHERE "_id" IN (SELECT "_id" FROM "ResourceAiAgent" WHERE "projectId" = $1 ORDER BY "resourceIdentifier" LIMIT 10)"#,
+    )
+    .bind(capped)
+    .execute(&pool)
+    .await?;
+    let (status, answer, _) = register(key.clone(), RESOURCE, host).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(live_agents(&pool, "ResourceAiAgent", capped).await?, 241);
+    let silent_left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ResourceAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "lastAliveAt" < NOW() - INTERVAL '7 days'"#,
+    )
+    .bind(capped)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(silent_left, 0);
+
+    // A cluster whose previous in-cluster Runner is online: its AI agent waits for it.
+    let (legacy, key) = project_with_key(&pool, None).await?;
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "key", "lastAlive", "connectionStatus")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'kubernetes-agent/legacy-prod', $3, 'k-legacy', NOW(), 'connected')"#,
+    )
+    .bind(runner_id)
+    .bind(legacy)
+    .bind(format!("legacy-{}", runner_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "clusterIdentifier", "slug", "aiAccessRunnerId")
+           VALUES (gen_random_uuid(), 1, $1, 'legacy-prod', 'legacy-prod', $2, $3)"#,
+    )
+    .bind(legacy)
+    .bind(format!("legacy-prod-{}", runner_id.simple()))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+    let (status, answer, retry_after) = register(key.clone(), K8S, cluster("legacy-prod")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "legacy_runner_online");
+    assert_eq!(answer["retryAfterSeconds"], 20);
+    assert_eq!(retry_after.as_deref(), Some("20"));
+    assert_eq!(
+        answer["message"],
+        "The previous in-cluster Runner of cluster \"legacy-prod\" is still online. This is normal for a few seconds during a helm upgrade, and the agent retries on its own. If it lasts, remove the old ai-runner pod."
+    );
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", legacy).await?, 0);
+    // Signed off on its helm upgrade, it leaves the cluster to the agent.
+    sqlx::query(r#"UPDATE "Runner" SET "connectionStatus" = 'disconnected' WHERE "_id" = $1"#)
+        .bind(runner_id)
+        .execute(&pool)
+        .await?;
+    let (status, answer, _) = register(key, K8S, cluster("legacy-prod")).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", legacy).await?, 1);
+    Ok(())
+}
+
 /// A step that picks another project's Runner is refused at dispatch, and a Runner of one project
 /// never claims a job of another: a project's steps run only on its own Runners or a global one.
 #[tokio::test]
@@ -1872,5 +2111,96 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
             json!({ "message": "No runbook webhook answers at this URL." })
         )
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_takes_jobs_only_of_projects_that_use_them_and_three_of_each_at_once(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for (name, uses_global_runners) in [("Uses Global Runners", true), ("Turned Them Off", false)] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners") VALUES (1, $1, $2, $3) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("global-claim-{}", Uuid::new_v4().simple()))
+        .bind(uses_global_runners)
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (uses, turned_off) = (projects[0], projects[1]);
+    let global_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, 'Global Runner', $2, 'k-global-claim', TRUE, TRUE)"#,
+    )
+    .bind(global_id)
+    .bind(format!("global-claim-{}", global_id.simple()))
+    .execute(&pool)
+    .await?;
+    let job = |project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let job_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "runsOnGlobalRunner",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, TRUE, 'Runbook', 's1', 'JavaScript', 'Pending', 'return 1;', '{}'::jsonb, 30000, $3)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(job_id)
+        }
+    };
+    let claim = || {
+        store.claim_next_runner_job(
+            global_id,
+            None,
+            true,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::JavaScript],
+            None,
+            Utc::now(),
+        )
+    };
+
+    // A step of a project that turned global Runners off is never handed to one, also when it
+    // was made before.
+    let waiting = job(turned_off).await?;
+    assert!(claim().await?.is_none());
+
+    // A project that uses them has at most three of its steps on global Runners at once.
+    for _ in 0..5 {
+        job(uses).await?;
+    }
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        taken.push(claim().await?.ok_or("a step to take")?.job_id);
+    }
+    assert!(
+        claim().await?.is_none(),
+        "a fourth step of one project waits"
+    );
+    sqlx::query(r#"UPDATE "RunnerJob" SET "status" = 'Completed' WHERE "_id" = $1"#)
+        .bind(taken[0])
+        .execute(&pool)
+        .await?;
+    assert!(claim().await?.is_some(), "a step that ended makes room");
+
+    let (status,): (String,) =
+        sqlx::query_as(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(waiting)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Pending");
     Ok(())
 }

@@ -31,6 +31,7 @@
 pub(crate) mod access;
 pub(crate) mod brief;
 pub(crate) mod context;
+mod declared_code_owner;
 mod filter;
 mod fix_retry;
 mod fix_runs;
@@ -49,8 +50,11 @@ pub mod telemetry;
 pub mod telemetry_ai;
 mod writes;
 
-pub(crate) use present::is_valid_branch_name;
-pub(crate) use writes::{MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH};
+pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
+pub(crate) use source_links::{match_frames, normalize_path, Frame};
+pub(crate) use writes::{
+    read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -144,7 +148,8 @@ pub struct CodeTaskApiState {
     readers: RepositoryReaders,
     /// What tells a run's open pages that it changed.
     live: Option<CodeTaskLive>,
-    /// What reads the traces and logs a person adds to a request, as they may read them.
+    /// What reads the traces, logs and profiles a person adds to a request, as they may read
+    /// them.
     telemetry: Option<Arc<dyn TelemetryReads>>,
 }
 
@@ -185,8 +190,8 @@ impl CodeTaskApiState {
         self
     }
 
-    /// Reads the traces and logs a person adds to a request with `telemetry`; without it, both
-    /// are refused, saying so.
+    /// Reads the traces, logs and profiles a person adds to a request with `telemetry`; without
+    /// it, each is refused, saying so.
     pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
         self.telemetry = Some(telemetry);
         self
@@ -243,7 +248,7 @@ impl CodeTaskApiState {
         &self.pool
     }
 
-    /// What reads the traces and logs a person may read.
+    /// What reads the traces, logs and profiles a person may read.
     pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
         self.telemetry.as_ref()
     }
@@ -268,12 +273,41 @@ impl CodeTaskApiState {
         }
     }
 
-    fn access<'a>(&'a self, props: &'a InteractionProps, project_id: Uuid) -> access::Access<'a> {
+    /// What Code reads of the project's repositories, with `props`' permissions.
+    pub(crate) fn access<'a>(
+        &'a self,
+        props: &'a InteractionProps,
+        project_id: Uuid,
+    ) -> access::Access<'a> {
         access::Access {
             db: &self.db,
             props,
             project_id,
         }
+    }
+
+    /// The project's repositories AI can work in, ranked by what points to each as the code
+    /// that declares `resource`, the likeliest first (`DeclaredCodeOwner.findCandidates`).
+    pub async fn declared_code_candidates(
+        &self,
+        project_id: Uuid,
+        declared: &ou_code_host::declared_code::DeclaredCode,
+        resource: ou_code_host::declared_code::DeclaredResource<'_>,
+    ) -> Result<Vec<ou_code_host::declared_code::DeclaredCodeOwnerCandidate>, DbError> {
+        declared_code_owner::find_candidates(self, project_id, declared, resource).await
+    }
+
+    /// Starts a task in Code for `props` in the repository `repository_id`, asking `message`,
+    /// held to what asking in Code is held to (`CodeTaskRuns.start` after
+    /// `CodeTaskGate.assertCanStart`): the task's id, and the repository's full name.
+    pub async fn start_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for(self, props, project_id, repository_id, message).await
     }
 }
 
@@ -340,7 +374,7 @@ fn wire(answer: WireErrorResponse) -> Response {
 }
 
 /// The express error handler's answer (`next(err)`): the reason in `error`.
-fn next_err(error: &DbError, props: &InteractionProps) -> Response {
+pub(crate) fn next_err(error: &DbError, props: &InteractionProps) -> Response {
     if let DbError::Database(detail) = error {
         tracing::error!(error = %detail, "a Code route failed");
     }
@@ -377,7 +411,7 @@ async fn caller(
 
 /// [`caller`], told apart by `resolver`: for the routes of this module with a state of their
 /// own.
-async fn resolve(
+pub(crate) async fn resolve(
     resolver: &dyn AuthResolver,
     headers: HeaderMap,
     path_params: HashMap<String, String>,
@@ -406,7 +440,9 @@ async fn resolve(
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     if props.is_anonymous() {
         return Err(DbError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.to_string(),

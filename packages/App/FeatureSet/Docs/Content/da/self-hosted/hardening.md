@@ -86,7 +86,7 @@ Giv chartet de adgangskoder og nøgler, det har brug for, som Kubernetes-secrets
 Hver af disse indstillinger kan i stedet komme fra en fil. Sæt `NAME_FILE` til filens sti, f.eks. `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, så læser OneUptime `NAME` fra filen, uden mellemrum og linjeskift omkring værdien:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` og `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD` og Valkeys adgangskoder: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` og `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD` og Valkeys adgangskoder: `VALKEY_PASSWORD` og `VALKEY_SENTINEL_PASSWORD`
 - Serverens e-mailhemmeligheder: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` og `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` og `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, som før

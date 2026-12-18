@@ -657,3 +657,44 @@ async fn pg_sso_anti_lockout_guards_and_project_leave_cleanup() -> TestResult {
     assert_eq!(report.removed_notification_rows, 1);
     Ok(())
 }
+
+/// Where private addresses are refused (OneUptime Cloud), a provider host that does not resolve
+/// and one that resolves to an address refused are answered in one sentence (Node's
+/// `EgressGuard`), so saving a provider tells nothing of the server's own network; a self-hosted
+/// server still says what went wrong.
+#[tokio::test]
+async fn an_unreachable_oidc_host_is_answered_alike_where_private_addresses_are_refused(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cloud =
+        SsrfGuardedOidcHttpFetcher::from_env(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]));
+    for host in ["no-such-host.invalid", "localhost"] {
+        let url = format!("https://{host}/.well-known/openid-configuration");
+        let refused = cloud
+            .fetch(Method::GET, &url, HeaderMap::new(), None)
+            .await
+            .err()
+            .ok_or("fetched")?;
+        let sentence = format!("OIDC provider host {host} could not be reached.");
+        assert!(
+            matches!(&refused, AuthError::BadData(said) if *said == sentence),
+            "{host}: {refused:?}"
+        );
+    }
+    let self_hosted =
+        SsrfGuardedOidcHttpFetcher::from_env(&EnvSource::from_pairs::<[(&str, &str); 0], _, _>([]));
+    let refused = self_hosted
+        .fetch(
+            Method::GET,
+            "https://no-such-host.invalid/.well-known/openid-configuration",
+            HeaderMap::new(),
+            None,
+        )
+        .await
+        .err()
+        .ok_or("fetched")?;
+    assert!(
+        matches!(&refused, AuthError::ServiceUnavailable(said) if said.contains("no-such-host.invalid")),
+        "{refused:?}"
+    );
+    Ok(())
+}

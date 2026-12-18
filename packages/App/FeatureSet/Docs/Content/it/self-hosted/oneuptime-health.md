@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey non risponde
 
-Valkey contiene le code dei job in background e gli aggiornamenti in tempo reale. Finché non risponde, i job in background e gli aggiornamenti in tempo reale si fermano. Quando le code girano su un Valkey tutto loro (`VALKEY_QUEUE_HOST`, o `valkey.queue.enabled` nei valori Helm), il risultato dice **Valkey delle code**, e si fermano anche l'acquisizione della telemetria e gli aggiornamenti delle sonde. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
+Valkey contiene la cache di OneUptime, i contatori dei suoi limiti di frequenza e i suoi lock, e trasporta gli aggiornamenti in tempo reale. Finché non risponde, gli aggiornamenti in tempo reale si fermano, e così tutto ciò che ha bisogno di un contatore o di un lock. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-L'ultimo comando risponde `PONG` quando Valkey funziona. Esegui `npm start` per riavviarlo. Con un tuo Valkey, controlla che `VALKEY_HOST` e `VALKEY_QUEUE_HOST` in `config.env` lo indichino, e che il server riesca a raggiungerlo.
+L'ultimo comando risponde `PONG` quando Valkey funziona. Esegui `npm start` per riavviarlo. Con un tuo Valkey, controlla che `VALKEY_HOST` in `config.env` lo indichi e che il server possa raggiungerlo.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Il pod `my-oneuptime-valkey-queue-0` esiste solo con `valkey.queue.enabled`. `OOMKilled` in `kubectl describe pod`: aumenta `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` per il Valkey delle code), poi esegui `helm upgrade`.
+`OOMKilled` in `kubectl describe pod`: aumenta `valkey.master.resources.limits.memory`, poi esegui `helm upgrade`.
 :::
 
 ## Stato di PostgreSQL
@@ -497,7 +497,7 @@ Aumenta `VALKEY_MAX_MEMORY` in `config.env` (`2gb` se vuoto), poi esegui `npm st
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Aumenta `valkey.master.resources.limits.memory` (il `maxmemory` di Valkey ne è una quota), o imposta `valkey.maxmemory`. Per tenere le code separate dalla cache, imposta `valkey.queue.enabled: true`. Poi esegui `helm upgrade`.
+Aumenta `valkey.master.resources.limits.memory` (il `maxmemory` di Valkey ne è una quota), o imposta `valkey.maxmemory`. Poi esegui `helm upgrade`.
 :::
 
 ### Rimozioni di chiavi Valkey
@@ -564,13 +564,9 @@ Volume pieno: aumenta `valkey.master.persistence.size`, poi esegui `helm upgrade
 
 ### Valkey riavviato
 
-Il Valkey che contiene le code di OneUptime si è riavviato nell'ultimo giorno: il suo container o pod è stato riavviato, ucciso per la sua memoria o spostato su un altro nodo, oppure il suo server si è riavviato. Per impostazione predefinita Valkey non conserva nulla su disco, quindi torna vuoto, e ogni job che vi attendeva va perso: le notifiche non ancora inviate, come le email, gli SMS e le chiamate per un incidente appena aperto, le esecuzioni dei flussi di lavoro, i tentativi in attesa del loro turno, e i risultati dei monitor e la telemetria non ancora elaborati. I job pianificati non vanno persi: ogni server OneUptime li aggiunge di nuovo quando Valkey torna.
+Valkey si è riavviato nell'ultimo giorno: il suo container o pod è stato riavviato, terminato per la memoria o spostato su un altro nodo, oppure il suo server è stato riavviato. Per impostazione predefinita Valkey non conserva nulla su disco, quindi torna vuoto. Nessun job in coda va perso, perché le code di OneUptime sono in PostgreSQL. Le cache, i contatori dei limiti di frequenza e i lock che Valkey conteneva, OneUptime li ricrea man mano: resta da capire perché si è riavviato.
 
-La rilevazione dice quando Valkey si è riavviato, per un giorno dopo. Quando Valkey conserva un file append-only, dice che i job in coda sono stati conservati. Quando Valkey perde ciò che conteneva mentre OneUptime è in esecuzione, OneUptime registra anche quali code contenevano job e quanti, e li nominano la rilevazione della telemetria persa e la scheda Interruzioni e telemetria persa.
-
-Con le code su un Valkey tutto loro (`VALKEY_QUEUE_HOST`, oppure `valkey.queue.enabled` su Kubernetes), ogni Valkey viene controllato con una propria rilevazione: `valkey-restarted` per il Valkey principale e `valkey-restarted-queue` per il Valkey delle code. Il Valkey principale allora non contiene job in coda, quindi quando torna vuoto la sua rilevazione dice invece cosa è andato perso: le notifiche push di cui OneUptime non aveva ancora verificato la consegna, i lock che impediscono a due server di fare lo stesso lavoro nello stesso momento, contatori come quello dei codici a due fattori errati, e le cache. OneUptime li ricrea man mano, quindi la correzione è scoprire perché si è riavviato. Il Valkey delle code conserva i suoi job solo con un proprio file append-only, come sotto.
-
-Conservare i job ha un costo: Valkey scrive ogni modifica su disco, in un file append-only sincronizzato ogni secondo, che occupa spazio su disco e aggiunge un po' di latenza su un disco lento. Su Kubernetes anche il suo limite di memoria viene impostato più basso, per lasciare spazio alla riscrittura del file.
+Valkey può conservare ciò che contiene dopo un riavvio, ma ha un costo: scrive ogni modifica su disco, in un file append-only sincronizzato ogni secondo, che occupa spazio su disco e aggiunge un po' di latenza su un disco lento. Su Kubernetes anche il suo limite di memoria è impostato più basso, per lasciare spazio alla riscrittura del file.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Per conservare i job in coda attraverso un riavvio, imposta `VALKEY_APPEND_ONLY=yes` in `config.env`, poi esegui `npm start`. Valkey si riavvia una volta per attivarlo, e quel riavvio non conserva ciò che conteneva.
-
-Per un Valkey delle code tuo (`VALKEY_QUEUE_HOST`), imposta invece `appendonly yes` nella sua configurazione: `VALKEY_APPEND_ONLY` vale solo per il Valkey eseguito da Docker Compose.
+Per conservare ciò che Valkey contiene dopo un riavvio, imposta `VALKEY_APPEND_ONLY=yes` in `config.env`, poi esegui `npm start`. Valkey si riavvia una volta per attivarlo, e quel riavvio non conserva ciò che conteneva.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Per conservare i job in coda attraverso un riavvio, esegui le code su un Valkey dedicato conservato su disco (`valkey.queue.enabled: true`), oppure imposta `valkey.master.persistence.enabled: true`, su un disco veloce, poi esegui `helm upgrade`. Kubernetes non permette a un aggiornamento di aggiungere un volume allo StatefulSet di Valkey, quindi prima elimina lo StatefulSet lasciando in esecuzione il suo pod: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Il Valkey delle code (`valkey.queue.enabled`) mantiene un file append-only a meno che `valkey.queue.master.persistence.enabled` sia `false`: impostalo a `true` ed esegui `helm upgrade`, dopo aver eliminato il suo StatefulSet allo stesso modo (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Per un Valkey delle code tuo (`externalValkey.queue`), imposta `appendonly yes` nella sua configurazione.
+Per conservare ciò che Valkey contiene dopo un riavvio, imposta `valkey.master.persistence.enabled: true`, su un disco veloce, poi esegui `helm upgrade`. Kubernetes non permette a un aggiornamento di aggiungere un volume allo StatefulSet di Valkey, quindi prima elimina lo StatefulSet lasciando in esecuzione il suo pod: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Stato di ClickHouse
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetria rifiutata
 
-OneUptime rifiuta la telemetria che non riesce a smaltire, e dice ai mittenti di riprovare più tardi. Rifiuta la telemetria di ogni progetto finché il suo Valkey delle code usa più di `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` della sua memoria, e un tipo di telemetria di un progetto finché ne attendono più di `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batch. I monitor continuano a controllare in ogni caso.
+OneUptime rifiuta la telemetria che non riesce a smaltire, e dice ai mittenti di riprovare più tardi. Rifiuta la telemetria di ogni progetto finché Valkey usa più di `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` della sua memoria, e un tipo di telemetria di un progetto finché ne attendono più di `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batch. I monitor continuano a controllare in ogni caso.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Per ogni progetto: aumenta `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` per un Valkey delle code separato), poi scopri perché la coda contiene così tanto: worker in ritardo, o ClickHouse che rifiuta ciò che salvano. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**, o aumenta `telemetry.projectQueueLimit`. Poi esegui `helm upgrade`.
+Per ogni progetto: aumenta `valkey.master.resources.limits.memory`, poi scopri perché la coda contiene così tanto: worker in ritardo, o ClickHouse che rifiuta ciò che salvano. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**, o aumenta `telemetry.projectQueueLimit`. Poi esegui `helm upgrade`.
 :::
 
 ### Orologi non allineati

@@ -13,7 +13,6 @@ mod health_record;
 mod kubernetes_cleanup;
 mod kubernetes_compliance;
 mod llm_budgets;
-mod llm_connections;
 mod monitor_status_follow_up;
 mod monitor_status_timelines;
 mod monitor_template_sweep;

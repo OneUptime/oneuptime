@@ -243,10 +243,6 @@ const DATABASE_CREDENTIALS = [
   { setting: "clickhouse.auth.password", secret: `${RELEASE}-clickhouse` },
   { setting: "valkey.auth.password", secret: `${RELEASE}-valkey` },
   {
-    setting: "valkey.queue.auth.password",
-    secret: `${RELEASE}-valkey-queue`,
-  },
-  {
     setting: "clickhouse.tieredStorage.s3.secretAccessKey",
     secret: RELEASE_KEYS,
     reads: [
@@ -295,7 +291,6 @@ const ALL_ON = {
     keda: { enabled: true, targetCPUUtilizationPercentage: 80 },
   },
   pgbouncer: { enabled: true },
-  valkey: { queue: { enabled: true } },
   clickhouse: {
     tieredStorage: {
       enabled: true,
@@ -744,7 +739,6 @@ const OTHER_SETUPS = [
         return [RELEASE_KEYS];
       }),
       keptIn("valkey.auth.password", `${RELEASE}-valkey`),
-      keptIn("valkey.queue.auth.password", `${RELEASE}-valkey-queue`),
       keptIn(
         "postgresOperator.cnpg.postgresPassword",
         `${RELEASE}-postgresql-cnpg-superuser`,
@@ -787,14 +781,6 @@ const OTHER_SETUPS = [
           masterName: "main",
         },
         tls: { enabled: true, ca: "a-certificate" },
-        queue: {
-          host: "valkey-queue.example.com",
-          sentinel: {
-            enabled: true,
-            nodes: ["sentinel-queue.example.com:26379"],
-            masterName: "queue",
-          },
-        },
       },
     },
     credentials: [
@@ -813,14 +799,6 @@ const OTHER_SETUPS = [
       keptIn("externalValkey.password", `${RELEASE}-external-valkey`),
       keptIn("externalValkey.sentinel.password", `${RELEASE}-external-valkey`),
       keptIn("externalValkey.tls.key", `${RELEASE}-external-valkey`),
-      keptIn(
-        "externalValkey.queue.password",
-        `${RELEASE}-external-valkey-queue`,
-      ),
-      keptIn(
-        "externalValkey.queue.sentinel.password",
-        `${RELEASE}-external-valkey-queue`,
-      ),
     ],
   },
   {

@@ -524,7 +524,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// reads OneUptime AI's pull requests from their code hosts, its minted token sweep revokes
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
-/// evaluator has a rule whose fixes stopped helping ask again, `ou_domain_core`'s cloud
+/// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
+/// the projects' OpenAI and Anthropic accounts with its connectors, `ou_domain_core`'s cloud
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud cost views get a group per value of their
 /// tag or per owner team, its cloud savings make changes in customers' clouds
@@ -535,6 +536,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, add a Meraki organization's devices, import and age out
 /// what discovery found and provision alert policies' monitors through the services' hooks,
+/// its network controller and device management connections' reads store what Meraki and the
+/// device management services list,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
@@ -575,6 +578,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DeviceManagementConnection:Read",
+    "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
     "FormCerts:CheckSslProvisioningStatus",
     "FormCerts:OrderSSL",
@@ -583,9 +588,13 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "IncidentOwner:SendUnresolvedReminderNotification",
     "IncomingEmailMonitor:CheckOnlineStatus",
     "IncomingRequestMonitor:CheckHeartbeat",
+    "LlmObservability:PullConnection",
+    "LlmObservability:PullDueConnections",
     "Measurement:Backfill",
     "NetworkAlertPolicy:ReconcilePolicies",
     "NetworkControllerConnection:AddDevices",
+    "NetworkControllerConnection:Read",
+    "NetworkControllerConnection:ReadDueConnections",
     "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
     "NetworkDeviceDiscovery:ProcessAutoImportRules",
     "NetworkDeviceDiscovery:RequeueRecurringScans",

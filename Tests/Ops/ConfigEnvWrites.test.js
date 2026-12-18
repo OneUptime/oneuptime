@@ -393,7 +393,7 @@ describe("a disk that fills up as a script writes config.env (#13029)", () => {
       expect.objectContaining({
         level: "warn",
         message: expect.stringContaining(
-          "Could not size each service's memory limit in config.env (ENOSPC",
+          "Could not size the memory limits in config.env (ENOSPC",
         ),
       }),
     ]);

@@ -154,6 +154,7 @@ pub(super) fn register(
             Arc::new(TimelineHooks {
                 record,
                 postgres: deps.postgres.clone(),
+                project_llm: deps.project_llm.clone(),
                 feeds: deps.feeds(),
             }),
         )?;
@@ -2931,6 +2932,9 @@ fn timeline_starts_at(at: Option<&Value>) -> Value {
 struct TimelineHooks {
     record: Record,
     postgres: Option<PgPool>,
+    /// The project's AI service, once the server hands it over: the investigation of a record
+    /// a change resolves is graded with it.
+    project_llm: ou_ai::ProjectLlmRelay,
     feeds: RecordFeeds,
 }
 
@@ -3167,7 +3171,7 @@ impl ModelHooks for TimelineHooks {
             StateTransitionSideEffects::default()
         };
 
-        lifecycle::apply_state_change_side_effects(
+        let is_root_cause_written = lifecycle::apply_state_change_side_effects(
             ctx,
             names.kind,
             &proj_id_str,
@@ -3177,6 +3181,14 @@ impl ModelHooks for TimelineHooks {
             &side_effects,
         )
         .await;
+        let grading = lifecycle::ResolveGrading {
+            project_llm: self.project_llm.get(),
+            state_before: state_before.clone(),
+            written_root_cause: side_effects
+                .written_root_cause
+                .clone()
+                .filter(|_| is_root_cause_written),
+        };
 
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
@@ -3220,12 +3232,13 @@ impl ModelHooks for TimelineHooks {
                             starts_at,
                             had_before,
                             on_create.create_by.props.user_id.as_deref(),
+                            &grading,
                         )
                         .await;
                     }
                     Record::Alert => {
                         lifecycle::run_alert_state_change_follow_ups(
-                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at,
+                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at, &grading,
                         )
                         .await;
                     }

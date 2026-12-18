@@ -711,6 +711,14 @@ impl ModelHooks for DiscoveredNameHooks {
         }
         check_match_column(ctx, update_by, match_column).await
     }
+
+    /// The matched column is held unique here, in these words, and only when it changes
+    /// (`getUniqueColumnsCheckedOnUpdate`, #15149).
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        self.match_column
+            .map(|match_column| vec![match_column.column])
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

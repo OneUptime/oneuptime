@@ -366,6 +366,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         service_name: Some("checkout-api".to_string()),
         service_language: Some("TypeScript".to_string()),
         service_repository_url: Some("https://github.com/acme/checkout".to_string()),
+        ..CodeFixExceptionDetails::default()
     });
     store.seed_code_repository(CodeFixRepositoryRecord {
         id: repo_id.clone(),
@@ -463,6 +464,28 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["count"]["value"], json!(0));
+
+    // 3b. A run nobody has claimed is no worker's: a worker of its project is handed nothing of
+    //     it - neither its exception nor its repository's token - before it claims it.
+    for (route, extra) in [
+        ("/api/ai-agent-data/get-exception-details", json!({})),
+        (
+            "/api/ai-agent-data/get-repository-token",
+            json!({ "codeRepositoryId": repo_id }),
+        ),
+        ("/api/ai-agent-data/get-code-repositories", json!({})),
+    ] {
+        let mut request = json!({
+            "aiAgentId": project_runner_id,
+            "aiAgentKey": project_runner_key,
+            "taskId": task_id,
+        });
+        if let (Some(request), Some(extra)) = (request.as_object_mut(), extra.as_object()) {
+            request.extend(extra.clone());
+        }
+        let (st, body) = post_json(&app, route, request).await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{route}: {body}");
+    }
 
     // 4. Global Runner claims the pending task.
     let (st, body) = post_json(
@@ -886,25 +909,27 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Verify a Project Runner DOES receive repository setup/build/test commands!
+    // Verify a Project Runner DOES receive repository setup/build/test commands - of the run it
+    // claimed.
     let task2_id = Uuid::new_v4().to_string();
     store
         .create_code_fix_task(CodeFixTaskRecord {
             id: task2_id.clone(),
             project_id: project_id.clone(),
-            task_type: "CodeRequest".to_string(),
+            task_type: "FixException".to_string(),
             status: "Queued".to_string(),
-            source_id: None,
+            source_id: Some(exc_id.clone()),
             pull_request_url: None,
         })
         .await?;
-    let (st, _) = post_json(
+    let (st, body) = post_json(
         &app,
         "/api/ai-agent-task/get-pending-task",
         json!({ "aiAgentId": project_runner_id, "aiAgentKey": project_runner_key }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["task"]["id"], json!(task2_id), "{body}");
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-code-repositories",
@@ -939,6 +964,189 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }))
     );
     assert!(event_types.contains(&"RunCompleted"), "{event_types:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_a_minified_exception_reaches_the_runner_as_its_source_maps_name_its_lines() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let enc_secret = "unit-test-encryption-secret-source-maps";
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'Source maps', $2, true, 10000)"#,
+    )
+    .bind(project_id)
+    .bind(format!("source-maps-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceLanguage")
+           VALUES ($1, 1, $2, 'storefront', $3, 'TypeScript')"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("svc-{service_id}"))
+    .execute(&pool)
+    .await?;
+    // Node's fixture map (`SourceMapResolver.test.ts`) for the release the exception was last
+    // seen in.
+    let source = [
+        "export function greet(user) {",
+        "  const name = user.name;",
+        "  return `Hello, ${name}!`;",
+        "}",
+        "",
+        "export function onSelect(item) {",
+        "  return greet(item.owner);",
+        "}",
+    ]
+    .join("\n");
+    let map = json!({
+        "version": 3,
+        "names": ["greet", "name", "onSelect"],
+        "sources": ["webpack://my-app/./src/greet.ts"],
+        "sourcesContent": [source],
+        "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+    })
+    .to_string();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES ($1, 1, $2, $3, '2.0.0', 'assets/main.abc123.js', $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(service_id)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(&pool)
+    .await?;
+    let exc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "stackTrace", "exceptionType", "lastSeenInRelease")
+           VALUES ($1, 1, $2, $3, 'owner is undefined', $4, 'TypeError', '2.0.0')"#,
+    )
+    .bind(exc_id)
+    .bind(project_id)
+    .bind(service_id)
+    .bind("TypeError: owner is undefined\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)")
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "source-maps-runner-key-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, enc_secret))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'storefront', $3, 'GitHub', 'acme', 'storefront', 'main', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(format!("repo-{runner_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+
+    let store =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(enc_secret, None));
+    let task_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        task_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Queued",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.triggered_by_telemetry_exception_id = Some(exc_id.to_string());
+    store.create_run(run).await?;
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        Arc::new(RecordingLlm::default()),
+        store.clone(),
+    ));
+    let app = build_app_pipelines_router(state);
+    let agent = json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key });
+    let (st, _) = post_json(&app, "/api/ai-agent/alive", agent.clone()).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = post_json(&app, "/api/ai-agent-task/get-pending-task", agent).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["id"], json!(task_id.to_string()));
+
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": task_id }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let exception = &body["exception"];
+    // The trace as the release's source map names its line.
+    assert_eq!(
+        exception["stackTrace"],
+        json!("TypeError: owner is undefined\n    at onSelect (src/greet.ts:6:17)")
+    );
+    let frame = &exception["resolvedFrames"][0];
+    assert_eq!(frame["resolved"], json!(true));
+    assert_eq!(
+        frame["fileName"],
+        json!("https://app.example.com/assets/main.abc123.js")
+    );
+    assert_eq!(frame["originalFileName"], json!("src/greet.ts"));
+    assert_eq!(frame["originalLineNumber"], json!(6));
+    assert_eq!(frame["originalColumnNumber"], json!(17));
+    assert_eq!(frame["originalFunctionName"], json!("onSelect"));
+    assert_eq!(frame["sourceCodeSnippet"]["highlightLine"], json!(6));
+    assert_eq!(
+        exception["resolvedFrames"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let source = exception["sourceCodeContext"].as_str().unwrap_or_default();
+    assert!(
+        source.starts_with("src/greet.ts:6 (onSelect)\n"),
+        "{source}"
+    );
+    assert!(
+        source.contains("> 6 | export function onSelect(item) {"),
+        "{source}"
+    );
+    assert_eq!(exception["service"]["name"], json!("storefront"));
+
+    // A release with no maps: as it was reported, with nothing beside it.
+    sqlx::query(
+        r#"UPDATE "TelemetryException" SET "lastSeenInRelease" = '2.0.1' WHERE "_id" = $1"#,
+    )
+    .bind(exc_id)
+    .execute(&pool)
+    .await?;
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": task_id }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["exception"]["stackTrace"],
+        json!("TypeError: owner is undefined\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)")
+    );
+    assert!(body["exception"].get("resolvedFrames").is_none(), "{body}");
+    assert!(
+        body["exception"].get("sourceCodeContext").is_none(),
+        "{body}"
+    );
     Ok(())
 }
 

@@ -1575,25 +1575,61 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
         assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {resp}");
     }
 
-    // A Project Owner is told the truth: the test is not available here.
+    // A Project Owner is told the truth: a provider whose test is not ported is not tested.
     let (st, resp) = send(
         &f.app,
         Method::POST,
         "/api/llm-observability-connection/test",
         &owner_jwt,
-        Some(json!({"provider": "openai", "config": {}, "secrets": {"apiKey": "sk-test"}})),
+        Some(json!({"provider": "cursor", "config": {}, "secrets": {"apiKey": "crsr_test"}})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing OpenAI connections is not served by this OneUptime server yet. These settings were not checked.")
+        json!("Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked.")
     );
     assert!(
         resp.get("status").is_none(),
         "no test result is claimed: {resp}"
     );
 
+    // Settings the form can still fix are the test's answer, not a failed request: a provider
+    // OneUptime does not connect to, and a key of the wrong kind. Nobody is asked.
+    for (body, message) in [
+        (
+            json!({"provider": "OpenAI ", "config": {}, "secrets": {"adminKey": "sk-admin-x"}}),
+            ou_ai::insights_api::LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE,
+        ),
+        (
+            json!({"provider": "openai", "config": {}, "secrets": {"adminKey": "sk-proj-abc"}}),
+            "This is a project API key. Reading usage and costs needs an OpenAI admin key, which starts with sk-admin-.",
+        ),
+        (
+            json!({"provider": "anthropic", "config": {}, "secrets": {"apiKey": "sk-ant-admin01-x"}}),
+            "Credentials contains an unknown setting \"apiKey\" for Anthropic.",
+        ),
+        (
+            json!({"connectionId": "not-a-uuid"}),
+            ou_ai::insights_api::LLM_CONNECTION_INVALID_ID_MESSAGE,
+        ),
+    ] {
+        let (st, resp) = send(
+            &f.app,
+            Method::POST,
+            "/api/llm-observability-connection/test",
+            &owner_jwt,
+            Some(body.clone()),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{body}: {resp}");
+        assert_eq!(resp["status"], json!("fail"), "{body}: {resp}");
+        assert_eq!(resp["failureKind"], json!("settings"), "{body}: {resp}");
+        assert_eq!(resp["message"], json!(message), "{body}: {resp}");
+        assert!(resp.get("counts").is_none(), "{resp}");
+    }
+
+    // A store without PostgreSQL holds no connection to read, and says so: no read is claimed.
     let (st, resp) = send(
         &f.app,
         Method::POST,
@@ -1602,10 +1638,10 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
         Some(json!({})),
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{resp}");
     assert_eq!(
         resp["message"],
-        json!(ou_ai::insights_api::LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE)
+        json!("This server cannot read AI connections.")
     );
     assert!(resp.get("queued").is_none(), "no read is claimed: {resp}");
 
@@ -1714,6 +1750,7 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
         ("projectid", f.project_a.as_str()),
     ];
 
+    // The test's own answer, not the CRUD router's: an Anthropic connection needs its admin key.
     let (st, resp) = send(
         &merged,
         Method::POST,
@@ -1722,10 +1759,11 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
         Some(json!({"provider": "anthropic"})),
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["status"], json!("fail"), "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing Anthropic connections is not served by this OneUptime server yet. These settings were not checked.")
+        json!("Admin key is required for Anthropic.")
     );
 
     let (st, resp) = send(
@@ -1736,10 +1774,11 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
         Some(json!({})),
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    // The read-now handler's own answer, not the CRUD router's.
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{resp}");
     assert_eq!(
         resp["message"],
-        json!(ou_ai::insights_api::LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE)
+        json!("This server cannot read AI connections.")
     );
 
     let (st, resp) = send(

@@ -41,6 +41,7 @@ pub mod adaptive_autonomy;
 pub(crate) mod agent_command;
 pub mod agentic;
 pub mod ai_context;
+pub mod ai_memory;
 pub mod ai_rules;
 pub mod api;
 pub mod ask_ai;
@@ -68,15 +69,19 @@ pub mod investigation;
 pub mod investigation_card;
 pub(crate) mod investigation_engine;
 pub mod investigation_fix;
+pub mod investigation_grading;
 pub mod investigation_impact;
 pub mod investigation_references;
 pub mod investigation_report;
 pub mod investigation_start;
 pub mod investigation_thread;
 pub mod llm;
+pub mod llm_connections;
 pub mod llm_provider_choice;
+pub mod meaning;
 pub mod notifications;
 pub mod pipelines;
+pub mod postmortem_memory;
 pub mod project_llm_backend;
 pub mod prompt_text;
 pub mod provider_exchanges;
@@ -89,6 +94,8 @@ pub mod run_limits;
 pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
+pub mod service_knowledge;
+pub mod stack_frame_enricher;
 pub mod store;
 pub mod telemetry;
 pub mod telemetry_ai;
@@ -216,9 +223,9 @@ pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
-    ConfidenceSignal, GlobalLlmEntry, InvestigationGrade, InvestigationGrader, InvestigationRecord,
-    InvestigationSubjectLock, InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap,
-    PostmortemMemoryExtractor, RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};

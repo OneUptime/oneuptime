@@ -1212,7 +1212,11 @@ async fn what_a_hook_that_ran_first_wrote_is_not_written_again() -> TestResult {
 
 /// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in
 /// declarer picks must be pages they can read, but for the pages of an incident template they
-/// can read. A refused pick saves and numbers nothing; OneUptime picks any page.
+/// can read. A refused pick saves and numbers nothing; OneUptime picks any page. One who reads
+/// status pages on some labels names no other page at all - a template's included: it is
+/// refused like a page that does not exist before the hooks run, as every record a write names
+/// that its writer may not read is (Node's `checkNamedLists`). The template's pages are for one
+/// who reads no status page, whose pick is held to the project there.
 #[tokio::test]
 async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
@@ -1238,42 +1242,63 @@ async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResu
     }
     let service = records(&pool)?;
     let picking = |pages: Value| json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY, "statusPages": pages});
-    // One who declares incidents and reads the status pages labelled `LABEL`, and `templates`.
-    let declarer = |templates: Option<UserPermission>| {
-        let mut shop_pages = UserPermission::allow("ReadProjectStatusPage");
-        shop_pages.label_ids = vec![LABEL.to_string()];
-        let mut grants = vec![UserPermission::allow("CreateProjectIncident"), shop_pages];
+    // One who declares incidents, reads the status pages labelled `LABEL` when `shop_pages`, and
+    // holds `templates`.
+    let declarer = |shop_pages: bool, templates: Option<UserPermission>| {
+        let mut grants = vec![UserPermission::allow("CreateProjectIncident")];
+        if shop_pages {
+            let mut read = UserPermission::allow("ReadProjectStatusPage");
+            read.label_ids = vec![LABEL.to_string()];
+            grants.push(read);
+        }
         grants.extend(templates);
         holding(Some(USER_A), grants)
     };
-    let reads_templates = declarer(Some(UserPermission::allow("ReadIncidentTemplate")));
+    let reads_templates = || Some(UserPermission::allow("ReadIncidentTemplate"));
+    let reads_shop_pages = declarer(true, reads_templates());
+    let reads_no_page = declarer(false, reads_templates());
     let mut unused_label = UserPermission::allow("ReadIncidentTemplate");
     unused_label.label_ids = vec![UNUSED_LABEL.to_string()];
     let unreadable = Err(DbError::NotAuthorized(unreadable_status_pages_message(
         "incident",
     )));
 
-    // Pages they can read, a template's page, and none at all.
-    for pages in [
-        json!([{"_id": LABELLED_PAGE}]),
-        json!([{"_id": TEMPLATE_PAGE}]),
-        json!([]),
+    // Pages they can read and none at all; for one who reads no status page, a template's page.
+    for (pages, props) in [
+        (json!([{"_id": LABELLED_PAGE}]), &reads_shop_pages),
+        (json!([]), &reads_shop_pages),
+        (json!([{"_id": TEMPLATE_PAGE}]), &reads_no_page),
     ] {
-        create(&service, "Incident", picking(pages), &reads_templates).await?;
+        create(&service, "Incident", picking(pages), props).await?;
     }
-    // A page they cannot read and no template they can read is limited to: refused, whether
-    // they read the template it is on or not, or read templates at all.
     let before = records_and_numbers(&pool).await?;
+    // One who reads the pages of some labels names no other, a template's page included.
+    for page in [STATUS_PAGE, TEMPLATE_PAGE] {
+        let refused = create(
+            &service,
+            "Incident",
+            picking(json!([{"_id": page}])),
+            &reads_shop_pages,
+        )
+        .await;
+        let not_theirs = format!("This incident references records that are not in this project: Status Pages \"{page}\". Please pick values from this project and try again.");
+        assert_eq!(refused.map(drop), Err(DbError::BadData(not_theirs)));
+    }
+    // One who reads no status page picks no page but a template's they can read: refused, whether
+    // they read the template it is on or not, or read templates at all.
     let cases = [
-        (json!([{"_id": STATUS_PAGE}]), reads_templates.clone()),
-        (
-            json!([{"_id": TEMPLATE_PAGE}]),
-            declarer(Some(unused_label)),
-        ),
-        (json!([{"_id": TEMPLATE_PAGE}]), declarer(None)),
+        (STATUS_PAGE, reads_no_page.clone()),
+        (TEMPLATE_PAGE, declarer(false, Some(unused_label))),
+        (TEMPLATE_PAGE, declarer(false, None)),
     ];
-    for (pages, props) in cases {
-        let refused = create(&service, "Incident", picking(pages), &props).await;
+    for (page, props) in cases {
+        let refused = create(
+            &service,
+            "Incident",
+            picking(json!([{"_id": page}])),
+            &props,
+        )
+        .await;
         assert_eq!(refused.map(drop), unreadable);
     }
     assert_eq!(records_and_numbers(&pool).await?, before);
@@ -2661,7 +2686,9 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
         Some("true")
     );
 
-    // 4. Editor tries to add `STATUS_PAGE` (unreadable to editor) -> refused with NotAuthorized.
+    // 4. Editor tries to add `STATUS_PAGE` (outside the labels they read status pages on) ->
+    //    refused like a page that does not exist, as every record a write names that its writer
+    //    may not read is (Node's `checkNamedLists`, before the hooks).
     let denied = svc
         .update_one_by_id(
             incident_table,
@@ -2673,8 +2700,8 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
         .await;
     assert_eq!(
         denied.err(),
-        Some(DbError::NotAuthorized(unreadable_status_pages_message(
-            "incident"
+        Some(DbError::BadData(format!(
+            "This incident references records that are not in this project: Status Pages \"{STATUS_PAGE}\". Please pick values from this project and try again."
         )))
     );
 

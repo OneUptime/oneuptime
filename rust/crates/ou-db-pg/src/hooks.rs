@@ -723,6 +723,14 @@ pub trait ModelHooks: Send + Sync {
         Vec::new()
     }
 
+    /// Node's `getUniqueColumnsCheckedOnUpdate`: the `@UniqueColumnBy` columns these hooks hold
+    /// unique themselves on an update, in words of their own, which the generic update check
+    /// then leaves out, so a clash is refused once. A column named here must be checked by the
+    /// hooks on every update that writes it.
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Whether this table's own `on_before_create` hook takes over its base hook's
     /// `on_before_create` step (for example, `Incident`'s record hook adds template defaults first
     /// and then invokes `ou_model_hooks::service_references::check_create_for_table` before taking
@@ -1295,6 +1303,13 @@ impl ModelHooks for Layered {
         both_layers(
             self.base.lists_checked_by_service(write),
             self.own.lists_checked_by_service(write),
+        )
+    }
+
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        both_layers(
+            self.base.unique_columns_checked_on_update(),
+            self.own.unique_columns_checked_on_update(),
         )
     }
 }
