@@ -23,6 +23,7 @@ use ou_auth::{
 };
 use ou_config::EnvSource;
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
+use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -981,6 +982,51 @@ async fn on_cloud_an_address_that_only_looks_disposable_signs_up() -> TestResult
     Ok(())
 }
 
+/// No server makes an account at a domain its master admin blocked
+/// (`GlobalConfig.blockedEmailDomains`), or at a subdomain of one: refused
+/// alike, in `error`, whether the address has an account or not, and nothing
+/// is sent. An address at another domain signs up as before.
+async fn an_address_at_a_blocked_domain_makes_no_account_on_any_server() -> TestResult {
+    let refusal = serde_json::to_vec(&json!({ "error": BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE }))?;
+    for app in [App::cloud()?, App::new()?] {
+        app.store.set_global_settings(GlobalAuthSettings {
+            blocked_email_domains: Some("blocked-mail.test\n@other-blocked.test".to_string()),
+            ..GlobalAuthSettings::default()
+        });
+        app.store
+            .upsert_user(user("taken@blocked-mail.test", &password())?)
+            .await?;
+        for email in [
+            "new@blocked-mail.test",
+            "taken@blocked-mail.test",
+            "Someone@Mail.Blocked-Mail.TEST",
+            "someone@other-blocked.test",
+        ] {
+            let (status, _, bytes) = answer_bytes(&app, &sign_up(email)).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{email}");
+            assert_eq!(bytes, refusal, "{email}");
+        }
+        for email in [
+            "new@blocked-mail.test",
+            "someone@mail.blocked-mail.test",
+            "someone@other-blocked.test",
+        ] {
+            assert!(
+                app.store.find_user_by_email(email).await?.is_none(),
+                "{email}"
+            );
+        }
+        assert!(app.mailer.sent().is_empty());
+
+        // An address at another domain signs up as before.
+        let (status, _, answer) = app
+            .post("/api/identity/signup", sign_up("someone@example.com"))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    Ok(())
+}
+
 /// A self-hosted server makes its own rules about who signs up.
 async fn a_self_hosted_server_signs_up_an_address_at_a_disposable_service() -> TestResult {
     let app = App::new()?;
@@ -994,6 +1040,7 @@ async fn a_self_hosted_server_signs_up_an_address_at_a_disposable_service() -> T
 }
 
 ou_auth::twin_tests!(
+    an_address_at_a_blocked_domain_makes_no_account_on_any_server,
     on_cloud_a_disposable_address_makes_no_account_and_is_told_why,
     on_cloud_an_address_that_only_looks_disposable_signs_up,
     a_self_hosted_server_signs_up_an_address_at_a_disposable_service,

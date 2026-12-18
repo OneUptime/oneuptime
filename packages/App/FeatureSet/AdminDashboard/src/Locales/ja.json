@@ -7620,5 +7620,10 @@
   "Grace period ended": "猶予期間の終了",
   "Partly sent": "一部送信済み",
   "No recipients": "受信者なし",
-  "People": "対象者"
+  "People": "対象者",
+  "Blocked Email Domains": "ブロックされたメールドメイン",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "これらのドメインまたはそのサブドメインのメールアドレスでは、誰もサインアップできません。既存のアカウントは引き続きサインインできます。",
+  "Edit Blocked Domains": "ブロックするドメインを編集",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "1 行に 1 つのドメインを入力します（例: example.com）。変更は次回のサインアップから適用されます。",
+  "No domains are blocked.": "ブロックされているドメインはありません。"
 }

@@ -7620,5 +7620,10 @@
   "Grace period ended": "Periodo di tolleranza terminato",
   "Partly sent": "Inviata in parte",
   "No recipients": "Nessun destinatario",
-  "People": "Persone"
+  "People": "Persone",
+  "Blocked Email Domains": "Domini email bloccati",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Nessuno può registrarsi con un indirizzo email di questi domini o dei loro sottodomini. Gli account già esistenti possono ancora accedere.",
+  "Edit Blocked Domains": "Modifica domini bloccati",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "Un dominio per riga, ad esempio example.com. Una modifica si applica alla registrazione successiva.",
+  "No domains are blocked.": "Nessun dominio è bloccato."
 }
