@@ -36,6 +36,7 @@ pub mod billing_hooks;
 pub mod caller;
 pub mod cloud_marketplace_adapters;
 pub mod cloud_marketplace_apis;
+pub mod cloud_marketplace_inbound;
 pub mod cloud_marketplace_usage;
 pub mod custom_channel_rules;
 pub mod governance;

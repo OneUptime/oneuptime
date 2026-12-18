@@ -6,6 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
+use ou_ai::code_host_commits::CodeHostCommits;
 use ou_analytics_api::AnalyticsApiState;
 use ou_db_pg::{find_table, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
@@ -38,6 +39,8 @@ pub(crate) struct Reader<'a> {
     pub(crate) api: &'a dyn McpApiClient,
     /// The telemetry's store, for what no route answers.
     pub(crate) analytics: Option<&'a AnalyticsApiState>,
+    /// What repositories' histories are opened with, when this server reads them.
+    pub(crate) code_commits: Option<&'a CodeHostCommits>,
     pub(crate) caller: &'a ToolCaller,
 }
 

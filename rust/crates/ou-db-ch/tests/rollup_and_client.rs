@@ -2179,6 +2179,12 @@ async fn flush_wal_dead_letters_4xx_poison_batches_compacts_per_segment_and_send
     let report = client.flush_wal_detailed(&wal).await?;
     assert_eq!(report.flushed_records, 3);
     assert_eq!(report.dead_lettered_records, 1);
+    // The record dead-lettered was received about when its segment was begun: before now.
+    let since = report
+        .dead_lettered_since
+        .ok_or("the dead-lettered record's segment time")?;
+    assert!(since <= std::time::SystemTime::now());
+    assert!(since.elapsed()? < std::time::Duration::from_secs(60));
     assert!(report.compacted_segments >= 2);
     assert_eq!(wal.total_bytes(), 0);
     assert_eq!(wal.dead_letter_count(), 1);

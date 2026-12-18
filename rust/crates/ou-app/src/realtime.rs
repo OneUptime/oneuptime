@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
+use ou_admin::realtime_connections::RealtimeConnectionCounts;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::session_length::{
@@ -117,10 +118,15 @@ pub async fn router_with_session_lengths(
         .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(
             postmortem_deps,
         )));
-    let server = RealtimeServerBuilder::new(Arc::new(provider), Arc::new(postmortem_store), bus)
-        .start()
-        .await
-        .map_err(unheard)?;
+    let mut builder =
+        RealtimeServerBuilder::new(Arc::new(provider), Arc::new(postmortem_store), bus);
+    // The connections it refuses and takes, where OneUptime Health reads them (#12776).
+    if let Some(valkey) = &composition.datastores.cache {
+        let counts = Arc::new(RealtimeConnectionCounts::new(Arc::clone(valkey)));
+        counts.register();
+        builder = builder.connection_counts(counts);
+    }
+    let server = builder.start().await.map_err(unheard)?;
     Ok(server.router())
 }
 

@@ -274,6 +274,12 @@ impl Clouds {
         tokio::time::sleep(self.retry_base.saturating_mul(factor)).await;
     }
 
+    /// Waits as long as a cloud's limits ask: in full against the real clouds, and a hundredth
+    /// of it against a test's fake cloud, whose tries come a hundred times as quickly.
+    pub(crate) async fn wait_as_asked(&self, wait: Duration) {
+        tokio::time::sleep(wait.mul_f64(self.retry_base.as_secs_f64())).await;
+    }
+
     /// Waits before the next of a call's three tries as long as the cloud asked (`asked`, its
     /// `Retry-After`), but never longer than the longest of the tries' own waits - four times
     /// the first - or else the try's own wait (Node's `withCloudRetries`).
