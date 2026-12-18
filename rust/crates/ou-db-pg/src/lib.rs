@@ -35,6 +35,7 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;
@@ -129,6 +130,10 @@ pub use rbac::{
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
+pub use read_replica::{
+    MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
+    ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,
+};
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
     can_emit_workflow_for_record, compile_list_lock, compile_list_write, compute_move_in_list,
@@ -137,11 +142,10 @@ pub use service::{
     FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
     ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
     MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
-    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
-    ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
-    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
-    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeDeleteDecision,
+    RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter, RecordingRealtimeEmitter,
+    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

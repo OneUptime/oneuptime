@@ -94,6 +94,7 @@ fn start(is_test_run: bool) -> ExecuteWorkflowRequest {
         started_by_user_id: Some("starter".to_string()),
         caller_run_as: None,
         timeout_ms: None,
+        fail_on_unresolved_references: false,
     }
 }
 

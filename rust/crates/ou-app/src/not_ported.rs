@@ -98,15 +98,6 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        // Every list widget whose records PostgreSQL keeps is served; the trace and log
-        // lists read the telemetry store.
-        answer: "A public dashboard's trace and log lists are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/dashboard/resource-list/:dashboardId/:resourceType",
-        ],
-        issue: 15351,
-    },
-    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
