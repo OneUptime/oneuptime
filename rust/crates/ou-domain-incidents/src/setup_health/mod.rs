@@ -8,11 +8,9 @@
 //!
 //! A project's findings are worked out from its records ([`facts`]) by Node's rules
 //! ([`model`]), kept a minute and shared by whoever asks meanwhile ([`service`]). The checks of
-//! whom a monitor's incidents and alerts page, of whether the people on-call policies page can
-//! be paged, and of a server's email failure when the email settings come from the server's
-//! environment are not worked out here yet: an answer they would change is refused
-//! ([`NOT_SERVED_CHAINS`], [`NOT_SERVED_RESPONDERS`], [`NOT_SERVED_SERVER_EMAIL`]) rather than
-//! given without them, which would say that nothing is wrong where something may be.
+//! whom a monitor's incidents and alerts page are not worked out here yet: an answer they would
+//! change is refused ([`NOT_SERVED_CHAINS`]) rather than given without them, which would say
+//! that nothing is wrong where something may be.
 
 mod facts;
 pub mod model;
@@ -42,15 +40,6 @@ use uuid::Uuid;
 /// What an answer is refused with while a monitor's incidents or alerts would page somebody:
 /// whom they page, and why it fails, is not worked out here yet.
 pub const NOT_SERVED_CHAINS: &str = "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
-
-/// What an answer is refused with while on-call policies page people: whether they can be
-/// paged (`OnCallReadinessService`) is not worked out here yet.
-pub const NOT_SERVED_RESPONDERS: &str = "Checking whether the people on your on-call policies can be paged is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
-
-/// What an answer is refused with while the server's email has a failure recorded and its
-/// settings come from its environment (`GLOBAL_EMAIL_*`): whether the failure is about the
-/// settings it sends with now is not worked out here yet.
-pub const NOT_SERVED_SERVER_EMAIL: &str = "Checking whether this server can send email is not served by this OneUptime server yet. Setup Health answers nothing rather than leave that check out.";
 
 /// What Setup Health reads of the server it runs on, set when the server starts
 /// ([`SetupHealthHub::configure`]).

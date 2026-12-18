@@ -3,33 +3,38 @@
 //! (`attempt`) logged and left at what Node leaves them at, the others failing the answer.
 //!
 //! It also reads what would make an answer leave something out ([`Blockers`]): the monitors
-//! whose incidents and alerts Node would follow to whoever they page, the people on the
-//! on-call policies, and a server email failure it cannot tell is current. The service refuses
-//! the answers they would change.
+//! whose incidents and alerts Node would follow to whoever they page. The service refuses the
+//! answers they would change.
 
 use super::model::{
     parse_moment, BalanceFact, CertificateEndingReason, CollectorResourceFact, ConnectionFact,
     Dismissal, DomainCertificateFact, DomainCertificateNoticeFact, DomainFact, DomainParent, Facts,
     FleetFacts, IngestionKeyFact, MonitorFact, MonitorWatch, OwnersFact, PolicyFact, ProbeFact,
-    ProjectSenderFact, RecordKind, RunnerFact, ScheduleFact, StatusPageFact, TwilioFailing,
-    WorkspaceFact, WorkspaceRuleFact, HOST_COLLECTOR_PINNED_VERSION,
+    ProjectSenderFact, RecordKind, ResponderFact, ResponderReason, RunnerFact, ScheduleFact,
+    StatusPageFact, TwilioFailing, WorkspaceFact, WorkspaceRuleFact, HOST_COLLECTOR_PINNED_VERSION,
     SCHEDULE_GAP_LOOKAHEAD_IN_DAYS,
 };
 use super::schedule::{
     expansion_window, is_after, is_before, schedule_reason_over_week, ScheduleInputs,
 };
 use super::SetupHealthSettings;
+use crate::readiness::{self, PersonReadiness, ReadinessSummary, Status as ReadinessStatus};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
+use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::email_settings::{
+    read_server_email_environment, ServerEmailEnvironmentReading, ServerEmailSettings,
+    SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
 use serde_json::Value;
 use sha2::Sha256;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -103,12 +108,6 @@ const ORDER_FAILURE_KEY_PREFIX: &str = "CustomDomainCertificateOrderFailure-";
 pub struct Blockers {
     /// The monitors Node works out whom their incidents and alerts page for.
     pub chain_monitor_ids: HashSet<String>,
-    /// Whether the on-call policies page anybody, whose readiness Node checks (or whether
-    /// that could not be read).
-    pub has_responders: bool,
-    /// Whether the server's email has a failure recorded that this server cannot tell is
-    /// about the settings it sends with now.
-    pub is_server_email_unknown: bool,
 }
 
 /// The facts, and what they leave out.
@@ -318,41 +317,41 @@ async fn read_policies(pool: &PgPool, project: Uuid) -> Result<Vec<PolicyFact>, 
         .collect())
 }
 
-/// Whether the on-call policies page anybody whose readiness Node reads
-/// (`OnCallReadinessService.resolveResponders`): a person on an escalation rule, an accepted
-/// member of a team on one, a person in a schedule on one, or the person an override that has
-/// not ended routes pages to.
-async fn has_responders(
-    pool: &PgPool,
+/// A responder as Readiness sees them, as a fact (`toResponderFact`): why nothing reaches them
+/// read off the first of Readiness's reasons, never worked out again here.
+fn responder_fact(person: &PersonReadiness) -> ResponderFact {
+    let first_reason = person.reasons.first().map(String::as_str).unwrap_or_default();
+    let reason = if first_reason == readiness::NOT_A_MEMBER[0] {
+        ResponderReason::NotAMember
+    } else if first_reason == readiness::NOT_JOINED[0] {
+        ResponderReason::InvitationNotAccepted
+    } else if first_reason == readiness::CANNOT_BE_REACHED {
+        // Their methods are verified; the last pages sent to them were not delivered.
+        ResponderReason::PagesNotDelivered
+    } else {
+        ResponderReason::NoVerifiedMethod
+    };
+    let name = [person.user_name.as_str(), person.user_email.as_str()]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
+    ResponderFact {
+        user_id: person.user_id.trim().to_string(),
+        name: name.to_string(),
+        is_not_reachable: person.status == ReadinessStatus::NotReachable,
+        reason,
+        is_missing_phone_method: person.is_missing_phone_method,
+    }
+}
+
+/// Everybody the project's on-call policies page, as Readiness answers for them
+/// (`OnCallReadinessService.getReadinessForProject`).
+async fn read_readiness(
+    state: &IncidentsDomainState,
     project: Uuid,
     now: DateTime<Utc>,
-) -> Result<bool, DomainError> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (
-                SELECT 1 FROM "OnCallDutyPolicyEscalationRuleUser"
-                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "userId" IS NOT NULL)
-            OR EXISTS (
-                SELECT 1 FROM "OnCallDutyPolicyEscalationRuleTeam" t
-                JOIN "TeamMember" m ON m."teamId" = t."teamId"
-                WHERE t."projectId" = $1 AND t."deletedAt" IS NULL
-                  AND m."projectId" = $1 AND m."deletedAt" IS NULL
-                  AND m."hasAcceptedInvitation" = true AND m."userId" IS NOT NULL)
-            OR EXISTS (
-                SELECT 1 FROM "OnCallDutyPolicyEscalationRuleSchedule" s
-                JOIN "OnCallDutyPolicyScheduleLayerUser" u
-                  ON u."onCallDutyPolicyScheduleId" = s."onCallDutyPolicyScheduleId"
-                WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
-                  AND u."projectId" = $1 AND u."deletedAt" IS NULL AND u."userId" IS NOT NULL)
-            OR EXISTS (
-                SELECT 1 FROM "OnCallDutyPolicyUserOverride"
-                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                  AND "routeAlertsToUserId" IS NOT NULL AND "endsAt" >= $2)"#,
-    )
-    .bind(project)
-    .bind(now)
-    .fetch_one(pool)
-    .await
-    .map_err(failed("on-call readiness"))
+) -> Result<ReadinessSummary, DomainError> {
+    readiness::summary(state.oncall_store.as_ref(), &project.to_string(), None, now).await
 }
 
 /// The policies an enabled rule runs (`readPolicyIdsRunByRules`).
@@ -773,16 +772,6 @@ async fn read_active_products(
 // Server email (self-hosted)
 // ============================================================================
 
-/// What the server can be said to know of sending email (`canServerSendBy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ServerEmail {
-    /// Known, or unknown as Node leaves it (`null`).
-    Known(Option<bool>),
-    /// A failure is recorded that this server cannot tell is about the settings it sends
-    /// with now.
-    Undecided,
-}
-
 /// The columns each email server type is sent with (`SERVER_EMAIL_TYPE_COLUMNS`), and the
 /// choices they fall back to (`EMAIL_CHOICE_DEFAULTS`).
 fn email_type_columns(server_type: &str) -> &'static [(&'static str, &'static str)] {
@@ -836,12 +825,13 @@ fn email_type_columns(server_type: &str) -> &'static [(&'static str, &'static st
     }
 }
 
-/// The saved settings' fingerprint (`ServerSendingSettings.fingerprint` of
-/// `describeEmailSettings`): what a recorded failure says it was learned with.
-fn email_settings_fingerprint(
-    columns: &HashMap<&'static str, Option<String>>,
-    secret: &str,
-) -> Option<String> {
+/// Email settings as a list of texts (`ServerSendingSettings.describeEmailSettings`): the Email
+/// Server Type - Custom SMTP when none is picked - and each column that type sends with, a
+/// choice left empty as the one the senders take for it. `None` is settings that send nothing.
+fn describe_email_settings(columns: Option<&HashMap<&'static str, Option<String>>>) -> Vec<String> {
+    let Some(columns) = columns else {
+        return vec!["email".to_string(), "sends-nothing".to_string()];
+    };
     let written = |column: &str| columns.get(column).cloned().flatten().unwrap_or_default();
     let server_type = Some(written("emailServerType"))
         .filter(|value| !value.is_empty())
@@ -855,16 +845,12 @@ fn email_settings_fingerprint(
         "Resend",
     ]
     .contains(&server_type.as_str());
-    let mut parts = vec![
-        "server-sending-settings:v1".to_string(),
-        "email".to_string(),
-    ];
     let type_columns = email_type_columns(if known_type {
         &server_type
     } else {
         "Custom SMTP"
     });
-    parts.push(server_type);
+    let mut parts = vec!["email".to_string(), server_type];
     for (column, default) in type_columns {
         let value = written(column);
         parts.push(if value.is_empty() {
@@ -873,13 +859,120 @@ fn email_settings_fingerprint(
             value
         });
     }
-    let message: String = parts
-        .iter()
+    parts
+}
+
+/// A keyed hash of settings described as `parts` (`ServerSendingSettings.fingerprint`): each
+/// part length-prefixed, so no two settings read alike, under the server's encryption secret.
+fn settings_fingerprint(parts: &[String], secret: &str) -> Option<String> {
+    let message: String = std::iter::once("server-sending-settings:v1")
+        .chain(parts.iter().map(String::as_str))
         .map(|part| format!("{}:{part}", part.encode_utf16().count()))
         .collect();
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(message.as_bytes());
     Some(hex::encode(mac.finalize().into_bytes()))
+}
+
+/// The saved settings' fingerprint (`ServerSendingSettings.fingerprint` of
+/// `describeEmailSettings`): what a recorded failure says it was learned with.
+fn email_settings_fingerprint(
+    columns: &HashMap<&'static str, Option<String>>,
+    secret: &str,
+) -> Option<String> {
+    settings_fingerprint(&describe_email_settings(Some(columns)), secret)
+}
+
+/// The email columns of the settings the `GLOBAL_EMAIL_` variables give, as text, the way the
+/// saved row's are read: `describeEmailSettings` reads settings alike wherever they were set.
+fn environment_columns(settings: &ServerEmailSettings) -> HashMap<&'static str, Option<String>> {
+    let text = |value: &Option<String>| value.clone();
+    HashMap::from([
+        ("emailServerType", text(&settings.email_server_type)),
+        ("smtpTransportType", text(&settings.smtp_transport_type)),
+        ("smtpHost", text(&settings.smtp_host)),
+        ("smtpPort", settings.smtp_port.map(|port| port.to_string())),
+        (
+            "isSMTPSecure",
+            settings.is_smtp_secure.map(|secure| secure.to_string()),
+        ),
+        ("smtpAuthType", text(&settings.smtp_auth_type)),
+        ("smtpUsername", text(&settings.smtp_username)),
+        ("smtpPassword", text(&settings.smtp_password)),
+        (
+            "smtpOAuthProviderType",
+            text(&settings.smtp_oauth_provider_type),
+        ),
+        ("smtpClientId", text(&settings.smtp_client_id)),
+        ("smtpClientSecret", text(&settings.smtp_client_secret)),
+        ("smtpTokenUrl", text(&settings.smtp_token_url)),
+        ("smtpScope", text(&settings.smtp_scope)),
+        ("smtpFromEmail", text(&settings.smtp_from_email)),
+        ("smtpFromName", text(&settings.smtp_from_name)),
+        ("sendgridApiKey", text(&settings.sendgrid_api_key)),
+        ("sendgridFromEmail", text(&settings.sendgrid_from_email)),
+        ("sendgridFromName", text(&settings.sendgrid_from_name)),
+        (
+            "amazonSesAuthenticationType",
+            text(&settings.amazon_ses_authentication_type),
+        ),
+        (
+            "amazonSesAccessKeyId",
+            text(&settings.amazon_ses_access_key_id),
+        ),
+        (
+            "amazonSesSecretAccessKey",
+            text(&settings.amazon_ses_secret_access_key),
+        ),
+        ("amazonSesRegion", text(&settings.amazon_ses_region)),
+        ("amazonSesFromEmail", text(&settings.amazon_ses_from_email)),
+        ("amazonSesFromName", text(&settings.amazon_ses_from_name)),
+        ("mailgunApiKey", text(&settings.mailgun_api_key)),
+        ("mailgunDomain", text(&settings.mailgun_domain)),
+        ("mailgunRegion", text(&settings.mailgun_region)),
+        ("mailgunFromEmail", text(&settings.mailgun_from_email)),
+        ("mailgunFromName", text(&settings.mailgun_from_name)),
+        (
+            "postmarkServerToken",
+            text(&settings.postmark_server_token),
+        ),
+        ("postmarkFromEmail", text(&settings.postmark_from_email)),
+        ("postmarkFromName", text(&settings.postmark_from_name)),
+        ("resendApiKey", text(&settings.resend_api_key)),
+        ("resendFromEmail", text(&settings.resend_from_email)),
+        ("resendFromName", text(&settings.resend_from_name)),
+    ])
+}
+
+/// What the `GLOBAL_EMAIL_` variables in the server's environment say
+/// (`ServerEmailEnvironment.read(process.env)`).
+fn read_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
+    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+        .iter()
+        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+        .collect();
+    read_server_email_environment(&values)
+}
+
+/// The fingerprint of the settings the server sends email with now (`getEmailFingerprints`'s
+/// `current`, of `toServerEmailSettings`): those the `GLOBAL_EMAIL_` variables give once
+/// `GLOBAL_EMAIL_SERVER_TYPE` is set - settings that send nothing while something is wrong
+/// with them - else the saved ones, no row being one that holds nothing.
+fn current_email_fingerprint(
+    saved: Option<&HashMap<&'static str, Option<String>>>,
+    environment: &ServerEmailEnvironmentReading,
+    secret: &str,
+) -> Option<String> {
+    let nothing_saved = HashMap::new();
+    if !environment.is_set {
+        return email_settings_fingerprint(saved.unwrap_or(&nothing_saved), secret);
+    }
+    let set = environment
+        .settings
+        .as_ref()
+        .filter(|_| environment.is_usable())
+        .map(environment_columns);
+    settings_fingerprint(&describe_email_settings(set.as_ref()), secret)
 }
 
 /// The `GlobalConfig` columns the email setup and its fingerprint are read from.
@@ -972,20 +1065,21 @@ async fn read_server_email_row(
 }
 
 /// Whether the server can send email (`readServerCanSendEmail`: `canServerSendBy` of
-/// `ServerSendingStatus.getStatuses()`): not while it is not set up or is failing.
+/// `ServerSendingStatus.getStatuses()`): not while it is not set up or is failing. `None` on
+/// OneUptime Cloud, or when what the server remembers could not be read.
 async fn read_server_can_send_email(
     pool: &PgPool,
     settings: &SetupHealthSettings,
     secret: &str,
-) -> ServerEmail {
+) -> Option<bool> {
     if settings.is_billing_enabled {
-        return ServerEmail::Known(None);
+        return None;
     }
     let row = match read_server_email_row(pool, secret).await {
         Ok(row) => row,
         Err(error) => {
             tracing::debug!("Setup health could not read what the server can send: {error}");
-            return ServerEmail::Known(None);
+            return None;
         }
     };
     let config = row.as_ref().map(|(columns, health)| {
@@ -1022,7 +1116,7 @@ async fn read_server_can_send_email(
         }
     });
     if ou_auth::server_sending::email_setup_problem(config.as_ref(), &settings.env).is_some() {
-        return ServerEmail::Known(Some(false));
+        return Some(false);
     }
     let entry = row
         .as_ref()
@@ -1031,7 +1125,7 @@ async fn read_server_can_send_email(
         .and_then(|health| health.get("email"))
         .and_then(Value::as_object);
     let Some(entry) = entry else {
-        return ServerEmail::Known(Some(true));
+        return Some(true);
     };
     // Failing (`ServerSendingStatusUtil.getState`): sending fails, deliveries fail, or the
     // provider refused the credentials.
@@ -1043,35 +1137,28 @@ async fn read_server_can_send_email(
             .is_some_and(|problem| !problem.split_whitespace().collect::<Vec<_>>().is_empty());
     if !is_failing {
         // Working or untested, whichever settings it was learned with.
-        return ServerEmail::Known(Some(true));
+        return Some(true);
     }
     // Only a failure learned with the settings the server sends with now counts
-    // (`getCurrentEntry`).
-    let is_env_set = settings
-        .env
-        .get("GLOBAL_EMAIL_SERVER_TYPE")
-        .is_some_and(|value| !value.trim().is_empty());
-    if is_env_set {
-        return ServerEmail::Undecided;
-    }
+    // (`getCurrentEntry`): Node marks what it remembers with their fingerprint.
     let learned_with = entry
         .get("settingsFingerprint")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|fingerprint| !fingerprint.is_empty() && fingerprint.len() <= 128);
     let Some(learned_with) = learned_with else {
-        // Unmarked, it was learned with the saved settings, which are the ones in use.
-        return ServerEmail::Known(Some(false));
+        // Unmarked. Node read such an entry as learned with the saved settings, written
+        // before it marked what it remembered; this server writes every entry unmarked, with
+        // the settings it sends with now - the `GLOBAL_EMAIL_` variables' once they are set
+        // (`ou_workers::executors::server_sending_states` reads them as they are too). Read as
+        // the saved settings', a failure the variables' settings met would say email works.
+        return Some(false);
     };
-    let current = match row.as_ref() {
-        Some((columns, _)) => email_settings_fingerprint(columns, secret),
-        None => email_settings_fingerprint(&HashMap::new(), secret),
-    };
-    match current {
-        Some(current) if current == learned_with => ServerEmail::Known(Some(false)),
-        Some(_) => ServerEmail::Known(Some(true)),
-        None => ServerEmail::Undecided,
-    }
+    let environment = read_email_environment(&settings.env);
+    let current =
+        current_email_fingerprint(row.as_ref().map(|(columns, _)| columns), &environment, secret);
+    // Learned with other settings, it is read as nothing remembered of these: untested.
+    Some(!current.is_none_or(|current| current == learned_with))
 }
 
 // ============================================================================
@@ -1953,10 +2040,10 @@ pub async fn read_facts(
     let now = state.clock.now();
     let monitors = read_monitors(pool, project).await?;
     let policies = read_policies(pool, project).await?;
-    let has_responders = attempt(
+    let readiness = attempt(
         "on-call readiness",
-        has_responders(pool, project, now),
-        true,
+        async { read_readiness(state, project, now).await.map(Some) },
+        None,
     )
     .await;
     let chain_monitor_ids: HashSet<String> = monitors
@@ -2017,7 +2104,8 @@ pub async fn read_facts(
     )
     .await;
     let balance = balance_fact(settings, project_row.as_ref());
-    let server_email = read_server_can_send_email(pool, settings, &state.encryption_secret).await;
+    let server_can_send_email =
+        read_server_can_send_email(pool, settings, &state.encryption_secret).await;
     let project_senders = attempt(
         "the project's own Twilio configs and mail servers",
         read_project_senders(pool, project),
@@ -2061,10 +2149,6 @@ pub async fn read_facts(
     )
     .await;
     let fleet = read_fleet(pool, project, settings, active.as_ref()).await;
-    let (server_can_send_email, is_server_email_unknown) = match server_email {
-        ServerEmail::Known(known) => (known, false),
-        ServerEmail::Undecided => (None, true),
-    };
     Ok(ReadFacts {
         facts: Facts {
             project_id: project.to_string(),
@@ -2073,7 +2157,10 @@ pub async fn read_facts(
             policy_ids_run_by_rules,
             policy_ids_named_by_criteria: HashSet::new(),
             uses_paid_messages: false,
-            responders: Vec::new(),
+            responders: readiness
+                .as_ref()
+                .map(|summary| summary.people.iter().map(responder_fact).collect())
+                .unwrap_or_default(),
             schedules,
             balance,
             server_can_send_email,
@@ -2090,11 +2177,7 @@ pub async fn read_facts(
             ingestion_keys,
             fleet: Some(fleet),
         },
-        blockers: Blockers {
-            chain_monitor_ids,
-            has_responders,
-            is_server_email_unknown,
-        },
+        blockers: Blockers { chain_monitor_ids },
     })
 }
 
@@ -2218,6 +2301,108 @@ mod tests {
         }
         let expected: Option<String> = mac.map(|mac| hex::encode(mac.finalize().into_bytes()));
         assert_eq!(email_settings_fingerprint(&columns, "secret"), expected);
+    }
+
+    #[test]
+    fn the_email_settings_in_use_are_the_variables_once_they_are_set() {
+        let saved: HashMap<&'static str, Option<String>> = HashMap::from([
+            ("emailServerType", Some("Sendgrid".to_string())),
+            ("sendgridApiKey", Some("key".to_string())),
+            ("sendgridFromEmail", Some("a@b.c".to_string())),
+        ]);
+        let unset = ServerEmailEnvironmentReading::default();
+        assert_eq!(
+            current_email_fingerprint(Some(&saved), &unset, "secret"),
+            email_settings_fingerprint(&saved, "secret")
+        );
+        // No row is one that holds nothing: Custom SMTP, with the choices the senders take.
+        assert_eq!(
+            current_email_fingerprint(None, &unset, "secret"),
+            email_settings_fingerprint(&HashMap::new(), "secret")
+        );
+        assert_eq!(
+            describe_email_settings(Some(&HashMap::new())),
+            [
+                "email",
+                "Custom SMTP",
+                "SMTP",
+                "",
+                "",
+                "false",
+                "Username and Password",
+                "",
+                "",
+                "Client Credentials",
+                "",
+                "",
+                "",
+                "",
+                "",
+                ""
+            ]
+        );
+
+        let smtp = read_email_environment(&EnvSource::from_pairs([
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+            ("GLOBAL_EMAIL_FROM_EMAIL", " Alerts@Example.com "),
+            ("GLOBAL_EMAIL_FROM_NAME", "Alerts"),
+            ("GLOBAL_EMAIL_SMTP_HOST", "smtp.example.com"),
+            ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+            ("GLOBAL_EMAIL_SMTP_REQUIRE_TLS", "TRUE"),
+            ("GLOBAL_EMAIL_SMTP_USERNAME", "mailer"),
+            ("GLOBAL_EMAIL_SMTP_PASSWORD", "pa ss"),
+            ("GLOBAL_EMAIL_SENDGRID_API_KEY", "ignored"),
+        ]));
+        assert!(smtp.is_usable(), "{:?}", smtp.problems);
+        let described = describe_email_settings(smtp.settings.as_ref().map(environment_columns).as_ref());
+        assert_eq!(
+            described,
+            [
+                "email",
+                "Custom SMTP",
+                "SMTP",
+                "smtp.example.com",
+                "587",
+                "true",
+                "Username and Password",
+                "mailer",
+                "pa ss",
+                "Client Credentials",
+                "",
+                "",
+                "",
+                "",
+                "alerts@example.com",
+                "Alerts"
+            ]
+        );
+        assert_eq!(
+            current_email_fingerprint(Some(&saved), &smtp, "secret"),
+            settings_fingerprint(&described, "secret")
+        );
+
+        // Variables with something wrong send nothing, whatever is saved.
+        let broken = read_email_environment(&EnvSource::from_pairs([(
+            "GLOBAL_EMAIL_SERVER_TYPE",
+            "resend",
+        )]));
+        assert!(broken.is_set && !broken.is_usable());
+        let nothing = settings_fingerprint(
+            &["email".to_string(), "sends-nothing".to_string()],
+            "secret",
+        );
+        assert_eq!(
+            current_email_fingerprint(Some(&saved), &broken, "secret"),
+            nothing
+        );
+        let unknown_type = read_email_environment(&EnvSource::from_pairs([(
+            "GLOBAL_EMAIL_SERVER_TYPE",
+            "carrier-pigeon",
+        )]));
+        assert_eq!(
+            current_email_fingerprint(Some(&saved), &unknown_type, "secret"),
+            nothing
+        );
     }
 
     #[test]
