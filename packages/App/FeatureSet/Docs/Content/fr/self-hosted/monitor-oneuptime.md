@@ -428,6 +428,8 @@ Chaque processus OneUptime enregistre celles-ci. Au format Prometheus, `process.
 
 ### Contrôles de santé, journaux et défaillances
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Compteur | `1` | — | Réponses à `/status` |

@@ -428,6 +428,8 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 
 ### 健康檢查、日誌與錯誤
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | 計數器 | `1` | — | 對 `/status` 的回應 |

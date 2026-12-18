@@ -428,6 +428,8 @@ Hver OneUptime-proces registrerer disse. I Prometheus-formatet har `process.runt
 
 ### Sundhedstjek, logs og fejl
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Tæller | `1` | — | Svar på `/status` |

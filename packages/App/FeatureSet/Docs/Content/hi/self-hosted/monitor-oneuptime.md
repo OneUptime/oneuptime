@@ -428,6 +428,8 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 ### स्वास्थ्य जाँच, लॉग और फ़ॉल्ट
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | काउंटर | `1` | — | `/status` के जवाब |

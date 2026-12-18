@@ -1028,6 +1028,145 @@ pub mod cron {
     }
 }
 
+/// The answers to the status checks, the lines OneUptime logs and the errors it meets, as
+/// StatusAPI.ts, Logger.ts, Telemetry.ts and LogExportQueue.ts define them.
+pub mod health {
+    use tracing::Level;
+
+    use super::{counter, gauge, Metric};
+
+    pub static CHECK_SUCCESS: Metric = counter(
+        "status.check.success",
+        "1",
+        &[],
+        "Status check success counter",
+    );
+    pub static READY_SUCCESS: Metric = counter(
+        "status.ready.success",
+        "1",
+        &[],
+        "Ready check success counter",
+    );
+    pub static READY_FAILED: Metric = counter(
+        "status.ready.failed",
+        "1",
+        &[],
+        "Ready check failure counter",
+    );
+    pub static LIVE_SUCCESS: Metric = counter(
+        "status.live.success",
+        "1",
+        &[],
+        "Live check success counter",
+    );
+    pub static LIVE_FAILED: Metric =
+        counter("status.live.failed", "1", &[], "Live check failure counter");
+    pub static DEPENDENCY_CHECK_COUNT: Metric = counter(
+        "status.dependency.check.count",
+        "1",
+        &["dependency", "outcome"],
+        "Number of datastore dependency health checks handled (/status/database, /status/analytics-database, /status/global-cache), partitioned by dependency and outcome.",
+    );
+    pub static LOG_COUNT: Metric = counter(
+        "oneuptime.log.count",
+        "1",
+        &["severity"],
+        "Number of log records emitted by this service, partitioned by severity.",
+    );
+    pub static FAULT_COUNT: Metric = counter(
+        "oneuptime.fault.count",
+        "1",
+        &["error.class", "error.type"],
+        "Faults by fault domain and type, including the ones deliberately kept out of the Issues list.",
+    );
+    pub static LOG_PROCESSED: Metric = counter(
+        "otel.sdk.processor.log.processed",
+        "1",
+        &["error.type"],
+        "Number of log records processed by the OTLP log export queue, including queue-full drops and export failures.",
+    );
+    pub static LOG_QUEUE_SIZE: Metric = gauge(
+        "otel.sdk.processor.log.queue.size",
+        "1",
+        &[],
+        "Number of log records currently buffered in the OTLP log export queue.",
+    );
+    pub static LOG_QUEUE_CAPACITY: Metric = gauge(
+        "otel.sdk.processor.log.queue.capacity",
+        "1",
+        &[],
+        "Maximum number of log records the OTLP log export queue can buffer before dropping.",
+    );
+
+    /// Every metric of the page's health checks, logs and faults table, in its order.
+    pub static ALL: [&Metric; 11] = [
+        &CHECK_SUCCESS,
+        &READY_SUCCESS,
+        &READY_FAILED,
+        &LIVE_SUCCESS,
+        &LIVE_FAILED,
+        &DEPENDENCY_CHECK_COUNT,
+        &LOG_COUNT,
+        &FAULT_COUNT,
+        &LOG_PROCESSED,
+        &LOG_QUEUE_SIZE,
+        &LOG_QUEUE_CAPACITY,
+    ];
+
+    /// Those this release does not record: the errors it meets, by Node's fault domains, and
+    /// the log lines it sends over OTLP, which it does not send.
+    pub static NOT_RECORDED: [&Metric; 4] = [
+        &FAULT_COUNT,
+        &LOG_PROCESSED,
+        &LOG_QUEUE_SIZE,
+        &LOG_QUEUE_CAPACITY,
+    ];
+
+    /// A datastore `/status/...` checks (`dependency`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Dependency {
+        /// PostgreSQL, at `/status/database`.
+        Database,
+        /// ClickHouse, at `/status/analytics-database`.
+        AnalyticsDatabase,
+        /// Valkey, at `/status/global-cache`.
+        GlobalCache,
+    }
+
+    impl Dependency {
+        /// The dependency's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Database => "database",
+                Self::AnalyticsDatabase => "analytics_database",
+                Self::GlobalCache => "global_cache",
+            }
+        }
+    }
+
+    /// Counts one answer to `dependency`'s check: a success when it answered.
+    pub fn record_dependency_check(dependency: Dependency, answered: bool) {
+        let outcome = if answered { "success" } else { "failure" };
+        DEPENDENCY_CHECK_COUNT.add(
+            1.0,
+            &[("dependency", dependency.as_str()), ("outcome", outcome)],
+        );
+    }
+
+    /// Counts one line logged at `level`, by its severity in lower case, as Node's logger
+    /// counted each record it emitted.
+    pub fn record_log_line(level: &Level) {
+        let severity = match level.as_str() {
+            "ERROR" => "error",
+            "WARN" => "warn",
+            "INFO" => "info",
+            "DEBUG" => "debug",
+            _ => "trace",
+        };
+        LOG_COUNT.add(1.0, &[("severity", severity)]);
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
@@ -1468,31 +1607,48 @@ mod tests {
     /// The rows of a table of the Monitor OneUptime page whose metrics' names start with
     /// `prefix`: name, type, unit and attributes.
     fn page_rows(prefix: &str) -> Vec<(String, String, String, Vec<String>)> {
-        let text = page_text("en");
-        let cell = |text: &str| text.trim().trim_matches('`').to_string();
         let row_start = format!("| `{prefix}");
-        text.lines()
+        page_text("en")
+            .lines()
             .filter(|line| line.starts_with(&row_start))
-            .map(|line| {
-                let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-                let attributes = cells
-                    .get(4)
-                    .map(|given| {
-                        given
-                            .split(',')
-                            .map(cell)
-                            .filter(|name| !name.is_empty() && name != "—")
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (
-                    cell(cells.get(1).copied().unwrap_or_default()),
-                    cell(cells.get(2).copied().unwrap_or_default()),
-                    cell(cells.get(3).copied().unwrap_or_default()),
-                    attributes,
-                )
-            })
+            .map(row_of)
             .collect()
+    }
+
+    /// The rows of the table under `heading` on the English page: name, type, unit and
+    /// attributes.
+    fn rows_under(heading: &str) -> Vec<(String, String, String, Vec<String>)> {
+        let text = page_text("en");
+        let at = text.find(&format!("\n{heading}\n")).unwrap_or_default();
+        text[at + 1..]
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with('#'))
+            .filter(|line| line.starts_with("| `"))
+            .map(row_of)
+            .collect()
+    }
+
+    /// A metric's row of the page: name, type, unit and attributes.
+    fn row_of(line: &str) -> (String, String, String, Vec<String>) {
+        let cell = |text: &str| text.trim().trim_matches('`').to_string();
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        let attributes = cells
+            .get(4)
+            .map(|given| {
+                given
+                    .split(',')
+                    .map(cell)
+                    .filter(|name| !name.is_empty() && name != "—")
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            cell(cells.get(1).copied().unwrap_or_default()),
+            cell(cells.get(2).copied().unwrap_or_default()),
+            cell(cells.get(3).copied().unwrap_or_default()),
+            attributes,
+        )
     }
 
     fn defined_rows(metrics: &[&'static Metric]) -> Vec<(String, String, String, Vec<String>)> {
@@ -1602,6 +1758,62 @@ mod tests {
             assert!(
                 !page_text(&language).contains("does not record `queue.size`"),
                 "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_health_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Health checks, logs and faults"),
+            defined_rows(&health::ALL)
+        );
+        for metric in health::ALL {
+            assert!(metric.bounds.is_empty(), "{}", metric.name);
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_health_metrics() {
+        for (language, note) in notes_before_each_table("| `status.check.success`") {
+            for metric in health::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = health::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dependency_check_and_a_log_line_are_counted_by_what_the_page_names() {
+        health::record_dependency_check(health::Dependency::AnalyticsDatabase, false);
+        health::record_dependency_check(health::Dependency::GlobalCache, true);
+        assert_eq!(
+            health::DEPENDENCY_CHECK_COUNT
+                .sum_of(&[("dependency", "analytics_database"), ("outcome", "failure"),]),
+            1.0
+        );
+        assert_eq!(
+            health::DEPENDENCY_CHECK_COUNT
+                .sum_of(&[("dependency", "global_cache"), ("outcome", "success")]),
+            1.0
+        );
+        assert_eq!(health::Dependency::Database.as_str(), "database");
+        for (level, severity) in [
+            (tracing::Level::ERROR, "error"),
+            (tracing::Level::WARN, "warn"),
+            (tracing::Level::INFO, "info"),
+            (tracing::Level::DEBUG, "debug"),
+            (tracing::Level::TRACE, "trace"),
+        ] {
+            let before = health::LOG_COUNT.sum_of(&[("severity", severity)]);
+            health::record_log_line(&level);
+            assert_eq!(
+                health::LOG_COUNT.sum_of(&[("severity", severity)]) - before,
+                1.0,
+                "{severity}"
             );
         }
     }

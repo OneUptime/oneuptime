@@ -428,6 +428,8 @@ Varje OneUptime-process registrerar dessa. I Prometheus-formatet har `process.ru
 
 ### Hälsokontroller, loggar och fel
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Räknare | `1` | — | Svar på `/status` |

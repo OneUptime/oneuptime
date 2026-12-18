@@ -428,6 +428,8 @@ Elk proces van OneUptime legt deze vast. In het formaat van Prometheus heeft `pr
 
 ### Gezondheidscontroles, logs en fouten
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Teller | `1` | — | Antwoorden op `/status` |
