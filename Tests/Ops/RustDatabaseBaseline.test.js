@@ -143,12 +143,14 @@ describe("the Rust database baseline", () => {
     expect(run.stderr).toContain("ou_schema_migrations");
 
     // The registry lives in ou-db-pg, so the test databases apply it too (#15169).
-    const registry = read("rust/crates/ou-db-pg/src/rust_migrations.rs");
-    expect(registry).toContain("pub fn rust_schema_migrations()");
-    const testing = read("rust/crates/ou-db-pg/src/testing.rs");
-    expect(testing).toContain("&rust_schema_migrations()");
+    expect(read("rust/crates/ou-db-pg/src/release.rs")).toContain(
+      "pub fn rust_schema_migrations()",
+    );
+    expect(read("rust/crates/ou-db-pg/src/testing.rs")).toContain(
+      "&rust_schema_migrations()",
+    );
     const migrateRs = read("rust/bins/oneuptime/src/migrate.rs");
-    expect(migrateRs).toContain("pub use ou_db_pg::rust_schema_migrations;");
+    expect(migrateRs).toContain("let migrations = rust_schema_migrations();");
     expect(migrateRs).toContain("run_migrate_with(env, options, &migrations)");
 
     const docs = read("Docs/migrations/README.md");

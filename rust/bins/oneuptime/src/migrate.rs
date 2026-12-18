@@ -39,12 +39,11 @@ use ou_db_pg::baseline::{
     pending_bridge_migrations,
 };
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
-pub use ou_db_pg::rust_schema_migrations;
 use ou_db_pg::{
     plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
-    validate_online_ddl, Baseline, BaselineStep, BeforeApplying, DatabaseState, MigrationOptions,
-    PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration, StatementLockPolicy,
-    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    rust_schema_migrations, validate_online_ddl, Baseline, BaselineStep, BeforeApplying,
+    DatabaseState, MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport,
+    SqlMigration, StatementLockPolicy, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
