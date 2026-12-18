@@ -180,7 +180,10 @@ impl World {
         let mut hooks = PgHookRegistry::new();
         register_base_model_hooks(
             &mut hooks,
-            &ModelHookDeps::default().with_postgres(pool.clone()),
+            &ModelHookDeps::default()
+                .with_postgres(pool.clone())
+                .with_workspace_messaging(relay.clone())
+                .with_dashboard_url(DashboardUrl::new(true, "ou.test")),
         )?;
         let deps = IncidentsHookDeps::new(false)
             .with_postgres(pool.clone())
@@ -397,6 +400,48 @@ impl World {
         )
         .await?;
         Ok(id)
+    }
+
+    /// Updates a record as `user`, a member of the project, as the Dashboard does.
+    async fn update_as(&self, table: &str, id: &str, data: Value, user: Uuid) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        self.service
+            .update_one_by_id(
+                table,
+                Uuid::parse_str(id)?,
+                data.as_object().cloned().unwrap_or_default(),
+                None,
+                &props,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes a record as `user`, a member of the project, as the Dashboard does.
+    async fn delete_as(&self, table: &str, id: &str, user: Uuid) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        self.service
+            .delete_one_by_id(table, Uuid::parse_str(id)?, false, &props)
+            .await?;
+        Ok(())
+    }
+
+    /// The project's monitor status a new monitor starts in.
+    async fn seed_monitor_status(&self) -> TestResult {
+        self.execute(format!(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                   "priority", "isOperationalState", "isOfflineState")
+               VALUES ('{}', 1, '{}', 'Operational', 'operational', '#22c55e', 1, TRUE, FALSE)"#,
+            Uuid::new_v4(),
+            self.project
+        ))
+        .await
     }
 
     /// Runs the follow-up job a new record's create queued, as the worker runs it.
@@ -1033,6 +1078,7 @@ async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResul
 }
 
 const INCIDENT_FEED: (&str, &str, &str) = ("IncidentFeed", "incidentId", "incidentFeedEventType");
+const MONITOR_FEED: (&str, &str, &str) = ("MonitorFeed", "monitorId", "monitorFeedEventType");
 const ALERT_FEED: (&str, &str, &str) = ("AlertFeed", "alertId", "alertFeedEventType");
 
 /// An alert linked to an incident, then unlinked, is told in Node's words on both records'
@@ -1276,6 +1322,160 @@ async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> 
         ),
         "{posts:?}"
     );
+    Ok(())
+}
+
+/// A new monitor opens the channel its rule asks for and posts "Monitor Created" there first,
+/// naming the label its label rule gave it, then the owners its create and its owner rule added,
+/// each as its feed says it in Node's words; an edit of its name by a person is told in its feed
+/// and its channel too, and one that writes back what it holds is not; deleted, it tells its
+/// channel so and archives it, as its rule asks (`MonitorService.onCreateSuccess`,
+/// `handleWorkspaceOperationsAsync`, `onUpdateSuccess`, `onBeforeDelete`).
+#[tokio::test]
+async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_edited() -> TestResult
+{
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "Monitor",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true, "archiveChannelAutomatically": true }),
+        )
+        .await?;
+    world.seed_monitor_status().await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let rules = rules_for_every_new(&world.pool, &world.project.to_string(), "Monitor").await?;
+    let label = rules.label.clone().ok_or("no label")?;
+    let label_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1::uuid"#)
+            .bind(&label)
+            .fetch_one(&world.pool)
+            .await?;
+
+    let monitor = world
+        .create(
+            "Monitor",
+            json!({
+                "projectId": world.project, "name": "Checkout API",
+                "description": "Checks the checkout", "monitorType": "Manual",
+            }),
+            json!({ "ownerUsers": [ana] }),
+        )
+        .await?;
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorCreated")
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (created_entry, color) = &said[0];
+    assert!(
+        created_entry
+            .starts_with("#### 🌎 Monitor Created:\n\n**Checkout API**:\n\nChecks the checkout"),
+        "{created_entry}"
+    );
+    assert!(
+        created_entry.contains("➡️ **Monitor Status**: Operational")
+            && created_entry.contains("⚙️ **Monitor Type**: Manual")
+            && created_entry.contains(&label_name),
+        "{created_entry}"
+    );
+    let (labels, owners) = ruled(&world.pool, "Monitor", &monitor).await?;
+    assert_eq!(labels, std::slice::from_ref(&label));
+    assert!(
+        owners.iter().any(|(owner, _)| *owner == rules.owner),
+        "{owners:?}"
+    );
+    assert_eq!(color, "#22c55e");
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before its channel and its Created message"
+    );
+
+    world.run_follow_up(&monitor).await?;
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0]["name"], "checkoutapi");
+    let posts = world.sent_soon("chat.postMessage", 3).await;
+    assert!(posts.len() >= 3, "{posts:?}");
+    let created_channel = posts[0]["channel"].clone();
+    // "Monitor Created" first, the owners its create and its owner rule added after it.
+    let first = words(&posts[0]);
+    assert!(
+        first.contains("Monitor Created")
+            && first.contains("Checkout API")
+            && first.contains(&label_name),
+        "{first}"
+    );
+    let owners_told = posts[1..]
+        .iter()
+        .filter(|post| words(post).contains("as the owner"))
+        .count();
+    assert_eq!(owners_told, 2, "{posts:?}");
+
+    // Ana renames it: its feed and its channel are told, opening with her.
+    let before = posts.len();
+    world
+        .update_as(
+            "Monitor",
+            &monitor,
+            json!({ "name": "Checkout API v2" }),
+            ana,
+        )
+        .await?;
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorUpdated")
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (updated_entry, color) = &said[0];
+    assert!(
+        updated_entry.starts_with(&format!(
+            "✏️ Updated Monitor **[Checkout API v2](https://ou.test/dashboard/{}/monitors/{monitor})**.",
+            world.project
+        )),
+        "{updated_entry}"
+    );
+    assert!(
+        updated_entry.ends_with("\n\n**Name**:\n\nCheckout API v2"),
+        "{updated_entry}"
+    );
+    assert_eq!(color, "#6b7280");
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("updated Monitor") && words(post).contains("v2")),
+        "{posts:?}"
+    );
+
+    // Writing back what it holds, as its Details card does, says nothing.
+    world
+        .update_as(
+            "Monitor",
+            &monitor,
+            json!({ "name": "Checkout API v2", "description": "Checks the checkout\n" }),
+            ana,
+        )
+        .await?;
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorUpdated")
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    // Deleted, it tells its channel so and archives it.
+    let before = world.sent("chat.postMessage").len();
+    world.delete_as("Monitor", &monitor, ana).await?;
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("This monitor is deleted")),
+        "{posts:?}"
+    );
+    let archived = world.sent_soon("conversations.archive", 1).await;
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0]["channel"], created_channel);
     Ok(())
 }
 

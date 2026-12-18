@@ -230,7 +230,8 @@ pub fn parse_proc_cgroup_units(text: &str) -> Vec<String> {
 }
 
 /// The targets the executor for `resource_type` never changes, joined with the configured ones:
-/// for a host what [`HostProcess::protected_targets`] finds; for the other types, still only
+/// for a host what [`HostProcess::protected_targets`] finds, for a container engine what
+/// [`crate::docker_ai::DockerProcess::protected_targets`] finds; for the other types, still only
 /// the configured list.
 pub fn executor_protected_targets(
     resource_type: Option<AiResourceType>,
@@ -238,6 +239,11 @@ pub fn executor_protected_targets(
 ) -> Vec<String> {
     match resource_type {
         Some(AiResourceType::Host) => HostProcess::system().protected_targets(configured),
+        Some(
+            AiResourceType::DockerHost
+            | AiResourceType::PodmanHost
+            | AiResourceType::DockerSwarmCluster,
+        ) => crate::docker_ai::DockerProcess::system().protected_targets(configured),
         _ => merge_targets(&[configured]),
     }
 }

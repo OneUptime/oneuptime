@@ -486,6 +486,18 @@ pub struct SinglePushDispatchResult {
     pub error_code: Option<String>,
 }
 
+/// Why a push was not sent, as OneUptime Health > Delivery counts it: Expo's code for a
+/// ticket it refused (`PushSendFailure`'s `expoCode`). `None` for a push that went, and for a
+/// browser's or a UnifiedPush distributor's refusal, which carry no code of Expo's.
+pub fn push_failure_reason(result: &SinglePushDispatchResult) -> Option<String> {
+    if result.accepted || matches!(result.provider_label, "Web Push" | "UnifiedPush") {
+        return None;
+    }
+    result.error_code.as_deref().and_then(|code| {
+        ou_delivery_ledger::reason::of(ou_delivery_ledger::reason::ReasonSource::Expo, code)
+    })
+}
+
 /// Input for sending one push notification to any `UserPush` device type.
 #[derive(Debug, Clone)]
 pub struct DevicePushMessage<'a> {
