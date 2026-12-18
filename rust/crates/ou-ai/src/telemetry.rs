@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use ou_runtime::app_metrics::automation;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,10 +232,50 @@ pub trait GenAiTelemetrySink: Send + Sync + fmt::Debug {
     fn record_metrics(&self, record: GenAiMetricRecord);
 }
 
-/// Default production sink emitting structured `tracing` events carrying `gen_ai.*` fields and
-/// metrics. Never fails an AI call.
+/// Default production sink emitting structured `tracing` events carrying `gen_ai.*` fields, and
+/// recording the call in OneUptime's own metrics (`gen_ai.client.operation.count`, `.duration`
+/// and `gen_ai.client.token.usage` of the Monitor OneUptime page). Never fails an AI call.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TracingGenAiTelemetrySink;
+
+/// Records one call in OneUptime's own metrics, as `AIService.recordGenAiMetrics` did: counted by
+/// provider, model, operation and outcome, timed when it reached the model (`success` or
+/// `error`), and its tokens by type.
+fn record_gen_ai_app_metrics(record: &GenAiMetricRecord) {
+    let operation = [
+        ("gen_ai.provider.name", record.provider.as_str()),
+        ("gen_ai.request.model", record.model.as_str()),
+        ("gen_ai.operation.name", record.operation_name),
+        ("outcome", record.outcome.as_str()),
+    ];
+    automation::GEN_AI_OPERATION_COUNT.add(1.0, &operation);
+    if matches!(
+        record.outcome,
+        GenAiMetricOutcome::Success | GenAiMetricOutcome::Error
+    ) {
+        automation::GEN_AI_OPERATION_DURATION.record(record.duration_ms as f64, &operation);
+    }
+    if let Some(usage) = &record.usage {
+        let (input, output, cache_read, cache_creation) = normalize_metric_token_counts(usage);
+        for (token_type, tokens) in [
+            ("input", input),
+            ("output", output),
+            ("cache_read", cache_read),
+            ("cache_creation", cache_creation),
+        ] {
+            if tokens > 0 {
+                automation::GEN_AI_TOKEN_USAGE.add(
+                    tokens as f64,
+                    &[
+                        ("gen_ai.provider.name", record.provider.as_str()),
+                        ("gen_ai.request.model", record.model.as_str()),
+                        ("gen_ai.token.type", token_type),
+                    ],
+                );
+            }
+        }
+    }
+}
 
 impl GenAiTelemetrySink for TracingGenAiTelemetrySink {
     fn record_span_attributes(&self, call_id: &str, attributes: GenAiAttributes) {
@@ -248,6 +289,7 @@ impl GenAiTelemetrySink for TracingGenAiTelemetrySink {
     }
 
     fn record_metrics(&self, record: GenAiMetricRecord) {
+        record_gen_ai_app_metrics(&record);
         let (input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) = record
             .usage
             .as_ref()

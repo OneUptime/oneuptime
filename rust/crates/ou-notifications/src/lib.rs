@@ -9,6 +9,7 @@ pub mod blocked_projects;
 pub mod chat_members;
 pub mod credentials_checks;
 pub mod custom_channel;
+pub mod delivery_reports;
 pub mod email;
 pub mod email_address;
 pub mod email_color;
@@ -156,6 +157,6 @@ pub use voice_sms::{
 };
 pub use whatsapp_store::{
     build_whatsapp_status_message, parse_whatsapp_db_status, whatsapp_status_db_value,
-    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusStore,
-    WhatsAppStatusStoreError, WhatsAppStatusTransition,
+    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved,
+    WhatsAppStatusStore, WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };

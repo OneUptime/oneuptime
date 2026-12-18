@@ -289,6 +289,16 @@ impl CodeTaskApiState {
         .with_readers(self.readers.clone())
     }
 
+    /// Which services a repository serves, worked out as OneUptime itself, reading the
+    /// repositories' files with Code's readers.
+    pub(crate) fn telemetry_scope(&self) -> crate::code_fix::telemetry_scope::TelemetryScope {
+        crate::code_fix::telemetry_scope::TelemetryScope::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+        )
+        .with_readers(self.readers.clone())
+    }
+
     pub(crate) fn gate(&self) -> gate::Gate<'_> {
         gate::Gate {
             db: &self.db,

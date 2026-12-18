@@ -27,9 +27,9 @@ use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, is_distribution_point_type, is_mutable_metric_name,
     parse_datetime_value, to_array_text, AggregateRequest, AggregationInterval, AggregationType,
-    ChParamType, CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter,
-    MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter, Statement,
-    StatementGenerator, TopKConfig,
+    ChParamType, ClickHouseError, CompiledQuery, CountRequest, FindRequest, LogProjectionRouter,
+    MetricRollupRouter, MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter,
+    Statement, StatementGenerator, TopKConfig,
 };
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
@@ -644,20 +644,7 @@ async fn handle_count(
         exact,
     };
 
-    let compiled = match table.table_name {
-        "SpanItemV3" => {
-            SpanProjectionRouter::new(state.client.database())
-                .route_count(&count_req)?
-                .compiled
-        }
-        "LogItemV3" => {
-            LogProjectionRouter::new(state.client.database())
-                .route_count(&count_req)?
-                .compiled
-        }
-        _ => StatementGenerator::new(table, state.client.database())
-            .to_count_statement(&count_req)?,
-    };
+    let compiled = compile_count(table, state.client.database(), &count_req)?;
 
     let rows = match state
         .client
@@ -682,6 +669,28 @@ async fn handle_count(
         .unwrap_or(0);
 
     Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
+}
+
+/// The statement a count of `table` runs, as the count route compiles it: spans and logs
+/// through their projections' routers, every other table by its statement generator.
+pub(crate) fn compile_count(
+    table: &ChTableDescriptor,
+    database: &str,
+    request: &CountRequest,
+) -> Result<CompiledQuery, ClickHouseError> {
+    Ok(match table.table_name {
+        "SpanItemV3" => {
+            SpanProjectionRouter::new(database)
+                .route_count(request)?
+                .compiled
+        }
+        "LogItemV3" => {
+            LogProjectionRouter::new(database)
+                .route_count(request)?
+                .compiled
+        }
+        _ => StatementGenerator::new(table, database).to_count_statement(request)?,
+    })
 }
 
 async fn handle_get_item(

@@ -2531,9 +2531,28 @@ async fn handle_sms_status_callback_per_log(
         .map(String::as_str);
 
     if !is_stale_sms_status(log.status.as_deref(), next_status) {
-        let _ = store
-            .update_sms_log_status(&log.id, next_status, error_message, error_code)
-            .await;
+        let moved = store
+            .move_sms_log_status(
+                &log.id,
+                log.status.as_deref(),
+                next_status,
+                error_message,
+                error_code,
+            )
+            .await
+            .unwrap_or(false);
+        // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its
+        // log into it, on the account its callback's address names (`recordDelivery`).
+        if moved {
+            crate::delivery_reports::count_sms_report(
+                log.status.as_deref(),
+                next_status,
+                crate::delivery_reports::provider_config_of_query(uri.query()),
+                log.user_on_call_log_timeline_id.is_some(),
+                log.project_id.as_deref(),
+                crate::delivery_reports::twilio_reason(error_code),
+            );
+        }
         if let (Some(tid), Some((tl_status, tl_default))) = (
             log.user_on_call_log_timeline_id.as_deref(),
             alt_callbacks::timeline_outcome_for_sms_status(next_status),
@@ -2623,9 +2642,28 @@ async fn handle_call_status_callback_per_log(
         .and_then(|v| v.first())
         .map(String::as_str);
 
+    // How the call ended, for OneUptime Health > Delivery (`recordCallEnd`): once a call, by its
+    // status callback - a machine's answer written first by its answering machine callback is
+    // an answered call too.
+    let config = crate::delivery_reports::provider_config_of_query(uri.query());
+    let is_on_call_page = log.user_on_call_log_timeline_id.is_some();
+    if log.status.as_deref() == Some("Voicemail") {
+        crate::delivery_reports::count_call_report(
+            "Voicemail",
+            config,
+            is_on_call_page,
+            log.project_id.as_deref(),
+        );
+    }
     if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
         || log.status.as_deref() == Some("Success")
     {
+        crate::delivery_reports::count_call_report(
+            next_status,
+            config,
+            is_on_call_page,
+            log.project_id.as_deref(),
+        );
         let _ = store
             .update_call_log_status(&log.id, next_status, None, error_code)
             .await;
@@ -3041,9 +3079,27 @@ async fn handle_gateway_status_callback_per_log(
             if !is_stale_sms_status(log.status.as_deref(), next_status) {
                 let default_msg = format!("Gateway reported SMS status: {next_status}.");
                 let msg = status_message.unwrap_or(&default_msg);
-                let _ = store
-                    .update_sms_log_status(&log.id, next_status, Some(msg), error_code)
-                    .await;
+                let moved = store
+                    .move_sms_log_status(
+                        &log.id,
+                        log.status.as_deref(),
+                        next_status,
+                        Some(msg),
+                        error_code,
+                    )
+                    .await
+                    .unwrap_or(false);
+                // The server's own gateway's report, counted once (`recordDelivery`).
+                if moved {
+                    crate::delivery_reports::count_sms_report(
+                        log.status.as_deref(),
+                        next_status,
+                        ou_delivery_ledger::DeliveryConfig::Server,
+                        log.user_on_call_log_timeline_id.is_some(),
+                        log.project_id.as_deref(),
+                        None,
+                    );
+                }
                 if let (Some(tid), Some((tl_status, _))) = (
                     log.user_on_call_log_timeline_id.as_deref(),
                     alt_callbacks::timeline_outcome_for_sms_status(next_status),
@@ -3094,6 +3150,13 @@ async fn handle_gateway_status_callback_per_log(
         {
             let default_msg = format!("Gateway reported call status: {next_status}.");
             let msg = status_message.unwrap_or(&default_msg);
+            // How the call ended on the server's own gateway (`recordCallEnd`).
+            crate::delivery_reports::count_call_report(
+                next_status,
+                ou_delivery_ledger::DeliveryConfig::Server,
+                log.user_on_call_log_timeline_id.is_some(),
+                log.project_id.as_deref(),
+            );
             let _ = store
                 .update_call_log_status(&log.id, next_status, Some(msg), error_code)
                 .await;
@@ -3978,8 +4041,9 @@ async fn handle_whatsapp_webhook_event(
             .transition_status(msg_id, next, status_message.as_deref())
             .await
         {
-            Ok(WhatsAppStatusTransition::Updated) => {
+            Ok(WhatsAppStatusTransition::Updated(moved)) => {
                 updated += 1;
+                crate::delivery_reports::count_whatsapp_report(&moved, next, item);
             }
             Ok(WhatsAppStatusTransition::Stale) => {}
             Ok(WhatsAppStatusTransition::NotFound) => {
