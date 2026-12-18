@@ -563,6 +563,18 @@ pub const SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS: &[f64] = &[
     1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0,
 ];
 
+/// Bucket bounds of an answer from the other servers to who follows a change, in ms
+/// (`REALTIME_CLUSTER_RPC_BUCKETS_IN_MS`).
+pub const REALTIME_CLUSTER_RPC_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
+];
+
+/// Bucket bounds of a write's wait to learn who could read what it changes, in ms
+/// (`getRealtimeBeforeWriteDecisionDuration`'s).
+pub const REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0,
+];
+
 /// Bucket bounds of a call to an AI model, in ms (`GEN_AI_DURATION_BUCKETS_IN_MS`).
 pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
     50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0,
@@ -2277,6 +2289,191 @@ pub mod cache {
     }
 }
 
+/// The metrics of the page's live updates table, as AppMetrics.ts defines them: the pages
+/// connected, what they follow, and the changes told to them.
+pub mod realtime {
+    use super::{
+        counter, gauge, histogram, Metric, REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS,
+        REALTIME_CLUSTER_RPC_BUCKETS_IN_MS,
+    };
+    use std::sync::Arc;
+
+    const TABLE: &str = "oneuptime.realtime.table";
+    const EVENT_TYPE: &str = "oneuptime.realtime.event_type";
+    const OUTCOME: &str = "oneuptime.realtime.outcome";
+    const TRANSPORT: &str = "oneuptime.realtime.transport";
+
+    pub static CONNECTIONS_ACTIVE: Metric = gauge(
+        "oneuptime.realtime.connections.active",
+        "1",
+        &[],
+        "Number of active Socket.IO client connections on this pod.",
+    );
+    pub static ROOMS_ACTIVE: Metric = gauge(
+        "oneuptime.realtime.rooms.active",
+        "1",
+        &[],
+        "Number of active Realtime model-event room scopes held on this pod.",
+    );
+    pub static PENDING_EVENTS: Metric = gauge(
+        "oneuptime.realtime.pending_events",
+        "1",
+        &[],
+        "Number of model events currently queued waiting for Realtime delivery on this pod.",
+    );
+    pub static JOIN_COUNT: Metric = counter(
+        "oneuptime.realtime.join.count",
+        "1",
+        &[OUTCOME],
+        "Number of Realtime room subscription requests handled, partitioned by outcome.",
+    );
+    pub static CONNECTION_COUNT: Metric = counter(
+        "oneuptime.realtime.connection.count",
+        "1",
+        &[TRANSPORT],
+        "Number of live updates connections accepted, partitioned by the transport they opened on (websocket or polling), and of long-polling connections that upgraded to WebSocket.",
+    );
+    pub static EVENT_COUNT: Metric = counter(
+        "oneuptime.realtime.event.count",
+        "1",
+        &[TABLE, EVENT_TYPE, OUTCOME],
+        "Number of Realtime model events enqueued, delivered, or dropped, partitioned by table, event type, and outcome.",
+    );
+    pub static CLUSTER_RPC_DURATION: Metric = histogram(
+        "oneuptime.realtime.cluster.rpc.duration",
+        "ms",
+        &[OUTCOME],
+        REALTIME_CLUSTER_RPC_BUCKETS_IN_MS,
+        "Duration of cross-pod Socket.IO listener-discovery cluster RPCs, partitioned by outcome.",
+    );
+    pub static CLUSTER_RPC_TIMEOUT_COUNT: Metric = counter(
+        "oneuptime.realtime.cluster.rpc.timeout.count",
+        "1",
+        &[],
+        "Number of cross-pod Socket.IO listener-discovery cluster RPCs that timed out waiting for peer answers.",
+    );
+    pub static BEFORE_WRITE_DECISION_DURATION: Metric = histogram(
+        "oneuptime.realtime.before_write.decision.duration",
+        "ms",
+        &[TABLE, EVENT_TYPE, OUTCOME],
+        REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS,
+        "Time a write waited, before it was made, to learn who could read the records it changes or deletes, partitioned by table, kind of write and outcome.",
+    );
+    pub static BEFORE_WRITE_DECISION_SKIPPED_COUNT: Metric = counter(
+        "oneuptime.realtime.before_write.decision.skipped.count",
+        "1",
+        &[TABLE, EVENT_TYPE],
+        "Decisions of who could read a record before a write that were not made, because no read is narrowed by the columns the write names, partitioned by table and kind of write.",
+    );
+
+    /// Every metric of the page's live updates table, in its order.
+    pub static ALL: [&Metric; 10] = [
+        &CONNECTIONS_ACTIVE,
+        &ROOMS_ACTIVE,
+        &PENDING_EVENTS,
+        &JOIN_COUNT,
+        &CONNECTION_COUNT,
+        &EVENT_COUNT,
+        &CLUSTER_RPC_DURATION,
+        &CLUSTER_RPC_TIMEOUT_COUNT,
+        &BEFORE_WRITE_DECISION_DURATION,
+        &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
+    ];
+
+    /// Those this release does not record yet: who could read a record before a write, which a
+    /// Rust server does not decide yet (#15590).
+    pub static NOT_RECORDED: [&Metric; 2] = [
+        &BEFORE_WRITE_DECISION_DURATION,
+        &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
+    ];
+
+    /// Those a Rust server has nothing to record of: it asks the other servers nothing about
+    /// who follows a change, it sends each change to them all, and each tells its own pages.
+    pub static NO_COUNTERPART: [&Metric; 2] = [&CLUSTER_RPC_DURATION, &CLUSTER_RPC_TIMEOUT_COUNT];
+
+    /// What live updates hold on this server now: the pages connected, the scopes (a project's
+    /// table) they follow, and the changes waiting to be told.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct LiveUpdatesNow {
+        /// Connections (`clientsCount`).
+        pub connections: usize,
+        /// Scopes followed (`activeRoomScopeCounts.size`).
+        pub rooms: usize,
+        /// Changes waiting (`pendingEvents`).
+        pub pending_events: usize,
+    }
+
+    /// Reads what live updates hold with `read` each time the metrics are sent
+    /// (`registerRealtimeGauges`); `None` once there is nothing to read. A later reader takes
+    /// the place of an earlier one.
+    pub fn observe_live_updates(read: impl Fn() -> Option<LiveUpdatesNow> + Send + Sync + 'static) {
+        let read = Arc::new(read);
+        let gauges: [(&'static Metric, fn(LiveUpdatesNow) -> usize); 3] = [
+            (&CONNECTIONS_ACTIVE, |now| now.connections),
+            (&ROOMS_ACTIVE, |now| now.rooms),
+            (&PENDING_EVENTS, |now| now.pending_events),
+        ];
+        for (metric, value_of) in gauges {
+            let read = Arc::clone(&read);
+            metric.observe(move || {
+                read()
+                    .map(|now| vec![(value_of(now) as f64, Vec::new())])
+                    .unwrap_or_default()
+            });
+        }
+    }
+
+    /// Counts a request to follow records, answered with `outcome` (`recordJoin`), in Node's
+    /// words (`ListenToModelEventOutcome`).
+    pub fn count_join(outcome: &str) {
+        JOIN_COUNT.add(1.0, &[(OUTCOME, outcome)]);
+    }
+
+    /// Counts a connection taken on `transport` (`websocket` or `polling`), or a long-polling
+    /// one's upgrade (`upgraded`) (`RealtimeTransports.record`).
+    pub fn count_connection(transport: &str) {
+        CONNECTION_COUNT.add(1.0, &[(TRANSPORT, transport)]);
+    }
+
+    /// What became of a change to tell the pages (`oneuptime.realtime.outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EventOutcome {
+        /// Queued to be told.
+        Enqueued,
+        /// Told to at least one page.
+        Delivered,
+        /// Not queued: too many of its kind were waiting.
+        Dropped,
+    }
+
+    impl EventOutcome {
+        /// The outcome as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Enqueued => "enqueued",
+                Self::Delivered => "delivered",
+                Self::Dropped => "dropped",
+            }
+        }
+    }
+
+    /// Counts `count` changes of `table` of `event_type` (`Create`, `Update` or `Delete`) that
+    /// came to `outcome` (`recordEvent`).
+    pub fn count_events(table: &str, event_type: &str, outcome: EventOutcome, count: u64) {
+        if count == 0 {
+            return;
+        }
+        EVENT_COUNT.add(
+            count as f64,
+            &[
+                (TABLE, table),
+                (EVENT_TYPE, event_type),
+                (OUTCOME, outcome.as_str()),
+            ],
+        );
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
@@ -2884,6 +3081,7 @@ mod tests {
             .chain(automation::ALL.iter())
             .chain(access::ALL.iter())
             .chain(cache::ALL.iter())
+            .chain(realtime::ALL.iter())
             .chain(probe::ALL.iter())
             .map(|metric| metric.name)
             .collect();
@@ -3152,6 +3350,78 @@ mod tests {
                 .sum_of(&[("semaphore.kind", "lock"), ("semaphore.namespace", "cron")]),
             1.0
         );
+    }
+
+    #[test]
+    fn each_live_updates_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(rows_under("### Live updates"), defined_rows(&realtime::ALL));
+        for metric in realtime::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_live_updates() {
+        for (language, note) in notes_before_each_table("| `oneuptime.realtime.connections.active`")
+        {
+            for metric in realtime::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = realtime::NOT_RECORDED
+                    .iter()
+                    .chain(realtime::NO_COUNTERPART.iter())
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_pages_live_updates_hold_and_what_they_are_told_are_counted_as_node_counted_them() {
+        realtime::observe_live_updates(|| {
+            Some(realtime::LiveUpdatesNow {
+                connections: 3,
+                rooms: 2,
+                pending_events: 7,
+            })
+        });
+        assert_eq!(
+            realtime::CONNECTIONS_ACTIVE.read_now(),
+            vec![(3.0, Vec::new())]
+        );
+        assert_eq!(realtime::ROOMS_ACTIVE.read_now(), vec![(2.0, Vec::new())]);
+        assert_eq!(realtime::PENDING_EVENTS.read_now(), vec![(7.0, Vec::new())]);
+        // Once there is nothing to read, nothing is sent.
+        realtime::observe_live_updates(|| None);
+        assert!(realtime::CONNECTIONS_ACTIVE.read_now().is_empty());
+
+        realtime::count_join("Joined");
+        realtime::count_connection("polling");
+        realtime::count_connection("upgraded");
+        assert_eq!(
+            realtime::JOIN_COUNT.sum_of(&[("oneuptime.realtime.outcome", "Joined")]),
+            1.0
+        );
+        assert_eq!(
+            realtime::CONNECTION_COUNT.sum_of(&[("oneuptime.realtime.transport", "upgraded")]),
+            1.0
+        );
+
+        realtime::count_events("Incident", "Create", realtime::EventOutcome::Delivered, 4);
+        realtime::count_events("Incident", "Create", realtime::EventOutcome::Dropped, 0);
+        let events = |outcome: &str| {
+            realtime::EVENT_COUNT.sum_of(&[
+                ("oneuptime.realtime.table", "Incident"),
+                ("oneuptime.realtime.event_type", "Create"),
+                ("oneuptime.realtime.outcome", outcome),
+            ])
+        };
+        assert_eq!(events("delivered"), 4.0);
+        assert_eq!(events("dropped"), 0.0);
     }
 
     #[test]
