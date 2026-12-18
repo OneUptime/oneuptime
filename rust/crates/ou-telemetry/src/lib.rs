@@ -10,6 +10,7 @@ pub mod billing_admission;
 pub mod budget_gate;
 pub mod cache_generations;
 pub mod cloud_connection_service;
+pub mod cloud_stream_summary;
 pub mod container_stats_percent_unit;
 pub mod correlation;
 pub mod decompress;

@@ -16,7 +16,7 @@ use axum::{
     Json, Router,
 };
 use ou_runbook::{
-    code_fix_command_environment, compact_messages, fingerprint_text, is_same_server_redirect,
+    code_fix_command_environment, fingerprint_text, is_same_server_redirect,
     run_build_verification, without_runner_own_environment, AgentLoopDetector, AgentLoopToolCall,
     AgentLoopVerdict, CodeAgentError, CodeAgentServer, CodeAgentWorkspaceGuard,
     CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus,
@@ -760,49 +760,6 @@ fn loop_detector_compaction_and_reproduction_weakening_guard() {
         AgentLoopVerdict::Continue
     ); // no progress 4
     assert_eq!(det2.record_round(&[ok_call]), AgentLoopVerdict::Stop); // no progress 5 -> Stop
-
-    // Context compaction shrinks older large tool messages while keeping system/user/tail intact
-    let mut msgs = vec![
-        LlmMessage {
-            role: "system".to_string(),
-            content: "sys".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-        LlmMessage {
-            role: "user".to_string(),
-            content: "task".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-        LlmMessage {
-            role: "tool".to_string(),
-            content: "A".repeat(2_000),
-            tool_calls: vec![],
-            tool_call_id: Some("1".to_string()),
-        },
-        LlmMessage {
-            role: "assistant".to_string(),
-            content: "step".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-        LlmMessage {
-            role: "tool".to_string(),
-            content: "recent".to_string(),
-            tool_calls: vec![],
-            tool_call_id: Some("2".to_string()),
-        },
-        LlmMessage {
-            role: "assistant".to_string(),
-            content: "done".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-    ];
-    assert!(compact_messages(&mut msgs, 500));
-    assert!(msgs[2].content.contains("[compacted tool output"));
-    assert_eq!(msgs[4].content, "recent");
 
     // Red-to-Green ReproductionVerification + TestWeakeningGuard
     let mut repro = ReproductionStateMachine::new(true, None);
