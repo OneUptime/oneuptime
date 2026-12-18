@@ -138,11 +138,22 @@ fn make_ingest_service(
 #[test]
 fn stack_trace_parser_covers_all_nine_languages_apple_frameworks_metrickit_and_mobile_faults(
 ) -> TestResult {
-    // 1. Apple / iOS crash report with system frameworks marked isAppCode = false.
+    // 1. Apple / iOS crash report with system frameworks marked isAppCode = false. As Node
+    // reads one (`AppleCrashReport.ts`), its frames are those under a thread's heading: lines
+    // with none, or a frame line that ends in a source location, are no frames.
+    let headless = "\
+0   CoreFoundation                 0x000000018042a100 __exceptionPreprocess + 164\n\
+1   libobjc.A.dylib                0x0000000180123456 objc_exception_throw + 60\n";
+    assert!(parse_stack_trace_all_languages(headless).is_empty());
+    assert!(parse_stack_trace_all_languages(
+        "Thread 0 Crashed:\n0   MyShopApp                      0x0000000102345678 CheckoutViewController.pay() + 88 (CheckoutVC.swift:42)\n"
+    )
+    .is_empty());
     let apple = "\
+Thread 0 Crashed:\n\
 0   CoreFoundation                 0x000000018042a100 __exceptionPreprocess + 164\n\
 1   libobjc.A.dylib                0x0000000180123456 objc_exception_throw + 60\n\
-2   MyShopApp                      0x0000000102345678 CheckoutViewController.pay() + 88 (CheckoutVC.swift:42)\n";
+2   MyShopApp                      0x0000000102345678 CheckoutViewController.pay() + 88\n";
     let apple_frames = parse_stack_trace_all_languages(apple);
     assert_eq!(apple_frames.len(), 3);
     assert!(!apple_frames[0].in_app, "CoreFoundation is system");

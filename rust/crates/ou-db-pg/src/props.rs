@@ -533,19 +533,22 @@ impl InteractionProps {
         ("Public", None)
     }
 
-    /// Stable caller key for read-your-writes tracking (`ReadReplicaRouter`).
+    /// Who a read or a write is by, if anyone: the key of their mark of recent writes
+    /// (`ReadReplicaRouter`), as Node's `ReadReplicaRouting.getActorKey` names it - a person,
+    /// then an API key, an MCP client, a workflow. Every process names one the same, as the
+    /// marks are shared in Valkey.
     pub fn writer_key(&self) -> Option<String> {
         if let Some(uid) = &self.user_id {
             return Some(format!("user:{}", uid.to_ascii_lowercase()));
         }
         if let Some(key_id) = &self.api_key_id {
-            return Some(format!("apikey:{}", key_id.to_ascii_lowercase()));
-        }
-        if let Some(wf_id) = &self.workflow_id {
-            return Some(format!("workflow:{}", wf_id.to_ascii_lowercase()));
+            return Some(format!("api-key:{}", key_id.to_ascii_lowercase()));
         }
         if let Some(grant_id) = &self.mcp_oauth_grant_id {
             return Some(format!("mcp:{}", grant_id.to_ascii_lowercase()));
+        }
+        if let Some(wf_id) = &self.workflow_id {
+            return Some(format!("workflow:{}", wf_id.to_ascii_lowercase()));
         }
         None
     }
@@ -818,7 +821,7 @@ mod tests {
 
         let key = InteractionProps::for_api_key("P-1", "K-1", Some("CI Key"));
         assert_eq!(key.actor_attribution(), ("APIKey", Some("k-1".into())));
-        assert_eq!(key.writer_key().as_deref(), Some("apikey:k-1"));
+        assert_eq!(key.writer_key().as_deref(), Some("api-key:k-1"));
 
         let mut wf = InteractionProps::public();
         wf.user_type = UserType::Workflow;
@@ -830,6 +833,9 @@ mod tests {
         mcp.user_type = UserType::User;
         mcp.mcp_oauth_grant_id = Some("g-1".into());
         assert_eq!(mcp.actor_attribution(), ("MCPOAuth", Some("g-1".into())));
+        assert_eq!(mcp.writer_key().as_deref(), Some("mcp:g-1"));
+        // An MCP client's workflow write is the client's, as Node keys it.
+        mcp.workflow_id = Some("wf-1".into());
         assert_eq!(mcp.writer_key().as_deref(), Some("mcp:g-1"));
 
         // DbError HTTP status & wire envelopes

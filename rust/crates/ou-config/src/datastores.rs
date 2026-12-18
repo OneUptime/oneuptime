@@ -70,6 +70,38 @@ impl fmt::Debug for PostgresSettings {
     }
 }
 
+impl PostgresSettings {
+    /// The read replica beside this primary (`DATABASE_READ_REPLICA_HOST`,
+    /// which the Helm chart sets when CloudNativePG runs more than one
+    /// instance, or from `externalPostgres.readReplica`), as the Node
+    /// release's `replication.slaves` read it (#14692): the primary's port,
+    /// user and password where the replica has none of its own
+    /// (`DATABASE_READ_REPLICA_PORT`, `_USERNAME`, `_PASSWORD`), and its
+    /// database, TLS and connection timeout. None without a host. A port that
+    /// is none is a warning, and the primary's.
+    pub fn read_replica(
+        &self,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Option<PostgresSettings> {
+        let host = env.get_non_empty("DATABASE_READ_REPLICA_HOST")?;
+        Some(PostgresSettings {
+            host,
+            port: env.parse_port("DATABASE_READ_REPLICA_PORT", self.port, warnings),
+            // Node: `DATABASE_READ_REPLICA_USERNAME?.trim() || DatabaseUsername`.
+            username: env
+                .get_non_empty("DATABASE_READ_REPLICA_USERNAME")
+                .unwrap_or_else(|| self.username.clone()),
+            // Node: `DATABASE_READ_REPLICA_PASSWORD || <the primary's>`, as set.
+            password: env
+                .get("DATABASE_READ_REPLICA_PASSWORD")
+                .filter(|value| !value.is_empty())
+                .map_or_else(|| self.password.clone(), ToString::to_string),
+            ..self.clone()
+        })
+    }
+}
+
 /// The ClickHouse OneUptime keeps telemetry in.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -493,6 +525,86 @@ mod tests {
         assert_eq!(config.clickhouse.database, "telemetry");
         assert_eq!(config.clickhouse.cluster, "prod");
         assert_eq!(config.clickhouse.sharding_key.as_deref(), Some("rand()"));
+    }
+
+    #[test]
+    fn the_read_replica_is_the_primary_but_for_what_it_has_of_its_own() {
+        let replica_of = |pairs: &[(&str, &str)]| {
+            let mut all = vec![
+                ("DATABASE_HOST", "primary.internal"),
+                ("DATABASE_PORT", "6543"),
+                ("DATABASE_USERNAME", "oneuptime"),
+                ("DATABASE_PASSWORD", "s3cret"),
+                ("DATABASE_NAME", "records"),
+                ("DATABASE_SSL_CA", "PEM"),
+                ("DATABASE_CONNECTION_TIMEOUT_MS", "250"),
+            ];
+            all.extend_from_slice(pairs);
+            let env = env(&all);
+            let primary = DatastoreConfig::from_env(&env).postgres;
+            let mut warnings = Vec::new();
+            let replica = primary.read_replica(&env, &mut warnings);
+            (primary, replica, warnings)
+        };
+        // No host, or a blank one: no replica, whatever else is set.
+        assert_eq!(replica_of(&[("DATABASE_READ_REPLICA_PORT", "1")]).1, None);
+        assert_eq!(replica_of(&[("DATABASE_READ_REPLICA_HOST", "  ")]).1, None);
+        // Only a host: everything else is the primary's, its TLS and its
+        // database included.
+        let (primary, replica, warnings) =
+            replica_of(&[("DATABASE_READ_REPLICA_HOST", " replica.internal ")]);
+        assert_eq!(
+            replica,
+            Some(PostgresSettings {
+                host: "replica.internal".to_string(),
+                ..primary.clone()
+            })
+        );
+        assert!(primary.tls.is_some());
+        assert_eq!(warnings, []);
+        // Empty values, as Docker Compose hands unset ones: the primary's too.
+        let (primary, replica, warnings) = replica_of(&[
+            ("DATABASE_READ_REPLICA_HOST", "replica.internal"),
+            ("DATABASE_READ_REPLICA_PORT", ""),
+            ("DATABASE_READ_REPLICA_USERNAME", ""),
+            ("DATABASE_READ_REPLICA_PASSWORD", ""),
+        ]);
+        assert_eq!(
+            replica,
+            Some(PostgresSettings {
+                host: "replica.internal".to_string(),
+                ..primary
+            })
+        );
+        assert_eq!(warnings, []);
+        // Its own port, user and password.
+        let (primary, replica, warnings) = replica_of(&[
+            ("DATABASE_READ_REPLICA_HOST", "replica.internal"),
+            ("DATABASE_READ_REPLICA_PORT", "7000"),
+            ("DATABASE_READ_REPLICA_USERNAME", "reader"),
+            ("DATABASE_READ_REPLICA_PASSWORD", "r3ad"),
+        ]);
+        assert_eq!(
+            replica,
+            Some(PostgresSettings {
+                host: "replica.internal".to_string(),
+                port: 7000,
+                username: "reader".to_string(),
+                password: "r3ad".to_string(),
+                ..primary
+            })
+        );
+        assert_eq!(warnings, []);
+        // A port that is none is a warning, and the primary's.
+        for port in ["seven", "0", "tcp://10.0.0.1:5432"] {
+            let (_, replica, warnings) = replica_of(&[
+                ("DATABASE_READ_REPLICA_HOST", "replica.internal"),
+                ("DATABASE_READ_REPLICA_PORT", port),
+            ]);
+            assert_eq!(replica.map(|replica| replica.port), Some(6543), "{port}");
+            assert_eq!(warnings.len(), 1, "{port}");
+            assert_eq!(warnings[0].key, "DATABASE_READ_REPLICA_PORT");
+        }
     }
 
     #[test]

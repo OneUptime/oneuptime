@@ -141,7 +141,7 @@ pub fn router(
     .with_public_base_url(context.config.base_url())
     .with_signing_key(context.signing_key.active_key())
     .with_env(context.env.clone())
-    .with_enterprise_features(enterprise_features);
+    .with_enterprise_features(Arc::clone(&enterprise_features));
     if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -175,9 +175,11 @@ pub fn router(
             .with_paging_feed(paging_feed.clone())
             .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
     );
+    // Readiness counts a custom channel only while custom channels are active.
     let oncall_store = Arc::new(
         PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
-            .with_paging_feed(paging_feed),
+            .with_paging_feed(paging_feed)
+            .with_enterprise_features(enterprise_features),
     );
     // A provider's report of a page it could not deliver may leave an on-call level nobody
     // can be reached at: its run moves on at once.

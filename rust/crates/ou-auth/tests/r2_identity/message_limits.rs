@@ -74,6 +74,7 @@ fn limits(per_client: u64, per_address: u64) -> MessageLimitConfig {
             .into_iter()
             .map(|kind| (kind, (per_client, per_address)))
             .collect(),
+        ..MessageLimitConfig::default()
     }
 }
 
@@ -479,6 +480,8 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         ("SSO_SIGN_IN_LINKS_PER_CONTACT", "99999999999999999999"),
         ("SIGN_UP_EMAILS_PER_IP", "\t12"),
         ("SIGN_UP_EMAILS_PER_CONTACT", "\u{663}"),
+        ("INVITATIONS_PER_CONTACT_IN_PROJECT", "4"),
+        ("INVITATIONS_PER_CONTACT", "0"),
     ];
     let env = EnvSource::from_pairs(settings.map(|(setting, value)| (name(setting), value)));
     let (logs, _guard) = Logs::record();
@@ -496,13 +499,16 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         client_window_seconds: 7,
         address_window_seconds: 3600,
         limits: expected.into_iter().collect(),
+        invitations_per_address_in_project: 4,
+        invitations_per_address: 50,
     };
     assert_eq!(read, expected);
     let warned = logs.text();
     assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS=\"0\" (must be at least 1). Falling back to default 3600."), "{warned}");
     assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP=\"9007199254740993\" (integer is out of safe range). Falling back to default 30."), "{warned}");
     assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_SSO_SIGN_IN_LINKS_PER_IP=\"-\" (expected an integer >= 1). Falling back to default 30."), "{warned}");
-    assert_eq!(warned.matches("Invalid environment variable").count(), 10);
+    assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT=\"0\" (must be at least 1). Falling back to default 50."), "{warned}");
+    assert_eq!(warned.matches("Invalid environment variable").count(), 11);
     // Unset, each is Node's default.
     let defaults = [
         (MessageKind::StatusPagePasswordReset, (30, 5)),
@@ -517,6 +523,8 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         client_window_seconds: 900,
         address_window_seconds: 3600,
         limits: defaults.into_iter().collect(),
+        invitations_per_address_in_project: 10,
+        invitations_per_address: 50,
     };
     assert_eq!(MessageLimitConfig::default(), defaults);
     Ok(())
