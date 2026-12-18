@@ -2057,6 +2057,18 @@ mod tests {
     }
 
     #[test]
+    fn an_s3_signing_key_prints_its_region_and_never_its_secret() {
+        let key = S3SigningKey {
+            region: "eu-west-1",
+            access_key_id: "AKIATEST",
+            secret_access_key: "the-secret-key",
+        };
+        let printed = format!("{key:?}");
+        assert!(printed.contains("eu-west-1"), "{printed}");
+        assert!(!printed.contains("the-secret-key"), "{printed}");
+    }
+
+    #[test]
     fn audit_coverage_tables_and_root_resource_inference() -> Result<(), Box<dyn std::error::Error>>
     {
         assert!(is_audit_root_resource_table("Monitor"));

@@ -468,3 +468,41 @@ impl RunRecorder {
         .map(|_| ())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_run_whose_row_cannot_be_written_goes_on_and_says_which_run_it_is() {
+        let identity = RunIdentity {
+            id: Uuid::nil(),
+            kind: "backup".to_string(),
+            trigger: "manual".to_string(),
+            includes_postgres: true,
+            includes_clickhouse: false,
+            created_by_user_id: None,
+            restored_backup_run_id: None,
+            started_at: Utc::now(),
+        };
+        // A database nothing answers at.
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(1);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy_with(options);
+        let recorder = RunRecorder::new(pool, identity, &BACKUP_STEPS[..1]);
+        // A step this run does not have changes nothing; neither write reaches the row.
+        recorder
+            .progress(StepKey::VerifyBackup, StepProgress::default())
+            .await;
+        recorder.update(Map::new()).await;
+        assert_eq!(recorder.identity().kind, "backup");
+        assert!(format!("{recorder:?}").contains(&Uuid::nil().to_string()));
+        assert_eq!(
+            RunStop::from(sqlx::Error::RowNotFound),
+            RunStop::Failed(sqlx::Error::RowNotFound.to_string())
+        );
+    }
+}

@@ -26,8 +26,9 @@ pub const CLICKHOUSE_BACKUP_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// A distributed DDL (`RENAME`, `DROP ON CLUSTER`) may take this long.
 pub const CLICKHOUSE_DDL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// How long ClickHouse may not know an operation it was just given.
-const MISSING_GRACE: Duration = Duration::from_secs(30);
+/// For how many polls ClickHouse may not know an operation it was just given: 30 seconds at
+/// [`CLICKHOUSE_BACKUP_POLL_INTERVAL`].
+const MISSING_GRACE_POLLS: u32 = 6;
 
 /// Security Events' address vault and user vault: never in a backup, so their 30-day retention
 /// and erasure hold in backups too (#10506). A restore brings them back empty.
@@ -429,10 +430,11 @@ impl ClickhouseWait<'_> {
         match status.state {
             ClickhouseBackupState::Succeeded => Ok((status, true)),
             ClickhouseBackupState::Failed => Err(describe_clickhouse_backup_error(&status.error)),
-            ClickhouseBackupState::Missing if self.started.elapsed() > MISSING_GRACE => Err(
-                "ClickHouse no longer knows this backup: it may have restarted while the backup ran. Try again."
-                    .to_string(),
-            ),
+            ClickhouseBackupState::Missing
+                if self.started.elapsed() > self.backups.poll_interval * MISSING_GRACE_POLLS =>
+            {
+                Err("ClickHouse no longer knows this backup: it may have restarted while the backup ran. Try again.".to_string())
+            }
             ClickhouseBackupState::Missing | ClickhouseBackupState::Running => Ok((status, false)),
         }
     }
@@ -449,5 +451,82 @@ fn structure_only_setting(structure_only: bool) -> &'static str {
         ", structure_only = 1"
     } else {
         ""
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_replicas_rows_say_how_an_operation_goes_whatever_their_numbers_look_like() {
+        let rows = [
+            json!({ "status": "CREATING_BACKUP", "num_files": "12", "total_size": 7 }),
+            json!({ "status": "BACKUP_CREATED", "num_files": 3, "total_size": null }),
+        ];
+        let status = aggregate_clickhouse_backup_rows(&rows);
+        assert_eq!(status.state, ClickhouseBackupState::Running);
+        assert_eq!((status.file_count, status.total_size_in_bytes), (12, 7));
+        assert_eq!(number(&json!({ "n": "many" }), "n"), 0);
+        assert_eq!(number(&json!({ "n": -1 }), "n"), 0);
+
+        // A replica that failed without words is told by its status.
+        let failed = aggregate_clickhouse_backup_rows(&[json!({ "status": "BACKUP_CANCELLED" })]);
+        assert_eq!(
+            (failed.state, failed.error.as_str()),
+            (ClickhouseBackupState::Failed, "BACKUP_CANCELLED")
+        );
+        let missing = aggregate_clickhouse_backup_rows(&[]);
+        assert_eq!(missing.state, ClickhouseBackupState::Missing);
+    }
+
+    #[test]
+    fn what_clickhouse_said_comes_with_what_to_change() {
+        for (error, advice) in [
+            (
+                "Code: 598. BACKUP_ALREADY_EXISTS",
+                "is already at this place",
+            ),
+            (
+                "Code: 597. BACKUP_NOT_FOUND",
+                "found no backup at this place",
+            ),
+            (
+                "Not enough privileges. To execute this query",
+                "may not run BACKUP",
+            ),
+            (
+                "HTTP response code: 403",
+                "The storage refused ClickHouse's request",
+            ),
+            (
+                "AuthenticationFailed",
+                "The storage refused ClickHouse's request",
+            ),
+            ("The specified bucket does not exist", "does not exist"),
+            ("ContainerNotFound", "does not exist"),
+            ("Couldn't resolve host name", "could not reach the storage"),
+            (
+                "Timeout exceeded while reading",
+                "could not reach the storage",
+            ),
+            ("No space left on device", "ran out of disk space"),
+        ] {
+            let said = describe_clickhouse_backup_error(error);
+            assert!(said.contains(advice), "{error}: {said}");
+            assert!(
+                said.ends_with(&format!("ClickHouse said: {error}.")),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            describe_clickhouse_backup_error("Code: 1. Something else.\nStack trace: 0x1"),
+            "ClickHouse said: Code: 1. Something else."
+        );
+        assert_eq!(
+            describe_clickhouse_backup_error("Stack trace: only"),
+            "ClickHouse said: Stack trace: only."
+        );
     }
 }

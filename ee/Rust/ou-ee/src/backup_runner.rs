@@ -105,8 +105,11 @@ pub(crate) struct StagingDir(PathBuf);
 
 impl StagingDir {
     pub(crate) async fn new(run: Uuid) -> Result<Self, RunStop> {
-        let path = std::env::temp_dir().join(format!("oneuptime-backup-stage-{run}"));
-        let made = Self(path);
+        Self::new_in(&std::env::temp_dir(), run).await
+    }
+
+    async fn new_in(base: &Path, run: Uuid) -> Result<Self, RunStop> {
+        let made = Self(base.join(format!("oneuptime-backup-stage-{run}")));
         tokio::fs::create_dir_all(&made.0)
             .await
             .map_err(|err| RunStop::Failed(format!("{}: {err}", made.0.display())))?;
@@ -788,4 +791,31 @@ pub fn select_expired_backups(
         .collect();
     expired.sort_by_key(|run| run.started_at);
     expired
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+
+    #[tokio::test]
+    async fn a_run_without_room_for_its_files_says_where_and_the_runner_prints_nothing_secret(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let file = tempfile::NamedTempFile::new()?;
+        let refused = StagingDir::new_in(file.path(), Uuid::nil()).await;
+        assert!(
+            matches!(&refused, Err(RunStop::Failed(why)) if why.contains("Not a directory")),
+            "{:?}",
+            refused.err()
+        );
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().port(1));
+        let clickhouse = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let store = PgGovernanceStore::new(pool, clickhouse, None);
+        let env = EnvSource::from_pairs([("ENCRYPTION_SECRET", "s3cret".to_string())]);
+        let runner = BackupRunner::new(&store, &env);
+        assert_eq!(format!("{runner:?}"), "BackupRunner { .. }");
+        Ok(())
+    }
 }

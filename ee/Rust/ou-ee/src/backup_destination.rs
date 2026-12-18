@@ -317,3 +317,116 @@ impl BackupManifest {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_http_kit::{ProxyConfig, SsrfPolicy};
+    use serde_json::json;
+
+    fn config(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_destination_is_the_same_whatever_its_key_and_says_where_it_is() {
+        let azure = config(json!({ "accountName": "acme", "container": "backups" }));
+        let other_cloud = config(json!({ "accountName": "acme", "container": "backups",
+                                         "cloud": "usgovernment" }));
+        let fingerprint = destination_fingerprint("azure-blob-storage", &azure);
+        assert_ne!(
+            fingerprint,
+            destination_fingerprint("azure-blob-storage", &other_cloud)
+        );
+        assert_eq!(
+            fingerprint,
+            destination_fingerprint(
+                "azure-blob-storage",
+                &config(json!({ "accountName": "acme", "container": "backups",
+                                "cloud": "", "authentication": "sas" }))
+            )
+        );
+        // An endpoint that is not an address is kept as it was written.
+        let odd = config(json!({ "endpoint": "minio:9000", "bucket": "b" }));
+        assert_ne!(
+            destination_fingerprint("s3-compatible", &odd),
+            destination_fingerprint("s3", &odd)
+        );
+        assert_eq!(
+            describe_destination("s3-compatible", &odd),
+            "minio:9000/b/oneuptime/backups/"
+        );
+
+        for (kind, settings, said) in [
+            ("s3", json!({ "bucket": "b", "folder": "f" }), "s3://b/f/"),
+            (
+                "google-cloud-storage",
+                json!({ "bucket": "b" }),
+                "gs://b/oneuptime/backups/",
+            ),
+            (
+                "s3-compatible",
+                json!({ "endpoint": "https://minio.acme.test:9000/", "bucket": "b" }),
+                "minio.acme.test:9000/b/oneuptime/backups/",
+            ),
+            (
+                "azure-blob-storage",
+                json!({ "accountName": "acme", "container": "c" }),
+                "acme/c/oneuptime/backups/",
+            ),
+            ("tape", json!({ "folder": "f" }), "f/"),
+        ] {
+            assert_eq!(
+                describe_destination(kind, &config(settings)),
+                said,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_backup_recorded_without_a_fingerprint_is_known_by_its_storage() -> Result<(), String> {
+        let settings = config(json!({ "bucket": "b", "region": "eu-west-1", "accessKeyId": "AK" }));
+        let secrets = config(json!({ "secretAccessKey": "the-secret-key" }));
+        let destination = BackupDestination {
+            destination_type: "s3".to_string(),
+            storage: BackupStorage::new(
+                "s3",
+                &settings,
+                &secrets,
+                SsrfPolicy::default(),
+                ProxyConfig::default(),
+            )?,
+            config: settings,
+            secrets,
+        };
+        assert!(destination.holds(None, None));
+        assert!(destination.holds(None, Some("s3")));
+        assert!(!destination.holds(None, Some("azure-blob-storage")));
+        assert!(destination.holds(Some(&destination.fingerprint()), Some("azure-blob-storage")));
+        let printed = format!("{destination:?}");
+        assert!(
+            printed.contains("s3") && !printed.contains("the-secret-key"),
+            "{printed}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_manifest_that_names_no_trigger_is_of_a_backup_a_person_asked_for() -> Result<(), String> {
+        let manifest = BackupManifest::parse(
+            json!({
+                "schemaVersion": 1,
+                "backupId": "b",
+                "name": "20261201T020000Z-0f3a9c1b",
+                "startedAt": "2026-12-01T02:00:00Z",
+                "finishedAt": "2026-12-01T02:10:00Z",
+                "oneuptimeVersion": "18.8.0",
+            })
+            .to_string()
+            .as_bytes(),
+        )?;
+        assert_eq!(manifest.trigger, "manual");
+        Ok(())
+    }
+}

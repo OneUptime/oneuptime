@@ -598,3 +598,38 @@ printf ' and the rest'
     assert_eq!(acme.run(id).await?.status, "succeeded");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_backup_clickhouse_forgets_or_cannot_say_how_it_goes_fails_with_why() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(true).await?;
+    // ClickHouse restarted while it ran: no replica knows the backup any more.
+    acme.clickhouse.script(vec![vec![]]);
+    let forgotten = acme.back_up(true).await?;
+    assert_eq!(forgotten.status, "failed");
+    assert!(
+        forgotten
+            .says("back-up-clickhouse")
+            .starts_with("ClickHouse no longer knows this backup: it may have restarted"),
+        "{forgotten:?}"
+    );
+    // How it goes cannot be asked.
+    acme.clickhouse.fail(
+        "SELECT status, error",
+        1,
+        "Code: 210. DB::NetException: Connection refused",
+    );
+    let unasked = acme.back_up(true).await?;
+    assert_eq!(unasked.status, "failed");
+    assert!(
+        unasked
+            .says("back-up-clickhouse")
+            .starts_with("Could not ask ClickHouse how the backup is going: "),
+        "{unasked:?}"
+    );
+    assert!(acme.storage.keys().is_empty());
+    Ok(())
+}

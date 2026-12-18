@@ -20,6 +20,7 @@ use crate::audit_export::merge_secret_overrides;
 use crate::backup_catalog::sync_catalog;
 use crate::backup_destination::BackupDestination;
 use crate::backup_engine::BACKUP_LICENSE_REQUIRED_MESSAGE;
+use crate::backup_postgres::PostgresServerInfo;
 use crate::backup_recorder::{iso, RunStop, RESTORE_STEPS_PAST_THE_LIVE_DATA};
 use crate::backup_runner::{fields, sentence, BackupRunner};
 use crate::backup_store::BACKUP_CANCELLED_BEFORE_START_MESSAGE;
@@ -606,16 +607,22 @@ async fn test_postgres(runner: &BackupRunner<'_>) -> Result<String, String> {
         .await
         .map_err(|stop| stop.to_string())?;
     let info = tools.info;
-    let restore_note = if info.is_superuser || info.can_create_databases {
-        String::new()
-    } else {
-        let user = &info.user;
-        format!(" Restoring needs one more thing: the database user {user} may not create databases (ALTER USER {user} CREATEDB;).")
-    };
     Ok(format!(
-        "pg_dump {} is ready for PostgreSQL {}.{restore_note}",
-        tools.set.version, info.version
+        "pg_dump {} is ready for PostgreSQL {}.{}",
+        tools.set.version,
+        info.version,
+        restore_note(&info)
     ))
+}
+
+/// What the PostgreSQL test adds when the user OneUptime connects as may not make the database a
+/// restore restores into.
+fn restore_note(info: &PostgresServerInfo) -> String {
+    if info.is_superuser || info.can_create_databases {
+        return String::new();
+    }
+    let user = &info.user;
+    format!(" Restoring needs one more thing: the database user {user} may not create databases (ALTER USER {user} CREATEDB;).")
 }
 
 async fn test_clickhouse(
@@ -634,4 +641,29 @@ async fn test_clickhouse(
         "ClickHouse wrote a test backup (its tables' definitions, no data) to {}, then it was removed.",
         destination.storage.display_location(&key)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_postgresql_test_says_what_a_restore_would_still_need() {
+        let mut info = PostgresServerInfo {
+            major: 18,
+            version: "18.1".to_string(),
+            database: "oneuptimedb".to_string(),
+            size_in_bytes: 0,
+            user: "oneuptime".to_string(),
+            is_superuser: false,
+            can_create_databases: false,
+            encoding: "UTF8".to_string(),
+        };
+        assert_eq!(
+            restore_note(&info),
+            " Restoring needs one more thing: the database user oneuptime may not create databases (ALTER USER oneuptime CREATEDB;)."
+        );
+        info.is_superuser = true;
+        assert_eq!(restore_note(&info), "");
+    }
 }

@@ -13,6 +13,7 @@
 //! API and the run's error.
 
 use crate::backup_destination::{BackupDestination, BackupManifest, ManifestPostgres};
+use crate::backup_postgres::PostgresServerInfo;
 use crate::backup_runner::{sentence, BackupRunner};
 use crate::postgres_tools::{find_postgres_tool_sets, pick_postgres_tool_set};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -44,6 +45,19 @@ fn issue(code: &'static str, message: impl Into<String>) -> RestoreIssue {
         code,
         message: message.into(),
     }
+}
+
+/// What stands in a restore's way when the user OneUptime connects as may not make the database
+/// it restores into, beside the current one.
+fn cannot_create_databases(info: &PostgresServerInfo) -> Option<RestoreIssue> {
+    if info.is_superuser || info.can_create_databases {
+        return None;
+    }
+    let user = &info.user;
+    Some(issue(
+        "cannot-create-databases",
+        format!("The database user {user} may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER {user} CREATEDB; and try again."),
+    ))
 }
 
 /// The issues' sentences, one after another.
@@ -320,13 +334,7 @@ impl BackupRunner<'_> {
             "sizeInBytes": info.size_in_bytes,
             "counts": contents.counts,
         });
-        if !info.is_superuser && !info.can_create_databases {
-            let user = &info.user;
-            preview.problems.push(issue(
-                "cannot-create-databases",
-                format!("The database user {user} may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER {user} CREATEDB; and try again."),
-            ));
-        }
+        preview.problems.extend(cannot_create_databases(&info));
         let sets = find_postgres_tool_sets(self.env).await;
         pick_postgres_tool_set(&sets, info.major, major_of(&postgres.tool_version)).map(|_| ())
     }
@@ -370,4 +378,33 @@ pub fn major_of(version: &str) -> u32 {
         .next()
         .and_then(|major| major.parse().ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_user_who_may_not_create_databases_is_told_how_to_let_it() {
+        let mut info = PostgresServerInfo {
+            major: 18,
+            version: "18.1".to_string(),
+            database: "oneuptimedb".to_string(),
+            size_in_bytes: 0,
+            user: "oneuptime".to_string(),
+            is_superuser: false,
+            can_create_databases: false,
+            encoding: "UTF8".to_string(),
+        };
+        let problem = cannot_create_databases(&info).map(|problem| (problem.code, problem.message));
+        assert_eq!(
+            problem,
+            Some((
+                "cannot-create-databases",
+                "The database user oneuptime may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER oneuptime CREATEDB; and try again.".to_string()
+            ))
+        );
+        info.can_create_databases = true;
+        assert_eq!(cannot_create_databases(&info), None);
+    }
 }
