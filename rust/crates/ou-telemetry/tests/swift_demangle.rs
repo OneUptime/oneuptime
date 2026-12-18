@@ -661,3 +661,40 @@ fn a_display_name_is_trimmed_and_never_empty_for_a_non_empty_name() {
         assert!(!to_apple_symbol_display_name(name).is_empty(), "{name}");
     }
 }
+
+#[test]
+fn a_deep_mangling_is_read_on_a_small_stack_as_on_any() {
+    // The printer follows a tree up to 768 levels deep, as Node's did, and a build without
+    // optimizations takes more stack for that than a thread has. A deep tree is printed on a
+    // thread of its own: no symbol's depth overflows the stack it is read on, here a quarter of
+    // a MiB, and a deep one still reads.
+    let read = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            [
+                demangle_swift_symbol(&format!("$s{}Si{}WOh", "Say".repeat(900), "G".repeat(900))),
+                demangle_swift_symbol(&format!("$s{}Si{}WOh", "Say".repeat(300), "G".repeat(300))),
+                demangle_swift_symbol(&format!("$s4main3fooyyF{}", "yycfU_".repeat(100))),
+                demangle_swift_symbol(&format!("$s4main3fooyyF{}", "yycfU_".repeat(3))),
+            ]
+        })
+        .map_err(|err| err.to_string())
+        .and_then(|thread| {
+            thread
+                .join()
+                .map_err(|_| "the demangler stopped".to_string())
+        });
+    assert_eq!(
+        read,
+        Ok([
+            None,
+            Some(format!(
+                "outlined destroy of {}Int{}",
+                "[".repeat(300),
+                "]".repeat(300)
+            )),
+            Some(format!("{}foo()", "closure #1 in ".repeat(100))),
+            Some("closure #1 in closure #1 in closure #1 in foo()".to_string()),
+        ])
+    );
+}

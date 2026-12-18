@@ -130,7 +130,6 @@ fn is_not_ws(c: char) -> bool {
     !is_ws(c)
 }
 
-
 /// The index after the run of `is_in_run` characters that starts at `at`.
 fn run_end(text: &[char], at: usize, is_in_run: fn(char) -> bool) -> usize {
     let mut index = at;

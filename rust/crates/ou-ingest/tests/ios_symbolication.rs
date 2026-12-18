@@ -411,8 +411,9 @@ async fn the_same_crash_in_two_builds_is_named_by_their_dsyms_and_is_one_excepti
             stack.contains("(CartViewController.load() + 52)"),
             "{stack}"
         );
-        // A C function keeps the name its binary gives it, as Node showed it.
-        assert!(stack.contains("(_main + 320)"), "{stack}");
+        // A C function is named as C code names it: the dSYM's reader takes the underscore C puts
+        // before every name off, as Node's did.
+        assert!(stack.contains("(main + 320)"), "{stack}");
         assert!(
             stack.contains(
                 "2   UIKitCore                     \t0x00000001a3b4c5d8 0x1a3a00000 + 1361368"

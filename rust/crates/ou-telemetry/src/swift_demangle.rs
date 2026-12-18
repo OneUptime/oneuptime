@@ -29,6 +29,17 @@ const MAX_PRINT_STEPS: usize = 50000;
 /// `NodePrinter::MaxDepth`: deeper trees print "<<too complex>>" there.
 const MAX_PRINT_DEPTH: usize = 768;
 
+/// How deep a tree may be to be printed where it was demangled. The printer recurses once a
+/// level, up to [`MAX_PRINT_DEPTH`], and a build without optimizations takes some 2.7 KB of
+/// stack a level: more than a thread's 2 MiB (tokio's workers', the test harness's) holds at
+/// 768. Every symbol an app holds is far shallower; a deeper tree is printed on a thread of its
+/// own ([`print_with_room`]).
+const PRINTED_IN_PLACE_DEPTH: usize = 64;
+
+/// The stack of the thread a deep tree is printed on: room for every level the printer reads,
+/// many times over. Reserved, not used: a thread's stack takes memory only as it grows.
+const DEEP_PRINT_STACK_SIZE: usize = 64 * 1024 * 1024;
+
 /// `SubstitutionMerging::MaxRepeatCount`.
 const MAX_REPEAT_COUNT: i64 = 2048;
 
@@ -4304,9 +4315,13 @@ pub fn demangle_swift_symbol(symbol: &str) -> Option<String> {
     }
     let mut demangler = Demangler::new(name);
     let root = demangler.demangle_symbol(prefix_length).ok()?;
-    let printed = SimplifiedPrinter::new(&demangler.nodes)
-        .print_root(root)
-        .ok()?;
+    let nodes = demangler.nodes.as_slice();
+    let printed = match tree_depth(nodes, root) {
+        Some(depth) if depth <= PRINTED_IN_PLACE_DEPTH => {
+            SimplifiedPrinter::new(nodes).print_root(root).ok()?
+        }
+        _ => print_with_room(nodes, root)?,
+    };
 
     // A context that prints as nothing - a closure directly in a module reads "closure #1 in "
     // - leaves the name dangling: not a name.
@@ -4314,6 +4329,80 @@ pub fn demangle_swift_symbol(symbol: &str) -> Option<String> {
         return None;
     }
     Some(printed)
+}
+
+/// Where the depth of a tree stands, for each node, as [`tree_depth`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    Not,
+    /// Its children are being read: it is on the way down to the node read now.
+    Below,
+    Done(usize),
+}
+
+/// How many levels the tree under `root` has, its root's counted, read without recursion: the
+/// longest way down it, a node shared by several (a substitution) read once. `None` when a node
+/// is its own descendant, which the printer would go round until [`MAX_PRINT_DEPTH`].
+fn tree_depth(nodes: &[Node], root: Id) -> Option<usize> {
+    let mut reached = vec![Reached::Not; nodes.len()];
+    // Each node to read, and whether its children have been read.
+    let mut pending: Vec<(Id, bool)> = vec![(root, false)];
+    while let Some((id, children_read)) = pending.pop() {
+        let Some(node) = nodes.get(id) else {
+            continue;
+        };
+        if children_read {
+            let deepest = node
+                .children
+                .iter()
+                .filter_map(|child| match reached.get(*child) {
+                    Some(Reached::Done(depth)) => Some(*depth),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            if let Some(slot) = reached.get_mut(id) {
+                *slot = Reached::Done(deepest + 1);
+            }
+            continue;
+        }
+        if reached.get(id) != Some(&Reached::Not) {
+            continue;
+        }
+        if let Some(slot) = reached.get_mut(id) {
+            *slot = Reached::Below;
+        }
+        pending.push((id, true));
+        for child in &node.children {
+            match reached.get(*child) {
+                Some(Reached::Below) => return None,
+                Some(Reached::Not) => pending.push((*child, false)),
+                _ => {}
+            }
+        }
+    }
+    match reached.get(root) {
+        Some(Reached::Done(depth)) => Some(*depth),
+        _ => Some(0),
+    }
+}
+
+/// The tree printed on a thread of its own, whose stack holds every level the printer reads: a
+/// tree deeper than [`PRINTED_IN_PLACE_DEPTH`], or one a node of which is its own descendant. As
+/// the printer reads it, and `None` when no thread can be started for it.
+fn print_with_room(nodes: &[Node], root: Id) -> Option<String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("swift-demangle".to_string())
+            .stack_size(DEEP_PRINT_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                SimplifiedPrinter::new(nodes).print_root(root).ok()
+            })
+            .ok()?
+            .join()
+            .ok()
+            .flatten()
+    })
 }
 
 /// How a symbol reads to a person (Node's `toAppleSymbolDisplayName`): a Swift name demangled,

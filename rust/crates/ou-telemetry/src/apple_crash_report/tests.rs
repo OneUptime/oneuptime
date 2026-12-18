@@ -341,17 +341,106 @@ const FRAME_PIECES: &[&str] = &[
     "x",
 ];
 
-/// How a drawn frame line starts: its number, well written or not.
-const FRAME_PREFIXES: &[&str] = &["0   ", "12  ", "3\t", "123456 ", "7", "  9   MyApp  "];
-
-/// How a drawn frame line ends: a position, a symbol beside it, or nothing.
-const FRAME_ENDINGS: &[&str] = &[
+/// The slots of a frame line, each with what KSCrash and MetricKit write there and what breaks
+/// it: its number, its binary, the instruction's address, its position, a symbol beside it.
+const FRAME_NUMBERS: &[&str] = &["0", "12", "99999", "123456", "", "x"];
+const FRAME_BINARIES: &[&str] = &[
+    "MyApp",
+    "My App",
+    "UIKitCore",
+    "libsystem_kernel.dylib",
     "",
-    " + 52",
-    " + 52)",
-    " 0x102a20000 + 181720",
-    " (main + 52)",
+    "0x1",
+    "(null)",
 ];
+const FRAME_GAPS: &[&str] = &["   ", " ", "\t", "  \t", "", LINE_SEPARATOR, "\r"];
+const FRAME_ADDRESSES: &[&str] = &[
+    "0x0000000102a4c5d8",
+    "0x102a4c5d8",
+    "0x12345678901234567",
+    "0x",
+    "0xZZ",
+    "",
+];
+const FRAME_POSITIONS: &[&str] = &[
+    "0x102a20000 + 181720",
+    "0x102a20000 +181720",
+    "0x102a20000 + 123456789012345678901",
+    "main + 52",
+    "-[UIApplication sendEvent:] + 120",
+    "$s5MyApp4CartV3addyyAA4ItemVF + 8",
+    "(null) + 4",
+    "<redacted> + 8",
+    "MyApp + 6948",
+    "UIKitCore + 1",
+    "My App + 2",
+    "x + 1 + 2",
+    "",
+];
+/// What follows a binary's name the second time, in a frame drawn with no address.
+const FRAME_OFFSETS: &[&str] = &[" + 6948", " + 0", " +6948", " + 123456789012345678901", ""];
+const FRAME_SYMBOLS: &[&str] = &[
+    "",
+    "",
+    " (main + 52)",
+    " ((null) + 2)",
+    " (<redacted> + 2)",
+    " (a\u{2028}b + 7)",
+    "(main + 52)",
+    " (main + 52",
+    "\t(-[A b] + 3)",
+    " (x + 123456789012345678901)",
+];
+
+/// `count` frame lines, the same on every run: each a frame by its address, or one drawn with
+/// none, its binary named twice over, its slots filled with what is written there or what breaks
+/// it, and one line in three with a piece of `FRAME_PIECES` put in anywhere.
+fn drawn_frame_lines(count: usize, seed: u64) -> Vec<String> {
+    let mut random = StdRng::seed_from_u64(seed);
+    let mut lines = Vec::with_capacity(count);
+    for at in 0..count {
+        let number = pick(&mut random, FRAME_NUMBERS);
+        let gap = pick(&mut random, FRAME_GAPS);
+        let binary = pick(&mut random, FRAME_BINARIES);
+        let mut line = if at % 2 == 0 {
+            let before_address = pick(&mut random, FRAME_GAPS);
+            let address = pick(&mut random, FRAME_ADDRESSES);
+            let before_position = pick(&mut random, FRAME_GAPS);
+            let position = pick(&mut random, FRAME_POSITIONS);
+            let symbol = pick(&mut random, FRAME_SYMBOLS);
+            format!(
+                "{number}{gap}{binary}{before_address}{address}{before_position}{position}{symbol}"
+            )
+        } else {
+            let between = pick(&mut random, FRAME_GAPS);
+            let again = if at % 3 == 0 {
+                pick(&mut random, FRAME_BINARIES)
+            } else {
+                binary
+            };
+            let offset = pick(&mut random, FRAME_OFFSETS);
+            let symbol = pick(&mut random, FRAME_SYMBOLS);
+            format!("{number}{gap}{binary}{between}{again}{offset}{symbol}")
+        };
+        if at % 3 == 1 {
+            let piece = pick(&mut random, FRAME_PIECES);
+            let boundaries: Vec<usize> = line
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain([line.len()])
+                .collect();
+            let index = boundaries[random.gen_range(0..boundaries.len())];
+            line.insert_str(index, piece);
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// One of a slot's pieces, at random.
+fn pick(random: &mut StdRng, slot: &[&'static str]) -> &'static str {
+    slot[random.gen_range(0..slot.len())]
+}
 
 #[test]
 fn an_image_line_is_read_as_the_patterns_read_it_on_a_hundred_thousand_drawn_lines() -> TestResult {
@@ -470,25 +559,20 @@ fn a_frame_line_is_read_as_the_patterns_read_it_on_sixty_thousand_drawn_lines() 
     let patterns = patterns()?;
     let mut differences: Vec<String> = Vec::new();
     let (mut frames, mut with_address, mut with_symbol) = (0, 0, 0);
-    let mut seed = 9924;
-    for prefix in FRAME_PREFIXES {
-        for ending in FRAME_ENDINGS {
-            seed += 1;
-            for text in generated_texts(2_000, seed, FRAME_PIECES, 7) {
-                let line = format!("{prefix}{text}{ending}");
-                let expected = frame_as_the_patterns_read_it(&patterns, &line, 5)?;
-                if let Some(frame) = &expected {
-                    frames += 1;
-                    if frame.address.is_some() {
-                        with_address += 1;
-                    }
-                    if frame.symbol.is_some() {
-                        with_symbol += 1;
-                    }
+    for seed in 0..3 {
+        for line in drawn_frame_lines(20_000, 9924 + seed) {
+            let expected = frame_as_the_patterns_read_it(&patterns, &line, 5)?;
+            if let Some(frame) = &expected {
+                frames += 1;
+                if frame.address.is_some() {
+                    with_address += 1;
                 }
-                if read_apple_frame_line(&line, 5) != expected {
-                    differences.push(format!("{line:?}"));
+                if frame.symbol.is_some() {
+                    with_symbol += 1;
                 }
+            }
+            if read_apple_frame_line(&line, 5) != expected {
+                differences.push(format!("{line:?}"));
             }
         }
     }
@@ -496,11 +580,12 @@ fn a_frame_line_is_read_as_the_patterns_read_it_on_sixty_thousand_drawn_lines() 
         differences.iter().take(20).collect::<Vec<_>>(),
         Vec::<&String>::new()
     );
-    // Frames of every kind are among them: by address, by name twice over, with a symbol.
-    assert!(frames > 3000, "{frames}");
-    assert!(with_address > 1000, "{with_address}");
-    assert!(frames - with_address > 300, "{frames} {with_address}");
-    assert!(with_symbol > 300, "{with_symbol}");
+    // Frames of every kind are among them, many times over: by address, by name twice over,
+    // with a symbol.
+    assert!(
+        with_address > 3000 && frames - with_address > 3000 && with_symbol > 3000,
+        "{frames} {with_address} {with_symbol}"
+    );
     Ok(())
 }
 
