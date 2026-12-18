@@ -29,7 +29,8 @@ use ou_monitor::evaluator::{
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
     criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression, MonitorRecords,
-    OpenRecord, Opening, ProjectStates, RecordKind, RecordsError, Resolving, StateRow,
+    OpenRecord, Opening, ProjectStates, RecordEvidence, RecordKind, RecordsError, Resolving,
+    StateRow,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
