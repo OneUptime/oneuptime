@@ -17,9 +17,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The issue that tracks Fix in code on a saving, which this server does not do yet.
-pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14929";
-
 /// How long the AWS identity read from STS is kept (Node's `IDENTITY_CACHE_MS`).
 pub const AWS_IDENTITY_KEPT: Duration = Duration::from_secs(60 * 60);
 /// After the identity could not be read, when it is asked again (`FAILURE_CACHE_MS`).

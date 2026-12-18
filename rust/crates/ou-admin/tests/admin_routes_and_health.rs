@@ -3708,3 +3708,93 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn global_probes_that_stopped_are_read_with_what_they_leave_of_their_monitors() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Probes Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("probes-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "priority") VALUES ($1, NOW(), NOW(), 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (only_eu, both) = (Uuid::new_v4(), Uuid::new_v4());
+    for (monitor, slug) in [(only_eu, "only-eu"), (both, "both")] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId") VALUES ($1, NOW(), NOW(), 1, $2, $3, $3, 'Website', $4)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(slug)
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+    }
+    let (us, eu, never, old) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query(
+        r#"
+        INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+        VALUES ($1, NOW(), NOW(), 1, 'k1', 'Probe-US', 'probe-us', '18.7.0', true, 'connected', NOW()),
+               ($2, NOW(), NOW(), 1, 'k2', 'Probe-EU', 'probe-eu', '18.7.0', true, 'disconnected', NOW() - INTERVAL '10 minutes'),
+               ($3, NOW(), NOW(), 1, 'k3', 'Never', 'never', '18.7.0', true, 'disconnected', NULL),
+               ($4, NOW(), NOW(), 1, 'k4', 'Old key', 'old-key', '18.7.0', true, 'disconnected', NOW() - INTERVAL '40 days')
+        "#,
+    )
+    .bind(us)
+    .bind(eu)
+    .bind(never)
+    .bind(old)
+    .execute(&pool)
+    .await?;
+    // The EU probe checks both monitors; the US probe, which reports, one of them.
+    for (probe, monitor) in [(eu, only_eu), (eu, both), (us, both)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("_id", "createdAt", "updatedAt", "version", "projectId", "probeId", "monitorId", "isEnabled")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(probe)
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
+    }
+
+    let facts = ou_admin::global_probes_disconnected::read_global_probes_disconnected(
+        &pool,
+        chrono::Utc::now(),
+    )
+    .await?;
+    assert_eq!(
+        facts
+            .reporting
+            .iter()
+            .map(|probe| probe.id)
+            .collect::<Vec<_>>(),
+        vec![us]
+    );
+    // Never reported: not stopped; a month silent with no monitor: a row left behind.
+    assert_eq!(facts.disconnected.len(), 1, "{facts:?}");
+    let stopped = &facts.disconnected[0];
+    assert_eq!((stopped.id, stopped.name.as_str()), (eu, "Probe-EU"));
+    assert_eq!((stopped.monitors, stopped.unchecked), (2, 1));
+    Ok(())
+}
