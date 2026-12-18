@@ -16,6 +16,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBacke
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
@@ -148,6 +149,11 @@ pub struct ExecutorDeps {
     /// the Admin Dashboard pages its plugins draw are opened from what master
     /// admins are told.
     pub is_enterprise_edition: bool,
+    /// Which Enterprise features work now (Node's `EnterpriseEdition.isFeatureActive`): what
+    /// asks before a page or a notification reaches a custom channel, and before OneUptime
+    /// Health or the Outage Notifications speak of one. None where none is set, as on the
+    /// Community Edition.
+    pub enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
     /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
     /// says so, where none is set.
@@ -199,6 +205,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("trial_gate", &self.trial_gate)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
+            .field("enterprise_features", &self.enterprise_features)
             .field("has_claims", &self.claims.is_some())
             .field("telemetry_importer", &self.telemetry_importer)
             .finish_non_exhaustive()
@@ -224,6 +231,7 @@ impl ExecutorDeps {
             on_call_policy_starter: None,
             installation_health: None,
             is_enterprise_edition: false,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             workspace_user_groups: None,
             workspace_bot_posts: None,
@@ -328,6 +336,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_enterprise_edition(mut self, is_enterprise_edition: bool) -> Self {
         self.is_enterprise_edition = is_enterprise_edition;
+        self
+    }
+
+    /// The same stores, asking `features` which Enterprise features work now.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 

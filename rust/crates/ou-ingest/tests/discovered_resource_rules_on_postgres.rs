@@ -1,0 +1,98 @@
+//! What ingest creates with SQL of its own takes its project's label and owner rules (#14664),
+//! as Node's services applied them to what ingest created through them (`applyRulesTo<Resource>`
+//! in each `onCreateSuccess`): a Kubernetes cluster its costs name first, the service a source
+//! map is uploaded for, and the RUM application a session replay names first - once, as each is
+//! made. Over a real PostgreSQL holding the Node release's schema (`OU_TEST_PG_URL`; skipped
+//! without it unless `OU_TEST_REQUIRE_SERVICES=1`).
+
+use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayPolicySource};
+use ou_ingest::secondary_decoders::resolve_kubernetes_cluster_id;
+use ou_ingest::source_maps::{PgSourceMapsStore, SourceMapsStore};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
+use serde_json::json;
+use sqlx::PgPool;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+
+async fn project(pool: &PgPool) -> TestResult {
+    let row = json!({ "_id": PROJECT, "name": "Ingest", "slug": "ingest" });
+    seed(pool, PROJECT, "Project", row).await?;
+    Ok(())
+}
+
+/// A cluster Kubernetes costs name first takes its project's rules as it is made, and not
+/// again when its costs name it another time.
+#[tokio::test]
+async fn a_cluster_kubernetes_costs_add_takes_its_projects_rules() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let rules = rules_for_every_new(&pool, PROJECT, "KubernetesCluster").await?;
+    let cluster = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "prod-eu").await;
+    assert_eq!(
+        ruled(&pool, "KubernetesCluster", &cluster).await?,
+        took(&rules)
+    );
+    // Written later, a rule does not reach the cluster when its costs name it again.
+    let later = rules_for_every_new(&pool, PROJECT, "KubernetesCluster").await?;
+    let again = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "PROD-EU").await;
+    assert_eq!(again, cluster);
+    let (labels, owners) = ruled(&pool, "KubernetesCluster", &cluster).await?;
+    assert!(!labels
+        .iter()
+        .any(|label| Some(label) == later.label.as_ref()));
+    assert!(!owners.iter().any(|(owner, _)| *owner == later.owner));
+    Ok(())
+}
+
+/// The service a source map is uploaded for, made as it is named first, takes its project's
+/// rules.
+#[tokio::test]
+async fn a_service_a_source_map_adds_takes_its_projects_rules() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let rules = rules_for_every_new(&pool, PROJECT, "Service").await?;
+    let store = PgSourceMapsStore::new(
+        pool.clone(),
+        BlobStore::from_config(&BlobBackendConfig::Memory)?,
+    );
+    let service = store
+        .resolve_or_create_service(PROJECT, "web-frontend")
+        .await?;
+    assert_eq!(ruled(&pool, "Service", &service).await?, took(&rules));
+    Ok(())
+}
+
+/// The RUM application a session replay names first takes its project's rules as it is made.
+#[tokio::test]
+async fn a_rum_application_replay_adds_takes_its_projects_rules() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let rules = rules_for_every_new(&pool, PROJECT, "RumApplication").await?;
+    let source = PgSessionReplayPolicySource::new(pool.clone());
+    source.create_application(PROJECT, "shop").await?;
+    let app: String = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "RumApplication" WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ruled(&pool, "RumApplication", &app).await?, took(&rules));
+    // Found again: made once.
+    source.create_application(PROJECT, "SHOP").await?;
+    let apps: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RumApplication" WHERE "projectId" = $1::uuid"#)
+            .bind(PROJECT)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(apps, 1);
+    Ok(())
+}

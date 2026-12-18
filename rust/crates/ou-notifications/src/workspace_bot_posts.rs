@@ -56,6 +56,8 @@ use crate::slack::{
 use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
 };
+use crate::workspace_app_health::MicrosoftTeamsPostOutcome;
+use crate::workspace_app_outcomes;
 use crate::workspace_connection::{read_project_auth, ProjectAuth};
 use crate::workspace_refusal::{
     channel_not_found_reason, describe_matrix_refusal, describe_mattermost_refusal,
@@ -322,6 +324,55 @@ impl PostedParts {
             self.first = Some(message_id.clone());
         }
         self.last = message_id;
+    }
+}
+
+/// The longest Bot Framework answer a refusal of the bot keeps (`MAX_CODE_LENGTH`).
+const MAX_BOT_REFUSAL_LENGTH: usize = 200;
+
+/// The Bot Framework refusing the server's own Teams bot itself - a 401,
+/// `BotNotRegistered`: an app ID that is not the Azure Bot's, an Azure Bot
+/// deleted or of another type - whichever project's post found it out
+/// (#13054, `WorkspacePostRefusalUtil.ofMicrosoftTeams` with the `App`
+/// scope): its status and code, `403 BotNotRegistered`. Microsoft Entra ID
+/// refusing the app's credentials is the token request's to tell, and any
+/// other refusal is a project's connection's or a channel's.
+fn teams_bot_refusal(error: &TeamsError) -> Option<String> {
+    let TeamsError::Api {
+        status_code,
+        code,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    if message.contains("AADSTS") {
+        return None;
+    }
+    let code = code.as_deref().unwrap_or_default().trim();
+    let family = microsoft_teams_family(Some(*status_code), code, message)?;
+    if !family.codes.contains(&"BotNotRegistered") {
+        return None;
+    }
+    let answer = [status_code.to_string(), code.to_string()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(answer.chars().take(MAX_BOT_REFUSAL_LENGTH).collect())
+}
+
+/// How the bot's posts of a message to one conversation went, told to
+/// OneUptime Health (#13054): a post that went out says the Bot Framework
+/// takes the bot, and clears a refusal; a refusal of the bot itself says it
+/// does not, for every project. Told, never waited for.
+fn tell_teams_post(is_posted: bool, error: Option<&TeamsError>) {
+    if is_posted {
+        let _ = workspace_app_outcomes::microsoft_teams_post(MicrosoftTeamsPostOutcome::Posted);
+    } else if let Some(refusal) = error.and_then(teams_bot_refusal) {
+        let _ = workspace_app_outcomes::microsoft_teams_post(MicrosoftTeamsPostOutcome::Refused(
+            refusal,
+        ));
     }
 }
 
@@ -1680,16 +1731,23 @@ impl WorkspaceBotPosts {
                 self.teams
                     .send_card(&service_url, conversation_id, &token, card, text)
             };
-            let activity = match send(&card.shown).await {
+            let sent = match send(&card.shown).await {
                 Err(err)
                     if card.shown != card.without_images && err.may_be_refused_for_images() =>
                 {
-                    send(&card.without_images).await?
+                    send(&card.without_images).await
                 }
-                sent => sent?,
+                sent => sent,
             };
-            parts.add(activity);
+            match sent {
+                Ok(activity) => parts.add(activity),
+                Err(err) => {
+                    tell_teams_post(parts.first.is_some(), Some(&err));
+                    return Err(err);
+                }
+            }
         }
+        tell_teams_post(parts.first.is_some(), None);
         Ok(parts)
     }
 
@@ -2453,6 +2511,52 @@ pub(crate) fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bot_framework_refusing_the_bot_is_the_servers_app_and_nothing_else_is() {
+        let api = |status_code: u16, code: Option<&str>, message: &str| TeamsError::Api {
+            status_code,
+            code: code.map(str::to_string),
+            message: message.to_string(),
+        };
+        assert_eq!(
+            teams_bot_refusal(&api(401, None, "{}")),
+            Some("401".to_string())
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(
+                403,
+                Some("BotNotRegistered"),
+                r#"{"error":{"code":"BotNotRegistered","message":"Bot is not registered"}}"#
+            )),
+            Some("403 BotNotRegistered".to_string())
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(401, Some("Unauthorized"), "")),
+            Some("401 Unauthorized".to_string())
+        );
+        // A team the app is not in, an admin's switch, Entra's refusal: not the bot's.
+        assert_eq!(
+            teams_bot_refusal(&api(403, Some("BotDisabledByAdmin"), "")),
+            None
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(
+                403,
+                None,
+                "The bot is not part of the conversation roster."
+            )),
+            None
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(401, None, "AADSTS7000222: secret expired")),
+            None
+        );
+        assert_eq!(
+            teams_bot_refusal(&TeamsError::Transport("reset".to_string())),
+            None
+        );
+    }
 
     #[test]
     fn a_card_draws_titles_and_markdown_and_no_divider() {

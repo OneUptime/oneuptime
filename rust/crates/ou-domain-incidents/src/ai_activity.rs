@@ -5,11 +5,13 @@
 //!
 //! Shapes match `packages/Common/Types/AI/{IncidentAlertAiLogs,IncidentAlertAiInsights,AiActivityInsights,AiOutcomes}.ts`.
 
+use crate::ai_outcomes_data_security::{count_data_security_outcomes, DataSecurityOutcomeRows};
+use crate::setup_health::model::locale_compare;
 use crate::state::{
     AiActivityLogEntry, AiActivityStoreExtras, AiHeldPageRow, AiPullRequestFixRow, AlertRecord,
     IncidentRecord,
 };
-use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveTime, SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -180,11 +182,6 @@ fn log_kind_rank(kind: &str) -> usize {
         .iter()
         .position(|k| *k == kind)
         .unwrap_or(LOG_KIND_ORDER.len())
-}
-
-fn is_valid_web_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.starts_with("https://") || trimmed.starts_with("http://")
 }
 
 /// Builds the `IncidentAlertAiLogs` JSON response for `POST /ai-activity/{incident,alert}/logs`.
@@ -1393,34 +1390,100 @@ fn build_resource_hotspots(
         .collect()
 }
 
-fn week_start_utc(at: DateTime<Utc>) -> DateTime<Utc> {
-    let days_from_monday = i64::from(at.weekday().num_days_from_monday());
-    let monday = at.date_naive() - Duration::days(days_from_monday);
-    Utc.from_utc_datetime(&monday.and_hms_opt(0, 0, 0).unwrap_or_default())
+/// `AiOutcomesBuilder.getWindowStart`: the window's first moment - `AI_OUTCOMES_WEEK_COUNT` whole
+/// weeks of UTC days, the last of them ending with today.
+pub fn outcomes_window_start(now: DateTime<Utc>) -> DateTime<Utc> {
+    let start_of_today = Utc.from_utc_datetime(&now.date_naive().and_time(NaiveTime::MIN));
+    start_of_today + Duration::days(1) - Duration::weeks(AI_OUTCOMES_WEEK_COUNT as i64)
 }
 
-fn week_buckets(now: DateTime<Utc>) -> (DateTime<Utc>, Vec<(DateTime<Utc>, String)>) {
-    let current_monday = week_start_utc(now);
-    let mut buckets = Vec::with_capacity(AI_OUTCOMES_WEEK_COUNT);
-    for i in (0..AI_OUTCOMES_WEEK_COUNT).rev() {
-        let start = current_monday - Duration::weeks(i as i64);
-        let label = start.format("%Y-%m-%d").to_string();
-        buckets.push((start, label));
+/// `AiOutcomesBuilder.getWeekIndex`: which week of the window that starts at `window_start` a
+/// moment falls in, or `None` outside it.
+pub fn outcomes_week_index(window_start: DateTime<Utc>, at: DateTime<Utc>) -> Option<usize> {
+    let offset = at.timestamp_millis() - window_start.timestamp_millis();
+    if offset < 0 {
+        return None;
     }
-    let window_start = buckets.first().map_or(current_monday, |(dt, _)| *dt);
-    (window_start, buckets)
+    let index = usize::try_from(offset / Duration::weeks(1).num_milliseconds()).ok()?;
+    (index < AI_OUTCOMES_WEEK_COUNT).then_some(index)
 }
 
-fn subject_is_readable(
+/// `AiOutcomesBuilder.isInWindow`: whether a moment falls in the window that ends at `now`.
+pub fn is_in_outcomes_window(now: DateTime<Utc>, at: DateTime<Utc>) -> bool {
+    outcomes_week_index(outcomes_window_start(now), at).is_some()
+}
+
+/// The first day of each week of the window that starts at `window_start`, `YYYY-MM-DD` (UTC),
+/// oldest first.
+fn outcomes_week_starts(window_start: DateTime<Utc>) -> Vec<String> {
+    (0..AI_OUTCOMES_WEEK_COUNT)
+        .map(|index| {
+            (window_start + Duration::weeks(index as i64))
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .collect()
+}
+
+/// Whether `c` is space JavaScript's `trim` takes away.
+fn is_js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// `clipText` of the AI Results records: the text trimmed, and cut with an ellipsis when it is
+/// longer than `max_length` - counted, and cut, as JavaScript counts a string, in UTF-16 units.
+pub fn outcomes_clip_text(text: &str, max_length: usize) -> Option<String> {
+    let trimmed = text.trim_matches(is_js_space);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = trimmed.encode_utf16().collect();
+    if units.len() <= max_length {
+        return Some(trimmed.to_string());
+    }
+    let cut = String::from_utf16_lossy(&units[..max_length.saturating_sub(1)]);
+    Some(format!("{}…", cut.trim_end_matches(is_js_space)))
+}
+
+/// A link only when it is a web address (`toWebUrl`: `/^https?:\/\//i`), as stored.
+fn outcomes_web_url(url: &str) -> Option<&str> {
+    crate::ai_outcomes_data_security::is_web_address(url).then_some(url)
+}
+
+/// Whether a row's incident or alert is one the caller may read (`isReadable`): a row about
+/// neither is not.
+fn subject_key_is_readable(
     kind: Option<&str>,
     id: Option<&str>,
     subjects: &HashMap<(String, String), ReadableSubject>,
 ) -> bool {
     match (kind, id) {
         (Some(k), Some(i)) => subjects.contains_key(&(k.to_ascii_lowercase(), i.to_lowercase())),
-        (None, None) => true,
         _ => false,
     }
+}
+
+/// Whether a fix pull request counts for the caller: one about an incident or alert when they
+/// may read it, as a fix OneUptime AI ran does; one about neither (an exception's, an insight's)
+/// as it always was.
+fn subject_is_readable(
+    kind: Option<&str>,
+    id: Option<&str>,
+    subjects: &HashMap<(String, String), ReadableSubject>,
+) -> bool {
+    match (kind, id) {
+        (None, None) => true,
+        _ => subject_key_is_readable(kind, id, subjects),
+    }
+}
+
+/// Whether an investigation completed: the outcomes count completed investigations alone
+/// (`AIRunStatus.Completed`). An entry with no status is a finished one.
+fn is_completed_investigation(entry: &AiActivityLogEntry) -> bool {
+    entry
+        .status
+        .as_deref()
+        .is_none_or(|status| status.trim().eq_ignore_ascii_case("completed"))
 }
 
 /// Collects merged pull request fixes from `extras` (authoritative `AIAgentTaskPullRequest`
@@ -1461,19 +1524,119 @@ fn collect_pull_request_fixes(
     out
 }
 
-/// Builds the full `AiOutcomes` response for `POST /ai-activity/outcomes`.
+/// An investigation the outcomes count: completed, in the window, about an incident or alert the
+/// caller may read (`AiOutcomesInvestigationRow`).
+struct CountedInvestigation {
+    created_at: DateTime<Utc>,
+    week: usize,
+    /// The model that wrote its answer, trimmed; `""` before OneUptime recorded it
+    /// (`AI_OUTCOMES_UNKNOWN_MODEL`).
+    model_name: String,
+    subject: (String, String),
+    outcome: Option<&'static str>,
+}
+
+/// What went well and what was counted, model by model (`ModelTally`).
+#[derive(Default)]
+struct ModelTally(Vec<(String, usize, usize)>);
+
+impl ModelTally {
+    fn add(&mut self, model_name: &str, went_well: bool) {
+        let index = self
+            .0
+            .iter()
+            .position(|(name, _, _)| name == model_name)
+            .unwrap_or_else(|| {
+                self.0.push((model_name.to_string(), 0, 0));
+                self.0.len() - 1
+            });
+        let (_, value, total) = &mut self.0[index];
+        *total += 1;
+        if went_well {
+            *value += 1;
+        }
+    }
+
+    /// The most counted first, by name among equals; work with no model last.
+    fn results(mut self) -> Value {
+        self.0.sort_by(|a, b| {
+            a.0.is_empty()
+                .cmp(&b.0.is_empty())
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| locale_compare(&a.0, &b.0))
+        });
+        Value::Array(
+            self.0
+                .into_iter()
+                .map(|(model_name, value, total)| {
+                    json!({ "modelName": model_name, "value": value, "total": total })
+                })
+                .collect(),
+        )
+    }
+}
+
+/// `getModelChanges`: the weeks OneUptime AI's investigations changed model - a week whose main
+/// model (the one that ran most of its investigations) is not the main model of the last week
+/// before it that had one. A tie keeps the model the weeks before ran on, when it is one of
+/// them. Investigations with no model recorded say nothing either way.
+fn model_changes(investigations: &[CountedInvestigation], week_starts: &[String]) -> Vec<Value> {
+    let mut counts_by_week: BTreeMap<usize, BTreeMap<&str, usize>> = BTreeMap::new();
+    for investigation in investigations {
+        if investigation.model_name.is_empty() {
+            continue;
+        }
+        *counts_by_week
+            .entry(investigation.week)
+            .or_default()
+            .entry(investigation.model_name.as_str())
+            .or_default() += 1;
+    }
+    let mut changes = Vec::new();
+    let mut previous: Option<&str> = None;
+    for (week, counts) in counts_by_week {
+        let most = counts.values().copied().max().unwrap_or(0);
+        // A `BTreeMap` lists its models in order: the leaders sorted.
+        let leaders: Vec<&str> = counts
+            .iter()
+            .filter(|(_, count)| **count == most)
+            .map(|(model_name, _)| *model_name)
+            .collect();
+        let Some(first) = leaders.first().copied() else {
+            continue;
+        };
+        let main = match previous {
+            Some(previous) if leaders.contains(&previous) => previous,
+            _ => first,
+        };
+        if previous.is_some_and(|previous| previous != main) {
+            changes.push(json!({
+                "weekStart": week_starts.get(week).cloned().unwrap_or_default(),
+                "modelName": main,
+            }));
+        }
+        previous = Some(main);
+    }
+    changes
+}
+
+/// Builds the full `AiOutcomes` response for `POST /ai-activity/outcomes`, as Node's
+/// `AiOutcomesBuilder.build` counts it: every row in the week the work started (a Data Security
+/// proposal in the week it settled), each under one outcome.
 pub fn build_outcomes_response(
     now: DateTime<Utc>,
     logs: &[AiActivityLogEntry],
     subjects: &HashMap<(String, String), ReadableSubject>,
     extras: &AiActivityStoreExtras,
     access: AiActivityAccess,
+    data_security: &DataSecurityOutcomeRows,
 ) -> Value {
-    let (window_start, buckets) = week_buckets(now);
-    let bucket_index = |at: DateTime<Utc>| -> Option<usize> {
-        let ws = week_start_utc(at).format("%Y-%m-%d").to_string();
-        buckets.iter().position(|(_, label)| *label == ws)
-    };
+    let window_start = outcomes_window_start(now);
+    let week_starts = outcomes_week_starts(window_start);
+    let week_of = |at: DateTime<Utc>| outcomes_week_index(window_start, at);
+    // The held pages, fixes and investigations of a caller who may read neither incidents nor
+    // alerts are left out (`canReadSubjects`).
+    let can_read_subjects = access.can_read_incidents || access.can_read_alerts;
 
     #[derive(Default)]
     struct WeekCounts {
@@ -1483,19 +1646,14 @@ pub fn build_outcomes_response(
         fixes_checked: usize,
         root_causes_confirmed: usize,
         root_causes_judged: usize,
-        ds_proven: usize,
-        ds_made: usize,
-        verdicts_agreed: usize,
-        verdicts_decided: usize,
-        leaks_caught: usize,
-        leaks_counted: usize,
     }
-    let mut week_data: Vec<WeekCounts> =
-        (0..buckets.len()).map(|_| WeekCounts::default()).collect();
-    let mut is_partial = false;
+    let mut week_data: Vec<WeekCounts> = (0..AI_OUTCOMES_WEEK_COUNT)
+        .map(|_| WeekCounts::default())
+        .collect();
+    let mut is_partial = data_security.is_partial;
 
-    // 1. Held pages.
-    let pages_val = if access.can_read_pages {
+    // 1. Held pages: each about an incident or alert the caller may read.
+    let pages_val = if access.can_read_pages && can_read_subjects {
         let mut resolved_by_ai = 0usize;
         let mut recovered = 0usize;
         let mut handled = 0usize;
@@ -1507,10 +1665,10 @@ pub fn build_outcomes_response(
             is_partial = true;
         }
         for row in &extras.held_pages {
-            if row.created_at < window_start || row.created_at > now {
+            let Some(week) = week_of(row.created_at) else {
                 continue;
-            }
-            if !subject_is_readable(
+            };
+            if !subject_key_is_readable(
                 row.subject_kind.as_deref(),
                 row.subject_id.as_deref(),
                 subjects,
@@ -1530,12 +1688,11 @@ pub fn build_outcomes_response(
                 "holding" => holding += 1,
                 _ => {}
             }
+            // Still held: counted as held, in no week yet.
             if outcome != "holding" {
-                if let Some(idx) = bucket_index(row.created_at) {
-                    week_data[idx].pages_held += 1;
-                    if outcome == "resolvedByAi" {
-                        week_data[idx].pages_avoided += 1;
-                    }
+                week_data[week].pages_held += 1;
+                if outcome == "resolvedByAi" {
+                    week_data[week].pages_avoided += 1;
                 }
             }
         }
@@ -1552,48 +1709,33 @@ pub fn build_outcomes_response(
         Value::Null
     };
 
-    // 2. Investigations (root causes) + index by subject for model attribution on fixes.
-    type SubjectModelEvents = HashMap<(String, String), Vec<(DateTime<Utc>, String)>>;
-    let mut inv_by_subject: SubjectModelEvents = HashMap::new();
-    let mut rc_by_model: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut week_models: Vec<(usize, DateTime<Utc>, String)> = Vec::new();
-    let root_causes_val = if access.can_read_incidents || access.can_read_alerts {
+    // 2. Investigations (root causes): the completed ones of the window.
+    let mut investigations: Vec<CountedInvestigation> = Vec::new();
+    let root_causes_val = if can_read_subjects {
         let mut confirmed = 0usize;
         let mut partial = 0usize;
         let mut wrong = 0usize;
         let mut judged_by_people = 0usize;
-        let mut completed = 0usize;
         let mut scanned = 0usize;
         for entry in logs {
             if canonical_log_kind(&entry.kind) != "Investigation"
-                || entry.created_at < window_start
-                || entry.created_at > now
+                || !is_completed_investigation(entry)
             {
                 continue;
             }
-            let sk = (
+            let Some(week) = week_of(entry.created_at) else {
+                continue;
+            };
+            let subject = (
                 entry.subject_kind.to_lowercase(),
                 entry.subject_id.to_lowercase(),
             );
-            if !subjects.contains_key(&sk) {
+            if !subjects.contains_key(&subject) {
                 continue;
             }
             scanned += 1;
-            let model_name = entry.model.trim().to_string();
-            inv_by_subject
-                .entry(sk)
-                .or_default()
-                .push((entry.created_at, model_name.clone()));
-            if let Some(idx) = bucket_index(entry.created_at) {
-                if !model_name.is_empty() {
-                    week_models.push((idx, entry.created_at, model_name.clone()));
-                }
-            }
-            let st = entry.status.as_deref().unwrap_or("Completed");
-            if st.eq_ignore_ascii_case("completed") {
-                completed += 1;
-            }
-            if let Some(outcome) = classify_root_cause_outcome(entry) {
+            let outcome = classify_root_cause_outcome(entry);
+            if let Some(outcome) = outcome {
                 match outcome {
                     "confirmed" => confirmed += 1,
                     "partial" => partial += 1,
@@ -1607,18 +1749,18 @@ pub fn build_outcomes_response(
                 {
                     judged_by_people += 1;
                 }
-                if let Some(idx) = bucket_index(entry.created_at) {
-                    week_data[idx].root_causes_judged += 1;
-                    if outcome == "confirmed" {
-                        week_data[idx].root_causes_confirmed += 1;
-                    }
-                }
-                let m = rc_by_model.entry(model_name).or_insert((0, 0));
-                m.1 += 1;
+                week_data[week].root_causes_judged += 1;
                 if outcome == "confirmed" {
-                    m.0 += 1;
+                    week_data[week].root_causes_confirmed += 1;
                 }
             }
+            investigations.push(CountedInvestigation {
+                created_at: entry.created_at,
+                week,
+                model_name: entry.model.trim().to_string(),
+                subject,
+                outcome,
+            });
         }
         if scanned >= AI_OUTCOMES_SCAN_LIMIT {
             is_partial = true;
@@ -1628,44 +1770,49 @@ pub fn build_outcomes_response(
             "partial": partial,
             "wrong": wrong,
             "judgedByPeople": judged_by_people,
-            "completed": completed,
+            "completed": scanned,
         })
     } else {
         Value::Null
     };
 
-    for runs in inv_by_subject.values_mut() {
-        runs.sort_by_key(|(at, _)| *at);
-    }
-    let model_for_subject_before =
-        |sk: &(String, String), before: DateTime<Utc>| -> Option<String> {
-            inv_by_subject
-                .get(sk)?
-                .iter()
-                .rev()
-                .find(|(at, _)| *at <= before)
-                .map(|(_, m)| m.clone())
-        };
-    let mut fix_by_model: HashMap<String, (usize, usize)> = HashMap::new();
+    // The investigation a fix came from (`getSourceInvestigationFinder`): the latest one of its
+    // incident or alert, counted here, that started before the fix did.
+    let source_model = |subject: &(String, String), fix_started_at: DateTime<Utc>| {
+        investigations
+            .iter()
+            .filter(|investigation| {
+                investigation.subject == *subject && investigation.created_at <= fix_started_at
+            })
+            .fold(
+                None::<&CountedInvestigation>,
+                |source, investigation| match source {
+                    Some(source) if source.created_at >= investigation.created_at => Some(source),
+                    _ => Some(investigation),
+                },
+            )
+            .map(|investigation| investigation.model_name.clone())
+    };
+    let mut fix_models = ModelTally::default();
 
-    // 3. Remediation fixes.
-    let remediation_val = if access.can_read_fixes {
+    // 3. Remediation fixes: each about an incident or alert the caller may read.
+    let remediation_val = if access.can_read_fixes && can_read_subjects {
         let mut verified = 0usize;
         let mut failed = 0usize;
         let mut pending = 0usize;
         let mut skipped = 0usize;
         for entry in logs {
-            if canonical_log_kind(&entry.kind) != "Fix"
-                || entry.created_at < window_start
-                || entry.created_at > now
-            {
+            if canonical_log_kind(&entry.kind) != "Fix" {
                 continue;
             }
-            let sk = (
+            let Some(week) = week_of(entry.created_at) else {
+                continue;
+            };
+            let subject = (
                 entry.subject_kind.to_lowercase(),
                 entry.subject_id.to_lowercase(),
             );
-            if !subjects.contains_key(&sk) {
+            if !subjects.contains_key(&subject) {
                 continue;
             }
             let Some(outcome) = classify_remediation_outcome(entry) else {
@@ -1679,18 +1826,12 @@ pub fn build_outcomes_response(
                 _ => {}
             }
             if matches!(outcome, "verified" | "failed") {
-                if let Some(idx) = bucket_index(entry.created_at) {
-                    week_data[idx].fixes_checked += 1;
-                    if outcome == "verified" {
-                        week_data[idx].fixes_verified += 1;
-                    }
+                week_data[week].fixes_checked += 1;
+                if outcome == "verified" {
+                    week_data[week].fixes_verified += 1;
                 }
-                if let Some(model_name) = model_for_subject_before(&sk, entry.created_at) {
-                    let m = fix_by_model.entry(model_name).or_insert((0, 0));
-                    m.1 += 1;
-                    if outcome == "verified" {
-                        m.0 += 1;
-                    }
+                if let Some(model_name) = source_model(&subject, entry.created_at) {
+                    fix_models.add(&model_name, outcome == "verified");
                 }
             }
         }
@@ -1711,11 +1852,11 @@ pub fn build_outcomes_response(
             is_partial = true;
         }
         let mut totals = [0usize; 5]; // verified, regressed, watching, awaitingDeploy, unverifiable
-        let mut by_check: BTreeMap<String, [usize; 5]> = BTreeMap::new();
+        let mut by_check: Vec<(String, [usize; 5])> = Vec::new();
         for pr in &pr_rows {
-            if pr.created_at < window_start || pr.created_at > now {
+            let Some(week) = week_of(pr.created_at) else {
                 continue;
-            }
+            };
             if !subject_is_readable(
                 pr.subject_kind.as_deref(),
                 pr.subject_id.as_deref(),
@@ -1735,35 +1876,42 @@ pub fn build_outcomes_response(
                 _ => continue,
             };
             totals[idx_o] += 1;
+            // A row with no check is an exception's fix, watched before the column existed.
             let check = pr
                 .production_check
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Exception")
-                .to_string();
-            by_check.entry(check).or_insert([0; 5])[idx_o] += 1;
+                .unwrap_or("Exception");
+            match by_check.iter_mut().find(|(name, _)| name == check) {
+                Some((_, counts)) => counts[idx_o] += 1,
+                None => {
+                    let mut counts = [0usize; 5];
+                    counts[idx_o] += 1;
+                    by_check.push((check.to_string(), counts));
+                }
+            }
 
             if matches!(outcome, "verified" | "regressed") {
-                if let Some(idx) = bucket_index(pr.created_at) {
-                    week_data[idx].fixes_checked += 1;
-                    if outcome == "verified" {
-                        week_data[idx].fixes_verified += 1;
-                    }
+                week_data[week].fixes_checked += 1;
+                if outcome == "verified" {
+                    week_data[week].fixes_verified += 1;
                 }
                 if let (Some(sk_kind), Some(sk_id)) = (&pr.subject_kind, &pr.subject_id) {
-                    let sk = (sk_kind.to_lowercase(), sk_id.to_lowercase());
-                    let ref_time = pr.fix_started_at.unwrap_or(pr.created_at);
-                    if let Some(model_name) = model_for_subject_before(&sk, ref_time) {
-                        let m = fix_by_model.entry(model_name).or_insert((0, 0));
-                        m.1 += 1;
-                        if outcome == "verified" {
-                            m.0 += 1;
-                        }
+                    let subject = (sk_kind.to_lowercase(), sk_id.to_lowercase());
+                    let fix_started_at = pr.fix_started_at.unwrap_or(pr.created_at);
+                    if let Some(model_name) = source_model(&subject, fix_started_at) {
+                        fix_models.add(&model_name, outcome == "verified");
                     }
                 }
             }
         }
+        // Every kind with one counted, the most checked first.
+        by_check.sort_by(|a, b| {
+            (b.1[0] + b.1[1])
+                .cmp(&(a.1[0] + a.1[1]))
+                .then_with(|| locale_compare(&a.0, &b.0))
+        });
         let kinds_out: Vec<Value> = by_check
             .into_iter()
             .map(|(check, c)| {
@@ -1791,89 +1939,32 @@ pub fn build_outcomes_response(
         (Value::Null, Value::Null)
     };
 
-    // 5. Models breakdown (gated by LlmLog read permission).
+    // 5. Models: named only to a caller who may read the project's AI Logs (`LlmLog`).
     let models_val = if access.can_read_models {
-        let mut rc_list: Vec<(String, usize, usize)> = rc_by_model
-            .into_iter()
-            .map(|(m, (v, t))| (m, v, t))
-            .collect();
-        rc_list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-
-        let mut fx_list: Vec<(String, usize, usize)> = fix_by_model
-            .into_iter()
-            .map(|(m, (v, t))| (m, v, t))
-            .collect();
-        fx_list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-
-        // Detect week-over-week model switches.
-        week_models.sort_by_key(|a| a.1);
-        let mut seen_models: HashSet<String> = HashSet::new();
-        let mut changes: Vec<Value> = Vec::new();
-        for (idx, _, m) in week_models {
-            if seen_models.is_empty() {
-                seen_models.insert(m);
-            } else if seen_models.insert(m.clone()) {
-                changes.push(json!({
-                    "weekStart": buckets[idx].1,
-                    "modelName": m,
-                }));
+        let mut root_cause_models = ModelTally::default();
+        for investigation in &investigations {
+            if let Some(outcome) = investigation.outcome {
+                root_cause_models.add(&investigation.model_name, outcome == "confirmed");
             }
         }
         json!({
-            "rootCauses": rc_list
-                .into_iter()
-                .map(|(m, v, t)| json!({ "modelName": m, "value": v, "total": t }))
-                .collect::<Vec<_>>(),
-            "fixes": fx_list
-                .into_iter()
-                .map(|(m, v, t)| json!({ "modelName": m, "value": v, "total": t }))
-                .collect::<Vec<_>>(),
-            "changes": changes,
+            "rootCauses": root_cause_models.results(),
+            "fixes": fix_models.results(),
+            "changes": model_changes(&investigations, &week_starts),
         })
     } else {
         Value::Null
     };
 
-    // 6. Data Security / Issue Verdicts / Leaks (empty-zero when permitted, null when not).
-    let data_security_val = if access.can_read_data_security_proposals {
-        json!({
-            "issuesAnalyzed": if access.can_read_data_security_decisions { json!(0) } else { Value::Null },
-            "changes": { "proven": 0, "waiting": 0, "undone": 0, "failed": 0 },
-            "proposals": { "approved": 0, "dismissed": 0 },
-            "kinds": [],
-            "medianMinutesToCheckPassed": Value::Null,
-            "issuesCheckPassed": 0,
-        })
-    } else {
-        Value::Null
-    };
-    let issue_verdicts_val = if access.can_read_data_security_issues {
-        json!({
-            "agreed": 0,
-            "disagreed": 0,
-            "waiting": 0,
-            "cannotTell": 0,
-            "real": 0,
-            "likelyByDesign": 0,
-            "likelyWrongFinding": 0,
-        })
-    } else {
-        Value::Null
-    };
-    let leaks_val = if access.can_read_data_security_issues && access.can_read_code_repositories {
-        json!({
-            "fixed": 0,
-            "open": 0,
-            "foundAfter": 0,
-        })
-    } else {
-        Value::Null
-    };
+    // 6. Data Security, its verdicts on issues and the leaks caught
+    // (`crate::ai_outcomes_data_security`).
+    let data_security_counts = count_data_security_outcomes(now, data_security);
 
-    let weeks_out: Vec<Value> = buckets
+    let weeks_out: Vec<Value> = week_starts
         .into_iter()
         .zip(week_data)
-        .map(|((_, week_start_str), w)| {
+        .zip(data_security_counts.weeks)
+        .map(|((week_start_str, w), ds)| {
             json!({
                 "weekStart": week_start_str,
                 "pagesAvoided": w.pages_avoided,
@@ -1882,83 +1973,87 @@ pub fn build_outcomes_response(
                 "fixesChecked": w.fixes_checked,
                 "rootCausesConfirmed": w.root_causes_confirmed,
                 "rootCausesJudged": w.root_causes_judged,
-                "dataSecurityChangesProven": w.ds_proven,
-                "dataSecurityChangesMade": w.ds_made,
-                "verdictsAgreed": w.verdicts_agreed,
-                "verdictsDecided": w.verdicts_decided,
-                "leaksCaught": w.leaks_caught,
-                "leaksCounted": w.leaks_counted,
+                "dataSecurityChangesProven": ds.changes_proven,
+                "dataSecurityChangesMade": ds.changes_made,
+                "verdictsAgreed": ds.verdicts_agreed,
+                "verdictsDecided": ds.verdicts_decided,
+                "leaksCaught": ds.leaks_caught,
+                "leaksCounted": ds.leaks_counted,
             })
         })
         .collect();
 
     json!({
-        "windowStart": window_start.to_rfc3339(),
-        "windowEnd": now.to_rfc3339(),
+        "windowStart": node_iso(window_start),
+        "windowEnd": node_iso(now),
         "pages": pages_val,
         "remediationFixes": remediation_val,
         "pullRequestFixes": pr_fixes_val,
         "pullRequestFixKinds": pr_fix_kinds_val,
         "rootCauses": root_causes_val,
-        "dataSecurity": data_security_val,
+        "dataSecurity": data_security_counts.data_security,
         "models": models_val,
-        "issueVerdicts": issue_verdicts_val,
-        "leaks": leaks_val,
+        "issueVerdicts": data_security_counts.issue_verdicts,
+        "leaks": data_security_counts.leaks,
         "weeks": weeks_out,
         "isPartial": is_partial,
     })
 }
 
-/// Builds the `AiOutcomesRecords` response for `POST /ai-activity/outcomes/records`.
+/// A moment as Node's `toISOString` writes it: UTC, to the millisecond.
+fn node_iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Builds the `AiOutcomesRecords` response for `POST /ai-activity/outcomes/records` for the
+/// held pages, fixes, fix pull requests and investigations (Node's `readRecords`): the rows of
+/// the part that count under `outcome` in the window that ends at `window_end`, newest first
+/// (the same moment by id), `page_size` at a time. `None` when the caller may not read what the
+/// number counts; the Data Security parts are read by `crate::ai_outcomes_data_security`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_outcomes_records_response(
     part: &str,
     outcome: &str,
     window_end: DateTime<Utc>,
     skip: usize,
+    page_size: usize,
     logs: &[AiActivityLogEntry],
     subjects: &HashMap<(String, String), ReadableSubject>,
     extras: &AiActivityStoreExtras,
     access: AiActivityAccess,
-) -> Value {
-    let (window_start, _) = week_buckets(window_end);
+) -> Option<Value> {
+    let window_start = outcomes_window_start(window_end);
+    // Read up to the window's end, and counted in its weeks.
+    let in_window =
+        |at: DateTime<Utc>| at <= window_end && outcomes_week_index(window_start, at).is_some();
+    let can_read_subjects = access.can_read_incidents || access.can_read_alerts;
     let mut matched: Vec<(DateTime<Utc>, String, Value)> = Vec::new();
 
     match part {
-        "pages" if access.can_read_pages => {
+        "pages" if access.can_read_pages && can_read_subjects => {
             for row in &extras.held_pages {
-                if row.created_at < window_start || row.created_at > window_end {
+                if !in_window(row.created_at) {
                     continue;
                 }
-                if !subject_is_readable(
-                    row.subject_kind.as_deref(),
-                    row.subject_id.as_deref(),
-                    subjects,
-                ) {
+                let (Some(kind), Some(id)) = (&row.subject_kind, &row.subject_id) else {
                     continue;
-                }
+                };
+                let Some(subj) = subjects.get(&(kind.to_lowercase(), id.to_lowercase())) else {
+                    continue;
+                };
                 if classify_page_outcome(&row.outcome) != Some(outcome) {
                     continue;
                 }
                 let mut obj = Map::new();
                 obj.insert("id".to_string(), json!(row.id));
-                obj.insert("at".to_string(), json!(row.created_at.to_rfc3339()));
-                if let (Some(sk_kind), Some(sk_id)) = (&row.subject_kind, &row.subject_id) {
-                    if let Some(subj) =
-                        subjects.get(&(sk_kind.to_lowercase(), sk_id.to_lowercase()))
-                    {
-                        obj.insert("subject".to_string(), subj.to_wire());
-                    }
-                }
-                matched.push((row.created_at, row.id.clone(), Value::Object(obj)));
+                obj.insert("at".to_string(), json!(node_iso(row.created_at)));
+                obj.insert("subject".to_string(), subj.to_wire());
+                matched.push((row.created_at, row.id.to_lowercase(), Value::Object(obj)));
             }
         }
-        "remediationFixes" if access.can_read_fixes => {
+        "remediationFixes" if access.can_read_fixes && can_read_subjects => {
             for entry in logs {
-                if canonical_log_kind(&entry.kind) != "Fix"
-                    || entry.created_at < window_start
-                    || entry.created_at > window_end
-                {
+                if canonical_log_kind(&entry.kind) != "Fix" || !in_window(entry.created_at) {
                     continue;
                 }
                 let sk = (
@@ -1973,29 +2068,28 @@ pub fn build_outcomes_records_response(
                 }
                 let mut obj = Map::new();
                 obj.insert("id".to_string(), json!(entry.id));
-                obj.insert("at".to_string(), json!(entry.created_at.to_rfc3339()));
+                obj.insert("at".to_string(), json!(node_iso(entry.created_at)));
                 obj.insert("subject".to_string(), subj.to_wire());
                 if let Some(rn) = entry
                     .runbook_name
                     .as_deref()
-                    .and_then(|s| clip_text(s, AI_LOGS_TEXT_MAX_LENGTH))
+                    .and_then(|s| outcomes_clip_text(s, AI_LOGS_TEXT_MAX_LENGTH))
                 {
                     obj.insert("runbookName".to_string(), json!(rn));
                 }
-                if let Some(st) = entry
-                    .suggestion_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(st) = entry.suggestion_type.as_deref().filter(|s| !s.is_empty()) {
                     obj.insert("suggestionType".to_string(), json!(st));
                 }
-                matched.push((entry.created_at, entry.id.clone(), Value::Object(obj)));
+                matched.push((
+                    entry.created_at,
+                    entry.id.to_lowercase(),
+                    Value::Object(obj),
+                ));
             }
         }
         "pullRequestFixes" if access.can_read_pull_requests => {
             for pr in collect_pull_request_fixes(logs, extras) {
-                if pr.created_at < window_start || pr.created_at > window_end {
+                if !in_window(pr.created_at) {
                     continue;
                 }
                 if !subject_is_readable(
@@ -2010,7 +2104,7 @@ pub fn build_outcomes_records_response(
                 }
                 let mut obj = Map::new();
                 obj.insert("id".to_string(), json!(pr.id));
-                obj.insert("at".to_string(), json!(pr.created_at.to_rfc3339()));
+                obj.insert("at".to_string(), json!(node_iso(pr.created_at)));
                 if let (Some(sk_kind), Some(sk_id)) = (&pr.subject_kind, &pr.subject_id) {
                     if let Some(subj) =
                         subjects.get(&(sk_kind.to_lowercase(), sk_id.to_lowercase()))
@@ -2024,25 +2118,21 @@ pub fn build_outcomes_records_response(
                 if let Some(title) = pr
                     .pull_request_title
                     .as_deref()
-                    .and_then(|s| clip_text(s, AI_LOGS_TEXT_MAX_LENGTH))
+                    .and_then(|s| outcomes_clip_text(s, AI_LOGS_TEXT_MAX_LENGTH))
                 {
                     obj.insert("pullRequestTitle".to_string(), json!(title));
                 }
-                if let Some(url) = pr
-                    .pull_request_url
-                    .as_deref()
-                    .filter(|u| is_valid_web_url(u))
-                {
-                    obj.insert("pullRequestUrl".to_string(), json!(url.trim()));
+                if let Some(url) = pr.pull_request_url.as_deref().and_then(outcomes_web_url) {
+                    obj.insert("pullRequestUrl".to_string(), json!(url));
                 }
-                matched.push((pr.created_at, pr.id.clone(), Value::Object(obj)));
+                matched.push((pr.created_at, pr.id.to_lowercase(), Value::Object(obj)));
             }
         }
-        "rootCauses" if access.can_read_incidents || access.can_read_alerts => {
+        "rootCauses" if can_read_subjects => {
             for entry in logs {
                 if canonical_log_kind(&entry.kind) != "Investigation"
-                    || entry.created_at < window_start
-                    || entry.created_at > window_end
+                    || !is_completed_investigation(entry)
+                    || !in_window(entry.created_at)
                 {
                     continue;
                 }
@@ -2058,47 +2148,42 @@ pub fn build_outcomes_records_response(
                 }
                 let mut obj = Map::new();
                 obj.insert("id".to_string(), json!(entry.id));
-                obj.insert("at".to_string(), json!(entry.created_at.to_rfc3339()));
+                obj.insert("at".to_string(), json!(node_iso(entry.created_at)));
                 obj.insert("subject".to_string(), subj.to_wire());
-                if let Some(sum) =
-                    clip_text(&entry.summary, AI_LOGS_TEXT_MAX_LENGTH).or_else(|| {
+                // A run with no TL;DR has its posted report's own Summary instead.
+                if let Some(sum) = outcomes_clip_text(&entry.summary, AI_LOGS_TEXT_MAX_LENGTH)
+                    .or_else(|| {
                         entry
                             .report_summary
                             .as_deref()
-                            .and_then(|s| clip_text(s, AI_LOGS_TEXT_MAX_LENGTH))
+                            .and_then(|s| outcomes_clip_text(s, AI_LOGS_TEXT_MAX_LENGTH))
                     })
                 {
                     obj.insert("summary".to_string(), json!(sum));
                 }
-                if let Some(v) = entry
-                    .human_verdict
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(v) = entry.human_verdict.as_deref().filter(|s| !s.is_empty()) {
                     obj.insert("humanVerdict".to_string(), json!(v));
                 }
-                if let Some(g) = entry
-                    .auto_grade
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(g) = entry.auto_grade.as_deref().filter(|s| !s.is_empty()) {
                     obj.insert("autoGrade".to_string(), json!(g));
                 }
-                matched.push((entry.created_at, entry.id.clone(), Value::Object(obj)));
+                matched.push((
+                    entry.created_at,
+                    entry.id.to_lowercase(),
+                    Value::Object(obj),
+                ));
             }
         }
-        _ => {}
+        _ => return None,
     }
 
-    // Newest first, tie-broken by id descending.
-    matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Newest first; records of the same moment by id.
+    matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let total = matched.len();
     let page: Vec<Value> = matched
         .into_iter()
         .skip(skip)
-        .take(AI_OUTCOMES_RECORDS_PAGE_SIZE)
+        .take(page_size.max(1))
         .map(|(_, _, v)| v)
         .collect();
     let next_skip = if skip + page.len() < total {
@@ -2107,13 +2192,13 @@ pub fn build_outcomes_records_response(
         None
     };
 
-    json!({
+    Some(json!({
         "part": part,
         "outcome": outcome,
         "total": total,
         "records": page,
         "nextSkip": next_skip,
-    })
+    }))
 }
 
 /// Converts a single `AiHeldPageRow` into a normalized subject-keyed view (helper for tests).
