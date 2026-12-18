@@ -510,7 +510,9 @@ mod tests {
         });
         assert_eq!(unconnected.offer, Offer::SetUp);
         assert_eq!(
-            unconnected.blocker.map(|blocker| (blocker.kind, blocker.message)),
+            unconnected
+                .blocker
+                .map(|blocker| (blocker.kind, blocker.message)),
             Some((
                 "RepositoryNotConnected".to_string(),
                 TELEMETRY_AI_FIX_CONNECT_REPOSITORY_MESSAGE.to_string()

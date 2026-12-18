@@ -660,7 +660,9 @@ mod tests {
         };
         let blocker = readiness_blocker(&no_provider);
         assert_eq!(
-            blocker.as_ref().map(|blocker| (blocker.kind.as_str(), blocker.message.as_str())),
+            blocker
+                .as_ref()
+                .map(|blocker| (blocker.kind.as_str(), blocker.message.as_str())),
             Some(("NoLlmProvider", "add a provider"))
         );
 
@@ -682,7 +684,10 @@ mod tests {
         let blocker = readiness_blocker(&Readiness {
             checks: vec![check("agentAvailable", false, "nothing online")],
         });
-        assert_eq!(blocker.map(|blocker| blocker.kind), Some("NoAgent".to_string()));
+        assert_eq!(
+            blocker.map(|blocker| blocker.kind),
+            Some("NoAgent".to_string())
+        );
     }
 
     #[test]
@@ -702,8 +707,10 @@ mod tests {
             "serviceId": "svc", "windowStartTime": "a", "windowEndTime": "b", "exceptions": [],
             "exceptionCount": 2, "occurrenceCount": 40, "withStackTraceCount": 0,
         } });
-        assert!(stack_trace_evidence(&finding("ExceptionMissingStackTrace", evidence.clone()))
-            .is_some_and(|read| read.exception_count == 2 && read.occurrence_count == 40));
+        assert!(
+            stack_trace_evidence(&finding("ExceptionMissingStackTrace", evidence.clone()))
+                .is_some_and(|read| read.exception_count == 2 && read.occurrence_count == 40)
+        );
         assert_eq!(
             stack_trace_evidence(&finding("NewException", evidence)),
             None

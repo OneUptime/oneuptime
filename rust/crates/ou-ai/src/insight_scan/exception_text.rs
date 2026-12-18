@@ -499,7 +499,8 @@ impl ExceptionFixKind {
 pub const EXCEPTION_EXPECTED_ERROR_CLASSIFICATIONS: [&str; 2] = ["user-error", "expected-denial"];
 
 fn is_expected_error(classification: Option<&str>) -> bool {
-    classification.is_some_and(|verdict| EXCEPTION_EXPECTED_ERROR_CLASSIFICATIONS.contains(&verdict))
+    classification
+        .is_some_and(|verdict| EXCEPTION_EXPECTED_ERROR_CLASSIFICATIONS.contains(&verdict))
 }
 
 /// The pull request OneUptime AI opens on its own for a new or rising exception, by the
@@ -667,7 +668,12 @@ mod tests {
         ] {
             assert_eq!(automatic_exception_fix_kind(other), None, "{other:?}");
         }
-        for other in [Some("code-fault"), Some("infrastructure"), Some("unknown"), None] {
+        for other in [
+            Some("code-fault"),
+            Some("infrastructure"),
+            Some("unknown"),
+            None,
+        ] {
             assert_eq!(person_exception_fix_kind(other), ExceptionFixKind::Fix);
         }
         assert_eq!(
@@ -683,6 +689,9 @@ mod tests {
             ExceptionInsightKind::of_insight_type("ExceptionMissingStackTrace"),
             Some(ExceptionInsightKind::MissingStackTrace)
         );
-        assert_eq!(ExceptionInsightKind::of_insight_type("TraceSlowOperation"), None);
+        assert_eq!(
+            ExceptionInsightKind::of_insight_type("TraceSlowOperation"),
+            None
+        );
     }
 }

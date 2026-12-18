@@ -129,7 +129,9 @@ impl ProjectLlm for AiOn {
     }
 
     async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
-        Err(DbError::BadData("no model is asked in this test".to_string()))
+        Err(DbError::BadData(
+            "no model is asked in this test".to_string(),
+        ))
     }
 }
 
@@ -308,8 +310,8 @@ async fn harness() -> Result<Option<Harness>, Failure> {
         is_subscription_unpaid: false,
         requires_sso: false,
     });
-    // The owner may do anything; the reader may read the project, and ask AI in no repository.
-    for (user, permission) in [(OWNER, "ProjectOwner"), (READER, "ProjectMember")] {
+    // The owner may do anything; the viewer may read the project, and ask AI in no repository.
+    for (user, permission) in [(OWNER, "ProjectOwner"), (READER, "Viewer")] {
         auth.set_user_global_permissions(
             user,
             UserGlobalAccessPermission {
@@ -373,7 +375,12 @@ async fn harness() -> Result<Option<Harness>, Failure> {
 }
 
 impl Harness {
-    async fn call(&self, path: &str, token: &str, body: Value) -> Result<(StatusCode, Value), Failure> {
+    async fn call(
+        &self,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Failure> {
         let request = Request::builder()
             .method(Method::POST)
             .uri(path)
@@ -443,12 +450,11 @@ impl Harness {
 
     /// The finding's status and the fix it links.
     async fn finding(&self, insight: &str) -> Result<(String, Option<Uuid>), Failure> {
-        let row = sqlx::query(
-            r#"SELECT "status", "fixAiRunId" FROM "AIInsight" WHERE "_id" = $1::uuid"#,
-        )
-        .bind(insight)
-        .fetch_one(&self.pool)
-        .await?;
+        let row =
+            sqlx::query(r#"SELECT "status", "fixAiRunId" FROM "AIInsight" WHERE "_id" = $1::uuid"#)
+                .bind(insight)
+                .fetch_one(&self.pool)
+                .await?;
         Ok((row.try_get("status")?, row.try_get("fixAiRunId")?))
     }
 }
@@ -516,7 +522,10 @@ async fn a_trace_finding_offers_its_fix_and_a_click_starts_one_code_task() -> Te
         note.starts_with("Operation: GET /orders\nWindow: 2026-12-18T08:00:00.000Z to 2026-12-18T09:00:00.000Z\nSpans in the window: 1,234\np99: 2.4\u{a0}s\nSample trace: 4bf92f3577b34da6a3ce929d0e0e4736\n\nN+1 query: SELECT orders ran 40 times under GET /orders"),
         "{note}"
     );
-    assert!(note.ends_with("Statement: SELECT * FROM orders WHERE id = ?"), "{note}");
+    assert!(
+        note.ends_with("Statement: SELECT * FROM orders WHERE id = ?"),
+        "{note}"
+    );
     assert!(h
         .traces
         .asked
@@ -585,7 +594,8 @@ async fn a_finding_no_repository_holds_for_certain_asks_the_person_to_pick() -> 
     );
     for picked in [REPO_ELSEWHERE.to_string(), Uuid::new_v4().to_string()] {
         assert_eq!(
-            h.refused(UNNAMED, json!({ "repositoryId": picked })).await?,
+            h.refused(UNNAMED, json!({ "repositoryId": picked }))
+                .await?,
             TRACE_FIX_REPOSITORY_NOT_AVAILABLE_MESSAGE
         );
     }
@@ -610,10 +620,7 @@ async fn a_finding_no_repository_holds_for_certain_asks_the_person_to_pick() -> 
         .ok_or("no context")?;
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0]["type"], json!("Note"));
-    assert_eq!(
-        h.finding(UNNAMED).await?.0,
-        "FixOpened".to_string()
-    );
+    assert_eq!(h.finding(UNNAMED).await?.0, "FixOpened".to_string());
     Ok(())
 }
 
@@ -674,8 +681,8 @@ async fn what_stands_in_the_way_is_the_one_step_offered() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finding_with_nothing_to_fix_by_or_no_repository_to_ask_in_offers_nothing() -> TestResult
-{
+async fn a_finding_with_nothing_to_fix_by_offers_nothing_and_a_viewer_reads_no_finding(
+) -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     let none = json!({
         "offer": "None", "blocker": null, "repository": null, "repositories": [], "taskId": null,
@@ -701,24 +708,24 @@ async fn a_finding_with_nothing_to_fix_by_or_no_repository_to_ask_in_offers_noth
         TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE
     );
 
-    // A person who may ask AI in no repository is offered nothing, and a click is refused.
-    let (status, offered) = h
-        .call(
-            "/telemetry-ai/fix-suggestion",
-            &h.reader,
-            json!({ "insightId": SLOW }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{offered}");
-    assert_eq!(offered, none);
-    let (status, refused) = h
-        .call("/telemetry-ai/fix", &h.reader, json!({ "insightId": SLOW }))
-        .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(
-        refused["error"],
-        json!(TRACE_FIX_REPOSITORY_NOT_AVAILABLE_MESSAGE)
-    );
+    // A viewer may not read the project's findings: both are refused, as Node's reads refused
+    // them, and nothing is started.
+    for path in ["/telemetry-ai/fix-suggestion", "/telemetry-ai/fix"] {
+        let (status, refused) = h
+            .call(path, &h.reader, json!({ "insightId": SLOW }))
+            .await?;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}: {refused}"
+        );
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("permission to read AI insights")),
+            "{path}: {refused}"
+        );
+    }
     assert!(h.tasks().await?.is_empty());
     Ok(())
 }

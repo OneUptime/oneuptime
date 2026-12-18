@@ -1477,8 +1477,9 @@ fn join_sentences(sentences: &[String]) -> String {
 
 /// " (2.4 s)" when the request's duration was read, else nothing.
 fn sample_duration(evidence: &TraceInsightEvidence) -> String {
-    is_truthy(evidence.sample_duration_ms)
-        .map_or_else(String::new, |ms| format!(" ({})", format_trace_duration(ms)))
+    is_truthy(evidence.sample_duration_ms).map_or_else(String::new, |ms| {
+        format!(" ({})", format_trace_duration(ms))
+    })
 }
 
 /// What the problem is, in sentences: the opening of the request OneUptime writes, and of the
@@ -1793,7 +1794,10 @@ fn number_of(evidence: &Map<String, Value>, key: &str) -> Option<f64> {
 
 /// A text of the evidence as JSON keeps it.
 fn text_of(evidence: &Map<String, Value>, key: &str) -> Option<String> {
-    evidence.get(key).and_then(Value::as_str).map(str::to_string)
+    evidence
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 impl TraceInsightErrorEvidence {
@@ -1855,7 +1859,9 @@ impl TraceInsightEvidence {
             }),
             untraced_span_name: text_of(trace, "untracedSpanName"),
             untraced_ms: number_of(trace, "untracedMs"),
-            error: trace.get("error").and_then(TraceInsightErrorEvidence::from_json),
+            error: trace
+                .get("error")
+                .and_then(TraceInsightErrorEvidence::from_json),
             top_operations: list("topOperations").map(|operations| {
                 operations
                     .iter()
@@ -2957,7 +2963,10 @@ mod tests {
             evidence.untraced_ms = Some(900.0);
             evidence.sample_duration_ms = Some(1000.0);
             let message = build_trace_fix_request_message(&evidence, "checkout", true);
-            assert!(message.contains("Do not change what the code does"), "{gap:?}");
+            assert!(
+                message.contains("Do not change what the code does"),
+                "{gap:?}"
+            );
             assert!(
                 message.contains("tracing is set up somewhere other than this repository"),
                 "{gap:?}"

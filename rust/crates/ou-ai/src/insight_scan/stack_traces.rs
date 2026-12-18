@@ -902,15 +902,14 @@ mod tests {
         with_stack_trace_count: i64,
         named: bool,
     ) -> StackTraceEvidence {
-        let group = |id: &str, kind: &str, message: &str, count: i64, at: &str| {
-            StackTraceGroupEvidence {
+        let group =
+            |id: &str, kind: &str, message: &str, count: i64, at: &str| StackTraceGroupEvidence {
                 telemetry_exception_id: id.to_string(),
                 exception_type: kind.to_string(),
                 exception_message: message.to_string(),
                 occurrence_count: count,
                 last_seen_at: at.to_string(),
-            }
-        };
+            };
         StackTraceEvidence {
             service_id: "svc".to_string(),
             window_start_time: "2026-10-23T09:00:00.000Z".to_string(),
@@ -958,8 +957,10 @@ mod tests {
             describe_stack_trace_problem(&payments(1, 42, 0, false), "payments"),
             "In the last day payments recorded 1 exception, and it carried no stack trace. It has happened 42 times since it was first seen. Without one, nobody can tell where in its code it was raised."
         );
-        assert!(describe_stack_trace_problem(&payments(2, 1240, 0, false), "")
-            .starts_with("In the last day the service recorded 2 exceptions, "));
+        assert!(
+            describe_stack_trace_problem(&payments(2, 1240, 0, false), "")
+                .starts_with("In the last day the service recorded 2 exceptions, ")
+        );
     }
 
     #[test]

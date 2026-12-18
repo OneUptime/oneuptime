@@ -66,7 +66,8 @@ pub const TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE: &str =
     "That finding is not one OneUptime AI can open a pull request for here.";
 
 /// Fix with AI on a finding of a lane whose fix Node planned, which is not ported (#15135).
-pub const TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE: &str = "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.";
+pub const TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE: &str =
+    "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.";
 
 /// A signed-in person and not an API key (`CommonAPI.assertAuthenticatedUser`).
 const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is required.";
