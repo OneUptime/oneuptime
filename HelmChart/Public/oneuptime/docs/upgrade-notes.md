@@ -97,7 +97,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `data-<release>-valkey-queue-0`, and its Secret, `<release>-valkey-queue`.
   Drain BullMQ first, as the next note says, as the jobs waiting in it are not
   read again, then delete both when you like. A new install on `medium`
-  requests 0.2 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
+  requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
   `petabyte` 2 CPUs and 32 GiB.
 - **Unreleased (after 18.7.0)** — **Cut the worker tier over from Node to Rust
   in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable

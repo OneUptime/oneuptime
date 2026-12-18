@@ -923,8 +923,7 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_CONNECT_TIMEOUT_MS",
       type: SettingType.Duration,
-      description:
-        "How long a connection to Valkey may take to open.",
+      description: "How long a connection to Valkey may take to open.",
       defaultValue: "10000",
       min: 1,
     },
