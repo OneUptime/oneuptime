@@ -11,6 +11,7 @@ pub mod cloud_cost_reports;
 pub mod cloud_costs;
 pub mod cloud_host_links;
 pub mod cloud_parity;
+pub mod cloud_reads;
 pub mod cloud_savings;
 pub mod cloud_streams;
 pub mod cloud_tags;

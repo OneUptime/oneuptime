@@ -41,6 +41,7 @@ use crate::code_fix::runner_token::{
 };
 use crate::code_fix::subject_task_details;
 use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_task::readiness::ExceptionTrace;
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
@@ -82,6 +83,7 @@ use crate::remediation::{
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
+use crate::stack_frame_enricher;
 use crate::store::{
     is_unowned_global_provider, provider_for_metered_agent_path, AiAgentRecord, AiInsightAction,
     AiLogStore, AiPipelineStore, AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate,
@@ -4370,17 +4372,49 @@ async fn code_fix_get_exception_details(
             "repositoryUrl": exc.service_repository_url,
         })
     });
-    Ok(Json(json!({
-        "exception": {
-            "id": exc.id,
-            "message": sanitize_untrusted_code_fix_text(&exc.message),
-            "stackTrace": sanitize_untrusted_code_fix_text(&exc.stack_trace),
-            "exceptionType": exc.exception_type,
-            "fingerprint": exc.fingerprint,
-            "aiClassification": exc.ai_classification,
-            "service": service,
+    // A minified trace, as the source maps uploaded for its release name its lines.
+    let enriched = match (Uuid::parse_str(&exc.project_id), exc.stack_trace.is_empty()) {
+        (Ok(project_id), false) => Some(
+            stack_frame_enricher::enrich(
+                state.pipeline_store.pg_pool(),
+                stack_frame_enricher::EnrichInput {
+                    project_id,
+                    service_id: exc.primary_entity_id.as_deref(),
+                    service_version: exc.last_seen_in_release.as_deref(),
+                    fallback_service_version: exc.first_seen_in_release.as_deref(),
+                    stack_trace: &exc.stack_trace,
+                    include_snippets: true,
+                },
+                ou_telemetry::source_maps::max_bytes_per_resolve(),
+            )
+            .await,
+        ),
+        _ => None,
+    }
+    .filter(stack_frame_enricher::EnrichedStackTrace::is_resolved);
+    let stack_trace = enriched.as_ref().map_or(exc.stack_trace.as_str(), |told| {
+        told.enriched_stack_trace.as_str()
+    });
+    let mut exception = json!({
+        "id": exc.id,
+        "message": sanitize_untrusted_code_fix_text(&exc.message),
+        "stackTrace": sanitize_untrusted_code_fix_text(stack_trace),
+        "exceptionType": exc.exception_type,
+        "fingerprint": exc.fingerprint,
+        "aiClassification": exc.ai_classification,
+        "service": service,
+    });
+    if let (Some(told), Some(fields)) = (&enriched, exception.as_object_mut()) {
+        fields.insert(
+            "resolvedFrames".to_string(),
+            json!(stack_frame_enricher::resolved_frames_json(&told.frames, 30)),
+        );
+        let source = stack_frame_enricher::format_source_snippets(&told.frames, 3);
+        if !source.is_empty() {
+            fields.insert("sourceCodeContext".to_string(), json!(source));
         }
-    })))
+    }
+    Ok(Json(json!({ "exception": exception })))
 }
 
 async fn code_fix_get_code_repositories(
@@ -4588,7 +4622,7 @@ async fn trace_task_details(
             .readiness()
             .resolve_for_run_with_evidence(
                 project_id,
-                brief.stack_trace.as_deref(),
+                ExceptionTrace::reported(brief.stack_trace.as_deref()),
                 brief.service_name.as_deref(),
                 &allowance,
             )
@@ -4635,7 +4669,12 @@ async fn service_task_details(
     let resolution = match state.suggested_fixes() {
         Some(fixes) => fixes
             .readiness()
-            .resolve_for_run_with_evidence(project_id, None, service_name, &allowance)
+            .resolve_for_run_with_evidence(
+                project_id,
+                ExceptionTrace::default(),
+                service_name,
+                &allowance,
+            )
             .await?
             .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
         None => None,

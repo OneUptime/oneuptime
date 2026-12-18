@@ -392,6 +392,33 @@ impl Composition {
                 }
             })
             .await?;
+        // Telemetry's ingest before the workers, so what a job reads of a cloud's metrics goes
+        // through it (#14927).
+        let otlp = self
+            .started
+            .otlp
+            .get_or_try_init(|| async {
+                if self
+                    .config
+                    .enabled_features
+                    .contains(&FeatureSet::Telemetry)
+                {
+                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
+                        self,
+                        &signing_key,
+                    )?);
+                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                    let handles = runtime
+                        .spawn_background_tasks(self.datastores.clickhouse.clone(), shutdown_rx);
+                    let mut bg = self.started.background.lock().await;
+                    bg.otlp_shutdown = Some(shutdown_tx);
+                    bg.otlp_tasks = handles;
+                    Ok::<_, String>(Some(runtime))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
         let background_jobs = self
             .started
             .workers
@@ -450,31 +477,6 @@ impl Composition {
         } else {
             EmailEventSecrets::default()
         };
-        let otlp = self
-            .started
-            .otlp
-            .get_or_try_init(|| async {
-                if self
-                    .config
-                    .enabled_features
-                    .contains(&FeatureSet::Telemetry)
-                {
-                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
-                        self,
-                        &signing_key,
-                    )?);
-                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let handles = runtime
-                        .spawn_background_tasks(self.datastores.clickhouse.clone(), shutdown_rx);
-                    let mut bg = self.started.background.lock().await;
-                    bg.otlp_shutdown = Some(shutdown_tx);
-                    bg.otlp_tasks = handles;
-                    Ok::<_, String>(Some(runtime))
-                } else {
-                    Ok(None)
-                }
-            })
-            .await?;
         let rum_metrics = self
             .started
             .rum_metrics
