@@ -28,6 +28,7 @@ mod context;
 mod error;
 mod exceptions;
 mod insights;
+mod investigation;
 mod logs;
 mod meaning;
 mod metrics;
@@ -395,6 +396,13 @@ static TOOLS: &[Tool] = &[
         products: &[ProductKey::Rum],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(rum::query_rum_web_vitals(read, args)),
+    },
+    Tool {
+        name: "get_ai_investigation",
+        gate: Gate::ReadsTable("AIRun"),
+        products: &[],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(investigation::get_ai_investigation(read, args)),
     },
     Tool {
         name: "query_ai_insights",
