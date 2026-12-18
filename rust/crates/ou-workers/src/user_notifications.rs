@@ -21,7 +21,7 @@ use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
-use ou_http_kit::ssrf::SsrfPolicy;
+use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_personal_webhook_payload,
     record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
@@ -56,6 +56,7 @@ use ou_notifications::sending_health::{
 use ou_notifications::slack::{
     build_slack_blocks, slack_failure_reason, SlackBlockInput, SlackClient,
 };
+use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, is_high_risk_phone_number,
@@ -977,7 +978,9 @@ pub struct ChannelDispatcher {
     teams_client: MicrosoftTeamsClient,
     twilio_base_url: Option<String>,
     webhook_ssrf_policy: SsrfPolicy,
-    http_client: reqwest::Client,
+    /// Where the host names of the servers a message goes to are looked up (the system's
+    /// resolver), so the address checked is the address the message is sent to.
+    host_resolver: Arc<dyn HostResolver>,
     public_base_url: String,
     auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
     send_results: Option<Arc<dyn SendResultObserver>>,
@@ -1054,11 +1057,6 @@ impl ChannelDispatcher {
         let vapid_subject = env
             .get_non_empty("VAPID_SUBJECT")
             .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
-        let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_default();
         let webhook_ssrf_policy = ssrf_policy_from_webhook_env(
             env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
                 .as_deref(),
@@ -1093,7 +1091,7 @@ impl ChannelDispatcher {
             teams_client: MicrosoftTeamsClient::new(teams_cloud, true),
             twilio_base_url: None,
             webhook_ssrf_policy,
-            http_client,
+            host_resolver: Arc::new(SystemResolver),
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             auto_recharge_handler: None,
             send_results: None,
@@ -1295,6 +1293,33 @@ impl ChannelDispatcher {
     pub fn with_twilio_base_url(mut self, url: impl Into<String>) -> Self {
         self.twilio_base_url = Some(url.into());
         self
+    }
+
+    /// Looks the host names of the servers a message goes to up with `resolver` (a test's own,
+    /// where the system's resolver knows nothing of its names).
+    #[must_use]
+    pub fn with_host_resolver(mut self, resolver: Arc<dyn HostResolver>) -> Self {
+        self.host_resolver = resolver;
+        self
+    }
+
+    /// A client for the server at `base`, pinned to the addresses its host name resolved to once
+    /// they passed the SSRF policy (Node's `SafeWebhookRequest`): every request of a send goes to
+    /// the address checked, so a host name that later resolves elsewhere changes nothing. `Err`
+    /// says why the address is refused.
+    async fn pinned_client_for(&self, base: &str) -> Result<reqwest::Client, String> {
+        let ips = resolve_url_ips_with(self.host_resolver.as_ref(), base).await?;
+        let checked = self
+            .webhook_ssrf_policy
+            .validate_url_and_ips(base, &ips)
+            .map_err(|error| error.to_string())?;
+        let mut builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30));
+        if let Some(url::Host::Domain(domain)) = checked.host() {
+            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
+        }
+        builder.build().map_err(|error| error.to_string())
     }
 
     /// Overrides the SSRF policy applied to webhooks and alternative telephony providers.
@@ -4269,84 +4294,43 @@ impl ChannelDispatcher {
                         match (access_token, server_url) {
                             (Some(token), Some(base_url)) => {
                                 let base = base_url.trim_end_matches('/');
-                                let ips_res = resolve_url_ips(base).await;
-                                let ssrf_ok = match ips_res {
-                                    Ok(ips) => self
-                                        .webhook_ssrf_policy
-                                        .validate_url_and_ips(base, &ips)
-                                        .map_err(|e| e.to_string()),
-                                    Err(err) => Err(err),
-                                };
-                                if let Err(err) = ssrf_ok {
-                                    Err(format!("Mattermost server URL refused: {err}"))
-                                } else {
-                                    // Resolve botUserId via `/api/v4/users/me` if not stored.
-                                    if bot_user_id.is_none() {
-                                        if let Ok(resp) = self
-                                            .http_client
-                                            .get(format!("{base}/api/v4/users/me"))
-                                            .bearer_auth(&token)
-                                            .send()
-                                            .await
-                                        {
-                                            if resp.status().is_success() {
-                                                if let Ok(me) = resp.json::<Value>().await {
-                                                    bot_user_id = me
-                                                        .get("id")
-                                                        .and_then(Value::as_str)
-                                                        .map(str::to_owned);
+                                // The server's address is checked once, and every request of
+                                // the send goes to the address checked.
+                                match self.pinned_client_for(base).await {
+                                    Err(err) => {
+                                        Err(format!("Mattermost server URL refused: {err}"))
+                                    }
+                                    Ok(http_client) => {
+                                        // Resolve botUserId via `/api/v4/users/me` if not stored.
+                                        if bot_user_id.is_none() {
+                                            if let Ok(resp) = http_client
+                                                .get(format!("{base}/api/v4/users/me"))
+                                                .bearer_auth(&token)
+                                                .send()
+                                                .await
+                                            {
+                                                if resp.status().is_success() {
+                                                    if let Ok(me) = resp.json::<Value>().await {
+                                                        bot_user_id = me
+                                                            .get("id")
+                                                            .and_then(Value::as_str)
+                                                            .map(str::to_owned);
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
 
-                                    // Open a direct message channel `[botUserId, targetUserId]`
-                                    // via `POST /api/v4/channels/direct` (#14450 Finding 3).
-                                    let channel_id_res: Result<String, String> = if let Some(
-                                        ref bot_uid,
-                                    ) = bot_user_id
-                                    {
-                                        match self
-                                            .http_client
-                                            .post(format!("{base}/api/v4/channels/direct"))
-                                            .bearer_auth(&token)
-                                            .json(&json!([bot_uid, target_channel_or_user]))
-                                            .send()
-                                            .await
+                                        // Open a direct message channel `[botUserId, targetUserId]`
+                                        // via `POST /api/v4/channels/direct` (#14450 Finding 3).
+                                        let channel_id_res: Result<String, String> = if let Some(
+                                            ref bot_uid,
+                                        ) =
+                                            bot_user_id
                                         {
-                                            Ok(resp) if resp.status().is_success() => {
-                                                let body: Value =
-                                                    resp.json().await.unwrap_or_else(|_| json!({}));
-                                                body.get("id")
-                                                        .and_then(Value::as_str)
-                                                        .filter(|s| !s.is_empty())
-                                                        .map(str::to_owned)
-                                                        .ok_or_else(|| {
-                                                            "Mattermost direct channel response missing id."
-                                                                .to_string()
-                                                        })
-                                            }
-                                            Ok(resp) => Err(format!(
-                                                "Mattermost direct channel API returned HTTP {}",
-                                                resp.status()
-                                            )),
-                                            Err(err) => Err(err.to_string()),
-                                        }
-                                    } else {
-                                        Ok(target_channel_or_user.to_owned())
-                                    };
-
-                                    match channel_id_res {
-                                        Ok(channel_id) => {
-                                            let post_url = format!("{base}/api/v4/posts");
-                                            match self
-                                                .http_client
-                                                .post(&post_url)
+                                            match http_client
+                                                .post(format!("{base}/api/v4/channels/direct"))
                                                 .bearer_auth(&token)
-                                                .json(&json!({
-                                                    "channel_id": channel_id,
-                                                    "message": markdown_message,
-                                                }))
+                                                .json(&json!([bot_uid, target_channel_or_user]))
                                                 .send()
                                                 .await
                                             {
@@ -4355,23 +4339,61 @@ impl ChannelDispatcher {
                                                         .json()
                                                         .await
                                                         .unwrap_or_else(|_| json!({}));
-                                                    let pid = body
-                                                        .get("id")
+                                                    body.get("id")
                                                         .and_then(Value::as_str)
-                                                        .map(str::to_owned);
-                                                    Ok((
-                                                        pid,
-                                                        "Mattermost message sent.".to_string(),
-                                                    ))
+                                                        .filter(|s| !s.is_empty())
+                                                        .map(str::to_owned)
+                                                        .ok_or_else(|| {
+                                                            "Mattermost direct channel response missing id."
+                                                                .to_string()
+                                                        })
                                                 }
                                                 Ok(resp) => Err(format!(
-                                                    "Mattermost API returned HTTP {}",
-                                                    resp.status()
-                                                )),
+                                                "Mattermost direct channel API returned HTTP {}",
+                                                resp.status()
+                                            )),
                                                 Err(err) => Err(err.to_string()),
                                             }
+                                        } else {
+                                            Ok(target_channel_or_user.to_owned())
+                                        };
+
+                                        match channel_id_res {
+                                            Ok(channel_id) => {
+                                                let post_url = format!("{base}/api/v4/posts");
+                                                match http_client
+                                                    .post(&post_url)
+                                                    .bearer_auth(&token)
+                                                    .json(&json!({
+                                                        "channel_id": channel_id,
+                                                        "message": markdown_message,
+                                                    }))
+                                                    .send()
+                                                    .await
+                                                {
+                                                    Ok(resp) if resp.status().is_success() => {
+                                                        let body: Value = resp
+                                                            .json()
+                                                            .await
+                                                            .unwrap_or_else(|_| json!({}));
+                                                        let pid = body
+                                                            .get("id")
+                                                            .and_then(Value::as_str)
+                                                            .map(str::to_owned);
+                                                        Ok((
+                                                            pid,
+                                                            "Mattermost message sent.".to_string(),
+                                                        ))
+                                                    }
+                                                    Ok(resp) => Err(format!(
+                                                        "Mattermost API returned HTTP {}",
+                                                        resp.status()
+                                                    )),
+                                                    Err(err) => Err(err.to_string()),
+                                                }
+                                            }
+                                            Err(err) => Err(err),
                                         }
-                                        Err(err) => Err(err),
                                     }
                                 }
                             }
@@ -5467,6 +5489,14 @@ fn derive_push_entity_data(
 
 /// Resolves DNS IPs for a webhook URL ahead of SSRF validation.
 pub async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
+    resolve_url_ips_with(&SystemResolver, raw_url).await
+}
+
+/// [`resolve_url_ips`], looking the host name up with `resolver`.
+pub async fn resolve_url_ips_with(
+    resolver: &dyn HostResolver,
+    raw_url: &str,
+) -> Result<Vec<IpAddr>, String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("invalid webhook URL: {e}"))?;
     let host = parsed
         .host_str()
@@ -5478,14 +5508,14 @@ pub async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
     if let Ok(ip) = bare.parse::<IpAddr>() {
         return Ok(vec![ip]);
     }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((bare, port))
+    let addrs = resolver
+        .resolve(bare)
         .await
         .map_err(|e| format!("failed to resolve webhook host '{bare}': {e}"))?;
     let mut ips = Vec::new();
-    for addr in addrs {
-        if !ips.contains(&addr.ip()) {
-            ips.push(addr.ip());
+    for ip in addrs {
+        if !ips.contains(&ip) {
+            ips.push(ip);
         }
     }
     if ips.is_empty() {

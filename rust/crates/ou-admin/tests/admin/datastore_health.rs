@@ -1177,6 +1177,73 @@ async fn the_server_s_teams_app_with_an_expired_secret_is_found_from_where_it_st
     Ok(())
 }
 
+/// An App replica that answers most probe requests for work busy is found
+/// from the view it writes to the cache (#14998, the Node release's
+/// `probeWorkFindings`): something to fix, naming it, under the global
+/// probes. One whose episode is over, or a view written by a replica that
+/// stopped, says nothing.
+#[tokio::test]
+async fn an_app_replica_refusing_probe_work_is_found_from_its_view() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now().timestamp_millis();
+    let view = |replica: &str, at: i64, is_refusing_now: bool| {
+        json!({
+            "replica": replica,
+            "at": at,
+            "windowSeconds": 60,
+            "lanes": {},
+            "dispatchLagSeconds": { "count": 0 },
+            "monitorTestWaitSeconds": { "count": 0 },
+            "refusalEpisodes": [{
+                "lane": "work",
+                "since": now - 20 * 60_000,
+                "lastRefusingAt": now - 60_000,
+                "isRefusingNow": is_refusing_now,
+                "asked": 120,
+                "refused": 110,
+                "probes": 6,
+            }],
+        })
+        .to_string()
+    };
+    let key = format!("probe-scheduling-metrics-test-{}", Uuid::new_v4().simple());
+    let views = json!({
+        "app-1": view("app-1", now - 5_000, true),
+        "app-2": view("app-2", now - 5_000, false),
+        // Written by a replica that stopped a minute ago.
+        "app-3": view("app-3", now - 60_000, true),
+    });
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    cache
+        .set(&key, views.to_string(), std::time::Duration::from_secs(60))
+        .await?;
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&cache))
+        .with_probe_scheduling_key(&key)
+        .evaluate_detailed()
+        .await;
+    let refused = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "probe-work-refused")
+        .ok_or_else(|| format!("the findings: {:?}", ids(&report)))?;
+    assert_eq!(refused.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        refused.values.get("replicas").map(String::as_str),
+        Some("app-1")
+    );
+    assert!(
+        refused.sentence.contains("refused 6 probes their work"),
+        "{}",
+        refused.sentence
+    );
+    assert!(report.checked.iter().any(|check| check == "global-probes"));
+    Ok(())
+}
+
 /// Twilio's callbacks refused are found from what the App servers counted
 /// in the cache, and callbacks not arriving from the SMS still waiting for
 /// theirs (#14998, the Node release's `twilioCallbackFindings`): a keypad

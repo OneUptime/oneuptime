@@ -241,13 +241,14 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
     );
     let app_cache = context.datastores.app_cache();
     let limits = Arc::new(CacheRateLimitStore::new(Arc::clone(&app_cache)));
-    let cluster_key = ClusterKeyAuthorization::new(
+    // The cluster key and its wrong-key limit, which every route that takes the key keeps.
+    let cluster_key_authorization = Arc::new(ClusterKeyAuthorization::new(
         context.env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key(),
         Arc::new(WrongClusterKeyLimit::new(limits)),
         ClientIpResolver::from_env(context.env),
-    )
-    .installation_cluster_key();
+    ));
+    let cluster_key = cluster_key_authorization.installation_cluster_key();
     // The products' warnings are said where the incidents' routes read them.
     let mut warnings = Vec::new();
     let server_products =
@@ -263,6 +264,7 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         huntress_deliveries: app_cache,
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: Some(resolver),
+        cluster_key_authorization: Some(cluster_key_authorization),
     };
     let wiring = vec![
         (
@@ -272,6 +274,10 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         (
             "refuses_while_workflows_off",
             state.server_products.is_some(),
+        ),
+        (
+            "limits_wrong_cluster_keys",
+            state.cluster_key_authorization.is_some(),
         ),
     ];
     (ou_workflow::api::build_router(Arc::new(state)), wiring)

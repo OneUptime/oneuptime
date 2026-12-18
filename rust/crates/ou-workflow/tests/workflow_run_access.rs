@@ -93,6 +93,7 @@ impl Server {
             huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(16)),
             member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
             auth_resolver: None,
+            cluster_key_authorization: None,
         }
         .with_auth_resolver(auth);
         Ok(Some(Self {

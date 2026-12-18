@@ -14,6 +14,7 @@
 //!   lazy `RequestGate`, audit log emission, live closed-loop SSE events (`/mcp/events`), and
 //!   SSRF-guarded signed outbound webhooks (`/mcp/webhooks`).
 
+pub mod ai_outcomes;
 pub mod always_ask;
 pub mod api_client;
 pub mod authorization;
@@ -38,6 +39,7 @@ pub mod workflow_tools;
 use axum::Router;
 use std::sync::Arc;
 
+pub use ai_outcomes::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 pub use always_ask::{
     asks_in_every_mode_refusal, find_always_ask_changes, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
     ASKS_IN_EVERY_MODE_SUGGESTION,
