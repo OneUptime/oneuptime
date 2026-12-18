@@ -1948,11 +1948,6 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
-// Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
-// ============================================================================
-
-/// Refuses an argument the tool's input schema does not name.
-// ============================================================================
 // get_ai_outcomes (`handleGetAiOutcomes`)
 // ============================================================================
 
@@ -2198,6 +2193,11 @@ impl ClosedLoopTools<'_> {
     }
 }
 
+// ============================================================================
+// Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
+// ============================================================================
+
+/// Refuses an argument the tool's input schema does not name.
 fn assert_allowed_arguments(
     tool_name: &str,
     allowed: &[&str],
