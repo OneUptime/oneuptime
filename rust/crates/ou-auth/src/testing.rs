@@ -1053,6 +1053,10 @@ impl IdentityStore for TwinStore {
         self.ready().await?.user_projects(user_id).await
     }
 
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.ready().await?.has_any_membership(user_id).await
+    }
+
     async fn has_any_project_membership(
         &self,
         project_id: &str,

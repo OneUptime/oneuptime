@@ -7255,7 +7255,9 @@ async fn complete_global_sso_login(
             is_mobile,
         ));
     }
-    if projects.is_empty() {
+    // A member of no project, an invitation not accepted yet counting as one (Node counted every
+    // membership of the person), needs an invitation first.
+    if projects.is_empty() && !state.store.has_any_membership(&user.id).await? {
         return Ok(sso_message_response(
             "No project access.",
             DEFAULT_NO_PROJECT_MESSAGE,

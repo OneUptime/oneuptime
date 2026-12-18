@@ -165,15 +165,13 @@ async fn a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are() -> TestRe
 
     let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &global);
     let acs = format!("/api/identity/global-idp-login/{global}");
-    // Bo, only invited, is in no project yet and is told so: the sign-in accepts no invitation.
-    let response = STANDARD.encode(idp.response(&sp, "bo@example.com")?);
-    let (status, _, page) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::OK);
-    let page = String::from_utf8(page)?;
-    assert!(page.contains("No project access."), "{page}");
-    let response = STANDARD.encode(idp.response(&sp, "cy@example.com")?);
-    let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::FOUND);
+    // Both sign in: Bo's invitation counts as a membership, as Node counted it, and Bo accepts
+    // it in the Dashboard; the sign-in accepts nothing for him.
+    for email in ["bo@example.com", "cy@example.com"] {
+        let response = STANDARD.encode(idp.response(&sp, email)?);
+        let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+        assert_eq!(status, StatusCode::FOUND, "{email}");
+    }
     // Bo's invitation waits for Bo; Cy, in no team of the project, joins the provider's.
     assert!(!app
         .store
