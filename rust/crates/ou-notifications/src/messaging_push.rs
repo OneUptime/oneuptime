@@ -18,6 +18,7 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, Utc};
 use http::header::InvalidHeaderValue;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_delivery_ledger::reason::ReasonSource;
 use ou_http_kit::{
     sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
     PinnedDnsResolver, SsrfPolicy,
@@ -98,6 +99,36 @@ pub enum MessagingError {
     /// Network or HTTP transport error.
     #[error("messaging transport error: {0}")]
     Transport(String),
+}
+
+/// Why a WhatsApp message failed, as OneUptime Health > Delivery counts it: Meta's error code
+/// from its answer (`NotificationDeliveryReason.of(Meta, ...)`), else the HTTP status Meta
+/// answered. `None` when it says neither.
+pub fn whatsapp_failure_reason(error: &MessagingError) -> Option<String> {
+    let MessagingError::Provider {
+        status_code,
+        message,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|answer| answer.pointer("/error/code").and_then(Value::as_i64))
+        .and_then(|code| ou_delivery_ledger::reason::of_number(ReasonSource::Meta, code))
+        .or_else(|| ou_delivery_ledger::reason::of_http_status(*status_code))
+}
+
+/// Why a Telegram message failed, as OneUptime Health > Delivery counts it: the HTTP status
+/// Telegram's Bot API answered (`NotificationDeliveryReason.of(Telegram, ...)`).
+pub fn telegram_failure_reason(error: &MessagingError) -> Option<String> {
+    match error {
+        MessagingError::Provider { status_code, .. } => {
+            ou_delivery_ledger::reason::of(ReasonSource::Telegram, &status_code.to_string())
+        }
+        _ => None,
+    }
 }
 
 /// A request's transport failure, as [`MessagingError::Transport`].
@@ -2390,7 +2421,9 @@ pub async fn send_signed_webhook_checked(
         WebhookCertificateCheck::ByCaCertificate(pem) => {
             trusting_only(Client::builder(), pem.as_bytes())
         }
-        WebhookCertificateCheck::Skipped => Client::builder().danger_accept_invalid_certs(true),
+        WebhookCertificateCheck::Skipped => {
+            trusting_process_roots(Client::builder()).danger_accept_invalid_certs(true)
+        }
     };
     let mut builder = builder
         .redirect(redirect::Policy::none())

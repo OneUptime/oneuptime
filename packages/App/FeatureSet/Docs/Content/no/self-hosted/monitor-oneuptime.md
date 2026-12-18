@@ -336,7 +336,7 @@ Hver attributt har én av noen få verdier, for eksempel navnet på en kø eller
 
 En måling dukker opp når OneUptime registrerer den for første gang: en sondemåling bare i sondene, og en jobbmåling når en jobb kjører.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-forespørsler
 
@@ -448,7 +448,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 ### Telemetriinntak
 
-Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sine. `telemetry.signal` er typen, som `logs` eller `traces`, og `telemetry.surface` hvordan den kom: OTLP, et kompatibelt endepunkt, en opplasting.
+Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sine. `telemetry.signal` er typen, som `logs` eller `traces`, og `telemetry.surface` hvordan den kom: OTLP, et kompatibelt endepunkt, en opplasting. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. It does not record yet `telemetry.ingest.rejected.count`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

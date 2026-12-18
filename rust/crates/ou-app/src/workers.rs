@@ -54,6 +54,9 @@ use ou_domain_platform::data_observability::metric_rows::{
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
+use ou_domain_platform::security_case_pull_request_follower::{
+    SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
+};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -192,6 +195,27 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
 /// `ValkeyRunRecorder` (or `InMemoryRunRecorder` in single-node mode), the
 /// local `ServerAlerts:Standby` timer, the boot, and the driver.
+/// The Profiler's reads the insight scan finds slow code with (`ou_analytics_api::reads`), over
+/// the server's ClickHouse, telling callers apart as the API does: the scan reads as OneUptime.
+fn insight_scan_telemetry(
+    composition: &Composition,
+    resolver: Arc<dyn AuthResolver>,
+) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {
+    let pool = composition.datastores.postgres.clone();
+    let scopes = ou_analytics_api::read_scope::PgResourceScopeStore::new(pool.clone());
+    let callers = ou_analytics_api::caller::AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    let state = ou_analytics_api::AnalyticsApiState::new(
+        composition.datastores.clickhouse.clone(),
+        Arc::new(callers),
+    )
+    .with_pg_pool(pool)
+    .with_encryption_secret(crate::keys::encryption_secret(&composition.env))
+    .with_previous_encryption_secret(composition.env.previous_encryption_secret());
+    Arc::new(crate::code_task_telemetry::AnalyticsTelemetryReads::new(
+        Arc::new(state),
+    ))
+}
+
 pub async fn start_with_auth(
     composition: &Composition,
     auth_resolver: Arc<dyn AuthResolver>,
@@ -339,6 +363,9 @@ pub async fn start_with_auth(
     let ai_service =
         crate::features::build_ai_service_for_composition(composition, &runbook_signing_key);
     let runbook_step_executor = crate::features::runbook_step_executor_on(Arc::clone(&ai_service));
+    // The Profiler's reads the insight scan finds slow code with, built before the resolver is
+    // handed to the runbooks.
+    let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         runbook_step_executor,
@@ -378,6 +405,21 @@ pub async fn start_with_auth(
         &mut executors,
         &deps,
         Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+    );
+    // The pull requests people link to security cases, followed on their code hosts with the
+    // reader that checked them when they were linked; a change shows on the case's page at once.
+    executors.register_job(
+        FOLLOW_LINKED_PULL_REQUESTS_JOB,
+        Arc::new(
+            SecurityCasePullRequestFollower::new(
+                pool.clone(),
+                Arc::new(crate::database::linked_pull_request_reader(
+                    env,
+                    &composition.database.service(),
+                )),
+            )
+            .with_realtime(composition.database.emitters().realtime),
+        ),
     );
     register_wave4_executors(
         &mut executors,
@@ -422,7 +464,11 @@ pub async fn start_with_auth(
                 server_products.clone(),
                 Some(Arc::clone(&cache)),
             )
-            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
+            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
+            // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
+            // once an hour for each project, claimed in the cache.
+            .with_telemetry_reads(insight_scan_reads)
+            .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
     executors.register_job(
@@ -697,6 +743,12 @@ fn executor_deps_watching(
         .with_extended_channel_source(Some(Arc::new(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
+            ),
+        )))
+        .with_workspace_app_source(Some(Arc::new(
+            ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+                composition.datastores.postgres.clone(),
+                |name| composition.env.get(name).map(str::to_string),
             ),
         ))),
     );
@@ -1324,8 +1376,20 @@ fn pull_request_sync(
         Some(ai_service),
         crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
     ));
-    if let Some(github_app) = crate::features::github_app(env) {
-        sync = sync.with_github_app(Arc::new(github_app));
+    let github_app = crate::features::github_app(env).map(Arc::new);
+    // What a merged or closed pull request teaches its repository is kept in the shared cache.
+    sync = sync.with_lessons(
+        ou_ai::code_fix::lessons::capture::LessonCapture::new(
+            ou_ai::code_fix::lessons::store::LessonStore::new(
+                composition.datastores.cache_backend(),
+            ),
+            composition.datastores.postgres.clone(),
+            composition.database.service(),
+        )
+        .with_github_app(github_app.clone()),
+    );
+    if let Some(github_app) = github_app {
+        sync = sync.with_github_app(github_app);
     }
     sync
 }

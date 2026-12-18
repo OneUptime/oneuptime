@@ -601,7 +601,73 @@ pub struct ProfileFunctionEvidence {
     before_focus: Option<Focus>,
 }
 
+/// A function next to the one read, and the time that went through it (`ProfileCallee`, and a
+/// `ProfileCallChain`'s first frame).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Neighbour {
+    /// Its name, as the profile shows it.
+    pub function_name: String,
+    /// Its file, as the profile shows it ("" for a bare frame).
+    pub file_name: String,
+    /// The time through it, in the profile's unit.
+    pub value: f64,
+}
+
 impl ProfileFunctionEvidence {
+    /// All of the window's time, in the profile's unit (`windowTotal`).
+    pub fn window_total(&self) -> f64 {
+        self.focus.window_total
+    }
+
+    /// The direct callers of the heaviest caller chains, at most `limit`, with each chain's time
+    /// (`getTopCallerChains`' chains, read by their first frame).
+    pub fn top_callers(&self, limit: usize) -> Vec<Neighbour> {
+        self.focus
+            .callers
+            .heaviest()
+            .into_iter()
+            .take(limit)
+            .map(|first| Neighbour {
+                function_name: first.function.name.clone(),
+                file_name: first.function.file.clone(),
+                value: first.total_value,
+            })
+            .collect()
+    }
+
+    /// What the function spends its time calling, heaviest first, each once, at most `limit`
+    /// (`getTopCallees`).
+    pub fn top_callees(&self, limit: usize) -> Vec<Neighbour> {
+        type Key<'a> = (&'a str, &'a str);
+        fn walk<'a>(node: &'a Node, path: &mut Vec<Key<'a>>, found: &mut Vec<(Key<'a>, f64)>) {
+            for child in &node.children {
+                let key = (child.function.name.as_str(), child.function.file.as_str());
+                // Met again lower in the same chain, it is counted with its first occurrence.
+                if !path.contains(&key) {
+                    match found.iter_mut().find(|(known, _)| *known == key) {
+                        Some((_, value)) => *value += child.total_value,
+                        None => found.push((key, child.total_value)),
+                    }
+                }
+                path.push(key);
+                walk(child, path, found);
+                path.pop();
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.focus.callees, &mut Vec::new(), &mut found);
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        found
+            .into_iter()
+            .take(limit)
+            .map(|((function_name, file_name), value)| Neighbour {
+                function_name: function_name.to_string(),
+                file_name: file_name.to_string(),
+                value,
+            })
+            .collect()
+    }
+
     /// The evidence as text an engineer or a model reads (`toText`).
     pub fn to_text(&self) -> String {
         let found = &self.focus;

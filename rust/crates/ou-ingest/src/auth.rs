@@ -26,6 +26,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_runtime::ingest_metrics::IngestionSwitchedOff;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -1272,9 +1273,13 @@ pub fn check_project_signal_shed_429(
     }
 }
 
-/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`).
+/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`). Node gave it before a
+/// route's metrics were mounted, so it is marked as not a request taken in
+/// ([`IngestionSwitchedOff`]).
 pub fn ingestion_disabled_ok_response() -> Response {
-    (StatusCode::OK, Json(json!({}))).into_response()
+    let mut response = (StatusCode::OK, Json(json!({}))).into_response();
+    response.extensions_mut().insert(IngestionSwitchedOff);
+    response
 }
 
 // ============================================================================
@@ -1441,6 +1446,16 @@ impl SheddingController {
     /// Returns true if writer forwarding is enabled on this pod.
     pub fn is_writer_forwarding_enabled(&self) -> bool {
         self.writer_forwarding_enabled.load(Ordering::SeqCst)
+    }
+
+    /// The posts the telemetry writer holds now (`InflightGate.inflight`).
+    pub fn writer_inflight_requests(&self) -> usize {
+        self.writer_inflight_requests.load(Ordering::SeqCst)
+    }
+
+    /// The bytes it holds now, as estimated when each was let in (`inflightBytes`).
+    pub fn writer_inflight_bytes(&self) -> u64 {
+        self.writer_inflight_bytes.load(Ordering::SeqCst)
     }
 
     /// Attempts to acquire a telemetry-writer inflight slot for `estimated_bytes`

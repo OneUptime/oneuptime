@@ -1097,6 +1097,10 @@
       "title": "Notification delivery"
     },
     {
+      "check": "workspace-apps",
+      "title": "Slack and Microsoft Teams"
+    },
+    {
       "check": "version",
       "title": "Version"
     },
@@ -1243,7 +1247,9 @@
     "twilioCallbacksRefused": "/docs/self-hosted/twilio-integration#3-configure-network-access",
     "updateTheQuickstart": "/docs/installation/docker-compose#update-the-quickstart",
     "upgrading": "/docs/installation/upgrading",
-    "versions": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings"
+    "versions": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings",
+    "workspaceApp.microsoft-teams": "/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work",
+    "workspaceApp.slack": "/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work"
   },
   "words": {
     "backgroundJobsFailing.one": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
@@ -1280,6 +1286,26 @@
     "helmProbeFix.monitorChecksAtMax": "Its autoscaler already runs as many replicas as it may ({{max}}): raise {{maxSetting}} in the Helm values, or let each check more monitors at once with {{setting}}, and give them the CPU and memory to match.",
     "instanceHealthLogWho.aMasterAdmin": "A master admin",
     "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
+    "network.directFix": "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.",
+    "network.dnsWithoutResolvers": "The DNS servers this server uses gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    "network.dnsWithoutResolversFix": "Check that the DNS servers OneUptime's containers ask, in /etc/resolv.conf, can resolve {{hosts}}.",
+    "network.noRoute": "OneUptime could not connect to {{host}} on port {{port}}: this server has no network route to it.",
+    "network.refused": "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
+    "network.timedOut": "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
+    "network.tlsHandshake": "OneUptime reached {{host}} on port {{port}}, but the TLS handshake failed ({{error}}).",
+    "network.tlsHandshakeFix": "Check that {{host}} speaks TLS on port {{port}}, and that nothing on this network interrupts the connection.",
+    "networkServices.ai": "LLM provider",
+    "networkServices.certificates": "Let's Encrypt",
+    "networkServices.check-in": "Check-in with oneuptime.com",
+    "networkServices.email": "Email",
+    "networkServices.license": "License server",
+    "networkServices.microsoft-teams": "Microsoft Teams",
+    "networkServices.push": "Mobile app push notifications",
+    "networkServices.slack": "Slack",
+    "networkServices.sms-and-calls": "SMS and calls",
+    "networkServices.telegram": "Telegram",
+    "networkServices.updates": "Update check",
+    "networkServices.whatsapp": "WhatsApp",
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
@@ -1378,7 +1404,21 @@
     "update.breakingChanges": "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
     "update.routine": "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
     "update.securityAdvisory": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out.",
-    "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update."
+    "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+    "workspaceApp.app-disabled": "The Microsoft Teams app is disabled in Microsoft Entra ID: its sign-in has been refused since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.app-not-found": "Microsoft Entra ID has not found the Microsoft Teams app since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.bot-app-id-mismatch": "Microsoft Teams has sent this server messages for the app ID {{code}} since {{since}}, not for MICROSOFT_TEAMS_APP_CLIENT_ID ({{appId}}), so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
+    "workspaceApp.bot-cloud-mismatch": "Microsoft Teams has sent this server messages from the Bot Framework of another Azure cloud ({{code}}) since {{since}}, not the one MICROSOFT_TEAMS_CLOUD names, so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
+    "workspaceApp.bot-refused": "The Bot Framework has refused the Microsoft Teams bot since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.client-credentials-refused": "Slack has refused the Slack app's client ID or secret since {{since}} ({{code}}), so no project can connect Slack and nobody can sign in with it.",
+    "workspaceApp.secret-expired": "The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.secret-invalid": "Microsoft Entra ID has refused the Microsoft Teams app's client secret since {{since}} ({{code}}): it is not one of the app's secrets, so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.setting-missing": "The {{app}} app is only partly set up, so it does not fully work in any project. Not set: {{setting}}.",
+    "workspaceApp.sign-in-refused": "Microsoft Entra ID has refused the Microsoft Teams app's sign-in since {{since}} ({{error}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.signing-secret-refused": "OneUptime has refused Slack's requests since {{since}}: their signature does not match SLACK_APP_SIGNING_SECRET, so buttons, slash commands and events from Slack do nothing in any project.",
+    "workspaceApp.tenant-not-found": "Microsoft Entra ID has not found the tenant MICROSOFT_TEAMS_APP_TENANT_ID names since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceAppTitle.microsoft-teams": "Microsoft Teams",
+    "workspaceAppTitle.slack": "Slack"
   },
   "sentences": {
     "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
@@ -1627,6 +1667,52 @@
     "valkeyNoMemoryLimit": {
       "both": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes, or the maxmemory of an external Valkey.",
       "docker-compose-quickstart": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or set the maxmemory of an external Valkey."
+    },
+    "workspaceAppFix.app-disabled": {
+      "both": "Under Enterprise applications in Microsoft Entra ID, open the app's Properties and set Enabled for users to sign-in to Yes."
+    },
+    "workspaceAppFix.app-not-found": {
+      "both": "Set MICROSOFT_TEAMS_APP_CLIENT_ID to the app's Application (client) ID and MICROSOFT_TEAMS_APP_TENANT_ID to its Directory (tenant) ID, from the app's Overview in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "In .env beside compose.quickstart.yml, set MICROSOFT_TEAMS_APP_CLIENT_ID to the app's Application (client) ID and MICROSOFT_TEAMS_APP_TENANT_ID to its Directory (tenant) ID, from the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.bot-app-id-mismatch": {
+      "both": "In the Azure portal, open the Azure Bot whose messaging endpoint is this server: its Configuration shows the Microsoft App ID Teams' messages are for. Set MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID to that app's registration, then restart OneUptime. The finding clears when the bot next accepts a message from Teams: send it one.",
+      "docker-compose-quickstart": "In the Azure portal, open the Azure Bot whose messaging endpoint is this server: its Configuration shows the Microsoft App ID Teams' messages are for. Set MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to that app's registration, then run docker compose -f compose.quickstart.yml up -d. The finding clears when the bot next accepts a message from Teams: send it one."
+    },
+    "workspaceAppFix.bot-cloud-mismatch": {
+      "both": "Set MICROSOFT_TEAMS_CLOUD (Helm: microsoftTeamsApp.cloud) to the cloud your Azure Bot is in: leave it empty, or set gcc, for Azure's public cloud; set gcc-high or dod for Azure Government. Then restart OneUptime. The finding clears when the bot next accepts a message from Teams: send it one.",
+      "docker-compose-quickstart": "Set MICROSOFT_TEAMS_CLOUD in .env beside compose.quickstart.yml to the cloud your Azure Bot is in: leave it empty, or set gcc, for Azure's public cloud; set gcc-high or dod for Azure Government. Then run docker compose -f compose.quickstart.yml up -d. The finding clears when the bot next accepts a message from Teams: send it one."
+    },
+    "workspaceAppFix.bot-refused": {
+      "both": "Open the Azure Bot in the Azure portal: its Configuration must show MICROSOFT_TEAMS_APP_CLIENT_ID as its Microsoft App ID and MICROSOFT_TEAMS_APP_TENANT_ID as its App Tenant ID, its type of app must be Single Tenant, and Microsoft Teams must be one of its Channels. The finding clears at the next post that goes out."
+    },
+    "workspaceAppFix.client-credentials-refused": {
+      "both": "Set SLACK_APP_CLIENT_ID and SLACK_APP_CLIENT_SECRET (Helm: slackApp.clientId and slackApp.clientSecret) to the Client ID and Client Secret under Basic Information on your Slack app's page at api.slack.com, then restart OneUptime.",
+      "docker-compose-quickstart": "Set SLACK_APP_CLIENT_ID and SLACK_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the Client ID and Client Secret under Basic Information on your Slack app's page, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.secret-expired": {
+      "both": "Create a new client secret under Certificates & secrets of the app's registration in Microsoft Entra ID, set MICROSOFT_TEAMS_APP_CLIENT_SECRET (Helm: microsoftTeamsApp.clientSecret) to its value, then restart OneUptime.",
+      "docker-compose-quickstart": "Create a new client secret under Certificates & secrets of the app's registration in Microsoft Entra ID, set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to its value, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.secret-invalid": {
+      "both": "Set MICROSOFT_TEAMS_APP_CLIENT_SECRET (Helm: microsoftTeamsApp.clientSecret) to the secret's Value, not its Secret ID, from Certificates & secrets in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "Set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the secret's Value, not its Secret ID, from Certificates & secrets in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.setting-missing": {
+      "both": "Set {{setting}} in config.env or your Helm values, then restart OneUptime.",
+      "docker-compose-quickstart": "Set {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.sign-in-refused": {
+      "both": "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID against the app's registration in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml against the app's registration in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.signing-secret-refused": {
+      "both": "Set SLACK_APP_SIGNING_SECRET (Helm: slackApp.signingSecret) to the Signing Secret under Basic Information on your Slack app's page at api.slack.com, then restart OneUptime.",
+      "docker-compose-quickstart": "Set SLACK_APP_SIGNING_SECRET in .env beside compose.quickstart.yml to the Signing Secret under Basic Information on your Slack app's page, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.tenant-not-found": {
+      "both": "Set MICROSOFT_TEAMS_APP_TENANT_ID (Helm: microsoftTeamsApp.tenantId) to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "Set MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
     }
   },
   "tlsFixByCause": {

@@ -2096,6 +2096,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-log-redaction",
@@ -2106,6 +2107,7 @@ dependencies = [
  "ou-tz",
  "ou-wire",
  "parking_lot",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2147,6 +2149,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-security-connectors",
  "ou-telemetry",
  "ou-wire",
@@ -2182,6 +2185,7 @@ dependencies = [
  "ou-ai",
  "ou-base-api",
  "ou-cache",
+ "ou-config",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
@@ -2397,6 +2401,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -2492,6 +2497,7 @@ dependencies = [
  "hex",
  "ou-config",
  "ou-http-kit",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -2535,6 +2541,17 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-delivery-ledger"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "fred",
+ "ou-cache",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2615,6 +2632,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
@@ -2659,6 +2677,7 @@ dependencies = [
  "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-data-classifier",
@@ -3168,6 +3187,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
@@ -3365,6 +3385,7 @@ dependencies = [
  "axum",
  "chrono",
  "http",
+ "http-body-util",
  "parking_lot",
  "serde",
  "serde_json",
@@ -3538,6 +3559,7 @@ dependencies = [
  "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-runtime",
  "ou-tz",
  "ou-workers",
  "parking_lot",
@@ -3633,6 +3655,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-ical",
@@ -3687,6 +3710,7 @@ dependencies = [
  "ou-notifications",
  "ou-sandbox",
  "ou-schema-ir",
+ "ou-security",
  "ou-workers",
  "parking_lot",
  "percent-encoding",

@@ -1,16 +1,21 @@
-//! Each on-call page's result is counted for OneUptime Health as it is
-//! written (#14998, the Node release's `NotificationDeliveryLedger`): once,
-//! by the channel it went by, in the Valkey the counts are kept in - here
-//! under keys of this test's own, taken out after.
+//! Each notification is counted for OneUptime Health > Delivery by the sender
+//! that sends it (#14868, the Node release's `NotificationDeliveryMetrics`):
+//! once, by the channel it went by, whose settings sent it and why it failed,
+//! in the Valkey the counts are kept in - here under keys of this test's own,
+//! taken out after.
 
 use std::sync::Arc;
 use std::time::Duration;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
-use ou_admin::delivery_ledger::{facts, install, DeliveryChannel, DeliveryFacts, DeliveryLedger};
+use ou_admin::delivery_ledger::{
+    facts, install, DeliveryChannel, DeliveryFacts, DeliveryLedger, LedgerRead,
+};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -200,8 +205,35 @@ async fn a_page_not_sent_is_no_failure_and_an_email_page_is_counted_once() -> Te
     Ok(())
 }
 
+/// A server of the test's own that answers every request with `status` and `body`, saying
+/// how many it was sent.
+async fn answering_server(
+    status: StatusCode,
+    body: &'static str,
+) -> Result<(String, Arc<AtomicUsize>), std::io::Error> {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let app = Router::new().fallback(move || {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (status, body)
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{address}"), asked))
+}
+
+/// Each sender counts what it sends, as the Node release's senders did: an SMS Twilio refused
+/// is a failure with Twilio's code, which the Delivery page explains; a person's webhook is
+/// counted on its own endpoint. What the page's run writes after, once the notification is
+/// settled, counts nothing again.
 #[tokio::test]
-async fn each_on_call_page_result_is_counted_once_by_its_channel() -> TestResult {
+async fn each_sender_counts_what_it_sends_with_why_it_failed() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
         return Ok(());
@@ -210,39 +242,85 @@ async fn each_on_call_page_result_is_counted_once_by_its_channel() -> TestResult
     let prefix = format!("ou-workers-test:{}:", Uuid::new_v4());
     let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
     install(ledger.clone());
+    let (twilio, twilio_asked) = answering_server(
+        StatusCode::BAD_REQUEST,
+        r#"{"code":21211,"message":"The 'To' number is not a valid phone number.","status":400}"#,
+    )
+    .await?;
+    let (webhook, webhook_asked) = answering_server(StatusCode::OK, "{}").await?;
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::from_pairs([
+            ("HOST", "oneuptime.example.com"),
+            ("GLOBAL_TWILIO_ACCOUNT_SID", "ACserver"),
+            ("GLOBAL_TWILIO_AUTH_TOKEN", "server-token"),
+            ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15559998888"),
+        ]),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_twilio_base_url(twilio)
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
 
     let sms = sending_page(&pool, "userSmsId").await?;
-    let email = sending_page(&pool, "userEmailId").await?;
-    assert!(
-        record_timeline_send_result_from(&pool, sms, "Error", "Twilio refused it")
-            .await?
-            .is_some()
-    );
-    assert!(
-        record_timeline_send_result_from(&pool, email, "Sent", "Sent")
-            .await?
-            .is_some()
-    );
+    let out = dispatcher
+        .send_sms(
+            "+14155550123",
+            "You are paged",
+            &NotificationAbout {
+                user_on_call_log_timeline_id: Some(sms),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(!out.sent, "{out:?}");
+    assert_eq!(twilio_asked.load(Ordering::SeqCst), 1);
     // Settled already: written once, counted once.
     assert!(
         record_timeline_send_result_from(&pool, sms, "Error", "Again")
             .await?
             .is_none()
     );
+    let out = dispatcher
+        .send_webhook(
+            &format!("{webhook}/hook"),
+            None,
+            Some("on-call.page"),
+            &serde_json::json!({ "title": "You are paged" }),
+            &NotificationAbout::default(),
+        )
+        .await;
+    assert!(out.sent, "{out:?}");
+    assert_eq!(webhook_asked.load(Ordering::SeqCst), 1);
 
-    let read = counted(&valkey, &ledger, &prefix, |read| {
-        let pages = &read.on_call_pages_last_hour;
-        pages.sent + pages.failed >= 2
-    })
-    .await?;
-    assert_eq!(read.on_call_pages_last_hour.sent, 1, "{read:?}");
-    assert_eq!(read.on_call_pages_last_hour.failed, 1, "{read:?}");
+    let mut read = LedgerRead::default();
+    for _ in 0..50 {
+        read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let hour_ms = Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+    for hour in [hour_ms - 3_600_000, hour_ms] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    let fields: Vec<(String, u64)> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
     assert_eq!(
-        read.on_call_failures_last_hour
-            .iter()
-            .map(|failure| (failure.channel, failure.count))
-            .collect::<Vec<_>>(),
-        vec![(DeliveryChannel::Sms, 1)]
+        fields,
+        vec![
+            ("sms|server|1|failed|twilio:21211".to_string(), 1),
+            ("webhook|project|0|sent|".to_string(), 1),
+        ]
     );
     Ok(())
 }
