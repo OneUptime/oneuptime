@@ -108,7 +108,8 @@ use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
-    RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit,
+    OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
+    RequestBodyLimit, WrongClusterKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -2832,7 +2833,11 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
             client_ip: ClientIpResolver::from_env(env),
         },
     )
-    .with_http_protocol(context.config.http_protocol.clone());
+    .with_http_protocol(context.config.http_protocol.clone())
+    .with_calendar_limits(OnCallCalendarFeedRateLimit::new(
+        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+        OnCallCalendarFeedRateLimitConfig::from_env(env),
+    ));
     if let Some(module) = context.edition.module() {
         host = host.with_branding(Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(
             module,

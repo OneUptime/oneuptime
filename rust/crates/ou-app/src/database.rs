@@ -1422,6 +1422,8 @@ pub struct AppDatabase {
     /// signing key is loaded.
     approval_signing_key: ApprovalSigningKey,
     trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Pay-as-you-go billing's admission of a project, where billing is on.
+    payg_admission: Option<Arc<PgBillingProjectAdmission>>,
 }
 
 impl AppDatabase {
@@ -1493,6 +1495,7 @@ impl AppDatabase {
         // What a trial without a card is held back from (`ou_db_pg::trial_features`):
         // nothing on a self-hosted server.
         let mut trial_gate: Arc<dyn TrialFeatureGate> = Arc::new(NothingHeldBack);
+        let mut payg_admission = None;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
                 billing_settings,
@@ -1514,6 +1517,7 @@ impl AppDatabase {
                 "Monitor",
                 Arc::new(MonitorPaygHooks::new(Arc::clone(&admission))),
             )?;
+            payg_admission = Some(Arc::clone(&admission));
             trial_gate = admission as Arc<dyn TrialFeatureGate>;
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
@@ -1615,7 +1619,24 @@ impl AppDatabase {
             relays,
             approval_signing_key,
             trial_gate,
+            payg_admission,
         })
+    }
+
+    /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a
+    /// master admin blocked is refused, then pay-as-you-go billing is asked where billing is on.
+    pub fn project_admission(
+        &self,
+        pool: sqlx::PgPool,
+    ) -> ou_telemetry::ingestion_keys::ProjectAdmission {
+        match &self.payg_admission {
+            Some(admission) => Arc::clone(admission).into_project_admission(),
+            None => ou_telemetry::ingestion_keys::ProjectAdmission::new(
+                pool,
+                Arc::new(ou_telemetry::ingestion_keys::BillingDisabled),
+                Arc::new(SystemClock) as Arc<dyn CacheClock>,
+            ),
+        }
     }
 
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`):

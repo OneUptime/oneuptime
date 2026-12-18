@@ -100,6 +100,7 @@ const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
     u."resetPasswordExpires", f."file" AS "pictureBytes", f."fileType" AS "pictureType"
     FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
+        AND f."createdByUserId" = u."_id"
     WHERE u."deletedAt" IS NULL"#;
 
 fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {

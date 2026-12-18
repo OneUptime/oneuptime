@@ -215,6 +215,19 @@ impl TelemetryImporter for RecordingIngest {
             .push((project_id, source_id.to_string(), payload.clone()));
         Ok(1)
     }
+
+    async fn import_logs(
+        &self,
+        _project_id: Uuid,
+        _source_id: &str,
+        _payload: &Value,
+    ) -> Result<usize, String> {
+        Err("a read of AWS hands no logs".to_string())
+    }
+
+    async fn admit(&self, _project_id: Uuid) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 // ---------------------------------------------------------------------------------------
