@@ -24,6 +24,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::clients::Client;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::{ClusterHash, CustomCommand};
+use ou_admin::telemetry_refusals::{
+    TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
+    TelemetryIngestRefusedProjectSnapshot,
+};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
@@ -529,6 +533,8 @@ pub struct ValkeyQueueShedder {
     snapshot: RwLock<SheddingSnapshot>,
     wal_writer: RwLock<Option<Arc<WalBatchWriter>>>,
     wal_shedding_active: AtomicBool,
+    /// Where what this process refuses is written for OneUptime Health.
+    refusals_fleet: RwLock<Option<Arc<TelemetryIngestRefusalsFleet>>>,
 }
 
 impl fmt::Debug for ValkeyQueueShedder {
@@ -564,7 +570,17 @@ impl ValkeyQueueShedder {
             snapshot: RwLock::new(SheddingSnapshot::default()),
             wal_writer: RwLock::new(None),
             wal_shedding_active: AtomicBool::new(false),
+            refusals_fleet: RwLock::new(None),
         }
+    }
+
+    /// Writes what this process refuses after each refresh, where OneUptime
+    /// Health reads it (`TelemetryIngestRefusalsFleet`, #12764): while it
+    /// refuses a project's signal for its backlog, or every project's for
+    /// Valkey's memory, and taken back once it refuses neither.
+    pub fn with_refusals_fleet(self, fleet: Arc<TelemetryIngestRefusalsFleet>) -> Self {
+        *self.refusals_fleet.write() = Some(fleet);
+        self
     }
 
     /// Attaches a [`WalBatchWriter`] so local WAL high-water pressure and noisy-neighbor
@@ -716,6 +732,8 @@ impl ValkeyQueueShedder {
 
         let mut is_over_memory = false;
         let mut is_ch_backpressure = false;
+        // Valkey's memory as last read: `used_memory` and `maxmemory`.
+        let mut memory: (Option<u64>, Option<u64>) = (None, None);
 
         if let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) {
             if self.settings.valkey_memory_limit_percent > 0 {
@@ -731,6 +749,8 @@ impl ValkeyQueueShedder {
                             &parsed,
                             self.settings.valkey_memory_limit_percent,
                         );
+                        let count = |name: &str| parsed.get(name).and_then(|v| v.parse().ok());
+                        memory = (count("used_memory"), count("maxmemory"));
                     }
                     Err(err) => {
                         tracing::debug!(
@@ -762,26 +782,72 @@ impl ValkeyQueueShedder {
             return;
         }
 
-        let mut snap = self.snapshot.write();
-        let limit = self.settings.project_queue_limit;
-        let release_limit = ((limit as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
-        let mut next_refused = HashMap::new();
-        if limit > 0 {
-            for (key, count) in counts {
-                let threshold = if snap.refused_projects.contains_key(&key) {
-                    release_limit
-                } else {
-                    limit
-                };
-                if count >= threshold {
-                    next_refused.insert(key, count);
+        let write = {
+            let mut snap = self.snapshot.write();
+            let limit = self.settings.project_queue_limit;
+            let release_limit = ((limit as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
+            let mut next_refused = HashMap::new();
+            if limit > 0 {
+                for (key, count) in counts {
+                    let threshold = if snap.refused_projects.contains_key(&key) {
+                        release_limit
+                    } else {
+                        limit
+                    };
+                    if count >= threshold {
+                        next_refused.insert(key, count);
+                    }
                 }
             }
+            snap.refused_projects = next_refused;
+            snap.is_valkey_over_memory_limit = is_over_memory;
+            snap.is_clickhouse_backpressure_active = is_ch_backpressure;
+            snap.read_at = Some(Instant::now());
+            self.refusals_write(&snap, memory)
+        };
+
+        // What OneUptime Health reads of it. Never fails.
+        let fleet = self.refusals_fleet.read().clone();
+        if let Some(fleet) = fleet {
+            fleet.publish(&write).await;
         }
-        snap.refused_projects = next_refused;
-        snap.is_valkey_over_memory_limit = is_over_memory;
-        snap.is_clickhouse_backpressure_active = is_ch_backpressure;
-        snap.read_at = Some(Instant::now());
+    }
+
+    /// What a refresh decided, as the process writes it for OneUptime Health
+    /// (`getTelemetryIngestRefusalsWrite`): the projects and signals it
+    /// refuses for their backlog, whether it refuses everyone's for Valkey's
+    /// memory, and that memory as read.
+    fn refusals_write(
+        &self,
+        snap: &SheddingSnapshot,
+        (used_memory, max_memory): (Option<u64>, Option<u64>),
+    ) -> TelemetryIngestRefusalsWrite {
+        let mut projects: Vec<TelemetryIngestRefusedProjectSnapshot> = snap
+            .refused_projects
+            .iter()
+            .map(
+                |((project_id, signal), queued)| TelemetryIngestRefusedProjectSnapshot {
+                    project_id: project_id.clone(),
+                    signal: signal.slug().to_string(),
+                    estimated_queued_batches: *queued,
+                },
+            )
+            .collect();
+        projects.sort_by(|left, right| {
+            (&left.project_id, &left.signal).cmp(&(&right.project_id, &right.signal))
+        });
+        TelemetryIngestRefusalsWrite {
+            read_at: Utc::now().timestamp_millis(),
+            project_queue_limit: self.settings.project_queue_limit,
+            valkey_memory_limit_percent: self.settings.valkey_memory_limit_percent,
+            is_refusing_all: snap.is_valkey_over_memory_limit,
+            used_memory_in_bytes: used_memory,
+            // 0 is no maxmemory: no share of it to measure.
+            max_memory_in_bytes: max_memory.filter(|max| *max > 0),
+            // This release keeps its queues in PostgreSQL: no queue Valkey.
+            is_queue_valkey_separate: false,
+            projects,
+        }
     }
 
     /// Spawns a periodic background refresher until `shutdown` fires.

@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, and slow, failing and untraced operations in traces; Node also ran 18 other detectors over metrics, logs, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, slow, failing and untraced operations in traces, and error, missing and noisy logs; Node also ran 15 other detectors over metrics, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -276,7 +276,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node's checks found more.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the live updates connections and the server setup checklist, and found more within the checks made here.",
     ),
     partial(
         "LlmObservability:PullConnection",
@@ -397,16 +397,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
         "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
-    ),
-    partial(
-        "SecurityHunts:RunScheduledHunts",
-        14511,
-        "Runs each hunt's search and chips on its schedule as the person who set it, as Node did, and keeps what it found on the hunt and in its run history, but tells nobody: SecurityHunts:SendNotification is not run.",
-    ),
-    not_run(
-        "SecurityHunts:SendNotification",
-        14511,
-        "Told a hunt's users and teams about new findings; nothing here sends it.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",

@@ -619,6 +619,81 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
     Ok(())
 }
 
+/// What the shedder refuses is written where OneUptime Health reads it
+/// (#14998, Node's `TelemetryIngestRefusalsFleet`, #12764): after a refresh
+/// that refuses a project's logs for their backlog in `ou_jobs`, its snapshot
+/// is in Valkey, in the Node release's shape, for a minute, and its name in
+/// the set; once the backlog is stored, the next refresh takes both back.
+#[tokio::test]
+async fn the_shedder_writes_what_it_refuses_where_oneuptime_health_reads_it() -> TestResult {
+    use ou_admin::telemetry_refusals::{TelemetryIngestRefusalsFleet, TelemetryRefusalsKeys};
+
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let pg_jobs = PgJobQueue::new(pool.clone());
+    pg_jobs.ensure_schema().await?;
+    let project = Uuid::new_v4().to_string();
+    for i in 0..3 {
+        let mut job = EnqueueJob::new(
+            "Telemetry",
+            json!({ "projectId": project, "signal": "logs" }),
+        );
+        job.idempotency_key = Some(format!("logs-{project}-batch-{i}"));
+        pg_jobs.enqueue(&job).await?;
+    }
+    let keys = TelemetryRefusalsKeys::prefixed(&format!("ou-telemetry-test:{}:", Uuid::new_v4()));
+    let fleet = Arc::new(
+        TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
+            .with_keys(keys.clone())
+            .with_process_name("app-0:1"),
+    );
+    let shedder = ValkeyQueueShedder::new(
+        Some(pool.clone()),
+        Some(valkey.client().clone()),
+        QueueShedderSettings {
+            project_queue_limit: 3,
+            // No memory line: only the backlog refuses here.
+            valkey_memory_limit_percent: 0,
+            ..QueueShedderSettings::default()
+        },
+    )
+    .with_refusals_fleet(Arc::clone(&fleet));
+
+    shedder.refresh().await;
+    assert!(shedder.check_shed(&project, BudgetSignal::Logs).is_some());
+    let key = format!("{}app-0:1", keys.process_prefix);
+    let raw: Option<String> = valkey.client().get(&key).await?;
+    let written: serde_json::Value = serde_json::from_str(&raw.ok_or("the snapshot is written")?)?;
+    assert_eq!(written["process"], "app-0:1");
+    assert_eq!(written["projectQueueLimit"], 3);
+    assert_eq!(written["valkeyMemoryLimitPercent"], 0);
+    assert_eq!(written["isRefusingAll"], false);
+    assert_eq!(written["isQueueValkeySeparate"], false);
+    assert!(written["readAt"].as_i64().is_some_and(|at| at > 0));
+    assert_eq!(
+        written["projects"],
+        json!([{ "projectId": project, "signal": "logs", "estimatedQueuedBatches": 3 }])
+    );
+    let ttl: i64 = valkey.client().pttl(&key).await?;
+    assert!(ttl > 0 && ttl <= 60_000, "{ttl}");
+    let read = fleet.read_snapshots().await?;
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].write.projects[0].project_id, project);
+
+    // The backlog stored: the next refresh refuses nothing, and takes it back.
+    sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "queue" = 'Telemetry'"#)
+        .execute(&pool)
+        .await?;
+    shedder.refresh().await;
+    assert!(shedder.check_shed(&project, BudgetSignal::Logs).is_none());
+    let raw: Option<String> = valkey.client().get(&key).await?;
+    assert_eq!(raw, None);
+    assert!(valkey.set_members(&keys.index).await?.is_empty());
+    assert!(fleet.read_snapshots().await?.is_empty());
+    let _: i64 = valkey.client().del(&keys.index).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

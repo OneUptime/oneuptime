@@ -104,6 +104,23 @@ pub enum WorkflowError {
     Internal(String),
 }
 
+impl WorkflowError {
+    /// The HTTP status the workflow routes answer this refusal with: a bad request 400, a
+    /// permission the caller lacks 422 (`NotAuthorizedException`), a blocked project 403.
+    pub fn http_status(&self) -> u16 {
+        match self {
+            Self::BadData(_) | Self::CyclicWorkflow(_) | Self::PrivateRecordRefused(_) => 400,
+            Self::NotAuthorized(_) => 422,
+            Self::NotFound(_) => 404,
+            Self::Timeout(_) => 408,
+            Self::PayloadTooLarge(_) => 413,
+            Self::ServiceUnavailable(_) => 503,
+            Self::ProjectBlocked(_) => 403,
+            Self::Internal(_) => 500,
+        }
+    }
+}
+
 /// Lifecycle status of a `WorkflowLog` execution record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkflowStatus {
