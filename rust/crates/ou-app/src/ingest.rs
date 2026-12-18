@@ -82,6 +82,7 @@ use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFor
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
 use ou_telemetry::{
@@ -836,6 +837,13 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
         clock.clone(),
     ));
     let admission = Arc::new(billing_admission.into_project_admission());
+    // Each refusal of a key this process knows is written to its row, for the key's page
+    // (`TelemetryIngestRefusalRecorder`): one recorder for the process.
+    if key_refusals::installed().is_none() {
+        key_refusals::install(Some(KeyRefusalRecorder::new(Arc::new(
+            PgKeyRefusalWriter::new(pool.clone()),
+        ))));
+    }
     let keys = Arc::new(PgIngestionKeys::new(
         pool,
         KeySecrets::new(config.encryption_secret, config.previous_encryption_secret),

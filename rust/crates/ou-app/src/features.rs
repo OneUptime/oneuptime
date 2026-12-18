@@ -940,6 +940,20 @@ async fn drain_handles(
         }
     }
 
+    // The refusals of known keys counted since the last write
+    // (`TelemetryIngestRefusalRecorder.flushAll`).
+    if let Some(recorder) = ou_telemetry::key_refusals::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
+        }
+    }
+
     report
 }
 
