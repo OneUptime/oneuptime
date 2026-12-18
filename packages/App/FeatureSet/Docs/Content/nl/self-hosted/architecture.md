@@ -143,8 +143,8 @@ Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/
 
 Een run die eindigde zonder netjes af te sluiten, is afgebroken: meestal omdat het geheugen op was, soms door een mislukte health check of een verloren node. Gebruikte hij op het laatst 90% of meer van zijn geheugen, dan zegt OneUptime dat het geheugen waarschijnlijk op was. Zo geeft u een proces meer geheugen:
 
-- **Docker Compose:** verhoog `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` of `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` voor die containers) en voer daarna `npm start` uit. Zet op een kleine server in plaats daarvan het profiel voor weinig RAM aan: stel `ONEUPTIME_COMPOSE_OVERLAY=low-ram` en `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env` in en voer daarna `npm start` uit. Lees met `docker compose logs app` wat een container logde voordat hij stopte.
-- **Kubernetes:** verhoog `app.nodeMaxHeapMb` en `app.resources.limits.memory` in uw waarden (hetzelfde onder `worker`, `telemetryWriter` of `ingest` voor die pods) en voer daarna `helm upgrade` uit. Lees met `kubectl logs --previous <pod>` wat een pod logde vóór zijn laatste herstart.
+- **Docker Compose:** De containers van OneUptime hebben geen geheugenlimiet, dus geef de server meer geheugen. Zet op een kleine server in plaats daarvan het profiel voor weinig RAM aan: stel `ONEUPTIME_COMPOSE_OVERLAY=low-ram` en `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env` in en voer daarna `npm start` uit. Lees met `docker compose logs app` wat een container logde voordat hij stopte.
+- **Kubernetes:** verhoog `app.resources.limits.memory` in uw waarden (hetzelfde onder `worker`, `telemetryWriter` of `ingest` voor die pods) en voer daarna `helm upgrade` uit. Lees met `kubectl logs --previous <pod>` wat een pod logde vóór zijn laatste herstart.
 
 Ligt Valkey eruit, dan kan de pagina de processen niet opsommen, en noemt OneUptime-gezondheid ze bij de controles die het niet kon uitvoeren.
 

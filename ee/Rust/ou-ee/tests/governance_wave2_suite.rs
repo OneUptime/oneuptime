@@ -17,14 +17,15 @@ use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
 use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLengths};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
 use ou_db_pg::{
-    find_table, AuditEvent, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor, UpdateBy,
+    find_table, AuditEmitter, AuditEvent, DeleteBy, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_ee::governance::{
     build_governance_api_router, build_pg_session_length_router, build_redacted_audit_changes,
@@ -570,7 +571,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     let license = make_license(true)?;
     let recorder = Arc::new(PgAuditLogRecorder::new(
         pool.clone(),
-        ch,
+        ch.clone(),
         Arc::clone(&license),
         false,
     ));
@@ -888,6 +889,116 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
         assert_eq!(is_revoked, expected_revoked, "session {sid}");
         assert_eq!(reason.as_deref(), expected_reason, "session {sid}");
     }
+
+    // Each end is in the audit log of the person's project: whose session it was, why it ended
+    // and when it ran out, which can be before the sweep that noticed.
+    let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let fields_of = |row: &Value| -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+        let changes: Vec<Value> =
+            serde_json::from_str(row["changes"].as_str().ok_or("changes string")?)?;
+        Ok(changes
+            .iter()
+            .filter_map(|change| {
+                let field = change["field"].as_str()?.to_string();
+                Some((field, change["newValue"].as_str()?.to_string()))
+            })
+            .collect())
+    };
+    let row_about = |session: Uuid| -> Option<Value> {
+        let rows = captured.lock().clone();
+        rows.into_iter()
+            .find(|row| row["resourceId"] == json!(session.to_string()))
+    };
+    for (session, reason, ran_out_at) in [
+        (
+            s_std_len,
+            "Session length reached",
+            now - ChronoDuration::minutes(30),
+        ),
+        (
+            s_std_idle,
+            "Idle timeout reached",
+            now - ChronoDuration::minutes(35),
+        ),
+        (
+            s_expired,
+            "Not used for 30 days",
+            now - ChronoDuration::minutes(1),
+        ),
+    ] {
+        let row = row_about(session).ok_or("no entry about the session")?;
+        assert_eq!(row["action"], "SessionTimeout");
+        assert_eq!(row["resourceType"], "User Session");
+        assert_eq!(row["resourceName"], "Unknown device");
+        assert_eq!(row["rootResourceType"], "User");
+        assert_eq!(row["rootResourceId"], json!(user_id.to_string()));
+        assert_eq!(row["userEmail"], "owner@auditw2.test");
+        let fields = fields_of(&row)?;
+        assert_eq!(fields.get("reason").map(String::as_str), Some(reason));
+        assert_eq!(fields.get("endedAt"), Some(&iso(ran_out_at)), "{reason}");
+    }
+    assert!(row_about(s_sso_live).is_none());
+
+    // What core hands the recorder: a person's sign-in, in their project without the name of
+    // another project's provider; and a status page reader's, in the status page's project alone,
+    // by the address they sign in with.
+    let (signed_in, reader_out) = (Uuid::new_v4(), Uuid::new_v4());
+    let status_page = Uuid::new_v4();
+    let events = || {
+        vec![
+            SessionAuditEvent {
+                sign_in_method: Some("SAML single sign-on".to_string()),
+                sso_provider: Some("Okta".to_string()),
+                sso_project_id: Some(Uuid::new_v4()),
+                device: Some("Chrome 130 on macOS".to_string()),
+                ..SessionAuditEvent::new(
+                    SessionAuditAction::SignIn,
+                    signed_in,
+                    SessionOwner::User { user_id },
+                )
+            },
+            SessionAuditEvent {
+                reason: Some("Signed out".to_string()),
+                ..SessionAuditEvent::new(
+                    SessionAuditAction::SignOut,
+                    reader_out,
+                    SessionOwner::StatusPageReader {
+                        project_id,
+                        status_page_id: status_page,
+                        email: Some("reader@example.com".to_string()),
+                    },
+                )
+            },
+        ]
+    };
+    recorder.record_session_events(events()).await;
+    let row = row_about(signed_in).ok_or("no entry about the sign-in")?;
+    assert_eq!(row["action"], "SignIn");
+    assert_eq!(row["resourceName"], "Chrome 130 on macOS");
+    let fields = fields_of(&row)?;
+    assert_eq!(
+        fields.get("signInMethod").map(String::as_str),
+        Some("SAML single sign-on")
+    );
+    assert!(!fields.contains_key("ssoProvider"), "{fields:?}");
+    let row = row_about(reader_out).ok_or("no entry about the reader")?;
+    assert_eq!(row["action"], "SignOut");
+    assert_eq!(row["resourceType"], "Status Page Private User Session");
+    assert_eq!(row["rootResourceType"], "Status Page");
+    assert_eq!(row["rootResourceId"], json!(status_page.to_string()));
+    assert_eq!(row["userEmail"], "reader@example.com");
+    assert_eq!(row["userType"], "StatusPagePrivateUser");
+    assert_eq!(row["userId"], Value::Null);
+
+    // An entry that cannot be written never fails the sign-in it is about.
+    let before = captured.lock().len();
+    let away = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(50))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+    PgAuditLogRecorder::new(away, ch.clone(), make_license(true)?, false)
+        .record_session_events(events())
+        .await;
+    assert_eq!(captured.lock().len(), before);
 
     // Exercise PgAuditProjectHook::on_delete_success on a second project.
     let p_del = Uuid::new_v4();

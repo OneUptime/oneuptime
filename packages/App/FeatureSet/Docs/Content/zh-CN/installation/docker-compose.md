@@ -1317,17 +1317,13 @@ MQTT_INGEST_ENABLED=false
 
 ## 内存上限
 
-在 Docker 可用内存少于 16 GB 的服务器上，`npm start` 会为每个服务设定各自的内存上限，并写入 `config.env`。这样，在负载高峰时，单个服务会在自己的上限内运行，而不会耗尽整台服务器的内存。连同 PostgreSQL 的共享缓冲区，这些上限合计约占内存的五分之四，`npm start` 会输出它设定的值。
+在 Docker 可用内存少于 16 GB 的服务器上，`npm start` 会为 ClickHouse、Valkey 和 `probe-1` 设定各自的内存上限，并写入 `config.env`。OneUptime 自己的服务已不再运行 Node.js，也没有可设定的上限：`npm start` 改为给每个服务留出一份内存，数量与其 Node.js 堆原有的相同。这样，在负载高峰时，单个服务会在自己的上限内运行，而不会耗尽整台服务器的内存。连同 PostgreSQL 的共享缓冲区和留出的份额，这些上限合计约占内存的五分之四，`npm start` 会输出它设定的值。
 
 | 设置 | 限制的对象 | 占内存的比例 | 至少 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆，单位 MB | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，单位字节 | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆，单位 MB | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：它的 Node.js 进程和合成运行所用的浏览器 | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：探测器本身和合成运行所用的浏览器 | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台设定它的服务器上都是 2048 MB：足够容纳探测器和一次最多 1.5 GiB 的合成运行，因此 `probe-1` 一次只进行一次合成运行，启动时日志会说明这一点。它不计入那五分之四，因为一次运行的浏览器通常占用 600 到 900 MiB，且只在运行期间占用内存。只要 `config.env` 设定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不给 `probe-1` 设定上限，并在每次启动时提示：18.3.0 及更早版本的 `config.env` 将它们设为 `4` 和 `1610612736`，即同时进行四次运行、每次最多 1.5 GiB，2048 MB 容纳不下。清空这两项即可设定该上限。
 
@@ -1335,21 +1331,14 @@ MQTT_INGEST_ENABLED=false
 
 `npm start` 还会把它计算上限时所依据的内存写入 `config.env`，即 `ONEUPTIME_MEMORY_SIZED_FOR`。当 Docker 的内存变化超过 5% 时（例如你调整了服务器的规格），它会重新计算仍为它所写值的每个上限。内存在 16 GB 及以上且没有使用扩展覆盖配置时，它会清空这些上限，让每个服务重新使用自己的默认值。它会输出它更改的每个上限。你更改过的上限保持你设定的值；当它少于 `npm start` 会给出的值的一半时，`npm start` 会在每次启动时提示。
 
-需要超出上限内存的 Node.js 服务会在日志中留下 `JavaScript heap out of memory` 并停止，然后重新启动。如果它反复重启，`npm run doctor` 会指出需要调高的设置。ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。`probe-2` 使用 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 把它留给你设置。
+ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。18.8.0 之前的 `config.env` 可能仍保留着 `npm start` 写入的 Node.js 堆，例如 `APP_NODE_MAX_HEAP_MB`：由于已没有任何组件读取它们，`npm start` 会清空仍是其写入值的每一项，而你自己设定的值，服务器会指名提示。
 
-使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并一并计算覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的堆。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。因此其他服务分得的比例更小，每个副本各算一份堆，ClickHouse 使用内存的 85% 中剩下的部分。任何堆都不会超过 8096 MB，即镜像自己的默认值。
+使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并为覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的每个副本留出一份内存。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。因此各服务的份额更小，ClickHouse 使用内存的 85% 中剩下的部分。任何服务留出的内存都不会超过 8096 MB。
 
 | 设置 | 限制的对象 | 占内存的比例 | 至少 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆，单位 MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | 每个 `worker` 的 Node.js 堆，单位 MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | 每个 `critical-worker` 的 Node.js 堆，单位 MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | 每个 `telemetry-writer` 的 Node.js 堆，单位 MB | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，单位字节 | 85% 中剩下的部分 | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆，单位 MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：它的 Node.js 进程和合成运行所用的浏览器 | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆，单位 MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | 每个 `global-runner` 的 Node.js 堆，单位 MB | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：探测器本身和合成运行所用的浏览器 | 1/8 | 2048 MB |
 
 在每个层都运行两个副本的 16 GB 服务器上，这些上限合计占内存的 85%。`probe-1` 在 16 GB 服务器上一次进行一次合成运行，在 32 GB 上同时进行两次，在 64 GB 上同时进行四次。当 `WORKER_REPLICAS`、`CRITICAL_WORKER_REPLICAS` 或 `TELEMETRY_WRITER_REPLICAS` 运行更多副本、使上限合计超过内存的十分之九时，`npm start` 会指出需要调低的设置。在 16 GB 及以上的服务器上去掉该覆盖配置后，`npm start` 会清空它写入的上限。
 
@@ -1403,7 +1392,7 @@ DATABASE_PORT=6432
 
 `worker` 容器只启动队列工作进程（`APP_ROLE=worker`），`telemetry-writer` 容器只启动遥测端点（`APP_ROLE=telemetry-writer`）：两者都不提供 API、界面或文档，也不监听基于 gRPC 的 OTLP 或 MQTT。如需让其中之一同时启动 API、界面和文档，请在 `config.env` 中设置 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。`critical-worker` 容器只启动关键队列的工作进程（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`），无论 `config.env` 中的 `WORKER_QUEUES` 为其他容器设定了什么。
 
-使用该覆盖配置时，`npm start` 会按服务器计算每个服务的内存上限，包括 `worker` 和 `telemetry-writer` 的堆，如上文的内存上限一节所述。
+使用该覆盖配置时，`npm start` 会按服务器计算内存上限，并为每个 `worker`、`critical-worker` 和 `telemetry-writer` 留出一份内存，如上文的内存上限一节所述。
 
 你也可以直接在 `config.env` 中通过 `POSTGRES_SHARED_BUFFERS`、`POSTGRES_EFFECTIVE_CACHE_SIZE`、`POSTGRES_MAX_CONNECTIONS`、`POSTGRES_WORK_MEM`、`POSTGRES_MAINTENANCE_WORK_MEM`、`POSTGRES_AUTOVACUUM_WORK_MEM`、`POSTGRES_AUTOVACUUM_MAX_WORKERS`、`CLICKHOUSE_MAX_CONCURRENT_QUERIES`、`CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`、`CLICKHOUSE_MARK_CACHE_SIZE`、`CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 以及 Valkey 的内存来微调数据存储的上限：在此覆盖配置下，Valkey 的内存是 `SCALE_VALKEY_MAX_MEMORY`（为空时为 `4gb`），而不是 `VALKEY_MAX_MEMORY`。
 
