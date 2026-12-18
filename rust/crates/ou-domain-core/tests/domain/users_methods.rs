@@ -5,6 +5,7 @@
 use crate::channel_verification::{live_row, row, CODE, OTHER_ROW, ROW};
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_db_pg::enterprise_features::{COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE};
 use ou_db_pg::UserPermission;
 use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
@@ -394,6 +395,16 @@ impl EnterpriseFeatures for CustomChannelsActive {
     }
 }
 
+/// An Enterprise server whose license leaves custom channels out.
+#[derive(Debug)]
+struct LicenseWithoutCustomChannels;
+
+impl EnterpriseFeatures for LicenseWithoutCustomChannels {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "help-and-support"
+    }
+}
+
 /// Puts the custom channels the picker tests read in `fx`'s store: two on, one off.
 fn insert_custom_channels(fx: &Fixture) {
     let custom = |id: &str, name: &str, enabled: bool| CustomNotificationChannelRecord {
@@ -480,7 +491,9 @@ async fn no_custom_channel_is_offered_while_custom_channels_are_not_active() -> 
 
 #[tokio::test]
 async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> TestResult {
-    let fx = Fixture::new()?;
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.enterprise_features = Arc::new(CustomChannelsActive);
+    })?;
     let uri = "/api/custom-notification-channel/test";
     fx.post(uri)
         .by_member()
@@ -531,6 +544,66 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
             reply.json,
             json!({ "ok": true, "scope": "instance", "target": target })
         );
+    }
+    Ok(())
+}
+
+/// Trying a custom channel is an Enterprise feature too: without a license that includes custom
+/// channels, a person's test and the master admin's are refused with a 402 in the edition's own
+/// words - that it is an Enterprise Edition feature on the Community Edition, that it needs a
+/// license on an Enterprise server - once who is asking is settled (Node's
+/// `CustomChannelEdition.assertAvailable`).
+#[tokio::test]
+async fn testing_a_custom_channel_is_refused_in_the_editions_words_without_a_license() -> TestResult
+{
+    let person = "/api/custom-notification-channel/test";
+    let instance = "/api/custom-notification-channel/instance/test";
+    let community = Fixture::new()?;
+    let unlicensed = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.enterprise_features = Arc::new(LicenseWithoutCustomChannels);
+    })?;
+    for (fx, refusal) in [
+        (&community, COMMUNITY_EDITION_MESSAGE),
+        (&unlicensed, LICENSE_REQUIRED_MESSAGE),
+    ] {
+        fx.post(person)
+            .by_owner()
+            .json(json!({ "customNotificationChannelId": "c1", "projectId": PROJECT }))
+            .send()
+            .await?
+            .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
+        // Before the channel is even named.
+        fx.post(person)
+            .by_owner()
+            .json(json!({}))
+            .send()
+            .await?
+            .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
+        fx.post(instance)
+            .by_master()
+            .json(json!({ "customNotificationChannelId": "c2" }))
+            .send()
+            .await?
+            .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
+        // Who is asking is settled first.
+        fx.post(person)
+            .by_member()
+            .json(json!({ "channelId": "c1" }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Only Project Owners or Admins can test custom notification channels.",
+            );
+        fx.post(instance)
+            .by_owner()
+            .json(json!({ "channelId": "c2" }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unauthorized: Only master admins can perform this action.",
+            );
     }
     Ok(())
 }

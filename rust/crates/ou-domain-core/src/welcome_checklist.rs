@@ -19,6 +19,7 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::InteractionProps;
 use serde::{Deserialize, Serialize};
@@ -934,7 +935,14 @@ async fn add_more_steps(
 ) {
     let candidates = get_welcome_more_steps(goals, off_products);
     let has_policy_that_pages_someone = if needs_on_call_rule_check(&candidates, reached) {
-        match state.store.has_policy_that_pages_someone(project_id).await {
+        match state
+            .store
+            .has_policy_that_pages_someone(
+                project_id,
+                custom_channels_are_active(state.enterprise_features.as_ref()),
+            )
+            .await
+        {
             Ok(v) => v,
             Err(err) => {
                 warn!(error = %err, "Could not check on-call policy reachability.");
@@ -1070,7 +1078,14 @@ pub async fn build_welcome_checklist_answer(
     let off_products = read_off_products(state).await;
 
     let has_policy_that_pages_someone = if needs_on_call_rule_check(&step_keys, &reached) {
-        match state.store.has_policy_that_pages_someone(project_id).await {
+        match state
+            .store
+            .has_policy_that_pages_someone(
+                project_id,
+                custom_channels_are_active(state.enterprise_features.as_ref()),
+            )
+            .await
+        {
             Ok(v) => v,
             Err(err) => {
                 warn!(error = %err, "Could not check whether an on-call policy pages someone.");

@@ -725,7 +725,9 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
 async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
     seed_base_project(&pool).await?;
-    let store = PgOnCallStore::new(pool.clone(), "test-secret", None);
+    // A server whose license includes custom channels: readiness counts the one that is on.
+    let store = PgOnCallStore::new(pool.clone(), "test-secret", None)
+        .with_enterprise_features(Arc::new(EveryFeature));
 
     // Enable allowUnverifiedAdminPhoneNotifications on GlobalConfig.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -812,6 +814,20 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     assert_eq!(ada.timezone.as_deref(), Some("America/New_York"));
     assert_eq!(ada.team_ids, vec![TEAM_1.to_string()]);
     assert_eq!(ada.methods.len(), 11, "10 personal + 1 custom channel");
+    // Without such a license, none: no page reaches a custom channel then.
+    let unlicensed = PgOnCallStore::new(pool.clone(), "test-secret", None)
+        .get_user_readiness(PROJ, ADA)
+        .await?
+        .ok_or("missing ADA readiness")?;
+    assert_eq!(
+        unlicensed.methods.len(),
+        10,
+        "10 personal, no custom channel"
+    );
+    assert!(unlicensed
+        .methods
+        .iter()
+        .all(|method| method.method_id != custom_id.to_string()));
 
     // Verify masking & webhookUrl non-leakage & allowUnverifiedAdminPhoneNotifications.
     let email_m = ada
