@@ -1819,12 +1819,24 @@ fn found_under_key(
     held: HeldValue,
     compiled: &CompiledScrubRule,
 ) -> FoundUnderKey {
+    found_under_keys(input, key.as_slice(), held, compiled)
+}
+
+/// [`found_under_key`], for a value held under every one of `keys` at once
+/// (`scrubRegExpUnderKeys`): the rule reads it as any of them names its type.
+fn found_under_keys(
+    input: &str,
+    keys: &[&str],
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+) -> FoundUnderKey {
     let finder =
         built_in_finder(compiled.rule.pattern_type).filter(|finder| finder.reads_under_key());
     let is_custom = compiled.rule.pattern_type == ScrubPatternType::Custom;
-    let hinted = finder
-        .zip(key)
-        .is_some_and(|(finder, key)| does_key_name(key, finder.data_type_id()));
+    let hinted = finder.is_some_and(|finder| {
+        keys.iter()
+            .any(|key| does_key_name(key, finder.data_type_id()))
+    });
     // A text alone, as the rule reads one held anywhere.
     let read_alone = |text: &str| match finder {
         Some(finder) => finder.find(text, false),
@@ -1927,7 +1939,19 @@ fn scrub_value_under_key(
     project_id: &str,
     secret: &str,
 ) -> (String, u64) {
-    let FoundUnderKey { ranges, numbers } = found_under_key(input, key, held, compiled);
+    scrub_value_under_keys(input, key.as_slice(), held, compiled, project_id, secret)
+}
+
+/// [`scrub_value_under_key`], for a value held under every one of `keys` at once.
+fn scrub_value_under_keys(
+    input: &str,
+    keys: &[&str],
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> (String, u64) {
+    let FoundUnderKey { ranges, numbers } = found_under_keys(input, keys, held, compiled);
     if ranges.is_empty() {
         return (input.to_string(), 0);
     }
@@ -1986,6 +2010,280 @@ fn scrub_value_under_key(
     }
     out.push_str(&input[last..]);
     (out, count)
+}
+
+/// The longest text of a session replay recording the rules read, in UTF-16 code units
+/// (`MAX_SCANNED_STRING_LENGTH`): an inlined stylesheet of megabytes is no place a person's text
+/// sits, and reading it with every rule of the project is a real cost. Longer ones are counted
+/// as skipped, never silently passed over.
+pub const MAX_REPLAY_SCANNED_TEXT_UNITS: usize = 64 * 1024;
+
+/// What the rules did to one value of a session replay recording.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayValueScrub {
+    /// What the rules left of the value, when they changed it.
+    pub scrubbed: Option<String>,
+    /// How many times a rule changed it (`stringsScrubbed`).
+    pub changes: u64,
+    /// Whether it was too long to be read (`skippedOversizedStrings`).
+    pub is_oversized: bool,
+}
+
+/// The rules of `rules` that apply to a session replay of the RUM application
+/// `rum_application_id` (`getScrubRulesOfRecord`, #10433): those for every service and
+/// application, and the application's own - a rule that names another service scrubs that
+/// service's logs alone, and a replay is no service's.
+pub fn replay_scrub_rules(
+    rules: &[CompiledScrubRule],
+    rum_application_id: &str,
+) -> Vec<CompiledScrubRule> {
+    rules
+        .iter()
+        .filter(|compiled| {
+            compiled
+                .rule
+                .service_id
+                .as_deref()
+                .map(trim_js)
+                .is_none_or(|service| service.is_empty() || service == rum_application_id)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The keys a value is read under, one for each set of types they name (`keysReadApart`,
+/// #11501): a pattern rule reads a value under a key by the types the key names, and a Custom
+/// rule alike under any, so a field's `name="phone"` and `type="tel"` read it alike - once.
+fn replay_keys_read_apart<'a>(keys: &[&'a str]) -> Vec<&'a str> {
+    const READ_UNDER_KEY: [BuiltInFinder; 5] = [
+        BuiltInFinder::PhoneNumber,
+        BuiltInFinder::Ssn,
+        BuiltInFinder::CreditCard,
+        BuiltInFinder::PostalCode,
+        BuiltInFinder::Coordinates,
+    ];
+    let mut named: HashSet<Vec<bool>> = HashSet::new();
+    let mut apart = Vec::new();
+    for key in keys.iter().filter(|key| !key.is_empty()) {
+        let types: Vec<bool> = READ_UNDER_KEY
+            .iter()
+            .map(|finder| does_key_name(key, finder.data_type_id()))
+            .collect();
+        if named.insert(types) {
+            apart.push(*key);
+        }
+    }
+    apart
+}
+
+/// The value rules over one text of a session replay recording
+/// (`SessionReplayScrubService.scrubString`): `key` is the property or DOM attribute it is the
+/// value of, when it is one, and `also_keys` what else names it - a form field's name, id,
+/// autocomplete and type (#11501) - and a pattern rule reads it as those keys say
+/// (`scrubRegExpUnderKeys`, #11383): a Phone Number rule hides `02012345678` under `data-phone`.
+/// A rule of keys finds nothing in free text: a Sensitive Attribute Keys rule is told by the key
+/// ([`scrub_replay_value_for_key`]), a Named Attributes rule reads no value of a recording.
+pub fn scrub_replay_text(
+    value: &str,
+    key: Option<&str>,
+    also_keys: &[String],
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    secret: &str,
+) -> ReplayValueScrub {
+    let mut outcome = ReplayValueScrub::default();
+    if value.is_empty() {
+        return outcome;
+    }
+    if utf16_len(value) > MAX_REPLAY_SCANNED_TEXT_UNITS {
+        outcome.is_oversized = true;
+        return outcome;
+    }
+    let keys: Vec<&str> = key
+        .into_iter()
+        .chain(also_keys.iter().map(String::as_str))
+        .collect();
+    let read_under = replay_keys_read_apart(&keys);
+    let mut result = value.to_string();
+    for compiled in rules.iter().filter(|compiled| {
+        !matches!(
+            compiled.rule.pattern_type,
+            ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+        )
+    }) {
+        let (scrubbed, changed) = scrub_value_under_keys(
+            &result,
+            &read_under,
+            HeldValue::Text,
+            compiled,
+            project_id,
+            secret,
+        );
+        if changed > 0 && scrubbed != result {
+            outcome.changes += 1;
+            result = scrubbed;
+        }
+    }
+    if result != value {
+        outcome.scrubbed = Some(result);
+    }
+    outcome
+}
+
+/// What the rules leave of a text held under `key` in a session replay recording
+/// (`SessionReplayScrubService.scrubValueForKey`): a Sensitive Attribute Keys rule whose key
+/// pattern `key` - or what else names the value, `also_keys` - matches hides the whole value,
+/// which is what catches a secret of no shape (a random password, an opaque token) under
+/// `attributes.value` or `attributes["data-token"]`; else the value rules read it under them
+/// ([`scrub_replay_text`]).
+pub fn scrub_replay_value_for_key(
+    key: &str,
+    value: &str,
+    also_keys: &[String],
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    secret: &str,
+) -> ReplayValueScrub {
+    for compiled in rules
+        .iter()
+        .filter(|compiled| compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys)
+    {
+        let Some(regex) = compiled.regex.as_ref() else {
+            continue;
+        };
+        if regex.is_match(key) || also_keys.iter().any(|naming| regex.is_match(naming)) {
+            return ReplayValueScrub {
+                scrubbed: Some(apply_scrub_action(
+                    value,
+                    &compiled.rule,
+                    project_id,
+                    secret,
+                )),
+                changes: 1,
+                is_oversized: false,
+            };
+        }
+    }
+    scrub_replay_text(value, Some(key), also_keys, rules, project_id, secret)
+}
+
+/// A number under `key` in a session replay recording, as a log rule reads one
+/// (`SessionReplayScrubService.scrubNumberForKey`, #11383, #11500): kept, unless a pattern rule
+/// reads a number under that key - a Phone Number rule under `phone` - or finds a value of its
+/// type in its digits alone (a card number, #11565), and hides some of its text: then the rule's
+/// text, as a string. Under a key that looks secret, a Sensitive Attribute Keys rule hides a
+/// number Data Security finds sensitive data in, and keeps every other. `None` when it stays the
+/// number it is; with how many times a rule changed it.
+pub fn scrub_replay_number(
+    key: &str,
+    number: &serde_json::Number,
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    secret: &str,
+) -> (Option<String>, u64) {
+    if number.as_f64().is_none_or(|value| !value.is_finite()) {
+        return (None, 0);
+    }
+    let text = number.to_string();
+    let mut result = text.clone();
+    let mut changes = 0u64;
+    for compiled in rules {
+        match compiled.rule.pattern_type {
+            ScrubPatternType::NamedKeys => {}
+            ScrubPatternType::SensitiveKeys => {
+                let names_secret = compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
+                let hides = names_secret
+                    && matches!(
+                        sensitive_key_numbers(key, &serde_json::Value::Number(number.clone())),
+                        HiddenNumbers::Written(ref written) if written.contains(&text)
+                    );
+                if hides {
+                    return (
+                        Some(apply_scrub_action(
+                            &text,
+                            &compiled.rule,
+                            project_id,
+                            secret,
+                        )),
+                        1,
+                    );
+                }
+            }
+            _ => {
+                // A custom pattern reads a number only under a key it names, as a log rule does.
+                if compiled.rule.pattern_type == ScrubPatternType::Custom
+                    && !compiled.keys.matches(key)
+                {
+                    continue;
+                }
+                let (scrubbed, changed) = scrub_value_under_keys(
+                    &result,
+                    &[key],
+                    HeldValue::Number,
+                    compiled,
+                    project_id,
+                    secret,
+                );
+                if changed > 0 && scrubbed != result {
+                    changes += 1;
+                    result = scrubbed;
+                }
+            }
+        }
+    }
+    if result == text {
+        (None, changes)
+    } else {
+        (Some(result), changes)
+    }
+}
+
+/// A session's tags as the project's rules leave them (`SessionReplayScrubService.scrubTags`,
+/// #11458): read as a log record's attributes are, by the log engine - a pattern rule finds its
+/// matches in their values, a Sensitive Attribute Keys rule hides every tag under a key that
+/// looks secret, a Named Attributes rule the whole value of each tag it names. The keys stay as
+/// the page wrote them; nothing is counted as a log's.
+pub fn scrub_replay_tags(
+    tags: &BTreeMap<String, String>,
+    rules: &[CompiledScrubRule],
+    project_id: &str,
+    rum_application_id: &str,
+    secret: &str,
+) -> BTreeMap<String, String> {
+    if rules.is_empty() || tags.is_empty() {
+        return tags.clone();
+    }
+    let mut record = LogItemV3 {
+        id: String::new(),
+        created_at: String::new(),
+        project_id: project_id.to_string(),
+        primary_entity_id: rum_application_id.to_string(),
+        primary_entity_type: None,
+        time: String::new(),
+        time_unix_nano: 0,
+        severity_text: String::new(),
+        severity_number: 0,
+        attributes: tags.clone(),
+        attribute_keys: Vec::new(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: crate::otlp_codec::ScalarEntityKeys::default(),
+        trace_id: None,
+        span_id: None,
+        session_id: String::new(),
+        body: None,
+        observed_time_unix_nano: None,
+        dropped_attributes_count: None,
+        flags: None,
+        retention_date: String::new(),
+    };
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut record, rules, secret, Utc::now(), &mut sidecars);
+    tags.iter()
+        .map(|(key, value)| {
+            let left = record.attributes.get(key).unwrap_or(value);
+            (key.clone(), left.clone())
+        })
+        .collect()
 }
 
 /// Whether a Sensitive Attribute Keys rule's denylist names an attribute's key, as ingest reads
