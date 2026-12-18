@@ -4293,8 +4293,8 @@ mod tests {
     /// it: in production an http address - or another scheme, or one that does not parse - is
     /// set aside for the default, and so is an http address given for the validation or the
     /// seat report alone.
-    #[test]
-    fn the_license_key_goes_to_an_https_server_outside_development_and_test() {
+    #[tokio::test]
+    async fn the_license_key_goes_to_an_https_server_outside_development_and_test() {
         const SERVER: &str = "ENTERPRISE_LICENSE_SERVER_URL";
         let server = |pairs: &[(&str, &str)]| {
             resolve_enterprise_license_server_url(&EnvSource::from_pairs(pairs.iter().copied()))
