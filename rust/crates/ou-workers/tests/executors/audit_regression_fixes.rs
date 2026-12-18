@@ -3,7 +3,7 @@
 //! and stuck runbook timeout fixes in `ou-workers` (`#14397`, `#14406`,
 //! `#14407`, `#14424`, `#14401`, `#14460`).
 
-use crate::fixtures::{deps, run_job, TestResult};
+use crate::fixtures::{deps, run_job, EveryFeature, TestResult};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -1666,7 +1666,12 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .bind(EVENT_INCIDENT_CREATED_OWNER)
     .execute(&pool)
     .await?;
-    let notif_svc = UserNotificationService::from_executor_deps(&deps);
+    // On a server whose license covers custom channels, which are read only then.
+    let notif_svc = UserNotificationService::from_executor_deps(
+        &deps
+            .clone()
+            .with_enterprise_features(Arc::new(EveryFeature)),
+    );
     let _summary = notif_svc
         .send_user_notification(&SendUserNotificationRequest {
             project_id,

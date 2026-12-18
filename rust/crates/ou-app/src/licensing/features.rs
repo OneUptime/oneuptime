@@ -10,8 +10,10 @@
 //! otherwise while the license is usable and covers it. The Community Edition
 //! runs no Enterprise feature (`ou_domain_core::CommunityEditionFeatures`).
 
+use std::sync::Arc;
+
 use chrono::Utc;
-use ou_domain_core::EnterpriseFeatures;
+use ou_domain_core::{CommunityEditionFeatures, EnterpriseFeatures};
 
 use crate::licensing::{
     EnterpriseLicenseFeatures, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus, LicensingRelay,
@@ -63,6 +65,22 @@ pub fn is_feature_active(
             .any(|listed| listed == "*" || listed == feature),
     };
     snapshot.is_usable() && !is_grace_over && covers
+}
+
+/// Which Enterprise features work now on a server of the edition `is_enterprise` says: by the
+/// license `licensing` holds once the Enterprise module hands it over, or always with billing
+/// on; none on the Community Edition. What every part that asks shares - the routes, the
+/// on-call pages, the workers and OneUptime Health.
+pub fn server_features(
+    is_enterprise: bool,
+    billing_enabled: bool,
+    licensing: LicensingRelay,
+) -> Arc<dyn EnterpriseFeatures> {
+    if is_enterprise {
+        Arc::new(LicensedFeatures::new(billing_enabled, licensing))
+    } else {
+        Arc::new(CommunityEditionFeatures)
+    }
 }
 
 impl EnterpriseFeatures for LicensedFeatures {
@@ -161,5 +179,23 @@ mod tests {
         // An Enterprise server whose module has not handed over its license yet.
         let features = LicensedFeatures::new(false, LicensingRelay::new());
         assert!(features.is_feature_active(FEATURE));
+    }
+
+    #[test]
+    fn the_community_edition_runs_no_feature_and_an_enterprise_server_asks_its_license() {
+        let custom_channels = ou_db_pg::enterprise_features::CUSTOM_NOTIFICATION_CHANNELS_FEATURE;
+        for billing_enabled in [false, true] {
+            assert!(
+                !server_features(false, billing_enabled, LicensingRelay::new())
+                    .is_feature_active(custom_channels)
+            );
+        }
+        // Not read yet, or OneUptime Cloud: as if licensed.
+        assert!(
+            server_features(true, false, LicensingRelay::new()).is_feature_active(custom_channels)
+        );
+        assert!(
+            server_features(true, true, LicensingRelay::new()).is_feature_active(custom_channels)
+        );
     }
 }
