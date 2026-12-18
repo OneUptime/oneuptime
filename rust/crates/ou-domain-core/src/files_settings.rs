@@ -895,19 +895,68 @@ async fn global_config_vars(
     })))
 }
 
-/// Whether `user` has any local sign-in setting saved that SSO-only clearing
-/// counts and removes (Node's `hasLocalSignInSettings` in `LocalSignInClearing.ts`).
-fn user_has_saved_local_sign_in(u: &UserRecord) -> bool {
-    u.has_local_sign_in
-        || u.password_hash.is_some()
-        || u.reset_password_token_hash.is_some()
-        || u.enable_two_factor_auth
-        || !u.totp_authenticators.is_empty()
-        || !u.backup_code_hashes.is_empty()
-        || !u.webauthn_credentials.is_empty()
+/// Builds one channel status entry matching Node's `ServerChannelStatus`.
+/// A stored entry's text, when it says something.
+fn entry_text<'a>(entry: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str> {
+    entry
+        .and_then(|entry| entry.get(key))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
 }
 
-/// Builds one channel status entry matching Node's `ServerChannelStatus`.
+/// Since when a channel fails, and why (`ServerSendingStatusUtil.getFailure`): its sends
+/// refused - or, while they go out, its credentials refused when they were last checked
+/// (#12949), or the messages they sent not delivered (#12936), which the words tell apart. A
+/// send refused says more, and is said first.
+struct ChannelFailure<'a> {
+    failing_since: Option<&'a str>,
+    last_failure: Option<&'a str>,
+    is_undelivered: bool,
+    is_credentials_refused: bool,
+}
+
+fn channel_failure(entry: Option<&Map<String, Value>>) -> ChannelFailure<'_> {
+    let failing_since = entry_text(entry, "failingSince");
+    let delivery_failing_since = entry_text(entry, "deliveryFailingSince");
+    let credentials_problem = entry_text(entry, "credentialsProblem");
+    if failing_since.is_some()
+        || (delivery_failing_since.is_none() && credentials_problem.is_none())
+    {
+        return ChannelFailure {
+            failing_since,
+            last_failure: entry_text(entry, "lastFailure"),
+            is_undelivered: false,
+            is_credentials_refused: false,
+        };
+    }
+    if credentials_problem.is_some() {
+        return ChannelFailure {
+            failing_since: entry_text(entry, "credentialsFailingSince")
+                .or_else(|| entry_text(entry, "credentialsCheckedAt")),
+            last_failure: credentials_problem,
+            is_undelivered: false,
+            is_credentials_refused: true,
+        };
+    }
+    ChannelFailure {
+        failing_since: delivery_failing_since,
+        last_failure: entry_text(entry, "lastDeliveryFailure"),
+        is_undelivered: true,
+        is_credentials_refused: false,
+    }
+}
+
+/// Whether a channel fails (`ServerSendingStatusUtil.getState`): its sends fail, the messages
+/// it sent are not delivered, or the provider refused its credentials when they were last
+/// checked.
+fn is_channel_failing(entry: Option<&Map<String, Value>>) -> bool {
+    ["failingSince", "deliveryFailingSince", "credentialsProblem"]
+        .into_iter()
+        .any(|key| entry_text(entry, key).is_some())
+}
+
+/// Where one of the server's channels stands, as a master admin reads it
+/// (`ServerSendingStatusUtil.getStatus`).
 fn build_server_channel_status(
     channel: &str,
     configured: bool,
@@ -917,19 +966,11 @@ fn build_server_channel_status(
     let entry = health
         .and_then(|h| h.get(channel))
         .and_then(Value::as_object);
-    let last_worked_at = entry
-        .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-    let failing_since = entry
-        .and_then(|e| e.get("failingSince"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-    let last_failure = entry
-        .and_then(|e| e.get("lastFailure"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-    let (state, problem) = if !configured || set_up_problem.is_some() {
+    let last_worked_at =
+        entry_text(entry, "lastWorkedAt").or_else(|| entry_text(entry, "lastSucceededAt"));
+    let failure = channel_failure(entry);
+    let is_set_up = configured && set_up_problem.is_none();
+    let (state, problem) = if !is_set_up {
         (
             "not-set-up",
             set_up_problem.or(match channel {
@@ -940,22 +981,45 @@ fn build_server_channel_status(
                 _ => Some("Not set up."),
             }),
         )
-    } else if failing_since.is_some() {
+    } else if is_channel_failing(entry) {
         ("failing", None)
     } else if last_worked_at.is_some() {
         ("working", None)
     } else {
         ("untested", None)
     };
-    json!({
-        "channel": channel,
-        "state": state,
-        "hasWorked": last_worked_at.is_some(),
-        "lastWorkedAt": last_worked_at,
-        "failingSince": if state == "failing" { failing_since } else { None },
-        "lastFailure": if state == "failing" { last_failure } else { None },
-        "setUpProblem": problem,
-    })
+    let is_failing = state == "failing";
+    let mut status = Map::new();
+    status.insert("channel".to_string(), json!(channel));
+    status.insert("state".to_string(), json!(state));
+    status.insert("hasWorked".to_string(), json!(last_worked_at.is_some()));
+    status.insert("lastWorkedAt".to_string(), json!(last_worked_at));
+    status.insert(
+        "failingSince".to_string(),
+        json!(failure.failing_since.filter(|_| is_failing)),
+    );
+    status.insert(
+        "lastFailure".to_string(),
+        json!(failure.last_failure.filter(|_| is_failing)),
+    );
+    status.insert("setUpProblem".to_string(), json!(problem));
+    if is_failing && failure.is_undelivered {
+        status.insert("isUndelivered".to_string(), json!(true));
+    }
+    // When the credentials were last checked, and what was found (#12949).
+    if let (true, Some(checked_at)) = (is_set_up, entry_text(entry, "credentialsCheckedAt")) {
+        status.insert("credentialsCheckedAt".to_string(), json!(checked_at));
+        if let (Some(unchecked), None) = (
+            entry_text(entry, "credentialsUnchecked"),
+            entry_text(entry, "credentialsProblem"),
+        ) {
+            status.insert("credentialsUnchecked".to_string(), json!(unchecked));
+        }
+    }
+    if is_failing && failure.is_credentials_refused {
+        status.insert("isCredentialsRefused".to_string(), json!(true));
+    }
+    Value::Object(status)
 }
 
 async fn global_config_sending_status(
@@ -1013,41 +1077,40 @@ async fn global_config_messaging_channel_status(
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
     let health = cfg.server_sending_health.as_ref();
-    let extended = ["whatsapp", "telegram"]
-        .into_iter()
-        .map(|ch| {
-            let entry = health.and_then(|h| h.get(ch)).and_then(Value::as_object);
-            let last_worked = entry
-                .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let failing_since = entry
-                .and_then(|e| e.get("failingSince"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let last_failure = entry
-                .and_then(|e| e.get("lastFailure"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let state_str = if failing_since.is_some() {
-                "failing"
-            } else if last_worked.is_some() {
-                "working"
-            } else {
-                "not-set-up"
-            };
-            json!({
-                "channel": ch,
-                "state": state_str,
-                "lastWorkedAt": last_worked,
-                "failingSince": failing_since,
-                "lastFailure": last_failure,
-                "credentialsCheckedAt": Value::Null,
-                "credentialsUnchecked": Value::Null,
-                "isCredentialsRefused": false,
-            })
+    // `ServerSendingStatus.getExtendedChannelStatusFrom`, as the route answers it.
+    let extended = [
+        ("whatsapp", cfg.whatsapp_set_up),
+        ("telegram", cfg.telegram_set_up),
+    ]
+    .into_iter()
+    .map(|(ch, is_set_up)| {
+        let entry = health.and_then(|h| h.get(ch)).and_then(Value::as_object);
+        let last_worked =
+            entry_text(entry, "lastSucceededAt").or_else(|| entry_text(entry, "lastWorkedAt"));
+        let failure = channel_failure(entry);
+        let state_str = if !is_set_up {
+            "not-set-up"
+        } else if is_channel_failing(entry) {
+            "failing"
+        } else if last_worked.is_some() {
+            "working"
+        } else {
+            "untested"
+        };
+        json!({
+            "channel": ch,
+            "state": state_str,
+            "lastWorkedAt": last_worked,
+            "failingSince": failure.failing_since,
+            "lastFailure": failure.last_failure,
+            // The last check of its credentials (#12949).
+            "credentialsCheckedAt": entry_text(entry, "credentialsCheckedAt").filter(|_| is_set_up),
+            "credentialsUnchecked": entry_text(entry, "credentialsUnchecked")
+                .filter(|_| is_set_up && entry_text(entry, "credentialsProblem").is_none()),
+            "isCredentialsRefused": state_str == "failing" && failure.is_credentials_refused,
         })
-        .collect::<Vec<_>>();
+    })
+    .collect::<Vec<_>>();
     Ok(no_cache_json(json!({
         "channels": extended,
         "email": cfg.email_configured,
@@ -1137,7 +1200,7 @@ async fn global_config_saved_sign_in_settings(
     let users = state.store.list_users().await?;
     let people_count = users
         .iter()
-        .filter(|u| !u.is_master_admin && user_has_saved_local_sign_in(u))
+        .filter(|u| !u.is_master_admin && sign_in_clearing::has_anything_saved(u))
         .count();
     Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
@@ -1156,29 +1219,21 @@ async fn global_config_clear_saved_sign_in_settings(
             CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let users = state.store.list_users().await?;
-    let mut cleared = 0usize;
-    let mut emails = Vec::new();
-    for mut u in users {
-        if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
-            let settings = sign_in_clearing::saved_settings_of(&u, state.now_ms());
-            let user_id = u.id.clone();
-            sign_in_clearing::clear_saved_settings(&mut u);
-            state.store.upsert_user(u).await?;
-            cleared += 1;
-            // Each of them is told what was removed (#9818), and only them.
-            if settings.has_any() {
-                emails.extend(sign_in_clearing::cleared_email(
-                    &state,
-                    &user_id,
-                    settings,
-                    SignInSettingsClearedBy::ServerAdmin,
-                ));
-            }
-        }
-    }
-    sign_in_clearing::email_the_cleared(&state, &emails).await;
-    Ok(Json(json!({ "peopleCleared": cleared })))
+    let mut covered: Vec<String> = state
+        .store
+        .list_users()
+        .await?
+        .into_iter()
+        .filter(|user| !user.is_master_admin && sign_in_clearing::has_anything_saved(user))
+        .map(|user| user.id)
+        .collect();
+    covered.sort();
+    let clearer = sign_in_clearing::Clearer {
+        user_id: props.user_id.clone().unwrap_or_default(),
+        by: SignInSettingsClearedBy::ServerAdmin,
+    };
+    let people_cleared = sign_in_clearing::clear_people(&state, &covered, &clearer).await?;
+    Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
 /// Allowed admin choice per setup checklist check ID (`SERVER_SETUP_CHECKS`).

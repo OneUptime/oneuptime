@@ -4,9 +4,10 @@
 //!   and archiving across Slack, Microsoft Teams, Mattermost, and Matrix.
 //! - Live on-call policy run messages (`WorkspaceLiveMessage`) with coalesced refreshes.
 //! - Security playbook approval messages and refreshes.
-//! - Scheduled workspace summaries (`send_workspace_notification_summary`), Microsoft Teams
-//!   reaction-note sync (`sync_microsoft_teams_reaction_notes`), and workspace app health
-//!   checks. On-call user groups are kept in step by [`crate::workspace_user_groups`].
+//! - Microsoft Teams reaction-note sync (`sync_microsoft_teams_reaction_notes`) and workspace
+//!   app health checks. On-call user groups are kept in step by
+//!   [`crate::workspace_user_groups`], and workspace summaries are posted by
+//!   [`crate::workspace_bot_posts`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
@@ -46,6 +47,7 @@ use crate::playbook_approval::{
     decision_buttons, read_run_approval, ApprovalSigningKey, Progress, Standing, StoredRun,
     APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
 };
+use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
 use crate::workspace_people::without_mentions;
 use crate::{mattermost_text, workspace_message_time, workspace_people};
 
@@ -88,54 +90,12 @@ impl DecryptedWorkspaceAuth {
 
     /// Mattermost server URL & bot token parsed from `authToken` JSON or `miscData`.
     pub fn mattermost_credentials(&self) -> Option<(String, String, Option<String>)> {
-        let parsed_token = serde_json::from_str::<Value>(&self.auth_token).ok();
-        let server_url = parsed_token
-            .as_ref()
-            .and_then(|v| v.get("serverUrl").and_then(Value::as_str))
-            .or_else(|| self.misc_data.get("serverUrl").and_then(Value::as_str))
-            .map(|s| s.trim().trim_end_matches('/').to_owned())
-            .filter(|s| !s.is_empty())?;
-        let token = parsed_token
-            .as_ref()
-            .and_then(|v| v.get("accessToken").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.auth_token.trim())
-            .to_owned();
-        if token.is_empty() {
-            return None;
-        }
-        let team_id = parsed_token
-            .as_ref()
-            .and_then(|v| v.get("teamId").and_then(Value::as_str))
-            .or_else(|| self.misc_data.get("teamId").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        Some((server_url, token, team_id))
+        mattermost_credentials(&self.auth_token, &self.misc_data)
     }
 
     /// Matrix homeserver URL & access token parsed from `authToken` / `miscData`.
     pub fn matrix_credentials(&self) -> Option<(String, String)> {
-        let parsed_token = serde_json::from_str::<Value>(&self.auth_token).ok();
-        let homeserver = parsed_token
-            .as_ref()
-            .and_then(|v| v.get("homeserverUrl").and_then(Value::as_str))
-            .or_else(|| self.misc_data.get("homeserverUrl").and_then(Value::as_str))
-            .or_else(|| self.misc_data.get("serverUrl").and_then(Value::as_str))
-            .map(|s| s.trim().trim_end_matches('/').to_owned())
-            .filter(|s| !s.is_empty())?;
-        let token = parsed_token
-            .as_ref()
-            .and_then(|v| v.get("accessToken").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.auth_token.trim())
-            .to_owned();
-        if token.is_empty() {
-            return None;
-        }
-        Some((homeserver, token))
+        matrix_credentials(&self.auth_token, &self.misc_data)
     }
 }
 
@@ -3735,168 +3695,6 @@ fn member_name(name: Option<&str>, email: Option<&str>) -> String {
 // ============================================================================
 // Workspace Job Helpers (#14450 Findings 5, 6, 8)
 // ============================================================================
-
-/// Computes the next scheduled send time for a `WorkspaceNotificationSummary` from
-/// its `recurringInterval` JSON (e.g. `{"intervalType": "Day", "intervalCount": 1}`).
-pub fn compute_next_summary_send_at(
-    now: DateTime<Utc>,
-    recurring_interval: Option<&Value>,
-) -> DateTime<Utc> {
-    let inner = recurring_interval
-        .and_then(|v| v.get("value").or(Some(v)))
-        .and_then(Value::as_object);
-    let interval_type = inner
-        .and_then(|m| m.get("intervalType").and_then(Value::as_str))
-        .unwrap_or("Day")
-        .to_ascii_lowercase();
-    let count = inner
-        .and_then(|m| m.get("intervalCount").and_then(Value::as_i64))
-        .unwrap_or(1)
-        .max(1);
-    let interval = match interval_type.as_str() {
-        "minute" | "minutes" => ChronoDuration::try_minutes(count),
-        "hour" | "hours" => ChronoDuration::try_hours(count),
-        "week" | "weeks" => ChronoDuration::try_weeks(count),
-        "month" | "months" => ChronoDuration::try_days(count.saturating_mul(30)),
-        _ => ChronoDuration::try_days(count),
-    };
-    ou_tz::later(now, interval)
-}
-
-/// Sends one `WorkspaceNotificationSummary` to its configured channels FIRST and only
-/// advances `lastSentAt` + `nextSendAt` after at least one channel delivery succeeds (`#14450` Finding 6).
-pub async fn send_workspace_notification_summary(
-    pool: &PgPool,
-    service: &Arc<PgService>,
-    slack: &SlackClient,
-    teams: &MicrosoftTeamsClient,
-    summary_id: &str,
-) -> Result<usize, String> {
-    let sid = Uuid::try_parse(summary_id).map_err(|e| e.to_string())?;
-    let row = sqlx::query(
-        r#"
-        SELECT "_id", "projectId", "name", "workspaceType", "summaryType",
-               "channelNames", "teamName", "numberOfDaysOfData", "recurringInterval"
-        FROM "WorkspaceNotificationSummary"
-        WHERE "_id" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(sid)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| "WorkspaceNotificationSummary not found or disabled".to_owned())?;
-
-    let project_id: Uuid = row.get("projectId");
-    let name: String = row
-        .try_get::<Option<String>, _>("name")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Summary".to_owned());
-    let ws_str: String = row.get("workspaceType");
-    let ws_type = WorkspaceType::from_value(&ws_str)
-        .ok_or_else(|| format!("Unsupported workspaceType: {ws_str}"))?;
-    let days = row
-        .try_get::<Option<i32>, _>("numberOfDaysOfData")
-        .ok()
-        .flatten()
-        .unwrap_or(7)
-        .max(1);
-    let channel_names: Vec<String> = row
-        .try_get::<Option<Value>, _>("channelNames")
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .map(|arr| {
-            arr.into_iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    let recurring_interval: Option<Value> = row
-        .try_get::<Option<Value>, _>("recurringInterval")
-        .ok()
-        .flatten();
-
-    let since = ou_tz::earlier(Utc::now(), ChronoDuration::try_days(i64::from(days)));
-    let incident_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(since)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    let alert_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "Alert" WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(since)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-
-    let markdown = format!(
-        "**{name}** (last {days} day(s))\n- Incidents: **{incident_count}**\n- Alerts: **{alert_count}**"
-    );
-
-    let engine = LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(service), "")
-        .with_slack_client(slack.clone())
-        .with_teams_client(teams.clone());
-    let auths = engine
-        .load_project_workspace_auths(&project_id.to_string())
-        .await;
-    let auth = auths
-        .iter()
-        .find(|a| a.workspace_type == ws_type)
-        .ok_or_else(|| format!("Workspace {ws_str} is not connected for project"))?;
-
-    let mut delivered = 0usize;
-    for ch in &channel_names {
-        if engine
-            .post_to_channel(
-                auth,
-                ch,
-                None,
-                false,
-                &name,
-                (&markdown, &[]),
-                &[],
-                &[],
-                None,
-            )
-            .await
-            .is_some()
-        {
-            delivered += 1;
-        }
-    }
-
-    if delivered == 0 {
-        return Err("Summary delivery failed for all configured channels".to_owned());
-    }
-
-    // Only advance lastSentAt and nextSendAt AFTER delivery succeeded!
-    let now = Utc::now();
-    let next_send_at = compute_next_summary_send_at(now, recurring_interval.as_ref());
-    sqlx::query(
-        r#"
-        UPDATE "WorkspaceNotificationSummary"
-        SET "lastSentAt" = $2,
-            "nextSendAt" = $3,
-            "updatedAt" = $2
-        WHERE "_id" = $1
-        "#,
-    )
-    .bind(sid)
-    .bind(now)
-    .bind(next_send_at)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(delivered)
-}
 
 /// Records Microsoft Teams / Slack app health in `GlobalConfig` using Node's exact
 /// `WorkspaceAppHealthStatus` JSON shape (`#14450` Finding 8).

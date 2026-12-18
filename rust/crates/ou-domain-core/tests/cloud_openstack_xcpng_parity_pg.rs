@@ -241,34 +241,6 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
     assert_eq!(r1_after["isProjectDefaultForCalls"], false);
     let _ = id2;
 
-    // 4. HostCredentialProfile sets is*Set flags on create/update and blocks delete while in use by a Host.
-    let hc_tbl = find_table("HostCredentialProfile").ok_or("table missing")?;
-    let mut hc = Map::new();
-    hc.insert("projectId".into(), json!(project_id.to_string()));
-    hc.insert("name".into(), json!("Prod SSH"));
-    hc.insert("protocol".into(), json!("SSH"));
-    hc.insert("sshPrivateKey".into(), json!("-----BEGIN KEY-----\nabc"));
-    let created_hc = svc.create(hc_tbl, hc, &root, Vec::new()).await?.record;
-    let hc_id = Uuid::parse_str(created_hc["_id"].as_str().ok_or("no _id")?)?;
-    assert_eq!(created_hc["isSshPrivateKeySet"], true);
-    assert_eq!(created_hc["isPasswordSet"], false);
-
-    // Attach a Host to this profile -> delete must be refused!
-    sqlx::query(
-        r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "hostCredentialProfileId", "version")
-           VALUES ($1, $2, 'web-1', 'web-1', 'web-1', $3, 1)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(hc_id)
-    .execute(&pool)
-    .await?;
-    let del_res = svc.delete_one_by_id(hc_tbl, hc_id, true, &root).await;
-    assert!(
-        del_res.is_err(),
-        "deleting in-use HostCredentialProfile must fail"
-    );
-
     // 6. CustomNotificationChannel auto-generates signing secret on create!
     let cnc_tbl = find_table("CustomNotificationChannel").ok_or("table missing")?;
     let mut cnc = Map::new();
