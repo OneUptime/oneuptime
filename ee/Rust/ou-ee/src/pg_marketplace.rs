@@ -12,6 +12,7 @@ use crate::cloud_marketplace_usage::{
     effective_status, purchase_of, report_unreleased, select_purchases,
     set_marketplace_billing_status,
 };
+use crate::marketplace::vercel_sign_in_not_served;
 use crate::marketplace::{
     claim_key, constant_time_secret_eq, is_azure_webhook_call, is_foreign_page_request,
     posted_token, redirect_with_claim_cookie, refused_arrival, CloudMarketplaceKind,
@@ -21,7 +22,6 @@ use crate::marketplace::{
     MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
     PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
 };
-use crate::marketplace::vercel_sign_in_not_served;
 use crate::marketplace_clients::{
     confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
     HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,

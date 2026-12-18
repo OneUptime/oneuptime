@@ -16,9 +16,8 @@ use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::edition::{decide, Edition};
 use ou_app::enterprise::{
     audit_log_recorder, init, init_within, licensing, project_billing_hooks, register_model_hooks,
-    register_worker_jobs,
-    session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule,
-    EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
+    register_worker_jobs, session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError,
+    EnterpriseModule, EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
 };
 use ou_app::features::{mount, Composition, Context, FeatureMounts, Started};
 use ou_app::licensing::{

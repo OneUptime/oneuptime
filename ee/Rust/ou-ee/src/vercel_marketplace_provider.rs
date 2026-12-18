@@ -852,9 +852,8 @@ impl VercelProvider {
         purchase: &MarketplacePurchase,
         name: &str,
     ) -> Option<Uuid> {
-        let not_made = format!(
-            "Could not make a status page for the Vercel resource in project {project_id}"
-        );
+        let not_made =
+            format!("Could not make a status page for the Vercel resource in project {project_id}");
         let (starting_value, is_telemetry_ingestion_stopped) = &self.server_products_env;
         let products = ServerProducts::new(
             Arc::clone(records),
@@ -904,7 +903,10 @@ impl VercelProvider {
                 return None;
             }
         };
-        let id = created.record.get("_id").and_then(ou_db_pg::relation_id::read);
+        let id = created
+            .record
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read);
         id.and_then(|id| Uuid::parse_str(&id).ok())
     }
 

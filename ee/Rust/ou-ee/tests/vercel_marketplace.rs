@@ -21,15 +21,16 @@ use fake_marketplace::{FakeMarketplace, Seen};
 use http_body_util::BodyExt;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
+use ou_app::not_ported::NOT_PORTED_ROUTES;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_domain_core::billing_projects::ProjectBillingHooks;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
+use ou_domain_core::billing_projects::ProjectBillingHooks;
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
     MarketplacePlanChanges, VercelHookAccess,
@@ -37,12 +38,11 @@ use ou_ee::billing_hooks::{
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
 use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
+use ou_ee::marketplace::VERCEL_SIGN_IN_NOT_SERVED;
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
-use ou_app::not_ported::NOT_PORTED_ROUTES;
-use ou_ee::marketplace::VERCEL_SIGN_IN_NOT_SERVED;
 use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
 use ou_ee::vercel_marketplace_billing::start_of_next_month;
 use ou_ee::vercel_marketplace_provider::{
@@ -220,7 +220,10 @@ impl Cloud {
 
     /// OneUptime Cloud with its records, every table's hooks and all, as a server has them:
     /// what a resource's status page is made through.
-    async fn with_records(pool: &PgPool, settings: &[(&'static str, &'static str)]) -> Fallible<Self> {
+    async fn with_records(
+        pool: &PgPool,
+        settings: &[(&'static str, &'static str)],
+    ) -> Fallible<Self> {
         let env = EnvSource::from_pairs(settings.iter().copied());
         let mut datastores = Datastores::connect(&env, std::time::Duration::ZERO).await?;
         datastores.postgres = pool.clone();
@@ -2067,7 +2070,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     // Vercel refuses: the project is deleted all the same, and the team deletes it there.
     let refused = cloud.add("Staging", "key-refused").await?;
     let refused_purchase = cloud.purchase(&refused).await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     cloud
         .vercel
         .answer_json(500, json!({ "error": { "code": "internal" } }));
@@ -2078,10 +2084,27 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
         json!("Cancelled")
     );
 
+    // Vercel no longer has it: it is gone already, and the project is deleted all the same.
+    let gone = cloud.add("Gone", "key-gone").await?;
+    let gone_purchase = cloud.purchase(&gone).await?;
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+    cloud
+        .vercel
+        .answer_json(404, json!({ "error": { "code": "not_found" } }));
+    delete_project_of(&service, &gone_purchase).await?;
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(cloud.purchase(&gone).await?["status"], json!("Cancelled"));
+
     // Ended by Vercel already: nothing is sent.
     let ended_by_vercel = cloud.add("Preview", "key-ended").await?;
     let ended_purchase = cloud.purchase(&ended_by_vercel).await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     sqlx::query(
         r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled' WHERE _id = $1::uuid"#,
     )
@@ -2106,7 +2129,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     .execute(&pool)
     .await?;
     refuse(&cloud, "DELETE", "VercelMarketplaceConnection").await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     delete_project_of(&service, &unforgotten_purchase).await?;
     assert!(cloud.asked().is_empty());
     let deleted: bool =
@@ -2119,7 +2145,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     // An installation without a token it can be called with: nothing is sent.
     let tokenless = cloud.add("Docs", "key-tokenless").await?;
     let tokenless_purchase = cloud.purchase(&tokenless).await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     cloud
         .change(r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = NULL"#)
         .await?;
@@ -2156,7 +2185,10 @@ async fn a_resource_whose_project_changes_plan_changes_plan_on_vercel() -> TestR
     let project = Uuid::parse_str(purchase["projectId"].as_str().ok_or("a project")?)?;
     let runtime = hook_runtime(&cloud, &cloud.vercel.serve().await?);
     let changes = MarketplacePlanChanges::new(Arc::clone(&runtime));
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
 
     changes
         .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
@@ -2166,7 +2198,10 @@ async fn a_resource_whose_project_changes_plan_changes_plan_on_vercel() -> TestR
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert_eq!(
         (asked[0].method.as_str(), asked[0].uri.as_str()),
-        ("POST", format!("/v1/installations/{INSTALLATION}/events").as_str())
+        (
+            "POST",
+            format!("/v1/installations/{INSTALLATION}/events").as_str()
+        )
     );
     assert_eq!(
         asked[0].json(),
@@ -2418,7 +2453,10 @@ async fn a_connected_projects_monitor_is_said_not_to_be_served_yet() -> TestResu
         );
     }
     assert_eq!(count_in(&cloud, "Monitor", &project).await?, 0);
-    assert_eq!(count_in(&cloud, "VercelMarketplaceConnection", &project).await?, 0);
+    assert_eq!(
+        count_in(&cloud, "VercelMarketplaceConnection", &project).await?,
+        0
+    );
     assert!(cloud.asked().is_empty());
     Ok(())
 }
