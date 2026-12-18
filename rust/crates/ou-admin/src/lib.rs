@@ -93,6 +93,7 @@ use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -157,6 +158,7 @@ pub struct AdminState {
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -446,6 +448,7 @@ impl AdminState {
             updates: None,
             license: None,
             extended_channels: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
@@ -537,6 +540,14 @@ impl AdminState {
         license: Arc<dyn enterprise_license::LicenseSource>,
     ) -> Self {
         self.license = Some(license);
+        self
+    }
+
+    /// Which Enterprise features work now: OneUptime Health speaks of the
+    /// custom channels only while they are active. Without it, none is, as on
+    /// the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 
@@ -787,6 +798,7 @@ impl AdminState {
             .with_scheduled_jobs(self.scheduled_jobs.clone())
             .with_update_source(self.updates.clone())
             .with_license_source(self.license.clone())
+            .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {

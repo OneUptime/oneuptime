@@ -1884,6 +1884,7 @@ pub async fn tell_master_admins_as(
                 deps.clickhouse.as_ref(),
                 deps.valkey.as_deref(),
                 &deps.env,
+                deps.enterprise_features.as_ref(),
                 sending.clone(),
                 now,
             )

@@ -7,7 +7,8 @@
 //! again. The ingest and the jobs share it, so both write what Node wrote.
 //!
 //! Every write is a raw, hook-free statement, as Node's were (`ignoreHooks`), and none fails
-//! what called it: a failure is logged.
+//! what called it: a failure is logged. A row made here takes its project's label and owner
+//! rules, as Node's `runCreatedSideEffects` gave it them.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_databases::endpoint::{identifier, server_display_name, DatabaseEndpoint, Named, Scope};
@@ -18,6 +19,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
     create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GRAY_500, GREEN_500,
 };
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
 use sqlx::types::Uuid;
@@ -759,6 +761,15 @@ impl DatabaseServerWrites<'_> {
                 &formatted,
                 new.source,
                 collector,
+            )
+            .await;
+            // And its project's label and owner rules, as `runCreatedSideEffects` applied them
+            // to the row that won its endpoint.
+            apply_rules_to_discovered_resource(
+                self.pool,
+                "DatabaseServer",
+                &project_id.to_string(),
+                &row.id.to_string(),
             )
             .await;
         } else {

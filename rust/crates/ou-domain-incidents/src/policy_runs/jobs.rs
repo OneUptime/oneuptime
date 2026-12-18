@@ -173,6 +173,7 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     .with_public_base_url(deps.public_base_url())
     .with_env((*deps.env).clone())
     .with_paging_feed(paging_feed_of(deps))
+    .with_enterprise_features(Arc::clone(&deps.enterprise_features))
     .with_workspace_messaging(Arc::clone(&deps.workspace_messaging));
     // Signing key is resolved by LiveNotificationDispatcher from PostgreSQL
     // `InstanceTokenSigningKey` or `ENCRYPTION_SECRET` (never a separate env var).

@@ -11,6 +11,7 @@ use crate::common::{clickhouse_with, deps, write_unchecked, AnyError, TestResult
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_message_queues::identity::{build_message_queue_identifier, to_message_queue_identity};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::message_queue_discovery::{
     discover_message_queues, MessageQueueDiscoverySettings, QueueAutoCreateBudget,
 };
@@ -487,5 +488,43 @@ async fn discovery_makes_no_queue_past_the_project_s_budget() -> TestResult {
         .map(|row| row.destination)
         .collect();
     assert_eq!(destinations, vec!["orders", "payments"]);
+    Ok(())
+}
+
+/// A queue discovery makes takes its project's label and owner rules, as
+/// `MessageQueueService.runCreatedSideEffects` applied them to the queue it made, and records
+/// what they add as theirs (#14664).
+#[tokio::test]
+async fn a_queue_discovery_makes_takes_its_projects_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["SpanItemV3", "MetricItemV3"]).await?);
+    let deps = deps(&pool).with_clickhouse(ch.clone());
+    let project = seed_project(&pool).await?;
+    let rules = rules_for_every_new(&pool, &project.to_string(), "MessageQueue").await?;
+    let now = Utc::now();
+    let written = spans(
+        project,
+        now - Duration::minutes(1),
+        5,
+        "SPAN_KIND_PRODUCER",
+        &kafka("orders"),
+    );
+    insert(&ch, "SpanItemV3", &written).await?;
+
+    run(&deps, &ch, project, now, &SETTINGS).await;
+
+    let (queue, assigned): (Uuid, Option<Value>) = sqlx::query_as(
+        r#"SELECT _id, "automaticAssignments" FROM "MessageQueue" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ruled(&pool, "MessageQueue", &queue.to_string()).await?,
+        took(&rules)
+    );
+    let assigned = assigned.unwrap_or_default();
+    assert_eq!(assigned["labelIds"], json!([rules.label]));
+    assert_eq!(assigned["ownerUserIds"], json!([rules.owner]));
     Ok(())
 }

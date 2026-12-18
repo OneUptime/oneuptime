@@ -47,6 +47,7 @@ use ou_databases::resolver::{shown_name, FALLBACK_NAME as DATABASE_FALLBACK_NAME
 use ou_databases::system::normalize as normalize_engine;
 use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
 use ou_model_hooks::resource_feeds::write_discovered_line;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::DashboardUrl;
 use parking_lot::Mutex;
 use rand::Rng;
@@ -892,12 +893,14 @@ impl PgTelemetryServiceStore {
         })
     }
 
-    /// Writes the feed line of the resource `id` of `table` this store has just made with its
-    /// own SQL, where no hook runs: what Node's services wrote when ingest made one through
-    /// them (`write<Resource>CreatedFeed` with no person). Never fails the ingest.
-    async fn tell_feed(&self, table: &str, id: &str) {
+    /// What Node's services did when ingest made a resource through them, for the resource `id`
+    /// of `table` this store has just made in `project_id` with its own SQL, where no hook runs:
+    /// its feed line (`write<Resource>CreatedFeed` with no person), then its project's label and
+    /// owner rules (`applyRulesTo<Resource>`). Never fails the ingest.
+    async fn after_creating(&self, project_id: &str, table: &str, id: &str) {
         let dashboard_url = self.dashboard_url();
         write_discovered_line(&self.pg_service, &dashboard_url, table, id).await;
+        apply_rules_to_discovered_resource(&self.pool, table, project_id, id).await;
     }
 
     /// Whether this process remembers that the database lookup `key` found no row and could
@@ -1430,7 +1433,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .fetch_one(&self.pool)
             .await
             .map_err(store_error)?;
-        self.tell_feed("Service", &row.0).await;
+        self.after_creating(project_id, "Service", &row.0).await;
         Ok(resolution_of(row))
     }
 
@@ -1458,7 +1461,8 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .await
         {
             Ok(row) => {
-                self.tell_feed(kind.table().table, &row.0).await;
+                self.after_creating(project_id, kind.table().table, &row.0)
+                    .await;
                 Ok(Some(resolution_of(row)))
             }
             // Another replica created it first.
