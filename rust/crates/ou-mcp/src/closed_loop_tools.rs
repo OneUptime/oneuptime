@@ -1286,8 +1286,7 @@ fn confirm_or_dismiss_insight_input_schema() -> Value {
 
 /// `readRequiredUuid`: a UUID the tool cannot run without.
 fn read_required_uuid(arguments: &Map<String, Value>, key: &str) -> Result<Uuid, McpToolFailure> {
-    read_optional_uuid(arguments, key)?
-        .ok_or_else(|| refusal(400, &format!("'{key}' is required.")))
+    read_optional_uuid(arguments, key)?.ok_or_else(|| refusal(400, format!("'{key}' is required.")))
 }
 
 impl ClosedLoopTools<'_> {
@@ -1314,7 +1313,7 @@ impl ClosedLoopTools<'_> {
         // `ServerProducts.assertProductIsOn(ProductKey.AIInsights)`.
         if let Some(products) = self.products {
             if let Some(off) = products.first_off(&[ProductKey::AIInsights]).await {
-                return Err(refusal(403, &product_off_message(off)));
+                return Err(refusal(403, product_off_message(off)));
             }
         }
         let insight_id = read_required_uuid(arguments, "insightId")?;
