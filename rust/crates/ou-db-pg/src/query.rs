@@ -614,13 +614,197 @@ impl SortDirection {
     }
 }
 
+/// Where a sort puts the records holding no value (`{ "direction": "DESC", "nulls": "LAST" }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortNulls {
+    /// `NULLS FIRST`.
+    First,
+    /// `NULLS LAST`.
+    Last,
+}
+
+impl SortNulls {
+    /// SQL after the direction.
+    pub const fn as_sql(self) -> &'static str {
+        match self {
+            Self::First => " NULLS FIRST",
+            Self::Last => " NULLS LAST",
+        }
+    }
+}
+
 /// Single validated sort key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortItem {
-    /// Column name on root table.
+    /// The relations of one record walked from the listed table to the column's own, in order:
+    /// none for a column of the listed table, `["currentMonitorStatus"]` for a monitor's status.
+    pub relations: Vec<String>,
+    /// The column, of the table the relations reach.
     pub column: String,
     /// Sort direction.
     pub direction: SortDirection,
+    /// Where the records holding no value go, when the sort says (`nulls`).
+    pub nulls: Option<SortNulls>,
+}
+
+/// A field's order as TypeORM reads it as written (Node's `SortValidator.isFieldOrder`): a
+/// direction, or `{ "direction", "nulls" }` holding nothing else, `nulls` "first" or "last" in
+/// any case and the direction ascending when it is left out.
+fn parse_field_order(order: &Value) -> Result<(SortDirection, Option<SortNulls>), DbError> {
+    let Some(fields) = order.as_object() else {
+        return Ok((SortDirection::parse(order)?, None));
+    };
+    let refuse = || {
+        DbError::BadData(
+            "Invalid sort direction. Expected ASC, DESC, 1, or -1, or { \"direction\": \"DESC\", \"nulls\": \"LAST\" } to say where records with no value go.".to_string(),
+        )
+    };
+    if fields
+        .keys()
+        .any(|key| key != "direction" && key != "nulls")
+    {
+        return Err(refuse());
+    }
+    let direction = match fields.get("direction") {
+        None | Some(Value::Null) => SortDirection::Asc,
+        Some(direction) => SortDirection::parse(direction)?,
+    };
+    let nulls = match fields.get("nulls") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(place)) if place.eq_ignore_ascii_case("first") => Some(SortNulls::First),
+        Some(Value::String(place)) if place.eq_ignore_ascii_case("last") => Some(SortNulls::Last),
+        Some(_) => return Err(refuse()),
+    };
+    Ok((direction, nulls))
+}
+
+/// One field of a sort, with the fields of the related records it orders by (Node's
+/// `SortValidator.checkLevel`): a column with its order, or a relation of one record with an
+/// object of that record's own fields, to any depth. A relation of many records orders nothing:
+/// each record holds a list of them, which has no one value.
+fn push_sort_items(
+    listed: &PgTableDescriptor,
+    table: &PgTableDescriptor,
+    relations: &[String],
+    field: &str,
+    order: &Value,
+    items: &mut Vec<SortItem>,
+) -> Result<(), DbError> {
+    let path = || {
+        relations
+            .iter()
+            .map(String::as_str)
+            .chain([field])
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    if find_column(table, field).is_some() {
+        let (direction, nulls) = parse_field_order(order)?;
+        items.push(SortItem {
+            relations: relations.to_vec(),
+            column: field.to_string(),
+            direction,
+            nulls,
+        });
+        return Ok(());
+    }
+    let Some(rel) = find_relation(table, field) else {
+        return Err(DbError::BadData(format!(
+            "Unknown sort column '{}' on '{}'.",
+            path(),
+            listed.table_name
+        )));
+    };
+    let target = target_table_of(rel);
+    let (Some(target), "many-to-one", Some(_)) = (target, rel.relation_type, rel.join_column)
+    else {
+        return Err(DbError::BadData(format!(
+            "{} cannot be sorted by \"{}\": it holds a list of {} for each {}, and a list of records cannot order a list, as it has no one value to sort by. Sort by a field that holds one value, as in {{ \"createdAt\": \"DESC\" }}.",
+            listed.plural_name,
+            path(),
+            target.map_or("records", |target| target.plural_name),
+            table.singular_name
+        )));
+    };
+    let Some(fields) = order.as_object() else {
+        let suggested = ["name", "title"]
+            .into_iter()
+            .find(|candidate| find_column(target, candidate).is_some())
+            .unwrap_or("createdAt");
+        return Err(DbError::BadData(format!(
+            "{} cannot be sorted by \"{}\" with {order}: it is a related record ({}), and a related record sorts the list by one of its own fields. Send {} to sort by its {suggested}, or name another of its fields.",
+            listed.plural_name,
+            path(),
+            target.singular_name,
+            sort_example(&path(), suggested)
+        )));
+    };
+    let mut deeper = relations.to_vec();
+    deeper.push(field.to_string());
+    for (related_field, related_order) in fields {
+        push_sort_items(listed, target, &deeper, related_field, related_order, items)?;
+    }
+    Ok(())
+}
+
+/// `{ "a": { "b": { "name": "ASC" } } }` for the path `a.b` and the field `name`.
+fn sort_example(path: &str, field: &str) -> String {
+    let mut example = format!("{{ \"{field}\": \"ASC\" }}");
+    for part in path.rsplit('.') {
+        example = format!("{{ \"{part}\": {example} }}");
+    }
+    example
+}
+
+/// What a sort item orders by, as SQL: a column of the listed row, or of the record its
+/// relations reach - each related record only while it is not deleted, as TypeORM joins one -
+/// and through a relation, only a related record `props` sees and reads the column on: any other
+/// holds no value to the order, so where a row falls says nothing about it.
+fn sort_value_sql(
+    table: &PgTableDescriptor,
+    alias: &str,
+    relations: &[String],
+    column: &str,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let Some((first, rest)) = relations.split_first() else {
+        return column_expr_sql(table.table_name, column, alias);
+    };
+    let unknown = || {
+        DbError::BadData(format!(
+            "Unknown sort column '{first}' on '{}'.",
+            table.table_name
+        ))
+    };
+    let rel = find_relation(table, first).ok_or_else(unknown)?;
+    let join_column = rel.join_column.ok_or_else(unknown)?;
+    let target = relation_target(rel)?;
+    let sub = binder.next_alias("srt");
+    let value = sort_value_sql(target, &sub, rest, column, props, binder)?;
+    let mut conditions = vec![format!(
+        "{sub}.\"_id\" = {alias}.{}",
+        quote_ident(join_column)?
+    )];
+    if find_column(target, "deletedAt").is_some() {
+        conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
+    }
+    let mut held = crate::record_privacy::relation_conditions(table, first, props, true);
+    if rest.is_empty() {
+        let mut read = Map::new();
+        read.insert(column.to_string(), Value::Bool(true));
+        held.extend(crate::related_columns::filter_conditions(
+            target, &read, props, None,
+        ));
+    }
+    for condition in &held {
+        conditions.push(condition.compile(&sub, binder)?);
+    }
+    Ok(format!(
+        "(SELECT {value} FROM {} {sub} WHERE {})",
+        quote_table_ident(target.table_name)?,
+        conditions.join(" AND ")
+    ))
 }
 
 /// Validates and compiles `ORDER BY` clauses:
@@ -643,6 +827,27 @@ pub fn compile_sort_with_order(
     raw_sort: Option<&Map<String, Value>>,
     sort_keys: Option<&[String]>,
 ) -> Result<(Vec<SortItem>, String), DbError> {
+    let mut binder = ParamBinder::new();
+    compile_sort_for(
+        table,
+        alias,
+        raw_sort,
+        sort_keys,
+        &InteractionProps::root(),
+        &mut binder,
+    )
+}
+
+/// Like [`compile_sort_with_order`], for a read of `props`: an order through a relation reads only
+/// the related records they see and read the column on, its parameters bound in `binder`.
+pub fn compile_sort_for(
+    table: &PgTableDescriptor,
+    alias: &str,
+    raw_sort: Option<&Map<String, Value>>,
+    sort_keys: Option<&[String]>,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<(Vec<SortItem>, String), DbError> {
     let empty = Map::new();
     let cleaned = sanitize_retired_sort(table, raw_sort.unwrap_or(&empty));
 
@@ -651,18 +856,22 @@ pub fn compile_sort_with_order(
         if let Some(spec) = list_order_spec(table.table_name) {
             // A movable list in its order: every one holds its order column.
             items.extend(find_column(table, spec.column).map(|_| SortItem {
+                relations: Vec::new(),
                 column: spec.column.to_string(),
                 direction: if spec.descending {
                     SortDirection::Desc
                 } else {
                     SortDirection::Asc
                 },
+                nulls: None,
             }));
         } else {
             // The newest first: every table holds `createdAt` (BaseModel).
             items.push(SortItem {
+                relations: Vec::new(),
                 column: "createdAt".to_string(),
                 direction: SortDirection::Desc,
+                nulls: None,
             });
         }
     } else {
@@ -688,32 +897,28 @@ pub fn compile_sort_with_order(
         }
 
         for (col_name, dir_val) in ordered_entries {
-            if find_column(table, col_name).is_none() {
-                return Err(DbError::BadData(format!(
-                    "Unknown sort column '{col_name}' on '{}'.",
-                    table.table_name
-                )));
-            }
-            let direction = SortDirection::parse(dir_val)?;
-            items.push(SortItem {
-                column: col_name.to_string(),
-                direction,
-            });
+            push_sort_items(table, table, &[], col_name, dir_val, &mut items)?;
         }
     }
 
     // `_id` last, so that rows the sort ties keep one order (every table holds `_id`).
-    if !items.iter().any(|i| i.column == "_id") {
+    if !items
+        .iter()
+        .any(|i| i.relations.is_empty() && i.column == "_id")
+    {
         items.push(SortItem {
+            relations: Vec::new(),
             column: "_id".to_string(),
             direction: SortDirection::Asc,
+            nulls: None,
         });
     }
 
     let mut parts = Vec::with_capacity(items.len());
     for item in &items {
-        let expr = column_expr_sql(table.table_name, &item.column, alias)?;
-        parts.push(format!("{expr} {}", item.direction.as_sql()));
+        let expr = sort_value_sql(table, alias, &item.relations, &item.column, props, binder)?;
+        let nulls = item.nulls.map_or("", SortNulls::as_sql);
+        parts.push(format!("{expr} {}{nulls}", item.direction.as_sql()));
     }
     Ok((items, parts.join(", ")))
 }
@@ -2903,7 +3108,6 @@ pub fn compile_paged_find_with_sort_keys(
     include_deleted: bool,
 ) -> Result<PagedFindPlan, DbError> {
     let select_plan = sanitize_select(table, raw_select)?;
-    let (sort_items, order_by_sql) = compile_sort_with_order(table, "t0", raw_sort, sort_keys)?;
 
     let strategy = match select_plan.m2m_relations.len() {
         0 => {
@@ -2918,6 +3122,12 @@ pub fn compile_paged_find_with_sort_keys(
     };
 
     let mut binder = ParamBinder::new();
+    // One row by its id reads no order: its sort is checked, and binds nothing.
+    let (sort_items, order_by_sql) = if strategy == FindStrategy::SinglePrimaryKeyLookup {
+        compile_sort_with_order(table, "t0", raw_sort, sort_keys)?
+    } else {
+        compile_sort_for(table, "t0", raw_sort, sort_keys, props, &mut binder)?
+    };
     let q_table = quote_table_ident(table.table_name)?;
 
     let mut select_exprs = Vec::with_capacity(select_plan.scalar_columns.len());
@@ -4332,7 +4542,7 @@ mod tests {
         assert_eq!(Value::Object(sort.clone()), flat);
         assert_eq!(
             compile_sort(incident, "t0", Some(&sort)),
-            bad("Unknown sort column 'project' on 'Incident'.")
+            bad("Incidents cannot be sorted by \"project\" with 1: it is a related record (Project), and a related record sorts the list by one of its own fields. Send { \"project\": { \"name\": \"ASC\" } } to sort by its name, or name another of its fields.")
         );
         // Sorted by `_id` already: no second `_id` after it.
         let by_id = json!({"_id": -1});
@@ -5088,6 +5298,125 @@ mod tests {
         }
         // An id that is no UUID is refused as every id the relation compares is.
         assert!(refusal(json!([["not-a-uuid"]])).contains("not-a-uuid"));
+        Ok(())
+    }
+
+    /// A sort through relations of one record by the related records' own fields, to any depth,
+    /// and `{ direction, nulls }`, as TypeORM read them (#15417): each related record read only
+    /// while it is not deleted.
+    #[test]
+    fn sorts_read_related_fields_and_where_empty_values_go(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let sort = json!({
+            "currentIncidentState": {"order": "DESC"},
+            "title": {"direction": "DESC", "nulls": "LAST"},
+            "rootCause": {"nulls": "first"},
+        });
+        let keys: Vec<String> = ["currentIncidentState", "title", "rootCause"]
+            .map(String::from)
+            .to_vec();
+        let (items, sql) = compile_sort_with_order(incident, "t0", sort.as_object(), Some(&keys))?;
+        assert_eq!(
+            items[0],
+            SortItem {
+                relations: vec!["currentIncidentState".to_string()],
+                column: "order".to_string(),
+                direction: SortDirection::Desc,
+                nulls: None,
+            }
+        );
+        assert_eq!(
+            (items[1].direction, items[1].nulls),
+            (SortDirection::Desc, Some(SortNulls::Last))
+        );
+        assert_eq!(
+            (items[2].direction, items[2].nulls),
+            (SortDirection::Asc, Some(SortNulls::First))
+        );
+        assert_eq!(
+            sql,
+            "(SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC, t0.\"title\" DESC NULLS LAST, t0.\"rootCause\" ASC NULLS FIRST, t0.\"_id\" ASC"
+        );
+
+        // Through two relations: the incident a timeline entry is of, then its state.
+        let timeline = find_pg_table("IncidentStateTimeline").ok_or("timeline")?;
+        let nested = json!({"incident": {"currentIncidentState": {"order": "ASC"}}});
+        let (items, sql) = compile_sort(timeline, "t0", nested.as_object())?;
+        assert_eq!(items[0].relations, ["incident", "currentIncidentState"]);
+        assert_eq!(
+            sql,
+            "(SELECT (SELECT srt2.\"order\" FROM \"IncidentState\" srt2 WHERE srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL) FROM \"Incident\" srt1 WHERE srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL) ASC, t0.\"_id\" ASC"
+        );
+
+        // What TypeORM could not read as written is refused, saying what to send.
+        let refusal = |sort: Value| match compile_sort(incident, "t0", sort.as_object()) {
+            Err(DbError::BadData(message)) => message,
+            other => format!("not refused: {other:?}"),
+        };
+        assert_eq!(
+            refusal(json!({"labels": {"name": "ASC"}})),
+            "Incidents cannot be sorted by \"labels\": it holds a list of Labels for each Incident, and a list of records cannot order a list, as it has no one value to sort by. Sort by a field that holds one value, as in { \"createdAt\": \"DESC\" }."
+        );
+        assert!(refusal(json!({"currentIncidentState": "DESC"})).starts_with(
+            "Incidents cannot be sorted by \"currentIncidentState\" with \"DESC\": it is a related record"
+        ));
+        assert_eq!(
+            refusal(json!({"currentIncidentState": {"nope": "ASC"}})),
+            "Unknown sort column 'currentIncidentState.nope' on 'Incident'."
+        );
+        for order in [
+            json!({"direction": "DESC", "nulls": "MIDDLE"}),
+            json!({"direction": "DESC", "order": 1}),
+            json!({"nulls": 5}),
+        ] {
+            let message = refusal(json!({ "title": order }));
+            assert!(
+                message.contains("{ \"direction\": \"DESC\", \"nulls\": \"LAST\" }"),
+                "{message}"
+            );
+        }
+        assert!(refusal(json!({"title": {"direction": "SIDEWAYS"}}))
+            .starts_with("Invalid sort direction"));
+        Ok(())
+    }
+
+    /// A read's order through a relation reads only the related records its caller reads the column
+    /// on; its one-row lookup by id binds nothing for the order it does not run.
+    #[test]
+    fn the_paged_read_binds_its_order_for_its_caller() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let sort =
+            json!({"currentIncidentState": {"order": {"direction": "DESC", "nulls": "LAST"}}});
+        let plan = compile_paged_find(
+            incident,
+            &[branch(json!({}))],
+            None,
+            sort.as_object(),
+            0,
+            10,
+            &InteractionProps::root(),
+            false,
+        )?;
+        assert!(
+            plan.primary_sql.sql.contains(
+                "ORDER BY (SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC NULLS LAST, t0.\"_id\" ASC"
+            ),
+            "{}",
+            plan.primary_sql.sql
+        );
+        let by_id = compile_paged_find(
+            incident,
+            &[branch(json!({"_id": U1}))],
+            None,
+            sort.as_object(),
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )?;
+        assert!(!by_id.primary_sql.sql.contains("ORDER BY"));
+        assert_eq!(by_id.sort_items[0].relations, ["currentIncidentState"]);
         Ok(())
     }
 }
