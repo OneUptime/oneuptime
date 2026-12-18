@@ -422,10 +422,9 @@ fn read_metrickit_call_stack(raw: &Value) -> Option<MetricKitCallStack> {
                 frames.push(frame);
             }
         }
-    } else if let Some(raw_frames) = raw.get("callStackRootFrames").and_then(Value::as_array) {
-        flatten_apple_frames(raw_frames, &mut frames, 0);
     } else {
-        return None;
+        let raw_frames = raw.get("callStackRootFrames").and_then(Value::as_array)?;
+        flatten_apple_frames(raw_frames, &mut frames, 0);
     }
     Some(MetricKitCallStack {
         thread_attributed: raw.get("threadAttributed") == Some(&Value::Bool(true)),

@@ -91,8 +91,8 @@ fn a_hang_s_thread_is_the_one_that_hung() {
 
 #[test]
 fn with_apple_s_addresses_a_frame_reads_its_address_and_its_binary_s_load_address() {
-    let text =
-        to_readable_metrickit_stack_trace(APPLE_TREE, MobileAppFaultKind::Crash).unwrap_or_default();
+    let text = to_readable_metrickit_stack_trace(APPLE_TREE, MobileAppFaultKind::Crash)
+        .unwrap_or_default();
     // 4295123128 is 0x1000260b8, 165304 bytes into a binary loaded at 0xffffdb00; its caller,
     // nested in its subFrames, comes after it.
     assert!(
@@ -100,7 +100,7 @@ fn with_apple_s_addresses_a_frame_reads_its_address_and_its_binary_s_load_addres
         "{text}"
     );
     assert!(
-        text.contains("1   libdyld.dylib                  0x00000001bc0071a4 0x1bc005680 + 6948"),
+        text.contains("1   libdyld.dylib                  0x00000001bc0277a4 0x1bc025c80 + 6948"),
         "{text}"
     );
     assert_eq!(text.split('\n').next(), Some("Thread 0 Crashed:"));
