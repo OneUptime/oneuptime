@@ -88,7 +88,6 @@ const {
 } = require("./Preflight");
 const { imageRegistryFindings } = require("./ImageRegistry");
 const { MARKS, listed } = require("./StartOutput");
-const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { probeReceiverPortHint } = require("./ProbeReceiverPorts");
 const { diskAt } = require("./DataDisk");
 const {
@@ -475,28 +474,6 @@ const fromPreflight = (list) => {
       entry.message,
     );
   });
-};
-
-// What node prints as it stops when its heap is full.
-const HEAP_OUT_OF_MEMORY_PATTERN =
-  /JavaScript heap out of memory|Reached heap limit|Ineffective mark-compacts near heap limit/i;
-
-/*
- * Pure: what to change when a Node.js service's last lines say its heap ran
- * out, or "" when they do not: the setting of its heap ceiling (#12131),
- * with what config.env has in it.
- */
-const heapOutOfMemoryHint = (service, serviceLogs, settings) => {
-  const setting = NODE_HEAP_SETTINGS[service];
-
-  if (!setting || !HEAP_OUT_OF_MEMORY_PATTERN.test(serviceLogs.join("\n"))) {
-    return "";
-  }
-
-  const value = settings ? settings.get(setting) : "";
-  const now = value ? `${setting}=${value} now` : "empty now: 8096 MB";
-
-  return ` Its Node.js heap ran out of memory: raise ${setting} in ${CONFIG_FILE} (${now}), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever ${setting} says.`;
 };
 
 /*
@@ -1357,7 +1334,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           { id: "service-restarting", component: service },
           "fix",
           `The ${service} service keeps restarting, so it never stays up. Its last lines:`,
-          `${logFix}${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
+          `${logFix}${probePortHint(serviceLogs)}`,
           serviceLogs,
         ),
       );
@@ -1376,7 +1353,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           { id: "service-stopped", component: service },
           "fix",
           `The ${service} service stopped${how}. Its last lines:`,
-          `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
+          `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}`,
           serviceLogs,
         ),
       );
@@ -2905,7 +2882,6 @@ const run = async (options) => {
           now: now,
           composeFile: composeEnv.COMPOSE_FILE,
           composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
-          heapHint: heapOutOfMemoryHint,
           linesOf: (output) => {
             return logDetailsOf(logLinesOf(output, ERROR_SEARCH_LINES));
           },
@@ -3533,7 +3509,6 @@ module.exports = {
   dependsOnOf,
   waitingServicesOf,
   withWaitingServices,
-  heapOutOfMemoryHint,
   ENCRYPTION_SECRET_MISMATCH_LINE,
   encryptionSecretMismatchFindings,
   recentErrorsOf,
