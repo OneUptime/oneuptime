@@ -376,7 +376,7 @@ This server does not offer the following tools of OneUptime's MCP server yet. Th
 - **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
-- **AI and automation**: `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `trigger_runbook`, `trigger_workflow`
+- **AI and automation**: `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `trigger_runbook`, `trigger_workflow`
 - **Investigating**: `query_feature_flag_impact`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_change_details`
 
 Every other tool this page names works.
@@ -419,6 +419,7 @@ These tools find out what happened in your project, from its telemetry, its infr
 - **`query_incidents`** / **`query_alerts`**: the open ones, or the latest, with their state, severity and owners; or one of them in full, by its ID
 - **`search_incidents`** / **`search_alerts`**: past ones that say what happened, in any words, the closest first
 - **`get_incident_timeline`** / **`get_alert_timeline`**: what was done about one of them, when and by whom: its state changes, notes and feed
+- **`get_ai_investigation`**: what OneUptime AI's investigation of one of them found: the root cause analysis it posted to the timeline, how its latest runs went, or why none has run yet
 - **`query_monitors`**: the monitors with their status, what is broken first, or one of them with its owners and when its status last changed
 - **`query_slos`**: the SLOs with how they did at their last evaluation, or one of them with its rules and its error budget policy
 - **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them. Who was notified is each person's own to read, so signed in you see whether you were, and an API key is refused `query_on_call_pages`
@@ -432,6 +433,8 @@ These tools find out what happened in your project, from its telemetry, its infr
 - **`search_security_events`** / **`security_event_summary`**: what was done, by whom and to what, and how many events there were of each class and severity. These two name addresses and people, which every other tool's answer leaves out
 
 A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets, and personal data but for the security events', and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.
+
+The **`confirm_or_dismiss_insight`** tool does what the **Confirm** and **Dismiss** buttons of an insight do: `verdict: "Confirmed"` says the finding was worth raising, and `verdict: "Dismissed"` says it was not and closes the insight. Confirming a dismissed insight opens it again. Your answers tell OneUptime which of its findings help. It changes the insight, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
 
 ## Tools om dingen in te stellen
 

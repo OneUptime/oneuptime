@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use ou_crypto::verify_password;
 use ou_db_pg::{
     compute_move_in_list, decode_buffer_object, encode_bytea_wire, AccessChange,
-    AccessChangeAnnouncer, AccessChangeRelay, CompiledSql, CreateBy, DbError, HookContext,
-    InteractionProps, ListChange, ListChanges, ModelHooks, MoveInListExecRequest, OnCreate,
-    PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlParam, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, HookContext, InteractionProps,
+    ListChange, ListChanges, LockListExecRequest, ModelHooks, MovedRow, OnCreate, PgExecutor,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -511,29 +512,111 @@ async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
     )?;
     assert_eq!(moved.changed_rows, expected);
     assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+    // Each row given another number is stamped as Node's move stamped it: its version one on.
+    let versions: Vec<i32> =
+        sqlx::query_scalar("SELECT version FROM \"OnCallDutyPolicyEscalationRule\" ORDER BY _id")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(versions, [2, 2, 2]);
 
-    // A statement of a move Postgres refuses: the statements before it are undone too.
-    let first = CompiledSql {
-        sql: "UPDATE \"OnCallDutyPolicyEscalationRule\" SET \"order\" = $1 WHERE \"_id\" = $2"
-            .into(),
-        params: vec![SqlParam::I64(9), SqlParam::Uuid(ids[0])],
+    // A move waits while another holds the list, then moves the list as that one left it:
+    // nothing comes out half moved, or with two rules at one number.
+    let list = LockListExecRequest {
+        table: rules,
+        column: "order".to_string(),
+        list: vec![
+            ("projectId".to_string(), json!(PROJECT)),
+            ("onCallDutyPolicyId".to_string(), json!(POLICY)),
+        ],
     };
-    let refused = CompiledSql {
-        sql: "UPDATE \"OnCallDutyPolicyEscalationRule\" SET \"order\" = $1 WHERE \"_id\" = $2"
-            .into(),
-        params: vec![SqlParam::Text("first".into()), SqlParam::Uuid(ids[1])],
-    };
-    let err = executor
-        .move_in_list(&MoveInListExecRequest {
-            table: rules,
-            column: "order".into(),
-            compiled_updates: vec![first, refused],
-            updates: vec![],
-        })
+    let held = executor.lock_list(&list).await?;
+    let mut places: Vec<(String, Option<i64>)> = held
+        .places()
+        .iter()
+        .map(|(id, order, _)| (id.clone(), *order))
+        .collect();
+    places.sort();
+    let mut expected_places: Vec<(String, Option<i64>)> = ids
+        .iter()
+        .map(ToString::to_string)
+        .zip([Some(2), Some(3), Some(1)])
+        .collect();
+    expected_places.sort();
+    assert_eq!(places, expected_places);
+    let mut waiting = std::pin::pin!(service.move_in_list(rules, ids[1], ids[2], &root));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), waiting.as_mut())
+            .await
+            .is_err(),
+        "a move went ahead while another held its list"
+    );
+    // The holder puts the first rule back on top: first, third, second.
+    held.write(&[
+        MovedRow {
+            id: ids[0].to_string(),
+            order: 1,
+        },
+        MovedRow {
+            id: ids[2].to_string(),
+            order: 2,
+        },
+    ])
+    .await?;
+    // The second rule then takes the third's place as it is now, the second.
+    let moved = waiting.await?;
+    assert_eq!(
+        moved.changed_rows,
+        [
+            MovedRow {
+                id: ids[1].to_string(),
+                order: 2,
+            },
+            MovedRow {
+                id: ids[2].to_string(),
+                order: 3,
+            },
+        ]
+    );
+    assert_eq!(orders().await?, [Some(1), Some(2), Some(3)]);
+
+    // A list let go without a write - a move its hooks refuse - keeps its numbers, and the next
+    // move goes ahead at once.
+    let held = executor.lock_list(&list).await?;
+    drop(held);
+    assert_eq!(orders().await?, [Some(1), Some(2), Some(3)]);
+    let moved = tokio::time::timeout(
+        Duration::from_secs(10),
+        service.move_in_list(rules, ids[2], ids[0], &root),
+    )
+    .await??;
+    assert_eq!(moved.changed_rows.len(), 3);
+    assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+
+    // The place of a rule of another policy is no place in this list: refused as Node refused it,
+    // and nothing moves.
+    let other_policy = Uuid::new_v4();
+    let elsewhere = Uuid::new_v4();
+    sqlx::query("INSERT INTO \"OnCallDutyPolicy\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'Secondary', 'secondary')")
+        .bind(other_policy)
+        .bind(Uuid::parse_str(PROJECT)?)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO \"OnCallDutyPolicyEscalationRule\" (_id, version, \"projectId\", \"onCallDutyPolicyId\", name, \"order\") VALUES ($1, 1, $2, $3, 'Elsewhere', 1)")
+        .bind(elsewhere)
+        .bind(Uuid::parse_str(PROJECT)?)
+        .bind(other_policy)
+        .execute(&pool)
+        .await?;
+    let refused = service
+        .move_in_list(rules, ids[0], elsewhere, &root)
         .await
         .err()
-        .ok_or("Postgres wrote a word into a number")?;
-    assert_eq!(err.http_status(), 500);
+        .ok_or("a rule took the place of a rule of another policy")?;
+    assert_eq!(refused.http_status(), 400);
+    assert_eq!(
+        refused.to_string(),
+        "The escalation rule to move it to is not in the same list. Reload to see the list as it is now, and move it to the place of a escalation rule in its list."
+    );
     assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
     Ok(())
 }

@@ -6,12 +6,14 @@
 //! OTLP metrics batch and persists them onto the project's `"Host"` PostgreSQL row
 //! using COALESCE-per-column semantics (never zeroing fields omitted by a batch).
 
+use crate::discovery::DiscoveredResource;
 use crate::otlp_codec::{
-    AnyValue, KeyValue, NumberDataPoint, OtlpMetric, OtlpMetricData, ResourceMetrics, ScopeMetrics,
+    AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData, ResourceMetrics,
+    ScopeMetrics,
 };
 use crate::service_resolution::{
     extract_oneuptime_label_names, not_a_host_reason, rum_client_kind_of_resource,
-    NonServiceResourceKind, NonServiceResourceSpec, TelemetryServiceResolver,
+    NonServiceResourceKind, TelemetryServiceResolver,
 };
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -589,6 +591,82 @@ struct HostBatchEntry {
     readings: HostReadings,
 }
 
+/// `oneuptime.host.heartbeat`: what says when a host's collector was heard, so that a page
+/// and a monitor can tell a host that is down from one that has nothing to say.
+pub const HOST_HEARTBEAT_METRIC: &str = "oneuptime.host.heartbeat";
+
+/// Its description in the metric catalogue.
+const HOST_HEARTBEAT_DESCRIPTION: &str = "Synthetic heartbeat emitted by OneUptime each time the host's OTel collector ships a metric batch. Use `count > 0` over a window to detect host up/down.";
+
+/// `HEARTBEAT_MAX_BACKDATE_MS`: a heartbeat is dated by the batch's own readings, but no
+/// further back than this: a host whose clock is behind is up all the same.
+const HEARTBEAT_MAX_BACKDATE: chrono::Duration = chrono::Duration::minutes(2);
+
+/// The heartbeats of a request's hosts: one each, dated by the latest reading the request
+/// holds of the host.
+#[derive(Debug, Default)]
+pub struct HostHeartbeats {
+    latest_readings: std::collections::HashMap<String, u64>,
+    beaten: std::collections::HashSet<String>,
+}
+
+impl HostHeartbeats {
+    /// Reads when each host's readings were taken.
+    pub fn of(resource_metrics: &[ResourceMetrics]) -> Self {
+        let mut heartbeats = Self::default();
+        for received in resource_metrics {
+            let attributes = crate::inventory::attributes_of(received);
+            let Some(host) = crate::discovery::container_host_name(attributes) else {
+                continue;
+            };
+            let latest = received
+                .scope_metrics
+                .iter()
+                .flat_map(|scope| &scope.metrics)
+                .flat_map(|metric| metric.data.times_unix_nano())
+                .max()
+                .unwrap_or_default();
+            let kept = heartbeats
+                .latest_readings
+                .entry(host.to_string())
+                .or_default();
+            *kept = latest.max(*kept);
+        }
+        heartbeats
+    }
+
+    /// The heartbeat of the host a resource names, once a request; none for a resource that
+    /// names none.
+    pub fn beat(&mut self, attributes: &[KeyValue], now: DateTime<Utc>) -> Option<OtlpMetric> {
+        let host = crate::discovery::container_host_name(attributes)?;
+        if !self.beaten.insert(host.to_string()) {
+            return None;
+        }
+        let nanos = |at: DateTime<Utc>| {
+            at.timestamp_nanos_opt()
+                .and_then(|nanos| u64::try_from(nanos).ok())
+                .unwrap_or_default()
+        };
+        let arrived = nanos(now);
+        let taken = self
+            .latest_readings
+            .get(host)
+            .copied()
+            .filter(|taken| *taken > 0)
+            .unwrap_or(arrived);
+        Some(OtlpMetric {
+            name: HOST_HEARTBEAT_METRIC.to_string(),
+            description: HOST_HEARTBEAT_DESCRIPTION.to_string(),
+            unit: "1".to_string(),
+            data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                value: Some(NumberValue::Int(1)),
+                time_unix_nano: taken.clamp(nanos(now - HEARTBEAT_MAX_BACKDATE), arrived),
+                ..NumberDataPoint::default()
+            }]),
+        })
+    }
+}
+
 /// Walks an OTLP metrics batch once per host, creates/finds `"Host"` rows (respecting
 /// Node's phantom-host gates), and writes COALESCE-per-column hardware facts, OS/cloud
 /// attributes, and latest host readings (`OtelMetricsIngestService.runBatchHostEnrichment`).
@@ -706,19 +784,19 @@ pub async fn run_batch_host_enrichment(
             continue;
         }
 
-        let spec = NonServiceResourceSpec {
-            kind: NonServiceResourceKind::Host,
-            identifier: &host_name,
-            rum_client_kind: None,
-            os_type: entry.os_type.as_deref(),
-            os_version: entry.os_version.as_deref(),
-            host_id: entry.host_id.as_deref(),
-            host_type: entry.host_type.as_deref(),
-            sdk_language: None,
-            agent_version: entry.agent_version.as_deref(),
-        };
+        let mut host = DiscoveredResource::new(NonServiceResourceKind::Host, host_name.as_str());
+        host.facts = [
+            ("osType", &entry.os_type),
+            ("osVersion", &entry.os_version),
+            ("hostId", &entry.host_id),
+            ("hostType", &entry.host_type),
+            ("agentVersion", &entry.agent_version),
+        ]
+        .into_iter()
+        .filter_map(|(column, value)| Some((column, value.clone()?)))
+        .collect();
         let Some(res) = resolver
-            .resolve_or_discover_resource(project_id, &spec)
+            .resolve_or_discover_resource(project_id, &host)
             .await
         else {
             continue;

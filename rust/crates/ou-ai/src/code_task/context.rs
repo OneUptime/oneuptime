@@ -598,7 +598,8 @@ pub(crate) struct ContextBuilder<'a> {
     pub(crate) db: &'a PgService,
     pub(crate) props: &'a InteractionProps,
     pub(crate) project_id: Uuid,
-    /// What reads the traces and logs the person may read: none on a server without them.
+    /// What reads the traces, logs and profiles the person may read: none on a server without
+    /// them.
     pub(crate) telemetry: Option<&'a dyn TelemetryReads>,
 }
 

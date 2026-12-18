@@ -23,6 +23,7 @@ mod scheduled_maintenance;
 mod served_certificate;
 mod server_alerts;
 mod server_credentials;
+mod serverless_instances;
 mod shown_images;
 mod stored_checks;
 mod support;

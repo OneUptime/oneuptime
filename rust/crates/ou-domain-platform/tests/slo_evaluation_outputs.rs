@@ -64,6 +64,29 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the tests that raise an SLO's alerts and incidents run on: each record is created
+/// through the records service, whose hooks create more inside its create - its feed, its
+/// owners, its on-call policy's pages - so an unoptimized build's frames outgrow a test thread's
+/// 2 MiB (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 const JOB: &str = "Slo:EvaluateSlos";
 
 /// The baseline's tables the job reads and writes, created as the baseline creates them.
@@ -652,22 +675,32 @@ impl MailTransports for ToMailbox {
 
 type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// A Slack Web API of the test's own, keeping every call.
+/// A Slack Web API of the test's own, keeping every call, with the channels "slo-status"
+/// (`C_STATUS`) and "slo-policy" (`C_POLICY`).
 async fn fake_slack() -> TestResult<(String, SlackCalls)> {
     let calls: SlackCalls = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&calls);
-    let app = Router::new()
-        .route(
-            "/api/{method}",
-            post(
-                move |Path(method): Path<String>, State(calls): State<SlackCalls>, body: Bytes| async move {
-                    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                    calls.lock().push((method, parsed.clone()));
-                    Json(json!({ "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"] }))
-                },
-            ),
-        )
-        .with_state(kept);
+    let app =
+        Router::new()
+            .route(
+                "/api/{method}",
+                post(
+                    move |Path(method): Path<String>,
+                          State(calls): State<SlackCalls>,
+                          body: Bytes| async move {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        calls.lock().push((method, parsed.clone()));
+                        Json(json!({
+                            "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"],
+                            "channels": [
+                                { "id": "C_STATUS", "name": "slo-status" },
+                                { "id": "C_POLICY", "name": "slo-policy" },
+                            ],
+                        }))
+                    },
+                ),
+            )
+            .with_state(kept);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     tokio::spawn(async move {
@@ -765,16 +798,20 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
     .execute(pool)
     .await?;
 
-    // Slack, and two Service Level Objective rules: one that picks the status's "Budget
-    // exhausted" (C_STATUS), and one with no change condition, which posts the error
-    // budget policy's changes only (C_POLICY).
+    // Slack, with its bot's user, which posting as the bot needs, and two Service Level
+    // Objective rules: one that picks the status's "Budget exhausted" (#slo-status, C_STATUS),
+    // and one with no change condition, which posts the error budget policy's changes only
+    // (#slo-policy, C_POLICY).
     let auth_table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
     let mut auth = serde_json::Map::new();
     auth.insert("projectId".to_string(), json!(project_id.to_string()));
     auth.insert("workspaceType".to_string(), json!("Slack"));
     auth.insert("workspaceProjectId".to_string(), json!("T_SLO"));
     auth.insert("authToken".to_string(), json!("xoxb-slo-token"));
-    auth.insert("miscData".to_string(), json!({}));
+    auth.insert(
+        "miscData".to_string(),
+        json!({ "botUserId": "U_ONEUPTIME" }),
+    );
     service
         .create(auth_table, auth, &InteractionProps::root(), Vec::new())
         .await?;
@@ -785,7 +822,7 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
                 "filterCondition": "All",
                 "filters": [{ "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Budget exhausted"] }],
                 "shouldPostToExistingChannel": true,
-                "existingChannelIds": ["C_STATUS"]
+                "existingChannelNames": "slo-status"
             }),
         ),
         (
@@ -794,7 +831,7 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
                 "filterCondition": "All",
                 "filters": [],
                 "shouldPostToExistingChannel": true,
-                "existingChannelIds": ["C_POLICY"]
+                "existingChannelNames": "slo-policy"
             }),
         ),
     ] {
@@ -919,8 +956,12 @@ fn item<'a>(
 /// words on the SLO's feed; the status posted to the rule that picks "Budget exhausted" and
 /// the policy change to the rule that posts policy changes, each to its own channel only;
 /// and the owner told by email, once.
-#[tokio::test]
-async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+#[test]
+fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+    on_a_deep_stack(a_budget_spent)
+}
+
+async fn a_budget_spent() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let team = seed_team(&pool, &ch).await?;
@@ -1082,8 +1123,12 @@ async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -
 
 /// A guard: every monitor of the SLO paused. The SLO is Paused, its StatusChanged item says
 /// why, and what its burn rate rule had open is resolved; its tier and deploy gate stay.
-#[tokio::test]
-async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+#[test]
+fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+    on_a_deep_stack(a_paused_slo)
+}
+
+async fn a_paused_slo() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1440,9 +1485,13 @@ async fn resolved_with(pool: &PgPool, kind: &str, record_id: Uuid) -> TestResult
 /// incident shown on no status page, and its severity never an archived one. While automatic
 /// creation is switched off nothing is raised; once the burn recovers, both are resolved
 /// through the state timeline's service, saying why.
-#[tokio::test]
-async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service(
-) -> TestResult {
+#[test]
+fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service() -> TestResult
+{
+    on_a_deep_stack(a_burn_rate_rule_raising_its_records)
+}
+
+async fn a_burn_rate_rule_raising_its_records() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1805,9 +1854,13 @@ async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_record
 /// root cause, label, owner team, on-call policy and the SLO as its resource; once the budget
 /// recovers out of the tier, the alert is resolved through the state timeline's service,
 /// saying so.
-#[tokio::test]
-async fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
+#[test]
+fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
 ) -> TestResult {
+    on_a_deep_stack(an_error_budget_policy_tier_raising_its_alert)
+}
+
+async fn an_error_budget_policy_tier_raising_its_alert() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1994,12 +2047,33 @@ async fn measure_service(pool: &PgPool, slo_id: Uuid, service_id: Uuid) -> TestR
 /// `error_every`th of them an error, written by ClickHouse itself.
 async fn seed_spans(
     ch: &ClickHouseClient,
-    (project_id, service_id): (Uuid, Uuid),
+    ids: (Uuid, Uuid),
     name: &str,
     count: u64,
     error_every: Option<u64>,
 ) -> TestResult {
-    let at = format_clickhouse_datetime64(Utc::now() - Duration::minutes(15));
+    seed_spans_at(
+        ch,
+        ids,
+        Utc::now() - Duration::minutes(15),
+        name,
+        count,
+        error_every,
+    )
+    .await
+}
+
+/// `count` entry spans of `service_id` named `name`, started `at`, each `error_every`th of
+/// them an error, written by ClickHouse itself.
+async fn seed_spans_at(
+    ch: &ClickHouseClient,
+    (project_id, service_id): (Uuid, Uuid),
+    at: DateTime<Utc>,
+    name: &str,
+    count: u64,
+    error_every: Option<u64>,
+) -> TestResult {
+    let at = format_clickhouse_datetime64(at);
     let status = match error_every {
         Some(every) => format!("if(number % {every} = 0, 2, 1)"),
         None => "1".to_string(),
@@ -2159,5 +2233,299 @@ async fn a_request_slo_whose_services_change_counts_again() -> TestResult {
     let (good, total, _, after) = request_counts(&pool, slo_id).await?;
     assert_eq!((good, total), (Some(5), Some(10)), "the payments only");
     assert_ne!(after, before);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a Metric SLO counts (#14514).
+// ---------------------------------------------------------------------------------------------
+
+/// One `MetricItemV3` point of `service_id`'s `name`, `minutes_ago`: `(kind, temporality,
+/// attributes as `map(...)` SQL, value, count, bucket counts, explicit bounds)`.
+struct MetricPoint<'a> {
+    service_id: Uuid,
+    name: &'a str,
+    kind: &'a str,
+    temporality: &'a str,
+    attributes: &'a str,
+    minutes_ago: i64,
+    value: &'a str,
+    count: &'a str,
+    bucket_counts: &'a str,
+    explicit_bounds: &'a str,
+}
+
+/// Writes `points` of `project_id`, each series started two days ago: before what is read.
+async fn seed_metric_points(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    points: &[MetricPoint<'_>],
+) -> TestResult {
+    let started = Utc::now() - Duration::days(2);
+    let started_ns = i128::from(started.timestamp_millis()) * 1_000_000;
+    let rows: Vec<String> = points
+        .iter()
+        .map(|point| {
+            let at = Utc::now() - Duration::minutes(point.minutes_ago);
+            format!(
+                "('{project_id}', '{service}', 'Service', '{name}', '{kind}', '{temporality}', '{time}', {time_ns}, '{start}', {started_ns}, {attributes}, {value}, {count}, {bucket_counts}, {explicit_bounds}, now() + INTERVAL 15 DAY, '{id}', now())",
+                service = point.service_id,
+                name = point.name,
+                kind = point.kind,
+                temporality = point.temporality,
+                time = at.format("%Y-%m-%d %H:%M:%S"),
+                time_ns = i128::from(at.timestamp_millis()) * 1_000_000,
+                start = started.format("%Y-%m-%d %H:%M:%S"),
+                attributes = point.attributes,
+                value = point.value,
+                count = point.count,
+                bucket_counts = point.bucket_counts,
+                explicit_bounds = point.explicit_bounds,
+                id = Uuid::new_v4(),
+            )
+        })
+        .collect();
+    ch.execute(&format!(
+        "INSERT INTO MetricItemV3 (projectId, primaryEntityId, primaryEntityType, name, metricPointType, aggregationTemporality, time, timeUnixNano, startTime, startTimeUnixNano, attributes, value, count, bucketCounts, explicitBounds, retentionDate, _id, createdAt) VALUES {}",
+        rows.join(", ")
+    ))
+    .await?;
+    Ok(())
+}
+
+/// A Metric SLO of `service_id`, counting as `config` says.
+async fn seed_metric_slo(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+    config: Value,
+) -> TestResult<Uuid> {
+    let slo_id = seed_slo(pool, project_id, "Checkout metric", "Metric").await?;
+    measure_service(pool, slo_id, service_id).await?;
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "metricQueryConfig" = $2 WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .bind(config)
+        .execute(pool)
+        .await?;
+    Ok(slo_id)
+}
+
+/// A counter SLO counts what each of its service's series added - a cumulative series what it
+/// grew by, a delta series each point - good where its good condition holds, in ClickHouse:
+/// never a gauge of the same name, nor another service's series.
+#[tokio::test]
+async fn a_counter_slo_counts_what_its_services_series_added() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let other = seed_service(&pool, project_id, "Other API").await?;
+    let slo_id = seed_metric_slo(
+        &pool,
+        project_id,
+        checkout,
+        json!({
+            "metricName": "http.server.requests",
+            "kind": "Counter",
+            "goodFilter": "http.response.status_code:<500",
+        }),
+    )
+    .await?;
+    let point = |service_id, kind, temporality, attributes, minutes_ago, value| MetricPoint {
+        service_id,
+        name: "http.server.requests",
+        kind,
+        temporality,
+        attributes,
+        minutes_ago,
+        value,
+        count: "NULL",
+        bucket_counts: "[]",
+        explicit_bounds: "[]",
+    };
+    let ok = "map('http.response.status_code', '200')";
+    let failed = "map('http.response.status_code', '503')";
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[
+            // Running totals: 30 more good requests, 5 more failed ones.
+            point(checkout, "Sum", "Cumulative", ok, 25, "100"),
+            point(checkout, "Sum", "Cumulative", ok, 15, "130"),
+            point(checkout, "Sum", "Cumulative", failed, 25, "7"),
+            point(checkout, "Sum", "Cumulative", failed, 15, "12"),
+            // What was added since the export before: 4 more good ones.
+            point(checkout, "Sum", "Delta", ok, 15, "4"),
+            // Not the counter's points, nor the SLO's service's.
+            point(checkout, "Gauge", "", ok, 15, "1000"),
+            point(other, "Sum", "Delta", ok, 15, "500"),
+        ],
+    )
+    .await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(34), Some(39)), "{status}");
+    Ok(())
+}
+
+/// A histogram SLO counts its observations, good those in buckets whose upper bound is at or
+/// under its value - 0.3 read back as 0.30000000000000004 still is.
+#[tokio::test]
+async fn a_histogram_slo_counts_the_observations_at_or_under_its_value() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_metric_slo(
+        &pool,
+        project_id,
+        checkout,
+        json!({
+            "metricName": "http.server.request.duration",
+            "kind": "Histogram",
+            "goodAtOrUnder": 0.3,
+            "filter": "-@http.route:/health",
+        }),
+    )
+    .await?;
+    let point = |attributes, value_count, bucket_counts| MetricPoint {
+        service_id: checkout,
+        name: "http.server.request.duration",
+        kind: "Histogram",
+        temporality: "Delta",
+        attributes,
+        minutes_ago: 15,
+        value: "NULL",
+        count: value_count,
+        bucket_counts,
+        explicit_bounds: "[0.1, 0.30000000000000004, 1]",
+    };
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[
+            // 11 observations, 8 of them at or under 0.3.
+            point("map('http.route', '/checkout')", "11", "[5, 3, 2, 1]"),
+            // Left out by the SLO's filter.
+            point("map('http.route', '/health')", "100", "[0, 0, 0, 100]"),
+        ],
+    )
+    .await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(8), Some(11)), "{status}");
+    Ok(())
+}
+
+/// A Metric SLO whose metric is a gauge counts nothing, and says why rather than wait for
+/// events that never come.
+#[tokio::test]
+async fn a_metric_slo_of_a_gauge_says_it_has_no_events_to_count() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_metric_slo(
+        &pool,
+        project_id,
+        checkout,
+        json!({
+            "metricName": "system.cpu.utilization",
+            "kind": "Counter",
+            "goodFilter": "@state:idle",
+        }),
+    )
+    .await?;
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[MetricPoint {
+            service_id: checkout,
+            name: "system.cpu.utilization",
+            kind: "Gauge",
+            temporality: "",
+            attributes: "map('state', 'idle')",
+            minutes_ago: 15,
+            value: "0.4",
+            count: "NULL",
+            bucket_counts: "[]",
+            explicit_bounds: "[]",
+        }],
+    )
+    .await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!(status, "Misconfigured");
+    assert_eq!((good, total), (None, None), "nothing is measured");
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, _, details) = item(&feed, "StatusChanged")?;
+    assert!(
+        details.contains("This SLO's metric is a gauge, which has no events to count"),
+        "{details}"
+    );
+    Ok(())
+}
+
+/// A request SLO's burn rate rule reads its windows up to the newest counted step, as every
+/// window of the SLO does: its 5-minute window holds that step, so a fast burn of the newest
+/// requests raises the rule's alert.
+#[test]
+fn a_request_slo_s_fast_burn_raises_its_rule_s_alert() -> TestResult {
+    on_a_deep_stack(a_request_slo_s_fast_burn)
+}
+
+async fn a_request_slo_s_fast_burn() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let alert_severity = seed_alert_states(&pool, project_id).await?;
+    let service = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_slo(&pool, project_id, "Checkout requests", "Request Success").await?;
+    measure_service(&pool, slo_id, service).await?;
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+               "burnRateThreshold", "longWindowInMinutes", "shortWindowInMinutes",
+               "isEnabled", "shouldCreateAlert", "autoResolveAlert", "alertSeverityId",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Fast burn', 14.4, 60, 5, true, true, true, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .bind(slo_id)
+    .bind(alert_severity)
+    .execute(&pool)
+    .await?;
+    // Every request of the newest settled step fails - and of the step after it, the newest
+    // settled one should the evaluation start a step later.
+    let newest = ou_domain_platform::slo::settled_request_step_end(Utc::now())
+        - Duration::minutes(ou_domain_platform::slo::SLO_REQUEST_STEP_MINUTES);
+    for step in [newest, newest + Duration::minutes(5)] {
+        seed_spans_at(
+            &ch,
+            (project_id, service),
+            step + Duration::seconds(150),
+            "POST /checkout",
+            20,
+            Some(1),
+        )
+        .await?;
+    }
+
+    run_job(&deps).await?;
+
+    let [alert_created, ..] = rule_stamps(&pool, rule_id).await?;
+    assert!(alert_created.is_some(), "the rule raised its alert");
     Ok(())
 }

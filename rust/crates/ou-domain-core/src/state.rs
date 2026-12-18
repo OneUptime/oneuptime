@@ -3462,7 +3462,9 @@ pub trait NetworkInventoryStore: Send + Sync {
     ) -> Result<HashMap<String, String>, DomainError> {
         Ok(HashMap::new())
     }
-    /// Matches a host to its 1-to-1 `CloudResource` VM (`#14156`).
+    /// The cloud VM a host is (`CloudHostMachineJSON`, `#14156`): Postgres links them as Node's
+    /// `CloudHostLinks` does (`cloud_host_links`); a store without the cloud inventory knows only
+    /// the resource a host record names.
     async fn get_host_cloud_machine(
         &self,
         project_id: &str,
@@ -3473,9 +3475,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         };
         Ok(host
             .cloud_resource_id
-            .map(|cid| json!({ "_id": cid, "cloudResourceId": cid })))
+            .map(|cid| json!({ "cloudResourceId": cid })))
     }
-    /// Matches a `CloudResource` VM to its 1-to-1 `Host` (`#14156`).
+    /// The host a cloud VM is (`CloudVmHostJSON`, `#14156`), as for `get_host_cloud_machine`.
     async fn get_host_of_cloud_resource(
         &self,
         project_id: &str,
@@ -3488,9 +3490,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         });
         Ok(host.map(|h| {
             json!({
-                "id": h.id,
-                "hostname": h.hostname,
-                "cloudResourceId": h.cloud_resource_id,
+                "hostId": h.id,
+                "name": h.hostname,
+                "hostIdentifier": h.hostname,
             })
         }))
     }
@@ -6626,6 +6628,9 @@ pub struct CoreDomainState {
     /// What Code does with a GitHub webhook about a conversation, a pull request or its CI.
     /// None until a deployment wires it: such an event is then answered as not served.
     pub code_webhooks: Option<Arc<dyn crate::github::CodeWebhookHandler>>,
+    /// What starts OneUptime AI's Code tasks for a saving's pull request (`ou_ai`'s, as the
+    /// server wires them); none answers that the server does not open one.
+    pub cloud_savings_code_tasks: Option<Arc<dyn crate::cloud_savings::code_fix::SavingsCodeTasks>>,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
     pub server_products_env: String,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
@@ -6655,6 +6660,10 @@ pub struct CoreDomainState {
     /// do - a schedule's stop it could not start again - as the step job tells them.
     /// `None` until a deployment wires its mail.
     pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// The server's records, with every table's hooks: what a route makes a record through when
+    /// the record's own rules are to run, as a person's run of an auto import rule makes
+    /// devices and monitors. `None` until a deployment wires it.
+    pub records: Option<Arc<ou_db_pg::PgService>>,
     /// What builds a person's permissions again once a route here ends a membership of
     /// theirs (`TeamMemberService.refreshTokens`), as the membership's own delete hook does:
     /// filled by the app with the resolver that keeps them. Unfilled, nothing is built again.
@@ -6723,6 +6732,7 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
+            records: None,
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
@@ -6752,6 +6762,7 @@ impl CoreDomainState {
                 private_key: None,
             },
             code_webhooks: None,
+            cloud_savings_code_tasks: None,
             server_products_env: String::new(),
             disable_telemetry_ingestion: false,
             env_let_projects_choose_call_voice: None,
@@ -6868,6 +6879,7 @@ impl CoreDomainState {
             clickhouse,
             github_app,
             code_webhooks: None,
+            cloud_savings_code_tasks: None,
             server_products_env,
             disable_telemetry_ingestion,
             env_let_projects_choose_call_voice,
@@ -6885,6 +6897,7 @@ impl CoreDomainState {
             monitor_locks: cache,
             clouds,
             savings_mail: None,
+            records: None,
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),

@@ -44,17 +44,14 @@
 # as a variable and a comment:
 #   GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'
 #
-# On a server with less than 16 GB of memory, give each service a memory
-# ceiling of its own in the same .env, so that a busy moment in one cannot
-# run the whole server out of memory. An 8 GB server's (the repository's
-# npm start sizes these to the server and writes them into config.env):
-#   APP_NODE_MAX_HEAP_MB=1920
+# On a server with less than 16 GB of memory, give ClickHouse, Valkey and
+# probe-1 a memory ceiling of their own in the same .env, so that a busy
+# moment in one cannot run the whole server out of memory. An 8 GB server's
+# (the repository's npm start sizes these to the server and writes them into
+# config.env, and leaves the rest of the memory to OneUptime's own services):
 #   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560
 #   VALKEY_MAX_MEMORY=448mb
-#   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448
 #   GLOBAL_PROBE_1_MEMORY_LIMIT=2048m
-#   INGRESS_NODE_MAX_HEAP_MB=384
-#   GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384
 #
 # How it works:
 #   - `init-secrets` runs once on first boot, generating random 256-bit hex
@@ -380,6 +377,7 @@ x-app-env: &app-env
   CLOUD_APP_RETENTION_DAYS: null
   CLOUD_INSTANCE_STALE_MINUTES: null
   CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS: null
+  CLOUD_RESOURCE_AUTO_CREATE_BUDGET: null
   DATABASE_CONNECTION_MAX_LIFETIME_MS: null
   DATABASE_CONNECTION_TIMEOUT_MS: null
   DATABASE_DISABLE_JIT: null
@@ -402,6 +400,7 @@ x-app-env: &app-env
   DATABASE_SERVER_AUTO_ARCHIVE_DAYS: null
   DATABASE_SERVER_AUTO_CREATE_BUDGET: null
   DATABASE_SERVER_COLLECTOR_STALE_MINUTES: null
+  DATABASE_SERVER_MIN_CALLS: null
   DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS: null
   DATABASE_STATEMENT_TIMEOUT_MS: null
   DISABLE_QUEUE_WORKERS: "${DISABLE_QUEUE_WORKERS:-false}"
@@ -505,7 +504,6 @@ x-app-env: &app-env
   MQTT_INGEST_PORT: "${MQTT_INGEST_PORT:-1883}"
   MQTT_MAX_CONNECTIONS: null
   NETWORK_DEVICE_POLL_FETCH_LIMIT: "${NETWORK_DEVICE_POLL_FETCH_LIMIT:-}"
-  NODE_MAX_HEAP_MB: "${APP_NODE_MAX_HEAP_MB:-}"
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW: null
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW: null
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW: null
@@ -566,15 +564,6 @@ x-app-env: &app-env
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: "${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-20}"
   REDIS_COMMAND_TIMEOUT_MS: null
   REDIS_CONNECT_TIMEOUT_MS: null
-  REDIS_QUEUE_DB: null
-  REDIS_QUEUE_HOST: null
-  REDIS_QUEUE_PASSWORD: null
-  REDIS_QUEUE_PORT: null
-  REDIS_QUEUE_SENTINELS: null
-  REDIS_QUEUE_SENTINEL_NAME: null
-  REDIS_QUEUE_SENTINEL_PASSWORD: null
-  REDIS_QUEUE_SENTINEL_USERNAME: null
-  REDIS_QUEUE_USERNAME: null
   REDIS_SENTINELS: null
   REDIS_SENTINEL_NAME: null
   REDIS_SENTINEL_PASSWORD: null
@@ -638,17 +627,6 @@ x-app-env: &app-env
   VALKEY_COMMAND_TIMEOUT_MS: null
   VALKEY_CONNECT_TIMEOUT_MS: null
   VALKEY_PASSWORD_FILE: null
-  VALKEY_QUEUE_DB: null
-  VALKEY_QUEUE_HOST: null
-  VALKEY_QUEUE_PASSWORD: null
-  VALKEY_QUEUE_PASSWORD_FILE: null
-  VALKEY_QUEUE_PORT: null
-  VALKEY_QUEUE_SENTINELS: null
-  VALKEY_QUEUE_SENTINEL_NAME: null
-  VALKEY_QUEUE_SENTINEL_PASSWORD: null
-  VALKEY_QUEUE_SENTINEL_PASSWORD_FILE: null
-  VALKEY_QUEUE_SENTINEL_USERNAME: null
-  VALKEY_QUEUE_USERNAME: null
   VALKEY_SENTINELS: null
   VALKEY_SENTINEL_NAME: null
   VALKEY_SENTINEL_PASSWORD: null
@@ -692,7 +670,6 @@ x-ingress-env: &ingress-env
   NGINX_UPSTREAM_KEEPALIVE: "${NGINX_UPSTREAM_KEEPALIVE:-true}"
   NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: "${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}"
   NGINX_WORKER_PROCESSES: "${NGINX_WORKER_PROCESSES:-}"
-  NODE_MAX_HEAP_MB: "${INGRESS_NODE_MAX_HEAP_MB:-}"
   ONEUPTIME_HTTP_PORT: "${ONEUPTIME_HTTP_PORT:-80}"
   PORT: "7851"
   RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
@@ -709,7 +686,6 @@ x-probe-1-env: &probe-1-env
   LOG_LEVEL: "${GLOBAL_PROBE_1_LOG_LEVEL:-${LOG_LEVEL:-INFO}}"
   NODE_ENV: "${ENVIRONMENT:-production}"
   NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
-  NODE_MAX_HEAP_MB: "${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}"
   NO_PROXY: "${GLOBAL_PROBE_1_NO_PROXY:-}"
   ONEUPTIME_URL: "${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://localhost}"
   OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: "${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT:-}"
@@ -757,7 +733,6 @@ x-global-runner-env: &global-runner-env
   LOG_LEVEL: "${GLOBAL_RUNNER_LOG_LEVEL:-${LOG_LEVEL:-INFO}}"
   NODE_ENV: "${ENVIRONMENT:-production}"
   NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
-  NODE_MAX_HEAP_MB: "${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}"
   NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav,sip-voice-gateway"
   ONEUPTIME_RUNNER_CONCURRENCY: "${GLOBAL_RUNNER_CONCURRENCY:-4}"
   ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS: "false"

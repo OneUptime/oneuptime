@@ -25,6 +25,8 @@ use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_model_hooks::monitor_rules::slos::SloMonitors;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_with;
@@ -116,6 +118,11 @@ where
     .with_rule_runs(Arc::new(RecordRuleRuns::new(
         context.datastores.postgres.clone(),
         context.database.service(),
+        SloMonitors::new(
+            Some(context.datastores.postgres.clone()),
+            DashboardUrl::from_env(env),
+        ),
+        DashboardUrl::from_env(env),
     )))
     .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
     .with_workspace_bot_posts(workspace_bot_posts_with(

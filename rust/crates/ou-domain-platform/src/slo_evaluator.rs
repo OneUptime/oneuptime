@@ -35,12 +35,10 @@
 
 use crate::dashboards_integrations::resolve_in_progress_maintenance_state_ids;
 use crate::slo::{
-    calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
-    compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
-    compute_time_sli, evaluate_deploy_gate, floor_to_request_step, matches_metric_filter,
-    plan_request_counting, rolling_compliance_window, settled_request_step_end,
-    validate_metric_query_config, CounterSeriesSample, HistogramBucket, TimeSliInput,
-    SLO_REQUEST_STEP_MINUTES,
+    calendar_month_window, compute_burn_rate, compute_error_budget, compute_event_sli,
+    compute_slo_policy_tier, compute_slo_status, compute_time_sli, evaluate_deploy_gate,
+    floor_to_request_step, plan_request_counting, rolling_compliance_window,
+    settled_request_step_end, validate_metric_query_config, TimeSliInput, SLO_REQUEST_STEP_MINUTES,
 };
 use crate::slo_feed::{
     deployment_gate_changed_feed_parts, deployment_gate_color, format_js_number,
@@ -54,6 +52,9 @@ use crate::slo_feed::{
     ERROR_BUDGET_POLICY_DEPLOYMENTS_FROZEN, ERROR_BUDGET_POLICY_INCIDENT_DECLARED,
     ERROR_BUDGET_POLICY_INCIDENT_RESOLVED, ERROR_BUDGET_POLICY_TIER_CHANGED, GREEN_500, HEALTHY,
     MISCONFIGURED, PAUSED, RED_500, STATUS_CHANGED, WAITING,
+};
+use crate::slo_metric_counting::{
+    count_metric_steps, newest_metric_point_type, slo_metric_uncounted_reason,
 };
 use crate::slo_metrics::{
     save_slo_guard_metrics, save_slo_metrics, status_metric_value, SloMetricSubject,
@@ -72,7 +73,7 @@ use crate::slo_templates::{
     SloTemplateContext, SloTemplatePolicyTier, SloTemplateVariables,
 };
 use crate::state::{
-    MonitorTimelineEntry, SliType, SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind,
+    MonitorTimelineEntry, SliType, SloErrorBudgetPolicyTierRecord, SloEventBucket,
     SloMetricQueryConfig, SloMultiMonitorMode, SloStatus, SloWindowType,
 };
 use async_trait::async_trait;
@@ -485,6 +486,7 @@ pub async fn evaluate_single_slo(
             monitor_ctx: Some(m_ctx),
             event_buckets: Vec::new(),
             earliest_data,
+            windows_end: now,
         }
     } else {
         let is_metric = sli_type == SliType::Metric;
@@ -541,7 +543,10 @@ pub async fn evaluate_single_slo(
         }
         let filter = filter.unwrap_or_default();
         let counter = match metric_cfg.as_ref().filter(|_| is_metric) {
-            Some(config) => EventCounter::Metric(config),
+            Some(config) => EventCounter::Metric {
+                service_ids: &service_ids,
+                config,
+            },
             None => EventCounter::Requests {
                 service_ids: &service_ids,
                 sli_type,
@@ -557,14 +562,21 @@ pub async fn evaluate_single_slo(
             request_filter.as_deref().filter(|_| !is_metric),
             metric_cfg_val.as_ref().filter(|_| is_metric),
         );
+        // Every window ends at the newest settled step, a few minutes behind now, so a step
+        // is summed only once its events have arrived (`countedUntil`): a rolling window
+        // reaches back from there, a calendar month from its first day.
+        let counted_until = settled_request_step_end(now);
+        let (window_start, window_end) = match window_type {
+            SloWindowType::Rolling => rolling_compliance_window(window_days, counted_until),
+            SloWindowType::CalendarMonth => (window_start, counted_until),
+        };
         // The oldest time this evaluation needs counts for: the window's start, or the
         // longest burn rate rule's lookback when that is older.
         let longest_lookback = rules
             .iter()
             .map(|rule| i64::from(rule.long_window_minutes))
             .fold(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES, i64::max);
-        let needed_from =
-            window_start.min(settled_request_step_end(now) - Duration::minutes(longest_lookback));
+        let needed_from = window_start.min(counted_until - Duration::minutes(longest_lookback));
         let counted = match deps.clickhouse.as_ref() {
             Some(ch) => {
                 let counted = measure_events(
@@ -600,9 +612,11 @@ pub async fn evaluate_single_slo(
             }
             None => None,
         };
-        // The steps of this counting only: what one before it counted, before its services
-        // or its filter changed, is not read (`getCountedWindowStart`).
-        let read_from = counted.map_or(window_start, |counted| window_start.max(counted.first));
+        // The steps of this counting only, from the oldest window the evaluation reads - a
+        // burn rate rule's can reach back past the SLO's own - each sum keeping to its own
+        // window: what a counting before it counted, before its services or its filter
+        // changed, is not read (`getCountedWindowStart`).
+        let read_from = counted.map_or(window_start, |counted| needed_from.max(counted.first));
         let buckets = if let Some(ch) = deps.clickhouse.as_ref() {
             load_slo_event_buckets_from_ch(ch, project_id, slo_id, read_from, window_end).await?
         } else {
@@ -611,10 +625,28 @@ pub async fn evaluate_single_slo(
         let ev_res = compute_event_sli(&buckets, window_start, window_end, None);
         if ev_res.total_count == 0 {
             summary.misconfigured += 1;
+            // A Metric SLO whose metric's points are of a kind it does not count - a gauge,
+            // which every cloud metric is - waits for ever: its feed says why. Read only on
+            // the way into Misconfigured, which is when the feed is told.
+            let uncounted = match (deps.clickhouse.as_ref(), metric_cfg.as_ref()) {
+                (Some(ch), Some(config)) if is_metric && stored_status != MISCONFIGURED => {
+                    metric_uncounted_reason(
+                        ch,
+                        project_id,
+                        &service_ids,
+                        config,
+                        (window_start, now),
+                    )
+                    .await
+                }
+                _ => None,
+            };
             guard
                 .apply(
                     MISCONFIGURED,
-                    if is_metric {
+                    if let Some(reason) = uncounted {
+                        reason
+                    } else if is_metric {
                         "The services this SLO measures have not sent an event of its metric in its window yet. It is measured automatically once the metric reaches OneUptime."
                     } else {
                         "The services this SLO measures have not served a request in its window yet. It is measured automatically once their traces reach OneUptime."
@@ -646,6 +678,7 @@ pub async fn evaluate_single_slo(
             monitor_ctx: None,
             event_buckets: buckets,
             earliest_data,
+            windows_end: counted_until,
         }
     };
 
@@ -657,8 +690,8 @@ pub async fn evaluate_single_slo(
         &measurement,
         multi_mode,
         target_percentage,
-        now - Duration::minutes(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES),
-        now,
+        measurement.windows_end - Duration::minutes(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES),
+        measurement.windows_end,
     )?
     .0;
 
@@ -2778,25 +2811,28 @@ async fn evaluate_burn_rate_rule(
         return resolve_source_outputs(ctx, &source, &root_cause, false).await;
     }
     let long_minutes = i64::from(rule.long_window_minutes);
+    // Both windows end where the measurement's do: a request SLI's at its newest settled
+    // step, so a 5-minute window holds the newest counted step rather than none.
+    let windows_end = measurement.windows_end;
     let has_full_long_window = measurement
         .earliest_data
-        .is_some_and(|earliest| earliest <= ctx.now - Duration::minutes(long_minutes));
+        .is_some_and(|earliest| earliest <= windows_end - Duration::minutes(long_minutes));
     if has_full_long_window {
         let (long_burn, long_samples) = measure_subwindow_burn_rate(
             sli_type,
             measurement,
             multi_mode,
             target_percentage,
-            ctx.now - Duration::minutes(long_minutes),
-            ctx.now,
+            windows_end - Duration::minutes(long_minutes),
+            windows_end,
         )?;
         let (short_burn, _) = measure_subwindow_burn_rate(
             sli_type,
             measurement,
             multi_mode,
             target_percentage,
-            ctx.now - Duration::minutes(i64::from(rule.short_window_minutes)),
-            ctx.now,
+            windows_end - Duration::minutes(i64::from(rule.short_window_minutes)),
+            windows_end,
         )?;
         // A request SLI's windows are counted in requests: a rule does not fire on fewer
         // than its minimum in its long window. Every second is a sample of a time SLI.
@@ -2965,6 +3001,10 @@ struct MeasuredSli {
     event_buckets: Vec<SloEventBucket>,
     /// How far back the measured data reaches, for a burn rate rule's full-window gate.
     earliest_data: Option<DateTime<Utc>>,
+    /// Where every window of the measurement ends - its burn rates' included: now for a
+    /// monitor's time, and the newest settled step for requests or a metric's events
+    /// (`countedUntil`), whose steps are summed only once their events have arrived.
+    windows_end: DateTime<Utc>,
 }
 
 struct FullPolicyTier {
@@ -3216,8 +3256,11 @@ enum EventCounter<'a> {
         latency_threshold_ms: Option<f64>,
         filter: &'a [SloRequestFilterTerm],
     },
-    /// A Metric SLO's metric.
-    Metric(&'a SloMetricQueryConfig),
+    /// A Metric SLO's metric, of its services' points.
+    Metric {
+        service_ids: &'a [String],
+        config: &'a SloMetricQueryConfig,
+    },
 }
 
 /// What a request or metric SLO's counts are counted for (`SloRequestCounting.getFingerprint`):
@@ -3422,7 +3465,6 @@ async fn count_request_range(
 async fn count_event_range(
     ch: &ClickHouseClient,
     project_id: Uuid,
-    slo_id: Uuid,
     counter: &EventCounter<'_>,
     range: (DateTime<Utc>, DateTime<Utc>),
 ) -> Result<StepCounts, String> {
@@ -3444,9 +3486,10 @@ async fn count_event_range(
             )
             .await
         }
-        EventCounter::Metric(config) => {
-            count_metric_range(ch, project_id, slo_id, config, range).await
-        }
+        EventCounter::Metric {
+            service_ids,
+            config,
+        } => count_metric_range(ch, project_id, service_ids, config, range).await,
     }
 }
 
@@ -3476,7 +3519,7 @@ async fn measure_events(
     );
     let mut counted = StepCounts::new();
     if let Some(forward) = plan.forward {
-        counted.extend(count_event_range(ch, project_id, slo_id, counter, forward).await?);
+        counted.extend(count_event_range(ch, project_id, counter, forward).await?);
     }
     let mut first = plan.first_accumulated_bucket_start_at;
     let backfill_started = std::time::Instant::now();
@@ -3484,7 +3527,7 @@ async fn measure_events(
         if backfill_started.elapsed() >= SLO_REQUEST_BACKFILL_TIME_BUDGET {
             break;
         }
-        match count_event_range(ch, project_id, slo_id, counter, piece).await {
+        match count_event_range(ch, project_id, counter, piece).await {
             Ok(counts) => {
                 counted.extend(counts);
                 first = piece.0;
@@ -3519,144 +3562,72 @@ async fn measure_events(
     })
 }
 
-/// A Metric SLO's good and total events of every step of `range`, a step without points
-/// counting zero: from its metric's points read into memory - at most 200,000 of them, and of
-/// every service of the project - rather than their increases counted in ClickHouse for its
-/// services, as Node's `SloMetricCounting` counted them.
+/// A Metric SLO's good and total events of every step of `range`, a step without events
+/// counting zero (`SloMetricCounting.countRange`): each series' increases of its services'
+/// points, counted in ClickHouse. A step's events are kept as whole events.
 async fn count_metric_range(
     ch: &ClickHouseClient,
     project_id: Uuid,
-    slo_id: Uuid,
-    cfg: &SloMetricQueryConfig,
-    (chunk_start, chunk_end): (DateTime<Utc>, DateTime<Utc>),
+    service_ids: &[String],
+    config: &SloMetricQueryConfig,
+    range: (DateTime<Utc>, DateTime<Utc>),
 ) -> Result<StepCounts, String> {
-    let mut counts: StepCounts = step_starts((chunk_start, chunk_end))
+    let mut counts: StepCounts = step_starts(range)
         .into_iter()
         .map(|step| (step, (0, 0)))
         .collect();
-    if counts.is_empty() {
+    if counts.is_empty() || service_ids.is_empty() {
         return Ok(counts);
     }
-    let project_id_str = project_id.to_string();
-    let mut stmt = Statement::from_sql(
-        "SELECT toStartOfInterval(time, INTERVAL 5 MINUTE) AS bucketStart, \
-             name, value, count, bucketCounts, explicitBounds, attributes \
-             FROM ",
-    );
-    stmt.push_identifier(ch.database());
-    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id_str.clone());
-    stmt.push_sql(" AND name = ");
-    stmt.push_param(ChParamType::String, cfg.metric_name.clone());
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(chunk_start),
-    );
-    stmt.push_sql(" AND time < ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(chunk_end),
-    );
-    stmt.push_sql(" LIMIT 200000");
-
-    let rows = ch
-        .query_statement_json_values(&stmt, &QuerySettings::background())
-        .await
-        .map_err(|err| format!("Failed to query MetricItemV3 for SLO {slo_id}: {err}"))?;
-
-    let mut counter_by_bucket: BTreeMap<DateTime<Utc>, Vec<CounterSeriesSample>> = BTreeMap::new();
-    let mut hist_by_bucket: BTreeMap<DateTime<Utc>, Vec<HistogramBucket>> = BTreeMap::new();
-
-    for r in rows {
-        let Some(bucket) = r
-            .get("bucketStart")
-            .and_then(|v| parse_datetime_value(v).ok())
+    let steps = count_metric_steps(
+        ch,
+        &project_id.to_string(),
+        service_ids,
+        config,
+        range,
+        SLO_REQUEST_STEP_MINUTES * 60,
+    )
+    .await?;
+    for (step, good, total) in steps {
+        // A point outside the range cannot be in it: a step is never invented.
+        let Some(entry) =
+            DateTime::<Utc>::from_timestamp(step, 0).and_then(|step| counts.get_mut(&step))
         else {
             continue;
         };
-        let attrs = extract_ch_map(r.get("attributes"));
-
-        match cfg.kind {
-            SloMetricKind::Counter => {
-                let v = r
-                    .get("value")
-                    .and_then(|val| wire_value_to_f64(val, "value").ok())
-                    .or_else(|| {
-                        r.get("count")
-                            .and_then(|val| wire_value_to_f64(val, "count").ok())
-                    })
-                    .unwrap_or(0.0);
-                if v <= 0.0 {
-                    continue;
-                }
-                counter_by_bucket
-                    .entry(bucket)
-                    .or_default()
-                    .push(CounterSeriesSample {
-                        attributes: attrs,
-                        delta: v.round() as u64,
-                    });
-            }
-            SloMetricKind::Histogram => {
-                if let Some(ref f) = cfg.filter {
-                    if !f.trim().is_empty() && !matches_metric_filter(&attrs, f) {
-                        continue;
-                    }
-                }
-                let bounds: Vec<f64> = r
-                    .get("explicitBounds")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| wire_value_to_f64(x, "bound").ok())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let bcounts: Vec<u64> = r
-                    .get("bucketCounts")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| {
-                                wire_value_to_f64(x, "bucketCount")
-                                    .ok()
-                                    .map(|v| v.max(0.0).round() as u64)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let entry = hist_by_bucket.entry(bucket).or_default();
-                for (idx, count) in bcounts.into_iter().enumerate() {
-                    let le = bounds.get(idx).copied().unwrap_or(f64::INFINITY);
-                    entry.push(HistogramBucket { le, count });
-                }
-            }
-        }
-    }
-
-    let mut count = |bucket: DateTime<Utc>, good: u64, total: u64| {
-        if let Some(entry) = counts.get_mut(&bucket) {
-            *entry = (good, total);
-        }
-    };
-    match cfg.kind {
-        SloMetricKind::Counter => {
-            for (bucket, samples) in counter_by_bucket {
-                if let Ok(res) = compute_counter_metric_sli(cfg, &samples) {
-                    count(bucket, res.good_count, res.total_count);
-                }
-            }
-        }
-        SloMetricKind::Histogram => {
-            for (bucket, buckets) in hist_by_bucket {
-                if let Ok(res) = compute_histogram_metric_sli(cfg, &buckets) {
-                    count(bucket, res.good_count, res.total_count);
-                }
-            }
-        }
+        *entry = (good.round() as u64, total.round() as u64);
     }
     Ok(counts)
+}
+
+/// Why a Metric SLO that counted nothing counted nothing, when its metric's newest point
+/// says so (`getSloMetricUncountedReasonOf`); `None` when that point is of the kind it counts,
+/// there is none, or it cannot be read, which is logged.
+async fn metric_uncounted_reason(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    service_ids: &[String],
+    config: &SloMetricQueryConfig,
+    range: (DateTime<Utc>, DateTime<Utc>),
+) -> Option<&'static str> {
+    match newest_metric_point_type(
+        ch,
+        &project_id.to_string(),
+        service_ids,
+        &config.metric_name,
+        range,
+    )
+    .await
+    {
+        Ok(point_type) => slo_metric_uncounted_reason(point_type.as_deref(), Some(config.kind)),
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                "Slo:EvaluateSlos - Error reading the kind of a Metric SLO's metric: {err}"
+            );
+            None
+        }
+    }
 }
 
 async fn load_slo_event_buckets_from_ch(
@@ -3947,28 +3918,6 @@ fn floor_to_minute(at: DateTime<Utc>) -> DateTime<Utc> {
     let secs = at.timestamp();
     let floored = secs - secs.rem_euclid(60);
     DateTime::<Utc>::from_timestamp(floored, 0).unwrap_or(at)
-}
-
-fn extract_ch_map(val: Option<&Value>) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let Some(obj) = val.and_then(Value::as_object) else {
-        return out;
-    };
-    for (k, v) in obj {
-        match v {
-            Value::String(s) => {
-                out.insert(k.clone(), s.clone());
-            }
-            Value::Number(n) => {
-                out.insert(k.clone(), n.to_string());
-            }
-            Value::Bool(b) => {
-                out.insert(k.clone(), b.to_string());
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 // ============================================================================

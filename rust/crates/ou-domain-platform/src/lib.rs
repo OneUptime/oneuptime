@@ -57,7 +57,7 @@ pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
 pub mod security_case_targets;
-mod security_case_values;
+pub mod security_case_values;
 pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
@@ -76,12 +76,14 @@ pub mod security_signals;
 pub mod security_telemetry_scan;
 pub mod security_trusted_proxies;
 pub mod security_value_match;
+mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
 pub mod sigma_correlations;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
+pub mod slo_metric_counting;
 pub mod slo_metrics;
 pub mod slo_notifications;
 pub mod slo_request_filter;
@@ -645,7 +647,7 @@ fn routes(
 /// `registry` (overriding default stubs in `ou-workers`):
 /// - Security SIEM, Detection Rules, Threat Intel, Hunts, Watchlists, Entity Risk,
 ///   Security Cases ops, and Blocklist Feed Health (`#14474`, `#14475`)
-/// - Security Playbook Engine & Blocklist Reconciler (`#14476`)
+/// - Security Blocklist Reconciler (`#14476`); the playbook runs are `ou-domain-security`'s
 /// - Data Security content scanning & Data Observability table health (`#14477`)
 /// - Unified SLO evaluation, burn-rate rules, and error-budget policy tiers (`#14461`)
 /// - GDPR Personal Data & RUM Session Erasure (`#14442`)
@@ -689,8 +691,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let playbooks_blocks: Arc<dyn DomainJobExecutor> =
         Arc::new(security_playbook_blocklist::SecurityPlaybookBlocklistExecutor::new(deps.clone()));
     for job_name in [
-        "SecurityPlaybooks:RunPlaybook",
-        "SecurityPlaybooks:RecoverRuns",
         "SecurityBlocklist:ReconcileSecurityBlocklist",
         "SecurityBlocklist:ReconcileProject",
         "SecurityBlocklist:ExpireSecurityBlocks",
@@ -714,11 +714,18 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "DataObservability:CollectDueStores",
         "DataObservability:CollectStore",
         "DataObservability:SyncBiDashboards",
-        "DataObservability:DiscoverTableUsageForProjects",
-        "DataObservability:DiscoverTableUsage",
         "DataObservability:CountWatchedTables",
     ] {
         registry.register_job(job_name, Arc::clone(&data_stores));
+    }
+
+    let table_usage: Arc<dyn DomainJobExecutor> =
+        Arc::new(data_observability::table_usage_jobs::TableUsageExecutor::new(deps.clone()));
+    for job_name in [
+        data_observability::table_usage_jobs::DISCOVER_FOR_PROJECTS_JOB,
+        data_observability::table_usage_jobs::DISCOVER_JOB,
+    ] {
+        registry.register_job(job_name, Arc::clone(&table_usage));
     }
 
     let data_security: Arc<dyn DomainJobExecutor> = Arc::new(

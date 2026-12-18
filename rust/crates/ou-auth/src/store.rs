@@ -9,7 +9,7 @@ use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::saml::{GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -729,6 +729,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
         Ok(false)
     }
+    /// This installation's SAML signing key and its certificate (Node's
+    /// `InstanceSamlSigningKeyService.getKeyPair`): the one stored, or one made and stored by
+    /// whichever server asks first, so every server signs with the same key. `None` where no
+    /// key can be kept.
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        Ok(None)
+    }
     /// Whether this server's email channel is positively known to be not set up
     /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
@@ -759,8 +766,23 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         token_hash: &str,
         now: DateTime<Utc>,
     ) -> Result<bool, AuthError>;
-    /// Inserts or updates a user record.
+    /// Saves a whole account: a new one. A route that changes one it read
+    /// changes what it means to with [`IdentityStore::update_user`].
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+    /// Writes what `changed` changes of the account `read`, and nothing else:
+    /// whatever somebody changed since it was read - a block, an admin's
+    /// right taken away, a new password - stays as they left it. Nothing is
+    /// written for an account deleted since.
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
+    /// Saves the account a first sign-up makes while the server still has
+    /// none (`runFirstMasterAdminElection`): asked again in the step that
+    /// saves it, so of two first sign-ups at the same moment one makes the
+    /// server's admin. `None`, with nothing saved, once there is one.
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError>;
     /// Creates a new user record and persists any sanitized visitor attribution
     /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045).
     async fn create_user_with_attribution(
@@ -1293,6 +1315,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<usize, AuthError> {
         Ok(0)
     }
+    /// Ends live private session `session_id`, as a sign-out ends it;
+    /// `false` when there was no such live session.
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
 }
 
@@ -1373,6 +1397,27 @@ struct MemState {
     is_session_revocation_down: bool,
     is_account_store_down: bool,
     is_backup_code_store_down: bool,
+}
+
+/// Saves `user` as a new account, with the visitor attribution its sign-up
+/// carried.
+fn insert_account(
+    state: &mut MemState,
+    mut user: UserRecord,
+    attribution: Option<&SignUpAttribution>,
+) -> Result<UserRecord, AuthError> {
+    if state.is_account_store_down {
+        let refusal = "The account could not be saved.".to_string();
+        return Err(AuthError::ServiceUnavailable(refusal));
+    }
+    user.email = user.email.trim().to_ascii_lowercase();
+    state.users.insert(user.id.clone(), user.clone());
+    if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
+        state
+            .user_attributions
+            .insert(user.id.clone(), attr.clone());
+    }
+    Ok(user)
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
@@ -1785,24 +1830,60 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(user)
     }
 
-    async fn create_user_with_attribution(
-        &self,
-        mut user: UserRecord,
-        attribution: Option<&SignUpAttribution>,
-    ) -> Result<UserRecord, AuthError> {
-        user.email = user.email.trim().to_ascii_lowercase();
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
         let mut inner = self.inner.write();
         if inner.is_account_store_down {
             let refusal = "The account could not be saved.".to_string();
             return Err(AuthError::ServiceUnavailable(refusal));
         }
-        inner.users.insert(user.id.clone(), user.clone());
-        if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
-            inner
-                .user_attributions
-                .insert(user.id.clone(), attr.clone());
+        if let Some(kept) = inner.users.get_mut(&read.id) {
+            macro_rules! write_changed {
+                ($($field:ident),+ $(,)?) => {$(
+                    if read.$field != changed.$field {
+                        kept.$field = changed.$field.clone();
+                    }
+                )+};
+            }
+            write_changed!(
+                email,
+                name,
+                timezone,
+                clock_format,
+                profile_pic_id,
+                password_hash,
+                password_salt,
+                is_password_generated,
+                is_email_verified,
+                is_blocked,
+                is_master_admin,
+                enable_two_factor_auth,
+                reset_password_token,
+                reset_password_expires_at,
+                magic_link_token,
+                magic_link_expires_at,
+            );
         }
-        Ok(user)
+        Ok(())
+    }
+
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        let mut inner = self.inner.write();
+        if !inner.users.is_empty() || !inner.project_teams.is_empty() {
+            return Ok(None);
+        }
+        insert_account(&mut inner, user, attribution).map(Some)
+    }
+
+    async fn create_user_with_attribution(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        insert_account(&mut self.inner.write(), user, attribution)
     }
 
     async fn get_user_attribution(
@@ -3141,10 +3222,17 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
-        if let Some(s) = self.inner.write().private_sessions.get_mut(session_id) {
-            s.is_revoked = true;
-            return Ok(true);
+        let mut inner = self.inner.write();
+        if inner.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
         }
-        Ok(false)
+        let session = inner.private_sessions.get_mut(session_id);
+        let Some(session) = session.filter(|session| !session.is_revoked) else {
+            return Ok(false);
+        };
+        session.is_revoked = true;
+        Ok(true)
     }
 }

@@ -44,7 +44,6 @@ const {
   waitingServicesOf,
   withWaitingServices,
   LOG_LINES,
-  heapOutOfMemoryHint,
   ENCRYPTION_SECRET_MISMATCH_LINE,
   encryptionSecretMismatchFindings,
   recentErrorsOf,
@@ -3592,8 +3591,9 @@ describe("the products switched off on the server", () => {
   });
 });
 
-describe("a Node.js service out of heap, from the first line to the last", () => {
-  test("npm run doctor names the setting of its heap, with config.env's value", async () => {
+// OneUptime's services run no Node.js any more (#14756).
+describe("a service that printed a Node.js heap out of memory, from the first line to the last", () => {
+  test("npm run doctor names no heap to raise, whatever heap config.env still sets", async () => {
     const result = await runDoctor({
       config: healthyConfig(["GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384"]),
       docker: {
@@ -3614,8 +3614,9 @@ describe("a Node.js service out of heap, from the first line to the last", () =>
       "The global-runner service keeps restarting, so it never stays up.",
     );
     expect(result.output).toContain(
-      "raise GLOBAL_RUNNER_NODE_MAX_HEAP_MB in config.env (GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384 now), then run npm start.",
+      "Fix: Read the lines above. For more, run npm run logs -- global-runner.",
     );
+    expect(result.output).not.toContain("GLOBAL_RUNNER_NODE_MAX_HEAP_MB");
   });
 });
 
@@ -8067,63 +8068,8 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
   ];
 
-  test("a Node.js service whose heap ran out names the setting of its heap, with what config.env has in it", () => {
-    expect(
-      heapOutOfMemoryHint(
-        "app",
-        HEAP_OUT_OF_MEMORY,
-        settingsOf(["APP_NODE_MAX_HEAP_MB=1920"]),
-      ),
-    ).toBe(
-      " Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
-    );
-    expect(
-      heapOutOfMemoryHint(
-        "probe-1",
-        [
-          "FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory",
-        ],
-        settingsOf(["GLOBAL_PROBE_1_NODE_MAX_HEAP_MB="]),
-      ),
-    ).toBe(
-      " Its Node.js heap ran out of memory: raise GLOBAL_PROBE_1_NODE_MAX_HEAP_MB in config.env (empty now: 8096 MB), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever GLOBAL_PROBE_1_NODE_MAX_HEAP_MB says.",
-    );
-  });
-
-  test.each([
-    ["app", "APP_NODE_MAX_HEAP_MB"],
-    ["worker", "WORKER_NODE_MAX_HEAP_MB"],
-    ["critical-worker", "CRITICAL_WORKER_NODE_MAX_HEAP_MB"],
-    ["telemetry-writer", "TELEMETRY_WRITER_NODE_MAX_HEAP_MB"],
-    ["probe-1", "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB"],
-    ["probe-2", "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB"],
-    ["global-runner", "GLOBAL_RUNNER_NODE_MAX_HEAP_MB"],
-    ["ingress", "INGRESS_NODE_MAX_HEAP_MB"],
-  ])(
-    "%s's heap is %s, a setting config.example.env has",
-    (service, setting) => {
-      expect(heapOutOfMemoryHint(service, HEAP_OUT_OF_MEMORY)).toContain(
-        `raise ${setting} in config.env (empty now: 8096 MB)`,
-      );
-      expect(readSettings(TEMPLATE).has(setting)).toBe(true);
-    },
-  );
-
-  test("no hint for a service that is not Node.js, or whose heap did not run out", () => {
-    expect(
-      heapOutOfMemoryHint("clickhouse", HEAP_OUT_OF_MEMORY, settingsOf([])),
-    ).toBe("");
-    expect(
-      heapOutOfMemoryHint(
-        "app",
-        ["Error: connect ECONNREFUSED 10.0.0.5:5432"],
-        settingsOf([]),
-      ),
-    ).toBe("");
-    expect(heapOutOfMemoryHint("app", [], undefined)).toBe("");
-  });
-
-  test("serviceFindings: a service that keeps restarting, or stopped, on a full heap says which setting to raise", () => {
+  // OneUptime's services run no Node.js any more (#14756): a full heap's last lines name no heap to raise.
+  test("serviceFindings: a service that keeps restarting, or stopped, on a Node.js heap out of memory names no heap to raise", () => {
     const logsOf = () => {
       return HEAP_OUT_OF_MEMORY;
     };
@@ -8145,25 +8091,15 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       "The app service keeps restarting, so it never stays up. Its last lines:",
     );
     expect(restarting[0].fix).toBe(
-      "Read the lines above. For more, run npm run logs -- app. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
+      "Read the lines above. For more, run npm run logs -- app.",
     );
     expect(restarting[0].details).toEqual(HEAP_OUT_OF_MEMORY);
     expect(stopped[0].message).toBe(
       "The app service stopped (exit code 134). Its last lines:",
     );
-    expect(stopped[0].fix).toContain(
-      "Then run npm start to start it again. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB",
+    expect(stopped[0].fix).toBe(
+      "Read the lines above. For more, run npm run logs -- app. Then run npm start to start it again.",
     );
-
-    // Killed by the kernel instead: the container's memory, not the heap.
-    const killed = serviceFindings(
-      ["app"],
-      [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
-      logsOf,
-      settings,
-    );
-
-    expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
   test("applySafeConfigFixes repairs placeholders, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET, ONEUPTIME_SECRET and an empty ACME key untouched", () => {
@@ -8828,7 +8764,7 @@ describe("npm run doctor, of a service that restarted", () => {
       "        Processing the telemetry of 40000 spans",
     );
     expect(result.output).toContain(
-      "      Fix: The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start.",
+      "      Fix: The server ran out of memory: give it more.",
     );
     // It runs now, as the line of every service says.
     expect(result.output).toContain("✓ Every service is running");

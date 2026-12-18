@@ -26,6 +26,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::uri::PathAndQuery;
@@ -163,6 +164,10 @@ pub struct NotificationRouterState {
     /// Pluggable Postgres / in-memory store for telephony logs, project configs, users,
     /// phone numbers, and subscriber previews (`#13923`, `#13924`).
     pub data_store: Option<Arc<dyn stores::NotificationDataStore>>,
+    /// What answers a key pressed on another provider's call as a key pressed on Twilio's is
+    /// answered, once the server fills it ([`with_pg_stores`](Self::with_pg_stores) hands it to
+    /// the store).
+    pub keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay,
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
@@ -222,6 +227,10 @@ pub struct NotificationRouterState {
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
+    /// The Microsoft Teams app this server is configured with: what the bot signs in with to
+    /// answer a press of a card's button in the conversation it was pressed in (else
+    /// [`Self::teams_bot_token`]).
+    pub teams_app: TeamsAppCredentials,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
@@ -257,6 +266,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field("teams_app", &self.teams_app)
             .finish()
     }
 }
@@ -287,6 +297,7 @@ impl Default for NotificationRouterState {
             keypad_replay_guard: Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
             incoming_call_store: None,
             data_store: None,
+            keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
@@ -330,6 +341,7 @@ impl Default for NotificationRouterState {
             slack_bot_token: None,
             teams_client: None,
             teams_bot_token: None,
+            teams_app: TeamsAppCredentials::default(),
             bot_verifier: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
@@ -399,7 +411,8 @@ impl NotificationRouterState {
         keypad_replay_cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
-            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service)),
+            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
@@ -409,7 +422,8 @@ impl NotificationRouterState {
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
-            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard),
+            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));
