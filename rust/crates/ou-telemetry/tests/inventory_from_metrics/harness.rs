@@ -173,6 +173,16 @@ impl Harness {
             .await
     }
 
+    /// Resources' log lines, as an OTLP request holds them.
+    pub async fn logs(&self, resource_logs: Vec<Value>) -> TestResult {
+        let body = json!({ "resourceLogs": resource_logs }).to_string();
+        let request = decode_logs_json(body.as_bytes())?;
+        self.service
+            .ingest_typed_logs(&self.auth, &request, None)
+            .await?;
+        Ok(())
+    }
+
     /// One resource's log line.
     pub async fn log(&self, resource: &[(&str, &str)], body: &str) -> TestResult {
         let body = json!({ "resourceLogs": [{
