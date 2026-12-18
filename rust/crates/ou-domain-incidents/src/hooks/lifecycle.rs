@@ -3,7 +3,6 @@
 //! episode state cascading, recurring maintenance template scheduling
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
 
-use super::feeds::{self, FeedRecordKind};
 use super::moved_together::{self, MovedRecord};
 use super::records::add_owners;
 use super::role_feed_text::RoleCause;
@@ -22,17 +21,29 @@ use crate::rules::{
     on_incident_state_changed_sla, refresh_open_records_for_reminder_rule,
     refresh_reminder_schedule, ReminderRecordKind,
 };
-use crate::state::{is_acknowledged_among, is_resolved_among, StateTimelineRecordKind};
+use crate::state::{
+    is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
+};
 use crate::state_timeline::{StateTimelineEngine, StateTransitionSideEffects};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::investigation_grading::{start_grading_on_resolve, GradedSubject};
+use ou_ai::ProjectLlm;
 use ou_db_pg::relation_id::read as read_id;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::PgService;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, RED_500};
+use ou_model_hooks::entry_words::{
+    alert_link_changed, declared_from_alerts, incident_link_changed, linked_mention, with_number,
+    Mention,
+};
+use ou_model_hooks::feed::{GRAY_500, YELLOW_500};
+use ou_model_hooks::incident_feed::FeedApiKeyActor;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use ou_model_hooks::record_entries::{display_number, RecordEntry, RecordFeeds};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
@@ -53,6 +64,7 @@ pub(super) fn register(
         "IncidentAlert",
         Arc::new(IncidentAlertHooks {
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         }),
     )?;
     registry.register_additional(
@@ -204,7 +216,9 @@ pub(crate) fn extract_and_check_state_change_side_effects(
 
 /// Applies validated `privateNote`, `publicNote`, and `writtenRootCause` side effects
 /// through `ctx.service` as the caller (`caller_props`) so public note approval policies,
-/// feed items, and subscriber notifications all execute cleanly.
+/// feed items, and subscriber notifications all execute cleanly. Answers whether the written
+/// root cause was saved (`StateChangeRootCause.save`): the investigation of a record the change
+/// resolves is graded against it then.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_state_change_side_effects(
     ctx: HookContext<'_>,
@@ -214,10 +228,11 @@ pub(crate) async fn apply_state_change_side_effects(
     starts_at_val: Option<&Value>,
     caller_props: &InteractionProps,
     effects: &StateTransitionSideEffects,
-) {
+) -> bool {
     if project_id.is_empty() || record_id.is_empty() {
-        return;
+        return false;
     }
+    let mut is_root_cause_written = false;
     let posted_at = starts_at_val
         .filter(|v| !v.is_null())
         .cloned()
@@ -235,18 +250,19 @@ pub(crate) async fn apply_state_change_side_effects(
         if let (Some(tbl_name), Ok(rec_uuid)) = (parent_table_name, Uuid::parse_str(record_id)) {
             if let Ok(tbl) = table(tbl_name) {
                 let patch = object([("rootCause", json!(rc))]);
-                if let Err(err) = ctx
+                match ctx
                     .service
                     .update_one_by_id(tbl, rec_uuid, patch, None, caller_props)
                     .await
                 {
-                    tracing::error!(
+                    Ok(_) => is_root_cause_written = true,
+                    Err(err) => tracing::error!(
                         table = tbl_name,
                         record_id,
                         project_id,
                         error = %err,
                         "Failed saving writtenRootCause side effect after state change"
-                    );
+                    ),
                 }
             }
         }
@@ -324,6 +340,50 @@ pub(crate) async fn apply_state_change_side_effects(
             }
         }
     }
+    is_root_cause_written
+}
+
+/// What grading OneUptime AI's investigation of a record that a change resolves needs
+/// (`InvestigationGrader.gradeInvestigationOnResolve`, which Node's state timelines start).
+#[derive(Debug, Default)]
+pub(crate) struct ResolveGrading {
+    /// The project's AI service, once the server handed it over.
+    pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The state the record was in before this change.
+    pub(crate) state_before: Option<String>,
+    /// The root cause written with the change, when it was saved.
+    pub(crate) written_root_cause: Option<String>,
+}
+
+impl ResolveGrading {
+    /// Starts the grade, off the change, when it resolves the record: from a state that is not
+    /// resolved, or from none, into one that is. Moving on from one resolved state to another
+    /// is no new resolve.
+    fn start_if_resolving(
+        &self,
+        pool: &PgPool,
+        states: &[StateDefinition],
+        project_id: Uuid,
+        subject: GradedSubject,
+        is_resolved: bool,
+    ) {
+        let was_resolved = self
+            .state_before
+            .as_deref()
+            .is_some_and(|before| is_resolved_among(states, before));
+        if !is_resolved || was_resolved {
+            return;
+        }
+        if let Some(llm) = self.project_llm.clone() {
+            start_grading_on_resolve(
+                pool.clone(),
+                llm,
+                project_id,
+                subject,
+                self.written_root_cause.clone(),
+            );
+        }
+    }
 }
 
 // ============================================================================
@@ -348,6 +408,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
     starts_at: DateTime<Utc>,
     had_before: bool,
     actor_user_id: Option<&str>,
+    grading: &ResolveGrading,
 ) -> Vec<MovedRecord> {
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
         Ok(s) => s,
@@ -442,6 +503,14 @@ pub(crate) async fn run_incident_state_change_follow_ups(
             );
         }
     }
+    // OneUptime AI's investigation of it is graded against the root cause people wrote.
+    grading.start_if_resolving(
+        pool,
+        &states,
+        project_id,
+        GradedSubject::Incident(incident_id),
+        is_resolved,
+    );
 
     // 5. Refresh unresolved reminder schedule.
     if let Err(err) = refresh_reminder_schedule(
@@ -474,6 +543,7 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     alert_id: Uuid,
     new_state_id: Uuid,
     starts_at: DateTime<Utc>,
+    grading: &ResolveGrading,
 ) {
     let alert_states = match load_state_definitions(pool, "AlertState", project_id).await {
         Ok(s) => s,
@@ -483,7 +553,8 @@ pub(crate) async fn run_alert_state_change_follow_ups(
         }
     };
 
-    if is_resolved_among(&alert_states, &new_state_id.to_string()) {
+    let is_resolved = is_resolved_among(&alert_states, &new_state_id.to_string());
+    if is_resolved {
         if let Err(err) =
             maybe_resolve_linked_incidents_for_alert(ctx, pool, project_id, alert_id, starts_at)
                 .await
@@ -496,6 +567,15 @@ pub(crate) async fn run_alert_state_change_follow_ups(
             );
         }
     }
+    // OneUptime AI's investigation of it is graded against the root cause people wrote, as an
+    // incident's is.
+    grading.start_if_resolving(
+        pool,
+        &alert_states,
+        project_id,
+        GradedSubject::Alert(alert_id),
+        is_resolved,
+    );
 
     if let Err(err) = refresh_reminder_schedule(
         pool,
@@ -1072,6 +1152,199 @@ async fn auto_assign_incident_commander(
 
 struct IncidentAlertHooks {
     postgres: Option<PgPool>,
+    /// What the links' entries are written, and the incident's channels told, with.
+    feeds: RecordFeeds,
+}
+
+/// `miscDataProps` key on an `IncidentAlert` create: the link is one of those written while an
+/// incident is declared from alerts, so the incident gets one "Declared from N alerts" entry
+/// ([`write_declared_from_alerts`]) instead of an "Alert Linked" entry - and a post in its
+/// channels - for each (`INCIDENT_ALERT_DECLARED_WITH_INCIDENT_KEY`). Honoured for OneUptime's own
+/// writes only: an API client must not be able to link an alert without the incident's entry.
+pub(crate) const DECLARED_WITH_INCIDENT_KEY: &str = "declaredWithIncident";
+
+/// A record of a link as its entries name it: its kind and number, its page, its title, and
+/// whether it is private.
+struct LinkedRecord {
+    label: String,
+    link: String,
+    title: Option<String>,
+    is_private: bool,
+}
+
+impl LinkedRecord {
+    /// The record `id` of `event_type` (an incident or an alert), read as OneUptime; by its kind
+    /// alone when it cannot be read.
+    async fn read(service: &PgService, feeds: &RecordFeeds, record: &WorkspaceRecord) -> Self {
+        let (label, number_column, table_name) = match record.event_type {
+            WorkspaceEventType::Incident => ("Incident", "incidentNumber", "Incident"),
+            _ => ("Alert", "alertNumber", "Alert"),
+        };
+        let prefixed = format!("{number_column}WithPrefix");
+        let row = match (table(table_name), Uuid::parse_str(&record.id)) {
+            (Ok(record_table), Ok(id)) => service
+                .find_one_by_id(
+                    record_table,
+                    id,
+                    Some(&columns(&[number_column, &prefixed, "title", "isPrivate"])),
+                    &InteractionProps::root(),
+                )
+                .await
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let row = row.unwrap_or_default();
+        Self {
+            label: with_number(label, &display_number(&row, number_column)),
+            link: feeds.link(record),
+            title: row.get("title").and_then(Value::as_str).map(str::to_string),
+            is_private: row.get("isPrivate") == Some(&json!(true)),
+        }
+    }
+
+    /// As the other record's entries name it (`describeLinkedRecord`).
+    fn mention(&self, private_noun: &str) -> Mention {
+        linked_mention(
+            &self.label,
+            &self.link,
+            self.title.as_deref(),
+            self.is_private.then_some(private_noun),
+        )
+    }
+}
+
+/// The entries of an alert linked to an incident, or unlinked from it, in Node's words
+/// (`IncidentAlertService.createLinkFeedItems`): the incident's, posted in its channels opening
+/// with who made the change, unless the link was written as the incident was declared from its
+/// alerts (`write_incident_entry` false); and the alert's.
+#[allow(clippy::too_many_arguments)]
+async fn write_link_entries(
+    service: &PgService,
+    feeds: &RecordFeeds,
+    project_id: &str,
+    incident_id: &str,
+    alert_id: &str,
+    is_linked: bool,
+    (user_id, props): (Option<&str>, &InteractionProps),
+    write_incident_entry: bool,
+) {
+    let incident = WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id);
+    let alert = WorkspaceRecord::new(project_id, WorkspaceEventType::Alert, alert_id);
+    let incident_named = LinkedRecord::read(service, feeds, &incident).await;
+    let alert_named = LinkedRecord::read(service, feeds, &alert).await;
+    let color = if is_linked { YELLOW_500 } else { GRAY_500 };
+    let user_id = user_id
+        .filter(|id| !id.is_empty())
+        .or(props.user_id.as_deref())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    if write_incident_entry {
+        let incident_subject =
+            linked_mention(&incident_named.label, &incident_named.link, None, None);
+        let said = alert_link_changed(
+            is_linked,
+            &alert_named.mention("alert"),
+            &incident_subject.subject,
+        );
+        let event_type = if is_linked {
+            "AlertLinked"
+        } else {
+            "AlertUnlinked"
+        };
+        let entry = RecordEntry::new(event_type, said)
+            .color(color)
+            .made_by_actor(user_id.clone(), FeedApiKeyActor::from_props(props))
+            .posted_with_author();
+        feeds.write(service, &incident, entry).await;
+    }
+    let said = incident_link_changed(is_linked, &incident_named.mention("incident"));
+    let event_type = if is_linked {
+        "LinkedToIncident"
+    } else {
+        "UnlinkedFromIncident"
+    };
+    let entry = RecordEntry::new(event_type, said)
+        .color(color)
+        .made_by_actor(user_id, FeedApiKeyActor::default());
+    feeds.write(service, &alert, entry).await;
+}
+
+/// The one entry of an incident declared from alerts, in its feed and its channels
+/// (`IncidentAlertService.createDeclaredFromAlertsFeedItem`): the alerts among `alert_ids` that
+/// can be found, in that order, headed with the alert incident rule that declared it when one
+/// did (`declared_by`: its name, and its id when the incident names it). Written before the
+/// incident's "Incident Created" entry, so it is the first line of its feed; its post waits for
+/// the Created card and says nothing new where the card shows its alerts and rule. Nothing is
+/// written when none of the alerts can be found.
+pub(crate) async fn write_declared_from_alerts(
+    service: &PgService,
+    feeds: &RecordFeeds,
+    incident: &WorkspaceRecord,
+    alert_ids: &[String],
+    (user_id, props): (Option<&str>, &InteractionProps),
+    declared_by: (Option<&str>, Option<&str>),
+    feed_starts_at: Option<DateTime<Utc>>,
+) {
+    let mut mentions = Vec::new();
+    let mut found = Vec::new();
+    for alert_id in alert_ids {
+        let alert = WorkspaceRecord::new(&incident.project_id, WorkspaceEventType::Alert, alert_id);
+        let exists = match (table("Alert"), Uuid::parse_str(alert_id)) {
+            (Ok(alert_table), Ok(id)) => service
+                .find_one_by_id(
+                    alert_table,
+                    id,
+                    Some(&columns(&["projectId"])),
+                    &InteractionProps::root(),
+                )
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|row| {
+                    id_of(&row, "projectId").eq_ignore_ascii_case(&incident.project_id)
+                }),
+            _ => false,
+        };
+        if exists {
+            mentions.push(
+                LinkedRecord::read(service, feeds, &alert)
+                    .await
+                    .mention("alert"),
+            );
+            found.push(alert_id.clone());
+        }
+    }
+    if mentions.is_empty() {
+        return;
+    }
+    let (rule_name, rule_id) = declared_by;
+    let rule_name = rule_name.map(str::trim).filter(|name| !name.is_empty());
+    let said = declared_from_alerts(&mentions, rule_name);
+    let mut entry = RecordEntry::new("AlertLinked", said)
+        .color(YELLOW_500)
+        .made_by_actor(
+            user_id.filter(|id| !id.is_empty()).map(str::to_string),
+            FeedApiKeyActor::from_props(props),
+        )
+        .posted_with_author();
+    // A millisecond before "Incident Created", which is filed when the incident was created: the
+    // first line of its feed (`getDeclaredFromAlertsAt`).
+    if let Some(starts_at) = feed_starts_at {
+        entry = entry.at(starts_at - chrono::Duration::milliseconds(1));
+    }
+    // A rule named without its id is posted wherever its rules send it, card or not.
+    if rule_name.is_none() || rule_id.is_some() {
+        let mut facts: Vec<String> = found
+            .iter()
+            .map(|alert_id| ou_model_hooks::card_facts::linked_alert(alert_id))
+            .collect();
+        if let (Some(_), Some(rule_id)) = (rule_name, rule_id) {
+            facts.push(ou_model_hooks::card_facts::alert_incident_rule(rule_id));
+        }
+        entry = entry.shown_on_card_as(facts);
+    }
+    feeds.write(service, incident, entry).await;
 }
 
 #[derive(Debug)]
@@ -1231,28 +1504,21 @@ impl ModelHooks for IncidentAlertHooks {
             }
         }
 
-        feeds::write_feed_entry(
+        // A link written as its incident is declared from alerts leaves the incident's side to
+        // that incident's one "Declared from N alerts" entry. OneUptime's own writes only.
+        let create_by = &on_create.create_by;
+        let is_declared_with_incident = create_by.props.is_root
+            && create_by.misc_data_props.get(DECLARED_WITH_INCIDENT_KEY) == Some(&json!(true));
+        let created_by = id_of(&created, "createdByUserId");
+        write_link_entries(
             ctx.service,
-            FeedRecordKind::Incident,
+            &self.feeds,
             &project_id,
             &incident_id,
-            "AlertLinked",
-            "Linked an alert to this incident.",
-            None,
-            Some(BLUE_500.to_string()),
-            &on_create.create_by.props,
-        )
-        .await;
-        feeds::write_feed_entry(
-            ctx.service,
-            FeedRecordKind::Alert,
-            &project_id,
             &alert_id,
-            "LinkedToIncident",
-            "Linked this alert to an incident.",
-            None,
-            Some(BLUE_500.to_string()),
-            &on_create.create_by.props,
+            true,
+            (Some(created_by.as_str()), &create_by.props),
+            !is_declared_with_incident,
         )
         .await;
 
@@ -1309,28 +1575,15 @@ impl ModelHooks for IncidentAlertHooks {
             if let (Ok(p), Ok(i)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&incident_id)) {
                 touched_incidents.insert((p, i));
             }
-            feeds::write_feed_entry(
+            write_link_entries(
                 ctx.service,
-                FeedRecordKind::Incident,
+                &self.feeds,
                 &project_id,
                 &incident_id,
-                "AlertUnlinked",
-                "Unlinked an alert from this incident.",
-                None,
-                Some(RED_500.to_string()),
-                &on_delete.delete_by.props,
-            )
-            .await;
-            feeds::write_feed_entry(
-                ctx.service,
-                FeedRecordKind::Alert,
-                &project_id,
                 &alert_id,
-                "UnlinkedFromIncident",
-                "Unlinked this alert from an incident.",
-                None,
-                Some(RED_500.to_string()),
-                &on_delete.delete_by.props,
+                false,
+                (None, &on_delete.delete_by.props),
+                true,
             )
             .await;
         }

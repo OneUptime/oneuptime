@@ -632,7 +632,8 @@ pub fn read_check_results(value: Option<&Value>) -> Vec<DataCheckRunResult> {
         .collect()
 }
 
-fn read_target(value: Option<&Value>) -> Option<TableHealthTarget> {
+/// `readTableHealthTarget`: the database a collection named, read strictly.
+pub(crate) fn read_target(value: Option<&Value>) -> Option<TableHealthTarget> {
     let item = value?.as_object()?;
     let name = |key: &str| {
         item.get(key)

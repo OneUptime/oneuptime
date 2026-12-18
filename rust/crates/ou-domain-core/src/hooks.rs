@@ -2110,6 +2110,18 @@ impl ModelHooks for MonitorStatusTimelineHooks {
     }
 }
 
+/// Set to `false` in the `miscDataProps` of OneUptime's own create of a pending membership: no
+/// invitation email goes. SCIM invites somebody into several teams, and mails them once
+/// (`ProjectSCIMAccountPolicy.addUserToTeam`).
+pub const SEND_INVITATION_EMAIL_KEY: &str = "sendInvitationEmail";
+
+/// Whether the membership `create_by` makes may be mailed about.
+fn may_send_invitation_email(create_by: &CreateBy) -> bool {
+    let asked = create_by.misc_data_props.get(SEND_INVITATION_EMAIL_KEY);
+    !create_by.props.ignore_hooks
+        && !(create_by.props.is_root && asked == Some(&Value::Bool(false)))
+}
+
 /// `TeamMember`'s Community hooks (Node's `TeamMemberService`):
 /// - Resolves `miscDataProps.email` (or `inviteeEmail`) to an existing or newly
 ///   created placeholder `User`, stamping `userId` before insert.
@@ -2771,7 +2783,7 @@ impl ModelHooks for TeamMemberHooks {
 
         // Send team invitation email when creating a pending (unaccepted) membership
         // and a live mailer/PG pool is configured (`#14452` F1).
-        if !is_accepted && !on_create.create_by.props.ignore_hooks {
+        if !is_accepted && may_send_invitation_email(&on_create.create_by) {
             let env = EnvSource::from_process_env().unwrap_or_default();
             let home_url = hook_home_url(&env);
             let billing_enabled = self

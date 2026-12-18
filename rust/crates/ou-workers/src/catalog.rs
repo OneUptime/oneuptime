@@ -524,7 +524,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// reads OneUptime AI's pull requests from their code hosts, its minted token sweep revokes
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
-/// evaluator has a rule whose fixes stopped helping ask again, `ou_domain_core`'s cloud
+/// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
+/// the projects' OpenAI and Anthropic accounts with its connectors, `ou_domain_core`'s cloud
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud cost views get a group per value of their
 /// tag or per owner team, its cloud savings make changes in customers' clouds
@@ -583,6 +584,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "LlmObservability:PullConnection",
+    "LlmObservability:PullDueConnections",
     "Measurement:Backfill",
     "NetworkAlertPolicy:ReconcilePolicies",
     "NetworkControllerConnection:AddDevices",

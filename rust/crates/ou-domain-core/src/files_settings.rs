@@ -1031,12 +1031,12 @@ async fn global_config_sending_status(
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
     let health = cfg.server_sending_health.as_ref();
-    let email = build_server_channel_status(
-        "email",
-        cfg.email_configured,
-        cfg.email_set_up_problem.as_deref(),
-        health,
-    );
+    // Whether email is set up follows its set-up problem alone, as Node's
+    // `ServerSendingStatus.getStatusFrom` decided it. `email_configured` says whether email can
+    // be sent publicly, which email that is set up but was refused before it ever sent cannot:
+    // that email is failing, in the provider's words, not "not set up".
+    let email =
+        build_server_channel_status("email", true, cfg.email_set_up_problem.as_deref(), health);
     let sms = build_server_channel_status(
         "sms",
         cfg.twilio_configured && cfg.sms_set_up_problem.is_none(),
