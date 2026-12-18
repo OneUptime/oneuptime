@@ -324,7 +324,7 @@ fn template_placeholders(text: &str) -> Vec<(usize, usize, &str)> {
     while let Some(open) = text[from..].find("{{").map(|at| at + from) {
         let inner_start = open + 2;
         // The inner part holds no brace; it ends at the first "}}".
-        match text[inner_start..].find(|ch| ch == '{' || ch == '}') {
+        match text[inner_start..].find(['{', '}']) {
             Some(stop) if text[inner_start + stop..].starts_with("}}") => {
                 let inner = text[inner_start..inner_start + stop].trim();
                 if inner.is_empty() {
