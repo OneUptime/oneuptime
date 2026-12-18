@@ -374,9 +374,7 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "add_monitors_to_status_page",
     "who_is_told",
     // Closed loop (ClosedLoopTools)
-    "list_ai_insights",
     "list_code_tasks",
-    "list_auto_remediation_suggestions",
     "get_ai_outcomes",
     "get_pull_request_production_verdict",
     // Each waits on its run route holding what Node checked before a run: #14674, #14675.
@@ -443,13 +441,21 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         return held;
     }
     match toolset {
-        "sre" => name.starts_with("sre_") || name == "get_ai_investigation",
+        "sre" => {
+            name.starts_with("sre_")
+                || matches!(
+                    name,
+                    "get_ai_investigation"
+                        | "list_ai_insights"
+                        | "list_auto_remediation_suggestions"
+                )
+        }
         "closed-loop" => matches!(
             name,
             "get_ai_investigation"
                 | "list_ai_insights"
                 | "list_code_tasks"
-                | "list_auto_remediations"
+                | "list_auto_remediation_suggestions"
                 | "record_deployment"
                 | "start_code_task"
                 | "trigger_runbook"
@@ -464,6 +470,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "resolve_incident"
                         | "add_incident_note"
                         | "oneuptime_move_in_list"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "alerts" => {
@@ -475,6 +482,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "resolve_alert"
                         | "add_alert_note"
                         | "oneuptime_move_in_list"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "monitors" => {
@@ -494,7 +502,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                     | "ServiceLevelObjective"
                     | "TelemetryException"
                     | "Host"
-            ) || name == "record_deployment"
+            ) || matches!(name, "record_deployment" | "list_ai_insights")
         }
         "on-call" => {
             table.starts_with("OnCallDuty")

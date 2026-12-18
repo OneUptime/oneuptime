@@ -3523,6 +3523,116 @@ mod tests {
         Ok(())
     }
 
+    /// The request headers a test server was sent, by name.
+    fn headers_sent(headers: &AxumHeaders) -> BTreeMap<String, String> {
+        headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// A redirect within the monitored origin takes the monitor's headers along; one to another
+    /// origin takes none of them, and a request with a body is not sent on to it at all
+    /// (`HttpMonitorRequest.getRedirectRequest`).
+    #[tokio::test]
+    async fn a_redirect_to_another_origin_is_sent_none_of_the_monitors_headers_or_body(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let asked_elsewhere = Arc::new(AtomicUsize::new(0));
+        let counted = asked_elsewhere.clone();
+        let elsewhere = Router::new().route(
+            "/echo-headers",
+            get(move |headers: AxumHeaders| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async move { Json(headers_sent(&headers)) }
+            }),
+        );
+        let elsewhere = format!("http://{}/echo-headers", serve(elsewhere).await?);
+        let away = elsewhere.clone();
+        let monitored = Router::new()
+            .route(
+                "/echo-headers",
+                get(|headers: AxumHeaders| async move { Json(headers_sent(&headers)) }),
+            )
+            .route(
+                "/here",
+                get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/echo-headers")]) }),
+            )
+            .route(
+                "/away",
+                get(move || {
+                    let away = away.clone();
+                    async move { (StatusCode::FOUND, [(header::LOCATION, away)]) }
+                }),
+            )
+            .route(
+                "/away-with-the-body",
+                post(move || {
+                    let away = elsewhere.clone();
+                    async move { (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, away)]) }
+                }),
+            );
+        let monitored = format!("http://{}", serve(monitored).await?);
+        let given = [
+            ("authorization", "Bearer monitor-secret"),
+            ("cookie", "session=monitor"),
+            ("x-api-key", "monitor-key"),
+        ];
+
+        let here = execute_http_monitor(&api(
+            format!("{monitored}/here"),
+            Method::GET,
+            &given,
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(here.is_online, "{}", here.failure_cause);
+        let sent = here.response_body.ok_or("missing body")?;
+        for (name, value) in given {
+            assert_eq!(sent[name], json!(value), "{name}: {sent}");
+        }
+
+        let away = execute_http_monitor(&api(
+            format!("{monitored}/away"),
+            Method::GET,
+            &given,
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(away.is_online, "{}", away.failure_cause);
+        let sent = away.response_body.ok_or("missing body")?;
+        for (name, _) in given {
+            assert!(sent.get(name).is_none(), "{name}: {sent}");
+        }
+        assert_eq!(asked_elsewhere.load(Ordering::SeqCst), 1);
+
+        let refused = execute_http_monitor(&api(
+            format!("{monitored}/away-with-the-body"),
+            Method::POST,
+            &given,
+            ApiRequestBody::Json(json!({ "token": "monitor-secret" })),
+        ))
+        .await;
+        assert!(!refused.is_online);
+        assert_eq!(
+            refused
+                .request_failed_details
+                .and_then(|details| details.error_code)
+                .as_deref(),
+            Some("UNSAFE_CROSS_ORIGIN_REDIRECT")
+        );
+        assert_eq!(
+            asked_elsewhere.load(Ordering::SeqCst),
+            1,
+            "the other origin is never sent the request with its body"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn an_unparseable_redirect_location_fails_the_attempt(
     ) -> Result<(), crate::test_support::BoxError> {
