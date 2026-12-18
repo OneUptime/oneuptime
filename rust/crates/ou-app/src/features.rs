@@ -2070,6 +2070,12 @@ fn ai(
     // Test connection and Ask AI reach the projects' own MCP servers, directly or through
     // their Runners (#14466).
     .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
+    // Test connection of an AI provider account asks its admin API through the egress guard
+    // (#14466).
+    .with_llm_connector_transport(ou_ai::llm_connections::guarded_transport(
+        block_private,
+        &context.env.app_version(),
+    ))
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.

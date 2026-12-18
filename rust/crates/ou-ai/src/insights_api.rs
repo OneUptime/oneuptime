@@ -6,9 +6,11 @@
 //!   findings, and what is new this week - read under the caller's own permissions.
 //! - `POST /ai-insight/deploy-regression-revert`: Node opened a revert pull request
 //!   (`DeployRegressionResponder`); this server cannot, so it refuses and changes nothing.
-//! - `POST /llm-observability-connection/test` and `POST /llm-observability-connection/{id}/read-now`
-//!   (`LlmObservabilityConnectionAPI`): no AI provider connector runs on this server, so a test
-//!   or a read is refused with what is missing, after the caller is checked as Node checks them.
+//! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
+//!   OpenAI or Anthropic organization's admin key reads its last days of usage and cost
+//!   ([`crate::llm_connections`]); a test of another provider is refused with what is missing.
+//! - `POST /llm-observability-connection/{id}/read-now`: no read of an AI connection runs on this
+//!   server yet, so a read is refused, after the caller is checked as Node checks them.
 //!
 //! [`find_accessible_insight`] is the access check every insight action shares
 //! (`AIInsightAPI.findAccessibleInsight`).
@@ -26,6 +28,10 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::daily_limits::to_iso_string;
+use crate::llm_connections::test_results::{from_error, TestFailure};
+use crate::llm_connections::{
+    merge_secrets, test_connection, validate_settings, Settings, TestedProvider,
+};
 use crate::pipelines::{
     authenticate_user, authorize_resource_project, holds_any_permission, opt_str,
     require_authorized_project_id, AiState, PipelineAccess,
@@ -67,6 +73,10 @@ pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
 
 /// A read-now for something that is not a connection id.
 pub const LLM_CONNECTION_INVALID_ID_MESSAGE: &str = "A valid connection ID is required.";
+
+/// A test of no provider OneUptime connects to (`getDefinitionOrThrow`).
+pub const LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE: &str =
+    "Provider must be one of the AI providers and AI tools OneUptime can connect to.";
 
 /// What `/llm-observability-connection/{id}/read-now` answers on this server.
 pub const LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE: &str = "Reading AI connections is not served by this OneUptime server yet. No read was queued and nothing was imported.";
@@ -673,9 +683,9 @@ pub(crate) async fn ai_insight_deploy_regression_revert(
 fn authorize_llm_connection_operator(
     caller: Option<&InteractionProps>,
     body: &Map<String, Value>,
-) -> Result<(), AiError> {
+) -> Result<Option<String>, AiError> {
     let Some(props) = caller else {
-        return Ok(());
+        return Ok(opt_str(body, "projectId").map(str::to_string));
     };
     if props.user_type == UserType::Api || props.user_id.is_none() {
         return Err(AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string()));
@@ -689,7 +699,7 @@ fn authorize_llm_connection_operator(
         (None, None) => return Err(AiError::BadData("Project ID is required".to_string())),
     };
     if props.is_master_admin {
-        return Ok(());
+        return Ok(Some(project_id));
     }
     if props
         .tenant_access(&project_id)
@@ -702,7 +712,162 @@ fn authorize_llm_connection_operator(
             LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE.to_string(),
         ));
     }
-    Ok(())
+    Ok(Some(project_id))
+}
+
+/// The settings a test reads with, or why there are none.
+enum SettingsToTest {
+    /// Checked as a save checks them.
+    Tested(Settings),
+    /// A provider whose test this server does not run yet.
+    NotServed(String),
+}
+
+/// What keeps a test from reading.
+enum SettingsRefused {
+    /// Settings the form could still fix: the test's answer, next to the field, not a failed
+    /// request (Node's `BadDataException` from `readSettingsToTest`).
+    Form { provider: String, message: String },
+    /// A request that fails as a request.
+    Request(AiError),
+}
+
+/// `readSettingsToTest`: a saved connection's settings with the form's unsaved values over
+/// them - a credential left empty keeps the stored one - or settings never saved.
+async fn read_settings_to_test(
+    state: &AiState,
+    caller: Option<&InteractionProps>,
+    project_id: Option<&str>,
+    body: &Map<String, Value>,
+) -> Result<SettingsToTest, SettingsRefused> {
+    let provider_text = |value: Option<&Value>| match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    let form = |provider: String, message: String| SettingsRefused::Form { provider, message };
+    let parse = |value: Option<&Value>, label: &str| {
+        ou_security_connectors::settings::parse_json_object(value, label)
+    };
+    match body.get("connectionId") {
+        None | Some(Value::Null) => {
+            let provider = provider_text(body.get("provider"));
+            let Some(tested) = TestedProvider::of(&provider) else {
+                return if llm_connection_provider_title(&provider).is_some() {
+                    Ok(SettingsToTest::NotServed(provider))
+                } else {
+                    Err(form(provider, LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE.to_string()))
+                };
+            };
+            let config = parse(body.get("config"), "Settings")
+                .map_err(|message| form(provider.clone(), message))?;
+            let secrets = parse(body.get("secrets"), "Credentials")
+                .map_err(|message| form(provider.clone(), message))?;
+            validate_settings(tested, config, secrets, true)
+                .map(SettingsToTest::Tested)
+                .map_err(|message| form(provider, message))
+        }
+        Some(connection_id) => {
+            let provider = provider_text(body.get("provider"));
+            let connection_id = connection_id
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok())
+                .ok_or_else(|| form(provider.clone(), LLM_CONNECTION_INVALID_ID_MESSAGE.to_string()))?;
+            let stored = read_stored_connection(state, caller, project_id, connection_id)
+                .await
+                .map_err(SettingsRefused::Request)?;
+            let Some(tested) = TestedProvider::of(&stored.provider) else {
+                return Ok(SettingsToTest::NotServed(stored.provider));
+            };
+            let config = match body.get("config") {
+                Some(config) => parse(Some(config), "Settings")
+                    .map_err(|message| form(stored.provider.clone(), message))?,
+                None => stored.config,
+            };
+            let provided = match body.get("secrets") {
+                Some(secrets) => parse(Some(secrets), "Credentials")
+                    .map_err(|message| form(stored.provider.clone(), message))?,
+                None => Map::new(),
+            };
+            let secrets = merge_secrets(tested, &stored.secrets, &provided)
+                .map_err(|message| form(stored.provider.clone(), message))?;
+            validate_settings(tested, config, secrets, true)
+                .map(SettingsToTest::Tested)
+                .map_err(|message| form(stored.provider, message))
+        }
+    }
+}
+
+/// A saved connection's settings, decrypted (`getConnectorSettings`).
+struct StoredConnection {
+    provider: String,
+    config: Map<String, Value>,
+    secrets: Map<String, Value>,
+}
+
+/// The connection `connection_id`, when the caller may read it in their project
+/// (`assertResourceBelongsToProject`), with its settings read as OneUptime.
+async fn read_stored_connection(
+    state: &AiState,
+    caller: Option<&InteractionProps>,
+    project_id: Option<&str>,
+    connection_id: Uuid,
+) -> Result<StoredConnection, AiError> {
+    let service = state.pipeline_store.pg_service().ok_or_else(|| {
+        AiError::Internal("This server cannot read AI connections.".to_string())
+    })?;
+    let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
+        AiError::Internal("No table is named LlmObservabilityConnection.".to_string())
+    })?;
+    let not_theirs = || AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
+    let project_id = project_id.ok_or_else(not_theirs)?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(connection_id.to_string()));
+    query.insert("projectId".to_string(), json!(project_id));
+    let reader = caller.cloned().unwrap_or_else(InteractionProps::root);
+    let select = |columns: &[&str]| -> Map<String, Value> {
+        columns
+            .iter()
+            .map(|column| ((*column).to_string(), json!(true)))
+            .collect()
+    };
+    let accessible = service
+        .find_by(table, query.clone(), Some(&select(&["_id", "projectId"])), None, 0, 1, &reader, false)
+        .await
+        .map_err(AiError::from)?;
+    if accessible.rows.is_empty() {
+        return Err(not_theirs());
+    }
+    let stored = service
+        .find_by(
+            table,
+            query,
+            Some(&select(&["_id", "provider", "config", "secrets"])),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await
+        .map_err(AiError::from)?;
+    let row = stored
+        .rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| AiError::BadData("The connection no longer exists.".to_string()))?;
+    let parse = |value: Option<&Value>, label: &str| {
+        ou_security_connectors::settings::parse_json_object(value, label).map_err(AiError::BadData)
+    };
+    Ok(StoredConnection {
+        provider: row
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        config: parse(row.get("config"), "Settings")?,
+        secrets: parse(row.get("secrets"), "Credentials")?,
+    })
 }
 
 /// `POST /llm-observability-connection/test`: no AI provider connector runs on this server, so
@@ -715,10 +880,26 @@ pub(crate) async fn llm_observability_connection_test(
 ) -> Result<Json<Value>, AiError> {
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    authorize_llm_connection_operator(caller.as_ref(), &body)?;
-    Err(AiError::BadData(llm_connection_test_not_available_message(
-        opt_str(&body, "provider"),
-    )))
+    let project_id = authorize_llm_connection_operator(caller.as_ref(), &body)?;
+    let settings =
+        match read_settings_to_test(&state, caller.as_ref(), project_id.as_deref(), &body).await {
+            Ok(SettingsToTest::Tested(settings)) => settings,
+            Ok(SettingsToTest::NotServed(provider)) => {
+                return Err(AiError::BadData(llm_connection_test_not_available_message(
+                    Some(&provider),
+                )))
+            }
+            Err(SettingsRefused::Form { provider, message }) => {
+                let result = from_error(&provider, &TestFailure::Settings(message), &[], 0);
+                return Ok(Json(serde_json::to_value(result).unwrap_or(Value::Null)));
+            }
+            Err(SettingsRefused::Request(error)) => return Err(error),
+        };
+    let transport = state.llm_connector_transport().ok_or_else(|| {
+        AiError::Internal("This server cannot reach AI providers.".to_string())
+    })?;
+    let result = test_connection(&settings, transport.as_ref(), Utc::now(), None).await;
+    Ok(Json(serde_json::to_value(result).unwrap_or(Value::Null)))
 }
 
 /// `POST /llm-observability-connection/{id}/read-now`: no AI provider connector runs on this
