@@ -3318,10 +3318,10 @@ fn assert_sender_is_member_of(
 }
 
 /// `POST /api/custom-notification-channel/test` (Node's `CustomNotificationChannelAPI`): a test
-/// a person sends to themselves through a channel that is on, in a project they are a member of
-/// - to see a page reach them. Asked in Node's order: a person, with a credential that may
-/// write (`TestSendAccess.assertMaySendTestToSelf`); the Enterprise feature; the channel, which
-/// must still exist and be on; then their membership of the project the body names.
+/// a person sends to themselves through a channel that is on, in a project they are a member of,
+/// to see a page reach them. Asked in Node's order: a person, with a credential that may write
+/// (`TestSendAccess.assertMaySendTestToSelf`); the Enterprise feature; the channel, which must
+/// still exist and be on; then their membership of the project the body names.
 async fn custom_channel_test(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
