@@ -154,6 +154,7 @@ const RUN_HERE: &[&str] = &[
     "start_code_task",
     "get_ai_outcomes",
     "trigger_runbook",
+    "trigger_workflow",
     "search_docs",
     "read_docs",
     "lookup_context",
