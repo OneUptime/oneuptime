@@ -333,8 +333,20 @@ async fn a_resource_a_person_adds_is_told_on_its_feed_as_node_told_it() -> TestR
             "**How it was created**: Added by a user, from the OneUptime dashboard or through the OneUptime API.".to_string(),
             "**Automatically created from telemetry**: No.".to_string(),
         ];
-        if let Some((identifier_label, _)) = identifier {
-            more.push(format!("**{identifier_label}**: `{name}-id`"));
+        if let Some((identifier_label, column)) = identifier {
+            // As stored: a database's is the server's own, read from its engine and address.
+            let sql = format!(
+                r#"SELECT "{column}"::text FROM "{}" WHERE "_id" = $1::uuid"#,
+                words.table
+            );
+            let stored: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&id)
+                .fetch_one(&pool)
+                .await?;
+            more.push(format!(
+                "**{identifier_label}**: `{}`",
+                stored.unwrap_or_default()
+            ));
         }
         more.push("**Description**: Serves *checkout*.".to_string());
         if words.table == "DatabaseServer" {
