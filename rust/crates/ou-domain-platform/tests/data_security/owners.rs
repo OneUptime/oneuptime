@@ -506,9 +506,9 @@ async fn the_daily_run_proposes_owners_for_new_stores_and_hands_sensitive_ones_t
                { "kind": "NamePrefix", "prefix": "billing-" }])
     );
     let store_lines = h
-        .read(&format!(
-            r#"SELECT "dataStoreId" FROM "DataStoreFeed" WHERE "dataStoreFeedEventType" = 'AiProposed'"#
-        ))
+        .read(
+            r#"SELECT "dataStoreId" FROM "DataStoreFeed" WHERE "dataStoreFeedEventType" = 'AiProposed'"#,
+        )
         .await?;
     assert_eq!(store_lines, vec![json!({ "dataStoreId": new.to_string() })]);
     assert!(!found
