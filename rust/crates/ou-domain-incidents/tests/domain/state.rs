@@ -784,7 +784,7 @@ async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
         "AI internal note (Triage) for Checkout down."
     );
     let out = ai
-        .summarize_call_transcript(PROJ, "call", "\n  \nAll quiet here.")
+        .summarize_call_transcript(PROJ, "call", "\n  \nAll quiet here.", None)
         .await?;
     assert_eq!(
         out.summary_text,
@@ -797,7 +797,7 @@ async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
         out.summary["rootCause"]["outcome"],
         serde_json::json!("NotEnoughDiscussion")
     );
-    let empty = ai.summarize_call_transcript(PROJ, "call", "").await?;
+    let empty = ai.summarize_call_transcript(PROJ, "call", "", None).await?;
     assert_eq!(empty.suggested_root_cause, None);
     assert_eq!(empty.summary["linesRead"], serde_json::json!(0));
     assert_eq!(empty.summary["partsRead"], serde_json::json!(0));

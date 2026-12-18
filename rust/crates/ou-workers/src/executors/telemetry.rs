@@ -247,7 +247,7 @@ async fn clickhouse_on_cluster_clause(
 
 /// Ensures derived/internal metric names exist in PostgreSQL `"MetricType"` so they
 /// appear immediately in Metrics discovery, pickers, and dashboards (#14437).
-pub(crate) async fn ensure_metric_type_catalog_entries(
+pub async fn ensure_metric_type_catalog_entries(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     entries: &[(&str, Option<&str>, Option<&str>)],

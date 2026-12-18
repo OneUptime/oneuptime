@@ -7,8 +7,8 @@ use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{
     plan_schema_migrations, run_data_migrations, run_data_migrations_with, run_schema_migrations,
     run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep, DatabaseState,
-    MigrationOptions, PgDataMigration, PgError, SqlMigration, DATA_MIGRATION_ADVISORY_LOCK_ID,
-    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    MigrationOptions, PgDataMigration, PgError, SqlMigration, StatementLockPolicy,
+    DATA_MIGRATION_ADVISORY_LOCK_ID, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_testkit::TestPgDatabase;
 use sqlx::{Connection, PgConnection, PgPool, Row};
@@ -504,6 +504,7 @@ async fn migrations_take_turns_with_other_processes() -> TestResult {
             poll_interval: Duration::from_millis(50),
             log_interval: Duration::from_millis(100),
         },
+        ..MigrationOptions::default()
     };
     match run_schema_migrations_with(&pool, &baseline, &[], short).await {
         Err(PgError::LockTimeout(timeout)) => {
@@ -671,5 +672,82 @@ async fn the_real_baseline_is_the_node_release_s_database() -> TestResult {
     assert!(report.existing_database);
     assert!(!report.baseline_applied);
     assert!(report.newer_typeorm_migrations.is_empty());
+    Ok(())
+}
+
+/// Options whose migration statements wait `lock_ms` for a lock, and whose
+/// migrations are tried again for `retry_ms`.
+fn lock_waits(lock_ms: u64, retry_ms: u64) -> MigrationOptions {
+    MigrationOptions {
+        statement_lock: StatementLockPolicy {
+            lock_timeout: Some(Duration::from_millis(lock_ms)),
+            retry_for: Duration::from_millis(retry_ms),
+            first_retry: Duration::from_millis(100),
+            longest_retry: Duration::from_millis(200),
+        },
+        ..options(64)
+    }
+}
+
+#[tokio::test]
+async fn a_migration_waits_for_a_lock_no_longer_than_the_lock_timeout_and_is_tried_again(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = tiny()?;
+    run_schema_migrations_with(&pool, &baseline, &[], options(64)).await?;
+    let alter = migration(
+        1_900_000_000_101,
+        "AddLockedColumn1900000000101",
+        r#"ALTER TABLE public."GlobalConfig" ADD COLUMN IF NOT EXISTS "lockedColumn" integer;"#,
+        false,
+    );
+
+    // A transaction that reads the table holds a lock the ALTER must wait for.
+    let mut reader = PgConnection::connect(db.url()).await?;
+    sqlx::query("BEGIN").execute(&mut reader).await?;
+    sqlx::query(r#"SELECT count(*) FROM public."GlobalConfig""#)
+        .execute(&mut reader)
+        .await?;
+
+    // It never lets go: tried for half a second, the run fails, saying why.
+    let started = std::time::Instant::now();
+    let refused = run_schema_migrations_with(
+        &pool,
+        &baseline,
+        std::slice::from_ref(&alter),
+        lock_waits(150, 500),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    let Err(PgError::MigrationStatement {
+        migration, reason, ..
+    }) = refused
+    else {
+        return Err(format!("expected a lock refusal, got {refused:?}").into());
+    };
+    assert_eq!(migration, alter.name);
+    assert!(
+        reason.contains("DATABASE_MIGRATION_LOCK_TIMEOUT_MS"),
+        "{reason}"
+    );
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let applied = names(&pool, "SELECT name::text FROM public.ou_schema_migrations").await?;
+    assert!(!applied.contains(&alter.name));
+
+    // It lets go a moment later: a later try gets the lock, and the run goes on.
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        sqlx::query("COMMIT").execute(&mut reader).await?;
+        Ok::<(), sqlx::Error>(())
+    });
+    let report = run_schema_migrations_with(
+        &pool,
+        &baseline,
+        std::slice::from_ref(&alter),
+        lock_waits(150, 10_000),
+    )
+    .await?;
+    release.await??;
+    assert_eq!(report.applied, vec![alter.name.clone()]);
     Ok(())
 }

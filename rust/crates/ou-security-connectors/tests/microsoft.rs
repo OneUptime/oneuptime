@@ -95,7 +95,7 @@ async fn fetch(
     settings: &ConnectorSettings,
     options: FetchOptions,
 ) -> Result<FetchResult, ConnectorError> {
-    connector(settings.provider, api.clone())?
+    connector(settings.provider, api.clone())
         .fetch_events(settings, window(), &options)
         .await
 }
@@ -109,7 +109,7 @@ async fn checks(
         request_timeout: Duration::from_secs(5),
         skip_availability: false,
     };
-    let tested = connector(settings.provider, api.clone())?
+    let tested = connector(settings.provider, api.clone())
         .test_connection(settings, &options)
         .await;
     Ok(tested
@@ -640,7 +640,7 @@ async fn a_test_of_sentinel_names_the_role_or_the_workspace_that_is_missing() ->
             "Workspace name must be 3-90 letters",
         ),
     ] {
-        let refused = connector(Provider::MicrosoftSentinel, quiet.clone())?
+        let refused = connector(Provider::MicrosoftSentinel, quiet.clone())
             .validate_settings(&settings(Provider::MicrosoftSentinel, change));
         let said = refused.err().ok_or(why)?.to_string();
         assert!(said.contains(why), "{said}");
@@ -890,7 +890,7 @@ async fn the_microsoft_365_audit_log_is_subscribed_to_and_read_item_by_item() ->
         };
         let (api, connection) = (api.clone(), connection.clone());
         async move {
-            connector(connection.provider, api)?
+            connector(connection.provider, api)
                 .fetch_events(&connection, window, &options)
                 .await
         }
@@ -950,7 +950,7 @@ async fn the_microsoft_365_audit_log_is_subscribed_to_and_read_item_by_item() ->
         Provider::MicrosoftEntraId,
         json!({ "tenantId": "contoso.onmicrosoft.com", "includeMicrosoft365Audit": true }),
     );
-    let refused = connector(by_domain.provider, api)?.validate_settings(&by_domain);
+    let refused = connector(by_domain.provider, api).validate_settings(&by_domain);
     assert!(refused.err().is_some_and(|error| error
         .to_string()
         .contains("must be the tenant GUID to read the Microsoft 365 audit log")));

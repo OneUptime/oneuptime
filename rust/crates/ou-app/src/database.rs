@@ -34,6 +34,7 @@ use ou_billing::{
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_config::EnvSource;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
     InteractionProps, ModelEventEmitters, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay,
@@ -1256,6 +1257,9 @@ struct HookRelays {
     schedule_change_teller: ScheduleChangeTellerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     undelivered_levels: UndeliveredLevelsRelay,
+    /// What answers a key pressed on another telephony provider's call (the notification
+    /// stores ask it; the incidents domain fills it).
+    keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
 }
 
 fn register_model_hooks_inner(
@@ -1319,6 +1323,11 @@ fn register_model_hooks_inner(
                 .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
         )
         .with_dashboard_url(deps.dashboard_url.clone()),
+    )?;
+    ou_domain_security::register_model_hooks(
+        registry,
+        deps.postgres.clone(),
+        Arc::new(deps.workspace_messaging.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
@@ -1403,6 +1412,7 @@ pub struct AppDatabase {
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     relays: HookRelays,
+    trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl AppDatabase {
@@ -1471,6 +1481,9 @@ impl AppDatabase {
             MonitorPlanCheck::from_env(env, billing_enabled),
             &relays,
         )?;
+        // What a trial without a card is held back from (`ou_db_pg::trial_features`):
+        // nothing on a self-hosted server.
+        let mut trial_gate: Arc<dyn TrialFeatureGate> = Arc::new(NothingHeldBack);
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
                 billing_settings,
@@ -1488,7 +1501,12 @@ impl AppDatabase {
                 "TelemetryIngestionKey",
                 Arc::new(TelemetryIngestionKeyPaygHooks::new(Arc::clone(&admission))),
             )?;
-            hooks.register_additional("Monitor", Arc::new(MonitorPaygHooks::new(admission)))?;
+            hooks.register_additional(
+                "Monitor",
+                Arc::new(MonitorPaygHooks::new(Arc::clone(&admission))),
+            )?;
+            trial_gate = admission as Arc<dyn TrialFeatureGate>;
+            crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
         let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
@@ -1584,7 +1602,15 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             relays,
+            trial_gate,
         })
+    }
+
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`):
+    /// on OneUptime Cloud, the features that connect out or run code until the
+    /// project pays; nothing on a self-hosted server.
+    pub fn trial_gate(&self) -> Arc<dyn TrialFeatureGate> {
+        Arc::clone(&self.trial_gate)
     }
 
     /// The config every `PgService` the app builds is built from.
@@ -1657,6 +1683,13 @@ impl AppDatabase {
     /// tells through it at once whoever it puts on call.
     pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
         self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// What answers a key pressed on the call of an on-call page that another provider than
+    /// Twilio placed: the notification stores hold it, and the incidents domain fills it once it
+    /// is built, so the key is answered as one pressed on Twilio's call is.
+    pub fn keypad_answers(&self) -> ou_notifications::on_call_answers::OnCallKeypadAnswersRelay {
+        self.relays.keypad_answers.clone()
     }
 
     /// Hands what moves an on-call run on from a level whose every page was reported

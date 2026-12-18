@@ -18,7 +18,7 @@ use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
 use crate::linked_records::{Linked, LinkedRecords};
 use crate::pg_store::{
-    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
+    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key, sha256_hex,
     CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
 };
 use crate::variables::{
@@ -216,7 +216,7 @@ pub struct RegisteredKubernetesAiAgent {
     pub project_id: Uuid,
     /// Cluster name / identifier.
     pub cluster_identifier: String,
-    /// Secret agent key.
+    /// The SHA-256 hex digest of the agent's key (`keyHash`): the key itself is never kept.
     pub key: String,
     /// Connection status.
     pub connection_status: RunnerConnectionStatus,
@@ -254,7 +254,7 @@ pub struct RegisteredResourceAiAgent {
     pub resource_identifier: String,
     /// Human-readable resource name.
     pub resource_name: String,
-    /// Secret agent key.
+    /// The SHA-256 hex digest of the agent's key (`keyHash`): the key itself is never kept.
     pub key: String,
     /// Connection status.
     pub connection_status: RunnerConnectionStatus,
@@ -373,6 +373,62 @@ impl std::fmt::Debug for ExternalMcpServerConfig {
             .field("header_count", &self.headers.len())
             .field("header_names", &header_names)
             .finish_non_exhaustive()
+    }
+}
+
+/// Which agent a registration mints (`TelemetryIngestSurface`'s identity registration surfaces):
+/// each takes a project-wide server ingestion key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationSurface {
+    /// The Kubernetes agent's Runner.
+    KubernetesAgentRunner,
+    /// The Kubernetes AI agent.
+    KubernetesAiAgent,
+    /// An infrastructure (resource or host) AI agent.
+    ResourceAiAgent,
+}
+
+impl RegistrationSurface {
+    /// The surface's name in a refusal (`getIngestSurfaceReadableName`).
+    fn readable_name(self) -> &'static str {
+        match self {
+            Self::KubernetesAgentRunner => "Kubernetes agent Runner registration",
+            Self::KubernetesAiAgent => "Kubernetes AI agent registration",
+            Self::ResourceAiAgent => "infrastructure AI agent registration",
+        }
+    }
+
+    /// Why `key` may not register this agent, if it may not (`TelemetryIngest`): a browser key,
+    /// which stands in public web pages, a mobile key, which a mobile app's SDK sends, and a key
+    /// pinned to one service are refused, in Node's words.
+    pub fn refusal_of(
+        self,
+        key_type: Option<&str>,
+        pinned_service_name: Option<&str>,
+    ) -> Option<String> {
+        let name = self.readable_name();
+        match key_type {
+            Some("Browser") => {
+                return Some(format!(
+                    "A browser ingestion key cannot be used for {name}. Use a server ingestion key."
+                ))
+            }
+            Some("Mobile") => {
+                return Some(format!(
+                    "A mobile ingestion key cannot be used for {name}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."
+                ))
+            }
+            _ => {}
+        }
+        pinned_service_name.filter(|pinned| !pinned.trim().is_empty())?;
+        Some(match self {
+            Self::ResourceAiAgent => format!(
+                "This telemetry ingestion key is pinned to a single service, so it cannot be used for {name}: that grants access to your infrastructure, not to one service's telemetry. Use an unpinned server ingestion key for the AI agent."
+            ),
+            _ => format!(
+                "This telemetry ingestion key is pinned to a single service, so it cannot be used for {name}: that grants access to a Kubernetes cluster, not to one service's telemetry. Use an unpinned server ingestion key for the Kubernetes agent."
+            ),
+        })
     }
 }
 
@@ -832,6 +888,7 @@ impl RunbookServerState {
     async fn resolve_registration_auth(
         &self,
         headers: &HeaderMap,
+        surface: RegistrationSurface,
     ) -> Result<(Uuid, Option<CloudAiAgentAuthResult>), Response> {
         let presented = [
             "x-oneuptime-token",
@@ -887,11 +944,16 @@ impl RunbookServerState {
             return Ok((project_id, None));
         }
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(project_id)) = store
-                .resolve_telemetry_ingest_project(&presented, Utc::now())
+            if let Ok(Some(key)) = store
+                .resolve_telemetry_ingest_key(&presented, Utc::now())
                 .await
             {
-                return Ok((project_id, None));
+                if let Some(refusal) =
+                    surface.refusal_of(key.key_type.as_deref(), key.pinned_service_name.as_deref())
+                {
+                    return Err(json_error(StatusCode::UNPROCESSABLE_ENTITY, &refusal));
+                }
+                return Ok((key.project_id, None));
             }
         }
         Err(json_error(
@@ -908,7 +970,7 @@ impl RunbookServerState {
         &self,
         headers: &HeaderMap,
     ) -> Result<Uuid, Response> {
-        self.resolve_registration_auth(headers)
+        self.resolve_registration_auth(headers, RegistrationSurface::KubernetesAgentRunner)
             .await
             .map(|(project_id, _)| project_id)
     }
@@ -3837,7 +3899,10 @@ async fn handle_k8s_ai_register(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let (project_id, _cloud_auth) = match state.resolve_registration_auth(&headers).await {
+    let (project_id, _cloud_auth) = match state
+        .resolve_registration_auth(&headers, RegistrationSurface::KubernetesAiAgent)
+        .await
+    {
         Ok(auth) => auth,
         Err(refusal) => return refusal,
     };
@@ -3912,7 +3977,7 @@ async fn handle_k8s_ai_register(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        ex.key = agent_key.clone();
+        ex.key = sha256_hex(&agent_key);
         ex.connection_status = RunnerConnectionStatus::Connected;
         ex.last_alive = Some(now);
         if version.is_some() {
@@ -3948,7 +4013,7 @@ async fn handle_k8s_ai_register(
         id: agent_id,
         project_id,
         cluster_identifier: cluster_name.to_string(),
-        key: agent_key.clone(),
+        key: sha256_hex(&agent_key),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         version,
@@ -4310,7 +4375,10 @@ async fn register_resource_ai_agent_inner(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let (project_id, cloud_auth) = match state.resolve_registration_auth(&headers).await {
+    let (project_id, cloud_auth) = match state
+        .resolve_registration_auth(&headers, RegistrationSurface::ResourceAiAgent)
+        .await
+    {
         Ok(auth) => auth,
         Err(refusal) => return refusal,
     };
@@ -4470,7 +4538,7 @@ async fn register_resource_ai_agent_inner(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        ex.key = agent_key.clone();
+        ex.key = sha256_hex(&agent_key);
         ex.resource_identifier = resource_identifier.to_string();
         ex.resource_name = resource_name.clone();
         ex.connection_status = RunnerConnectionStatus::Connected;
@@ -4517,7 +4585,7 @@ async fn register_resource_ai_agent_inner(
         resource_type: resource_type.to_string(),
         resource_identifier: resource_identifier.to_string(),
         resource_name: resource_name.clone(),
-        key: agent_key.clone(),
+        key: sha256_hex(&agent_key),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         version,

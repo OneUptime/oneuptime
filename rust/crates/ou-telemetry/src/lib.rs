@@ -3,6 +3,7 @@
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
 pub mod auth;
+pub mod auto_create_budget;
 pub mod batch_meter;
 pub mod billable;
 pub mod billing_admission;
@@ -11,6 +12,7 @@ pub mod cache_generations;
 pub mod container_stats_percent_unit;
 pub mod correlation;
 pub mod decompress;
+pub mod discovery;
 pub mod entity_registry;
 pub mod exception;
 pub mod exception_store;
@@ -28,8 +30,10 @@ pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
+pub mod profile_frames;
 pub mod scrub_rules;
 pub mod service_resolution;
+pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
@@ -59,19 +63,18 @@ pub use billing_admission::{
     SHARED_DENIAL_TTL, SHARED_GENERATION_TTL,
 };
 pub use budget_gate::{
-    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, AdmissionMode,
-    BudgetDay, InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
+    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day,
+    forget_project_attribution, forget_project_budgets, AdmissionMode, BudgetDay,
+    InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
     StoredSignalLimits, BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX, BUDGET_LUA_SCRIPT,
     BUDGET_RATE_KEY_PREFIX, BUDGET_RECONCILE_LUA_SCRIPT, BUDGET_SETTINGS_TTL,
-    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
+    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID, PROJECT_BUDGET_COLUMNS,
 };
 pub use cache_generations::CacheGenerations;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
     key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    resolve_cloud_monitored_resource, CloudMonitoredResource, CloudMonitoredResources,
-    CloudMonitoringSource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
-    OpenStackTraceEntityKeys,
+    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
@@ -156,12 +159,12 @@ pub use production::{
 pub use service_resolution::{
     extract_oneuptime_label_names, log_severity_retention_bucket, not_a_host_reason,
     resolve_telemetry_retention_days, rum_client_kind_of_resource, service_name_header,
-    span_status_retention_bucket, NonServiceResourceKind, NonServiceResourceSpec,
-    PgTelemetryServiceStore, PrimaryEntity, RequestFiling, ResolvedPrimaryEntity, RumClientKind,
-    ServiceResolution, ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver,
-    TelemetryServiceStore, DOCKER_HOST_ENTITY_TYPE, HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS,
-    HOST_ENTITY_TYPE, KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE,
-    RUM_APPLICATION_ENTITY_TYPE, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
+    span_status_retention_bucket, NonServiceResourceKind, PgTelemetryServiceStore, PrimaryEntity,
+    RequestFiling, ResolvedPrimaryEntity, RumClientKind, ServiceResolution, ServiceResolutionError,
+    TelemetryPillar, TelemetryServiceResolver, TelemetryServiceStore, DOCKER_HOST_ENTITY_TYPE,
+    HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS, HOST_ENTITY_TYPE,
+    KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE, RUM_APPLICATION_ENTITY_TYPE,
+    SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
 pub use span_repair::{
     apply_obi_span_semantics, apply_span_repairs, build_session_trace_state_member,

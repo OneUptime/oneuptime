@@ -172,7 +172,7 @@ Mira qué contenedores retienen conexiones, en qué estado, y las consultas que 
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Si OneUptime necesita más conexiones, define `DATABASE_MAX_OPEN_CONNECTIONS` en `config.env` por encima de 20, su valor predeterminado, de modo que el pool de cada contenedor quepa en el `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Luego ejecuta `npm start`.
+Si OneUptime necesita más conexiones, define `DATABASE_MAX_OPEN_CONNECTIONS` en `config.env` por encima de 50, su valor predeterminado, de modo que el pool de cada contenedor quepa en el `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Luego ejecuta `npm start`.
 @tab Kubernetes
 Mira qué pods retienen conexiones, en qué estado, y las consultas que llevan más tiempo en ejecución:
 
@@ -406,7 +406,7 @@ Inicia la réplica o corrige su dirección, y luego ejecuta `helm upgrade`. Para
 
 ### Configuración de sesión de PostgreSQL
 
-OneUptime pide a PostgreSQL `lock_timeout` y `jit=off` al conectarse. Un pooler de conexiones delante de PostgreSQL, como tu propio PgBouncer, los descartó, así que una consulta puede esperar un bloqueo indefinidamente.
+Con `DATABASE_LOCK_TIMEOUT_MS` y `DATABASE_DISABLE_JIT` definidos, OneUptime pide a PostgreSQL `lock_timeout` y `jit=off` al conectarse. Un pooler de conexiones delante de PostgreSQL, como tu propio PgBouncer, los descartó, así que una consulta puede esperar un bloqueo indefinidamente.
 
 :::tabs
 @tab Docker Compose

@@ -23,6 +23,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_security::RateLimitStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -43,6 +44,13 @@ pub enum PgRunbookStoreError {
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 }
+
+/// How many of one project's jobs global Runners hold at once, at most
+/// (`MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT`), so no project keeps them to itself.
+pub const MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT: i64 = 3;
+
+/// The advisory lock every global Runner's claim takes (`GLOBAL_RUNNER_CLAIM_LOCK_KEY`).
+const GLOBAL_RUNNER_CLAIM_LOCK_KEY: &str = "global-runner-claim";
 
 /// Computes lowercase SHA-256 hex digest of `secret` (matching Node's `keyHash` / `secretKeyHash`).
 pub fn sha256_hex(secret: &str) -> String {
@@ -236,16 +244,6 @@ pub fn database_endpoint_of_identity(identifier: &str) -> Option<String> {
     })
 }
 
-/// Constant-time check matching either a SHA-256 hex hash or a direct secret value.
-fn secret_matches_stored(presented: &str, stored_hash_or_plain: &str) -> bool {
-    if stored_hash_or_plain.is_empty() || presented.is_empty() {
-        return false;
-    }
-    let hashed = sha256_hex(presented);
-    timing_safe_equal(&hashed, stored_hash_or_plain)
-        || timing_safe_equal(presented, stored_hash_or_plain)
-}
-
 fn slug_for(name: &str, id: Uuid) -> String {
     let mut slug: String = name
         .chars()
@@ -373,6 +371,35 @@ pub enum StepRunnerResolution {
 
 /// Prefix of OpenSSL / `SaltedAES` base64 ciphertext (`base64("Salted__")`).
 const SALTED_AES_PREFIX: &str = "U2FsdGVkX1";
+
+/// A telemetry ingestion key presented to register an agent: the project it is of, its type
+/// (`Server`, `Browser`, `Mobile`) and the service it is pinned to, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedIngestKey {
+    /// The key's project.
+    pub project_id: Uuid,
+    /// `TelemetryIngestionKey.keyType`; none on keys made before types, which are server keys.
+    pub key_type: Option<String>,
+    /// `TelemetryIngestionKey.pinnedServiceName`, when the key is held to one service.
+    pub pinned_service_name: Option<String>,
+}
+
+impl PresentedIngestKey {
+    fn of_row(project_id: Uuid, row: &sqlx::postgres::PgRow) -> Self {
+        let text = |column: &str| {
+            row.try_get::<Option<String>, _>(column)
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            project_id,
+            key_type: text("keyType"),
+            pinned_service_name: text("pinnedServiceName"),
+        }
+    }
+}
 
 /// PostgreSQL-backed store for Runbooks, Executions, Runners, RunnerJobs,
 /// Kubernetes AI Agents, Resource AI Agents, External MCP Servers, Telemetry
@@ -1332,6 +1359,9 @@ impl PgRunbookStore {
         .bind(&short_name)
         .execute(&self.pool)
         .await?;
+        // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
+        // registration made one.
+        write_discovered_line_in(&self.pool, "KubernetesCluster", &id.to_string()).await;
         Ok(id)
     }
 
@@ -1623,7 +1653,17 @@ impl PgRunbookStore {
         let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
 
         let claimed_id: Option<Uuid> = if is_global_runner {
-            sqlx::query_scalar(
+            // Node's `claimNextGlobalJob`: never a job of a project that has turned global
+            // Runners off, read on this claim, and never more than
+            // `MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT` of one project's jobs at once. One global
+            // claim at a time, under a transaction's advisory lock, so two claims made at the
+            // same moment cannot both read room in one project's count.
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(GLOBAL_RUNNER_CLAIM_LOCK_KEY)
+                .execute(&mut *tx)
+                .await?;
+            let claimed: Option<Uuid> = sqlx::query_scalar(
                 r#"
                 WITH next_job AS (
                     SELECT j."_id"
@@ -1635,6 +1675,19 @@ impl PgRunbookStore {
                       AND (j."targetAgentId" IS NULL OR j."targetAgentId" = $1)
                       AND j."origin" = ANY($2)
                       AND j."stepType" = ANY($3)
+                      AND EXISTS (
+                          SELECT 1 FROM "Project" p
+                          WHERE p."_id" = j."projectId"
+                            AND p."useGlobalRunners" = true
+                            AND p."deletedAt" IS NULL
+                      )
+                      AND (
+                          SELECT COUNT(*) FROM "RunnerJob" r
+                          WHERE r."projectId" = j."projectId"
+                            AND r."runsOnGlobalRunner" = true
+                            AND r."status" IN ('Claimed', 'Running')
+                            AND r."deletedAt" IS NULL
+                      ) < $6
                     ORDER BY j."createdAt" ASC, j."_id" ASC
                     FOR UPDATE OF j SKIP LOCKED
                     LIMIT 1
@@ -1656,8 +1709,11 @@ impl PgRunbookStore {
             .bind(&step_types)
             .bind(now)
             .bind(lease_expires_at)
-            .fetch_optional(&self.pool)
-            .await?
+            .bind(MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            claimed
         } else {
             sqlx::query_scalar(
                 r#"
@@ -2427,9 +2483,13 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Constant-time verification of a presented agent key against a stored hash or plaintext key.
-    pub fn verify_agent_key(presented: &str, stored_key_or_hash: &str) -> bool {
-        secret_matches_stored(presented, stored_key_or_hash)
+    /// Constant-time check of a presented AI agent key against the agent's stored `keyHash`: the
+    /// hash of what was presented must be it, as Node's `KubernetesAiAgentService` and
+    /// `ResourceAiAgentService` compared, so the stored hash itself lets nobody in.
+    pub fn verify_agent_key(presented: &str, stored_key_hash: &str) -> bool {
+        !presented.is_empty()
+            && !stored_key_hash.is_empty()
+            && timing_safe_equal(&sha256_hex(presented), stored_key_hash)
     }
 
     // ========================================================================
@@ -2625,10 +2685,23 @@ impl PgRunbookStore {
         token: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        Ok(self
+            .resolve_telemetry_ingest_key(token, now)
+            .await?
+            .map(|key| key.project_id))
+    }
+
+    /// The telemetry ingestion key `token` is, as an agent's registration presents it: its
+    /// project, its type and the service it is pinned to (`TelemetryIngest`'s policy).
+    pub async fn resolve_telemetry_ingest_key(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PresentedIngestKey>, PgRunbookStoreError> {
         let token_hash = sha256_hex(token);
         let rows = sqlx::query(
             r#"
-            SELECT "projectId", "secretKey", "secretKeyHash"
+            SELECT "projectId", "secretKey", "secretKeyHash", "keyType", "pinnedServiceName"
             FROM "TelemetryIngestionKey"
             WHERE "isEnabled" = true
               AND "deletedAt" IS NULL
@@ -2654,7 +2727,7 @@ impl PgRunbookStore {
                 .decrypt_secret_column(Some(secret_key.clone()))
                 .is_some_and(|plain| timing_safe_equal(token, &plain));
             if hash_matches || timing_safe_equal(token, &secret_key) || decrypted_matches {
-                return Ok(Some(project_id));
+                return Ok(Some(PresentedIngestKey::of_row(project_id, &row)));
             }
         }
 
@@ -2664,7 +2737,7 @@ impl PgRunbookStore {
         if self.encryption_secret.is_some() {
             let enc_rows = sqlx::query(
                 r#"
-                SELECT "projectId", "secretKey"
+                SELECT "projectId", "secretKey", "keyType", "pinnedServiceName"
                 FROM "TelemetryIngestionKey"
                 WHERE "isEnabled" = true
                   AND "deletedAt" IS NULL
@@ -2681,7 +2754,7 @@ impl PgRunbookStore {
                 let secret_key: String = row.try_get("secretKey")?;
                 if let Some(plain) = self.decrypt_secret_column(Some(secret_key)) {
                     if timing_safe_equal(token, &plain) {
-                        return Ok(Some(project_id));
+                        return Ok(Some(PresentedIngestKey::of_row(project_id, &row)));
                     }
                 }
             }

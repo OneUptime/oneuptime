@@ -568,7 +568,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "How long an ON CLUSTER statement of the migrations waits for every ClickHouse host, in seconds (distributed_ddl_task_timeout): 0 queues it and answers at once, a negative number sets no limit on the server. Unset, ClickHouse's own 180.",
     },
     {
       name: "CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ",
@@ -682,7 +684,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_CONNECTION_MAX_LIFETIME_MS",
       type: SettingType.Duration,
-      defaultValue: "600000",
+      description:
+        "How old a PostgreSQL connection the server uses may be before it is replaced; 0 keeps it.",
+      defaultValue: "1800000",
       min: 0,
     },
     {
@@ -694,50 +698,58 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_DISABLE_JIT",
       type: SettingType.Boolean,
-      defaultValue: "true",
+      description:
+        "The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. Unset or false, PostgreSQL keeps its own setting.",
+      defaultValue: "false",
     },
     {
       name: "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "60000",
+      description:
+        "How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout). Unset or 0, no limit.",
       min: 0,
     },
     {
       name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "300000",
+      description:
+        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. Unset or 0, no limit.",
       min: 0,
     },
     {
       name: "DATABASE_IDLE_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "30000",
+      description:
+        "How long the server keeps a PostgreSQL connection it is not using; 0 keeps it.",
+      defaultValue: "600000",
       min: 0,
     },
     {
       name: "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
       type: SettingType.Duration,
-      defaultValue: "10000",
+      description:
+        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed. Unset or 0, the operating system decides.",
       min: 0,
     },
     {
       name: "DATABASE_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "3000",
+      description:
+        "How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout). Unset or 0, as long as it takes.",
       min: 0,
     },
     {
       name: "DATABASE_MAX_OPEN_CONNECTIONS",
       type: SettingType.Integer,
-      defaultValue: "20",
+      defaultValue: "50",
       min: 1,
     },
     {
       name: "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
       type: SettingType.Integer,
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
+      description:
+        "How many of its PostgreSQL connections a server's queue jobs hold at once, never more than DATABASE_MAX_OPEN_CONNECTIONS. Unset, what a fifth of the pool for requests and the probes' shares leave: 28 of 50. On a server that takes no ingress traffic (RECEIVES_INGRESS_TRAFFIC=false), the whole pool.",
+      min: 1,
     },
     {
       name: "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES",
@@ -751,13 +763,16 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long a schema migration that ran out of DATABASE_MIGRATION_LOCK_TIMEOUT_MS keeps being tried again before the migrations fail; 0 never tries again.",
       defaultValue: "600000",
       min: 0,
     },
     {
       name: "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "2000",
+      description:
+        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes.",
       min: 0,
     },
     {
@@ -766,13 +781,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       defaultValue: "900000",
       min: 0,
       isAnyNumberForm: true,
-    },
-    {
-      name: "DATABASE_QUERY_TIMEOUT_MS",
-      type: SettingType.Duration,
-      description:
-        "How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset.",
-      min: 0,
     },
     {
       name: "DATABASE_READ_REPLICA_HOST",
@@ -797,7 +805,11 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "DATABASE_SERVER_AUTO_CREATE_BUDGET",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The databases telemetry and container discovery may add to a project on their own; databases added by hand and archived ones do not count. 0 adds none.",
+      defaultValue: "500",
+      min: 0,
     },
     {
       name: "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
@@ -806,22 +818,29 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
       type: SettingType.Duration,
+      description:
+        "A statement of the server slower than this is logged as a warning; 0 logs none.",
       defaultValue: "1000",
       min: 0,
     },
     {
       name: "DATABASE_STATEMENT_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "30000",
+      description:
+        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit.",
       min: 0,
     },
     {
       name: "REDIS_COMMAND_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      min: 0,
+      replacedBy: "VALKEY_COMMAND_TIMEOUT_MS",
     },
     {
       name: "REDIS_CONNECT_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      min: 1,
+      replacedBy: "VALKEY_CONNECT_TIMEOUT_MS",
     },
     {
       name: "REDIS_DB",
@@ -935,17 +954,17 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_COMMAND_TIMEOUT_MS",
       type: SettingType.Duration,
-      defaultValue: "10000",
+      description:
+        "How long a command to Valkey may take. Unset or 0, no limit.",
       min: 0,
-      isAnyNumberForm: true,
     },
     {
       name: "VALKEY_CONNECT_TIMEOUT_MS",
       type: SettingType.Duration,
+      description:
+        "How long a connection to Valkey may take to open.",
       defaultValue: "10000",
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
+      min: 1,
     },
     {
       name: "VALKEY_QUEUE_DB",

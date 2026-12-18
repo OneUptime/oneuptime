@@ -6,6 +6,7 @@ pub mod client_ip;
 pub mod connector_normalizers;
 pub mod disposable_email;
 pub mod edge_action;
+pub mod email_domain_blocklist;
 pub mod entity_risk;
 pub mod event_normalizer;
 pub mod http_guards;
@@ -64,9 +65,11 @@ pub use rate_limit::{
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig,
     OnCallCalendarFeedRateLimitScope, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     PublicDashboardRateLimitConfig, PublicDashboardRateLimitScope, RateLimitDecision,
-    RateLimitStore, RateLimitStoreError, SubscriberNotificationPreviewRateLimit,
+    RateLimitStore, RateLimitStoreError, SecurityBlocklistFeedRateLimit,
+    SecurityBlocklistFeedRateLimitScope, SubscriberNotificationPreviewRateLimit,
     SubscriberNotificationRateLimitScope, SubscriberNotificationTestSendRateLimit, SystemClock,
     VerificationBucketConfig, VerificationCodeRateLimit, VerificationCodeRateLimitBucket,
     VerificationCodeRateLimitConfig, VerificationCodeRateLimitScope, WrongClusterKeyLimit,
     WrongClusterKeyRefusal, MAX_KEY_SEGMENT_LENGTH, RATE_LIMIT_TTL_MULTIPLIER,
+    SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
 };
