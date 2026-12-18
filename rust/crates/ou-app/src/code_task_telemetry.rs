@@ -43,7 +43,29 @@ fn text(row: &Value, column: &str) -> String {
 }
 
 fn span_of(row: &Value) -> TraceSpan {
-    let number = |column: &str| row.get(column).and_then(Value::as_f64).unwrap_or(0.0);
+    // ClickHouse writes a 64-bit number as text.
+    let number = |column: &str| match row.get(column) {
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0.0),
+        Some(value) => value.as_f64().unwrap_or(0.0),
+        None => 0.0,
+    };
+    let attributes = row
+        .get("attributes")
+        .and_then(Value::as_object)
+        .map(|attributes| {
+            attributes
+                .iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| {
+                    let text = match value {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    (key.clone(), text)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     TraceSpan {
         span_id: text(row, "spanId"),
         parent_span_id: text(row, "parentSpanId"),
@@ -51,6 +73,10 @@ fn span_of(row: &Value) -> TraceSpan {
         duration_unix_nano: number("durationUnixNano"),
         // OpenTelemetry's `STATUS_CODE_ERROR`.
         is_error: number("statusCode") == 2.0,
+        start_time_unix_nano: number("startTimeUnixNano"),
+        end_time_unix_nano: number("endTimeUnixNano"),
+        attributes,
+        primary_entity_id: Uuid::parse_str(text(row, "primaryEntityId").trim()).ok(),
     }
 }
 
@@ -91,8 +117,11 @@ impl TelemetryReads for AnalyticsTelemetryReads {
                     "parentSpanId",
                     "name",
                     "startTimeUnixNano",
+                    "endTimeUnixNano",
                     "durationUnixNano",
                     "statusCode",
+                    "attributes",
+                    "primaryEntityId",
                 ],
                 sort: ("startTimeUnixNano", SortOrder::Asc),
                 limit,

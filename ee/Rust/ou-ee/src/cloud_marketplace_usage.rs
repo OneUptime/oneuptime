@@ -266,8 +266,9 @@ macro_rules! select_purchases {
         )
     };
 }
+pub(crate) use select_purchases;
 
-fn purchase_of(row: &sqlx::postgres::PgRow) -> Option<MarketplacePurchase> {
+pub(crate) fn purchase_of(row: &sqlx::postgres::PgRow) -> Option<MarketplacePurchase> {
     let marketplace: String = row.get("marketplace");
     let status: String = row.get("status");
     Some(MarketplacePurchase {
@@ -353,7 +354,7 @@ fn sync_failed(purchase: &MarketplacePurchase) -> String {
     )
 }
 
-fn clip(message: &str) -> String {
+pub(crate) fn clip(message: &str) -> String {
     if message.chars().count() > MAX_ERROR_LENGTH {
         format!(
             "{}...",
@@ -406,45 +407,41 @@ impl CloudMarketplaceBilling<'_> {
             .map_err(said)?;
         Ok(row.as_ref().and_then(purchase_of))
     }
+}
 
-    /// Every item of `items`, in the job's rotation from where its last run started
-    /// last, until `deadline` passes (`JobRotation.forEach`).
-    async fn rotate<F, Fut>(
-        &self,
-        job_name: &str,
-        deadline: &JobDeadline,
-        items: Vec<MarketplacePurchase>,
-        failed: fn(&MarketplacePurchase) -> String,
-        work: F,
-    ) -> MarketplaceRunResult
-    where
-        F: Fn(MarketplacePurchase) -> Fut,
-        Fut: std::future::Future<Output = Result<(), String>>,
-    {
-        let cursor = read_cursor(self.cache, job_name).await;
-        let items = order_for_rotation(
-            items,
-            |purchase| Some(purchase.id.to_string()),
-            cursor.as_deref(),
-        );
-        let total = items.len();
-        let mut rotation = RotationRun::new(self.cache, job_name);
-        let mut result = MarketplaceRunResult::default();
-        for (key, purchase) in items {
-            if !rotation.begin(&key, deadline).await {
-                break;
-            }
-            let what = failed(&purchase);
-            if let Err(err) = work(purchase).await {
-                tracing::error!("{what} {err}");
-                result.first_error.get_or_insert(err);
-                result.failed += 1;
-            }
+/// Every item of `items`, in the job's rotation from where its last run started last, until
+/// `deadline` passes (`JobRotation.forEach`).
+pub(crate) async fn rotate<T, Fut>(
+    cache: &dyn CacheBackend,
+    job_name: &str,
+    deadline: &JobDeadline,
+    items: Vec<T>,
+    key_of: fn(&T) -> String,
+    failed: fn(&T) -> String,
+    work: impl Fn(T) -> Fut,
+) -> MarketplaceRunResult
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let cursor = read_cursor(cache, job_name).await;
+    let items = order_for_rotation(items, |item| Some(key_of(item)), cursor.as_deref());
+    let total = items.len();
+    let mut rotation = RotationRun::new(cache, job_name);
+    let mut result = MarketplaceRunResult::default();
+    for (key, item) in items {
+        if !rotation.begin(&key, deadline).await {
+            break;
         }
-        result.started = rotation.started;
-        rotation.finish(total);
-        result
+        let what = failed(&item);
+        if let Err(err) = work(item).await {
+            tracing::error!("{what} {err}");
+            result.first_error.get_or_insert(err);
+            result.failed += 1;
+        }
     }
+    result.started = rotation.started;
+    rotation.finish(total);
+    result
 }
 
 // ============================================================================
@@ -481,15 +478,16 @@ impl CloudMarketplaceBilling<'_> {
                 purchases.push(purchase);
             }
         }
-        Ok(self
-            .rotate(
-                job_name,
-                deadline,
-                purchases,
-                report_failed,
-                |purchase| async move { self.report_for_purchase(&purchase, false).await },
-            )
-            .await)
+        Ok(rotate(
+            self.cache,
+            job_name,
+            deadline,
+            purchases,
+            |purchase| purchase.id.to_string(),
+            report_failed,
+            |purchase| async move { self.report_for_purchase(&purchase, false).await },
+        )
+        .await)
     }
 
     /// The purchase's waiting reports, then the period since its last report
@@ -528,7 +526,7 @@ impl CloudMarketplaceBilling<'_> {
 
     /// The purchase is ending: bill what it used up to now (`reportFinalUsage`).
     /// Best effort - an ending never waits on, or fails because of, a report.
-    async fn report_final_usage(&self, purchase: &MarketplacePurchase) {
+    pub(crate) async fn report_final_usage(&self, purchase: &MarketplacePurchase) {
         if let Err(err) = self.report_for_purchase(purchase, true).await {
             tracing::error!(
                 "Final marketplace usage report failed for purchase {} ({}): {err}",
@@ -586,7 +584,7 @@ impl CloudMarketplaceBilling<'_> {
         }
     }
 
-    async fn release(&self, lock: ou_cache::redis_semaphore::HeldLock) {
+    pub(crate) async fn release(&self, lock: ou_cache::redis_semaphore::HeldLock) {
         report_unreleased(self.semaphore.release(&lock).await.err());
     }
 }
@@ -1179,19 +1177,20 @@ impl CloudMarketplaceBilling<'_> {
                 r#"LOWER("status") IN ('pending', 'active', 'suspended')"#
             ))
             .await?;
-        Ok(self
-            .rotate(
-                job_name,
-                deadline,
-                purchases,
-                sync_failed,
-                |purchase| async move {
-                    let synced = self.sync_purchase(&purchase).await;
-                    tokio::time::sleep(SYNC_PAUSE).await;
-                    synced
-                },
-            )
-            .await)
+        Ok(rotate(
+            self.cache,
+            job_name,
+            deadline,
+            purchases,
+            |purchase| purchase.id.to_string(),
+            sync_failed,
+            |purchase| async move {
+                let synced = self.sync_purchase(&purchase).await;
+                tokio::time::sleep(SYNC_PAUSE).await;
+                synced
+            },
+        )
+        .await)
     }
 
     /// One purchase read back (`syncPurchase`): billed for what it used when the
