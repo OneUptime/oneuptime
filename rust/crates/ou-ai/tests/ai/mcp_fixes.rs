@@ -42,7 +42,10 @@ async fn fixture() -> Result<Option<Fixture>, Failure> {
     stores
         .add_project(PROJECT, &InMemoryProject::default())
         .await?;
-    let Backing::Postgres { pool, service: db, .. } = &stores.backing else {
+    let Backing::Postgres {
+        pool, service: db, ..
+    } = &stores.backing
+    else {
         return Err("not on PostgreSQL".into());
     };
     let (pool, db): (PgPool, Arc<PgService>) = (pool.clone(), Arc::clone(db));
@@ -97,8 +100,9 @@ async fn fixture() -> Result<Option<Fixture>, Failure> {
         )),
         settings: settings_reaching_loopback(),
     };
-    let services = RemediationServices::new(pool.clone(), db, Arc::new(NotPortedWorkspaceMessaging))
-        .with_external_mcp(Some(access));
+    let services =
+        RemediationServices::new(pool.clone(), db, Arc::new(NotPortedWorkspaceMessaging))
+            .with_external_mcp(Some(access));
     Ok(Some(Fixture {
         _stores: stores,
         pool,
@@ -335,17 +339,25 @@ async fn a_fix_that_did_not_help_is_undone_by_its_servers_undo_tool_once() -> Te
     assert_eq!(rollback["outcome"], json!("Succeeded"));
     assert_eq!(rollback["steps"][0]["status"], json!("Succeeded"));
     assert_eq!(rollback["steps"][0]["forwardSequence"], json!(1));
-    assert_eq!(rollback["steps"][0]["undoArguments"], json!({"name": "web"}));
-    let answer = rollback["steps"][0]["resultText"].as_str().unwrap_or_default();
+    assert_eq!(
+        rollback["steps"][0]["undoArguments"],
+        json!({"name": "web"})
+    );
+    let answer = rollback["steps"][0]["resultText"]
+        .as_str()
+        .unwrap_or_default();
     assert!(!answer.contains(TOKEN), "{answer}");
     assert_eq!(
         rollback["skippedCalls"][0]["reason"],
         json!("Forward call status was Failed; only succeeded calls are rolled back.")
     );
-    let summary = "Compensating rollback succeeded: 1 of 1 MCP undo call completed in reverse order.";
+    let summary =
+        "Compensating rollback succeeded: 1 of 1 MCP undo call completed in reverse order.";
     assert_eq!(
         f.column(fix, "verificationNote").await?,
-        json!(format!("The fix through MCP servers did not complete — a change failed. {summary}"))
+        json!(format!(
+            "The fix through MCP servers did not complete — a change failed. {summary}"
+        ))
     );
     let feed = f.feed().await?;
     assert!(
