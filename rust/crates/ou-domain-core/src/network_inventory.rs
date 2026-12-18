@@ -3110,6 +3110,10 @@ fn read_boolean_flag(payload: &Map<String, Value>, key: &str) -> Result<bool, Do
     }
 }
 
+/// What a network rule's Run now answers an id in its path that is no UUID (Node's
+/// `NetworkRuleRun.readRuleId`).
+const RULE_ID_REFUSED: &str = "Invalid Rule ID.";
+
 async fn run_site_assignment_rule(
     State(state): State<Arc<CoreDomainState>>,
     Path(rule_id): Path<String>,
@@ -3117,7 +3121,7 @@ async fn run_site_assignment_rule(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
     assert_can_run_rule(
@@ -3304,7 +3308,7 @@ async fn run_label_rule(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
     assert_can_run_rule(
         &props,
@@ -3449,7 +3453,7 @@ async fn run_auto_import_rule(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid Rule ID.")?;
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
     assert_can_run_rule(

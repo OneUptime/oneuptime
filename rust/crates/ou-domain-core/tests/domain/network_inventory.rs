@@ -952,12 +952,16 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "/api/network-controller-connection/x/add-devices",
             "Invalid connectionId.",
         ),
-        ("/api/network-site-assignment-rule/x/run", "Invalid ruleId."),
+        // As Node's `NetworkRuleRun.readRuleId` words it for every network rule.
+        (
+            "/api/network-site-assignment-rule/x/run",
+            "Invalid Rule ID.",
+        ),
         (
             "/api/network-device-auto-import-rule/x/run",
-            "Invalid ruleId.",
+            "Invalid Rule ID.",
         ),
-        ("/api/network-device-label-rule/x/run", "Invalid ruleId."),
+        ("/api/network-device-label-rule/x/run", "Invalid Rule ID."),
         ("/api/host/x/cloud-machine", "Invalid host ID."),
         ("/api/host/x/try-collector-config-again", "Invalid host ID."),
         ("/api/host/x/retry-probe-collection", "Invalid host ID."),
