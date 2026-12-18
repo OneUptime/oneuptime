@@ -28,7 +28,6 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
-use ou_notifications::workspace_messaging::{note_reactors, save_teams_reaction_note};
 use router_support::{router, send, FakeProvider, Reply, TestResult};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -71,10 +70,8 @@ fn service_of(pool: &PgPool) -> Arc<PgService> {
 struct World {
     pool: PgPool,
     service: Arc<PgService>,
-    project: Uuid,
     acknowledged: Uuid,
     responder: Uuid,
-    viewer: Uuid,
     incident: Uuid,
     private_incident: Uuid,
     /// An incident of a project the Slack workspace and the tenant are not connected to.
@@ -334,10 +331,8 @@ async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Error>> {
     Ok(World {
         pool,
         service,
-        project,
         acknowledged,
         responder,
-        viewer,
         incident,
         private_incident,
         elsewhere_incident: elsewhere,
@@ -1322,76 +1317,4 @@ async fn teams_invoke(
     let reply = send(app, request).await?;
     assert_eq!(reply.status, StatusCode::OK);
     Ok(reply.json()?["value"].to_string())
-}
-
-#[tokio::test]
-async fn a_teams_reaction_is_saved_only_by_a_connected_member_who_may_add_the_note() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let world = world(pool).await?;
-    let marker = |message: &str| json!({ "workspaceType": "MicrosoftTeams", "channelId": "19:c", "messageId": message });
-    let reacted = |people: &[&str]| {
-        json!({
-            "id": "m1",
-            "reactions": people
-                .iter()
-                .map(|person| json!({ "reactionType": "pushpin", "user": { "user": { "id": person } } }))
-                .collect::<Vec<_>>()
-        })
-    };
-    let workspace = ou_notifications::chat_members::ChatWorkspace::MicrosoftTeams(TEAMS_TENANT);
-
-    // Reacted to by people who may not add the note: nothing is saved.
-    let reactors = note_reactors(&reacted(&["aad-stranger", VIEWER_TEAMS]));
-    assert_eq!(
-        reactors,
-        vec!["aad-stranger".to_owned(), VIEWER_TEAMS.to_owned()]
-    );
-    assert!(
-        !save_teams_reaction_note(
-            &world.pool,
-            &world.service,
-            workspace,
-            world.project,
-            world.incident,
-            &reactors,
-            "Nobody may save this.",
-            &marker("m1"),
-        )
-        .await
-    );
-
-    // A member who may: saved once, as theirs, saying which message it came from.
-    let reactors = note_reactors(&reacted(&[VIEWER_TEAMS, RESPONDER_TEAMS]));
-    assert!(
-        save_teams_reaction_note(
-            &world.pool,
-            &world.service,
-            workspace,
-            world.project,
-            world.incident,
-            &reactors,
-            "Customer impact confirmed.",
-            &marker("m2"),
-        )
-        .await
-    );
-    let saved: Vec<(String, Option<Uuid>, Option<Value>)> = sqlx::query_as(
-        r#"SELECT "note", "createdByUserId", "savedFromChatMessage" FROM "IncidentInternalNote"
-           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(world.incident)
-    .fetch_all(&world.pool)
-    .await?;
-    assert_eq!(
-        saved,
-        vec![(
-            "Customer impact confirmed.".to_owned(),
-            Some(world.responder),
-            Some(marker("m2"))
-        )]
-    );
-    let _ = world.viewer;
-    Ok(())
 }

@@ -1915,7 +1915,7 @@ echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/Wit
 
 PostgreSQL 可能有响应，而 OneUptime 的查询却失败：OneUptime 自己连接池中的每个连接都被缓慢或被阻塞的查询占用，因此每个查询都在等待连接并失败。这时 OneUptime 健康状况会在连接池之外打开一个自己的连接，并指出 PostgreSQL 有响应但连接池已满。它的 PostgreSQL 锁等待和长事务会指出碍事的会话：请先结束这些会话。在检查开始和结束时都已满、并有查询在等待的连接池，即使其查询仍能通过，也值得一看。
 
-每个容器的连接池包含 `DATABASE_MAX_OPEN_CONNECTIONS` 个连接，默认 20 个。如果 OneUptime 需要更多，请在 `config.env` 中调高它，但不超过 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`，默认 500），并为每个容器的连接池留出余量，然后运行 `npm start`。
+每个容器的连接池包含 `DATABASE_MAX_OPEN_CONNECTIONS` 个连接，默认 50 个。如果 OneUptime 需要更多，请在 `config.env` 中调高它，但不超过 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`，默认 500），并为每个容器的连接池留出余量，然后运行 `npm start`。
 :::
 
 :::details PostgreSQL 的磁盘快满了

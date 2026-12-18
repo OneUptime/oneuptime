@@ -57,6 +57,20 @@ impl PgBaseModelStore {
         Ok((grant, props))
     }
 
+    /// Refuses a step of a run with the default permissions that writes what a code repository's
+    /// Runner runs (`assertWorkflowDoesNotWriteWhatRunnersRun`).
+    fn hold_runner_work(
+        table: &PgTableDescriptor,
+        write: StepWrite,
+        grant: &RunAsGrant,
+        data: &Map<String, Value>,
+    ) -> Result<(), WorkflowError> {
+        match crate::principal::runner_work_refusal(table.table_name, write, grant, data) {
+            Some(refusal) => Err(WorkflowError::NotAuthorized(refusal)),
+            None => Ok(()),
+        }
+    }
+
     /// Refuses `write` to `table` when the run's caller may not make it.
     fn hold_write(
         table: &PgTableDescriptor,
@@ -259,6 +273,7 @@ impl BaseModelStore for PgBaseModelStore {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Create, &grant)?;
+        Self::hold_runner_work(table, StepWrite::Create, &grant, &data)?;
         self.hold_to_private_records(table, &data).await?;
         let template_id_to_stamp = misc_data_props
             .get("createdIncidentTemplateId")
@@ -310,6 +325,7 @@ impl BaseModelStore for PgBaseModelStore {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
+        Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
         let fetch_limit = skip.saturating_add(limit);
         let all_ids = self
             .reachable_ids(table, &props, query, fetch_limit)
@@ -519,6 +535,7 @@ impl BaseModelStore for PgBaseModelStore {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
+        Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
         let ids = self.reachable_ids(table, &props, query, limit).await?;
         if ids.is_empty() {
             return Ok(Vec::new());

@@ -221,7 +221,7 @@ async fn apply_record_move(
         .await
         .map_err(|error| {
             tracing::warn!(error = %error, "Could not read a project's states for a chat action.");
-            ChatRefusal::Said(TRY_AGAIN_MESSAGE.to_owned())
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
         })?;
     let Some((state_id, state_name)) = state else {
         return Err(ChatRefusal::Said(mv.missing_state.to_owned()));
