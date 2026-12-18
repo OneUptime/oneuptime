@@ -1009,6 +1009,21 @@ impl VercelBilling<'_> {
         Ok(rows.iter().filter_map(purchase_of).collect())
     }
 
+    /// The production domain of a Vercel project of the installation, as Vercel lists the
+    /// project's domains (`lookUpProductionDomain`; the integration's "Projects: Read" scope):
+    /// `None` while it has none.
+    pub(crate) async fn production_domain(
+        &self,
+        installation_id: &str,
+        vercel_project_id: &str,
+    ) -> Result<Option<String>, String> {
+        let installation = self.find_installation(installation_id).await?;
+        let not_on_record = format!("Vercel installation {installation_id} is not on record.");
+        let credentials = self.credentials(&installation.ok_or(not_on_record)?)?;
+        let domain = self.api.production_domain(&credentials, vercel_project_id);
+        domain.await.map_err(vercel_said)
+    }
+
     /// The token OneUptime calls Vercel with for this installation (`getCredentials`).
     fn credentials(&self, installation: &VercelInstallation) -> Result<VercelCredentials, String> {
         let stored = installation
@@ -1213,6 +1228,43 @@ impl VercelBilling<'_> {
         let resource = &purchase.external_subscription_id;
         if let Err(err) = self.api.delete_resource(&credentials, resource).await {
             tracing::error!("Could not delete Vercel resource {resource} (installation {installation_id}) after its OneUptime project was deleted. Delete it in the team's Vercel dashboard: {}", err.message);
+        }
+        Ok(())
+    }
+
+    /// Its project was moved to the plan `plan_id` in OneUptime: the resource's plan on Vercel
+    /// follows, and Vercel is told the resource changed, so the team's dashboard shows it
+    /// (`VercelMarketplaceResources.onPlanChanged`). A change Vercel asked for itself is on the
+    /// purchase already, and nothing is sent back; nor for a plan Vercel does not sell (one
+    /// priced by agreement). Telling Vercel is best effort.
+    pub async fn on_plan_changed(&self, project_id: Uuid, plan_id: &str) -> Result<(), String> {
+        let row = sqlx::query(select_purchases!(
+            r#""projectId" = $1 AND "marketplace" = 'Vercel' AND "status" IS DISTINCT FROM 'Cancelled' LIMIT 1"#
+        ))
+        .bind(project_id)
+        .fetch_optional(self.marketplace.pool)
+        .await
+        .map_err(said)?;
+        let Some(purchase) = row.as_ref().and_then(purchase_of) else {
+            return Ok(());
+        };
+        let Some(vercel_plan) = vercel_plan_id_of(self.marketplace.plans, plan_id) else {
+            return Ok(());
+        };
+        if purchase.external_plan_id.as_deref() == Some(vercel_plan.as_str()) {
+            return Ok(());
+        }
+        let facts = MarketplacePurchaseFacts {
+            external_plan_id: Some(vercel_plan),
+            ..MarketplacePurchaseFacts::default()
+        };
+        self.marketplace
+            .update_purchase(&purchase, &facts, None)
+            .await?;
+        let installation_id = purchase.external_customer_id.as_deref().unwrap_or_default();
+        let resource = &purchase.external_subscription_id;
+        if let Err(err) = self.tell_resource_changed(installation_id, resource).await {
+            tracing::error!("Could not tell Vercel that resource {resource} changed. {err}");
         }
         Ok(())
     }
