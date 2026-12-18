@@ -408,11 +408,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    not_run(
-        "NetworkControllerConnection:AddDevices",
-        14515,
-        "Added the chosen controller devices as network devices; the route adds them itself, and the job here only stamped a time.",
-    ),
     partial(
         "NetworkControllerConnection:Read",
         14515,

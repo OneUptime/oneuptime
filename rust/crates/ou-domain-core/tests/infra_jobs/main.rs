@@ -7,6 +7,7 @@ mod alert_policies;
 mod auto_import;
 mod branding;
 mod connection_tests;
+mod controller_device_add;
 mod discovered_device_age_out;
 mod discovered_inventory;
 mod discovery_imports;
