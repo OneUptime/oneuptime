@@ -10,6 +10,9 @@ pub use ou_telemetry::billable::{
     TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES, TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
     TELEMETRY_INGESTION_BUDGET_METRIC_NAMES, TELEMETRY_USAGE_METRIC_NAMES,
 };
+/// The attribute an exception row says where it was found under, and the source the logs
+/// ingest writes in it: the ingest's own, so what it writes and what is billed cannot disagree.
+pub use ou_telemetry::billable::{EXCEPTION_SOURCE_ATTRIBUTE, EXCEPTION_SOURCE_LOG};
 use std::fmt;
 
 /// A product usage is counted for (`TELEMETRY_USAGE_PRODUCT_TYPES`).
@@ -127,13 +130,6 @@ pub const TELEMETRY_PRICE_RETENTION_IN_DAYS: f64 = 15.0;
 /// The fewest days telemetry but session replay is billed for, however
 /// briefly it is kept (`TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS`).
 pub const TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS: i64 = 7;
-
-/// The attribute an exception row says where it was found under
-/// (`EXCEPTION_SOURCE_ATTRIBUTE`).
-pub const EXCEPTION_SOURCE_ATTRIBUTE: &str = "exception.source";
-
-/// An exception found in a log (`ExceptionSource.Log`).
-pub const EXCEPTION_SOURCE_LOG: &str = "log";
 
 /// The rows a scan reads by one attribute (`TelemetryUsageAttributeFilter`):
 /// those whose `attributes` hold `value` under `key` (`is_equal`), or every

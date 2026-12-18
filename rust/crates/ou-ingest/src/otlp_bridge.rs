@@ -29,6 +29,7 @@ use ou_telemetry::auth::{
 use ou_telemetry::correlation::extract_resource_entity_keys;
 use ou_telemetry::exception::extract_exceptions_from_span;
 use ou_telemetry::ingest_refusals::count_budget_refusal;
+use ou_telemetry::key_refusals::RefusedKey;
 use ou_telemetry::otlp_codec::{
     log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, AnyValue, KeyValue,
     OtlpLogsRequest, OtlpMetricsRequest, OtlpProfilesRequest, OtlpResource, OtlpTracesRequest,
@@ -247,7 +248,11 @@ pub async fn count_batch(
     match (decided, over_budget) {
         (Ok(charge), _) => Ok(Some(BatchCount { bytes, charge })),
         (Err(refusal), OverBudget::Refused(surface)) => {
-            count_budget_refusal(surface, signal, &refusal);
+            let key = RefusedKey {
+                project_id,
+                ingestion_key_id,
+            };
+            count_budget_refusal(Some(key), surface, signal, &refusal);
             Err(budget_refusal_response(&refusal))
         }
         (Err(_), OverBudget::Dropped) => {

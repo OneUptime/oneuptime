@@ -17,8 +17,10 @@
 //! - `SecurityCaseNote`, `SecurityCaseTask`, `SecurityCaseEvidence`: [`security_case_note`],
 //!   [`security_case_task`], [`security_case_evidence`], their changes on the case's timeline
 //!   ([`security_case_lines`]).
-//! - `SecurityCasePullRequest`: [`security_case_pull_request`], a pull request linked to a case
-//!   as its fix, read through its repository (`ou_code_host::linked_pull_requests`).
+//! - `SecurityCasePullRequest` and `DataSecurityIssuePullRequest`: [`security_case_pull_request`]
+//!   and [`data_security_issue_pull_request`], a pull request linked to a case or to a Data
+//!   Security issue as its fix, read through its repository (`ou_code_host::linked_pull_requests`)
+//!   by what both share ([`pull_request_links`]).
 //! - `SecurityEntityCriticality`, `SecurityProtectedEntity`: [`security_entity_criticality`],
 //!   [`security_protected_entity`].
 //! - `SecurityBlockEnforcement` (its read): [`security_block_enforcement`].
@@ -37,6 +39,9 @@
 //!   by the project's rules as Node's engines give them ([`label_owner_rules`],
 //!   [`rule_criteria`]), and a probe's stores made due at once ([`probe_stores`]).
 //! - `DataSecurityIssue`: [`data_security_issue`].
+//! - `SecurityEventDestination`, `SecurityEventConnection`: [`security_event_destination`],
+//!   [`security_event_connection`], the addresses their forms name held to what the server may
+//!   reach ([`egress`]).
 //! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`:
 //!   [`security_record_hooks`].
 //! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
@@ -56,6 +61,7 @@ pub mod data_security_check_setting;
 pub mod data_security_compliance_setting;
 pub mod data_security_custom_data_type;
 pub mod data_security_issue;
+pub mod data_security_issue_pull_request;
 pub mod data_security_jobs;
 pub mod data_security_residency_rule;
 pub mod data_security_setting;
@@ -64,9 +70,11 @@ pub mod data_store;
 pub mod data_store_finding;
 pub mod detection_rule;
 pub mod detection_rule_exception;
+pub mod egress;
 pub mod label_owner_rules;
 pub mod network_address_block;
 pub mod probe_stores;
+pub mod pull_request_links;
 pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
@@ -85,6 +93,8 @@ pub mod security_case_pull_request;
 pub mod security_case_step_checks;
 pub mod security_case_task;
 pub mod security_entity_criticality;
+pub mod security_event_connection;
+pub mod security_event_destination;
 pub mod security_hunt;
 pub mod security_log_source;
 pub mod security_protected_entity;
@@ -104,6 +114,7 @@ use data_security_check_setting::DataSecurityCheckSettingHooks;
 use data_security_compliance_setting::DataSecurityComplianceSettingHooks;
 use data_security_custom_data_type::DataSecurityCustomDataTypeHooks;
 use data_security_issue::DataSecurityIssueHooks;
+use data_security_issue_pull_request::DataSecurityIssuePullRequestHooks;
 use data_security_residency_rule::DataSecurityResidencyRuleHooks;
 use data_security_setting::DataSecuritySettingHooks;
 use data_source::DataSourceHooks;
@@ -122,6 +133,8 @@ use security_case_note::SecurityCaseNoteHooks;
 use security_case_pull_request::SecurityCasePullRequestHooks;
 use security_case_task::SecurityCaseTaskHooks;
 use security_entity_criticality::SecurityEntityCriticalityHooks;
+use security_event_connection::SecurityEventConnectionHooks;
+use security_event_destination::SecurityEventDestinationHooks;
 use security_hunt::SecurityHuntHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
@@ -167,6 +180,10 @@ pub fn register_model_hooks(
         Arc::new(SecurityCasePullRequestHooks::new(deps.clone())),
     )?;
     registry.register(
+        "DataSecurityIssuePullRequest",
+        Arc::new(DataSecurityIssuePullRequestHooks::new(deps.clone())),
+    )?;
+    registry.register(
         "SecurityEntityCriticality",
         Arc::new(SecurityEntityCriticalityHooks::new(deps.clone())),
     )?;
@@ -181,6 +198,14 @@ pub fn register_model_hooks(
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
+    )?;
+    registry.register(
+        "SecurityEventDestination",
+        Arc::new(SecurityEventDestinationHooks::default()),
+    )?;
+    registry.register(
+        "SecurityEventConnection",
+        Arc::new(SecurityEventConnectionHooks::new(deps.clone())),
     )?;
     registry.register_additional(
         "SecurityCase",

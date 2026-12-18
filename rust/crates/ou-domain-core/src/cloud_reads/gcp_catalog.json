@@ -1,0 +1,1025 @@
+{
+ "alignmentPeriodSeconds": 60,
+ "opsAgent": "ops-agent",
+ "resourceTypes": [
+  "gce_instance",
+  "cloudsql_database",
+  "gcs_bucket",
+  "https_lb_rule",
+  "internal_http_lb_rule",
+  "cloud_run_revision",
+  "cloud_run_job",
+  "cloud_function",
+  "pubsub_subscription",
+  "pubsub_topic",
+  "redis_instance",
+  "spanner_instance",
+  "cloud_tasks_queue",
+  "gae_app",
+  "nat_gateway",
+  "vpn_gateway",
+  "filestore_instance"
+ ],
+ "probeMetrics": [
+  "compute.googleapis.com/instance/cpu/utilization",
+  "cloudsql.googleapis.com/database/cpu/utilization",
+  "storage.googleapis.com/api/request_count",
+  "loadbalancing.googleapis.com/https/request_count",
+  "loadbalancing.googleapis.com/https/internal/request_count",
+  "run.googleapis.com/request_count",
+  "run.googleapis.com/job/completed_execution_count",
+  "cloudfunctions.googleapis.com/function/execution_count",
+  "pubsub.googleapis.com/subscription/num_undelivered_messages",
+  "pubsub.googleapis.com/topic/message_sizes_count",
+  "redis.googleapis.com/stats/memory/usage_ratio",
+  "spanner.googleapis.com/instance/cpu/utilization",
+  "cloudtasks.googleapis.com/queue/depth",
+  "appengine.googleapis.com/http/server/response_count",
+  "router.googleapis.com/nat/sent_bytes_count",
+  "vpn.googleapis.com/tunnel_established",
+  "file.googleapis.com/nfs/server/used_bytes_percent"
+ ],
+ "readMetrics": [
+  {
+   "metricType": "compute.googleapis.com/instance/cpu/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "compute.googleapis.com/instance/cpu/utilization",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/network/received_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "compute.googleapis.com/instance/network/received_bytes_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/network/sent_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "compute.googleapis.com/instance/network/sent_bytes_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "agent.googleapis.com/memory/percent_used",
+   "aligner": "ALIGN_MEAN",
+   "unit": "%",
+   "group": "memory",
+   "metricLabels": {
+    "state": "used"
+   },
+   "reportedBy": "ops-agent",
+   "storedName": "agent.googleapis.com/memory/percent_used",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "agent.googleapis.com/disk/percent_used",
+   "aligner": "ALIGN_MEAN",
+   "unit": "%",
+   "group": "storage",
+   "metricLabels": {
+    "state": "used"
+   },
+   "reportedBy": "ops-agent",
+   "storedName": "agent.googleapis.com/disk/percent_used",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/memory/balloon/ram_used",
+   "aligner": "ALIGN_MEAN",
+   "unit": "By",
+   "group": "memory",
+   "storedName": "compute.googleapis.com/instance/memory/balloon/ram_used",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/disk/read_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "storage",
+   "storedName": "compute.googleapis.com/instance/disk/read_bytes_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/disk/write_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "storage",
+   "storedName": "compute.googleapis.com/instance/disk/write_bytes_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/disk/read_ops_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "storage",
+   "storedName": "compute.googleapis.com/instance/disk/read_ops_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/instance/disk/write_ops_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "storage",
+   "storedName": "compute.googleapis.com/instance/disk/write_ops_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "compute.googleapis.com/firewall/dropped_packets_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "network",
+   "storedName": "compute.googleapis.com/firewall/dropped_packets_count",
+   "resourceTypes": [
+    "gce_instance"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/cpu/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "cloudsql.googleapis.com/database/cpu/utilization",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/memory/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "memory",
+   "storedName": "cloudsql.googleapis.com/database/memory/utilization",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/disk/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "storage",
+   "storedName": "cloudsql.googleapis.com/database/disk/utilization",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/network/connections",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "connections",
+   "storedName": "cloudsql.googleapis.com/database/network/connections",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/up",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "availability",
+   "storedName": "cloudsql.googleapis.com/database/up",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/disk/bytes_used",
+   "aligner": "ALIGN_MEAN",
+   "unit": "By",
+   "group": "storage",
+   "storedName": "cloudsql.googleapis.com/database/disk/bytes_used",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/disk/read_ops_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "storage",
+   "storedName": "cloudsql.googleapis.com/database/disk/read_ops_count",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/disk/write_ops_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "storage",
+   "storedName": "cloudsql.googleapis.com/database/disk/write_ops_count",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/network/received_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "cloudsql.googleapis.com/database/network/received_bytes_count",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/network/sent_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "cloudsql.googleapis.com/database/network/sent_bytes_count",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "cloudsql.googleapis.com/database/replication/replica_lag",
+   "aligner": "ALIGN_MAX",
+   "unit": "s",
+   "group": "replication",
+   "storedName": "cloudsql.googleapis.com/database/replication/replica_lag",
+   "resourceTypes": [
+    "cloudsql_database"
+   ]
+  },
+  {
+   "metricType": "storage.googleapis.com/api/request_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "storage.googleapis.com/api/request_count",
+   "resourceTypes": [
+    "gcs_bucket"
+   ]
+  },
+  {
+   "metricType": "storage.googleapis.com/storage/total_bytes",
+   "aligner": "ALIGN_MEAN",
+   "unit": "By",
+   "group": "storage",
+   "storedName": "storage.googleapis.com/storage/total_bytes",
+   "resourceTypes": [
+    "gcs_bucket"
+   ]
+  },
+  {
+   "metricType": "storage.googleapis.com/storage/object_count",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "storage",
+   "storedName": "storage.googleapis.com/storage/object_count",
+   "resourceTypes": [
+    "gcs_bucket"
+   ]
+  },
+  {
+   "metricType": "loadbalancing.googleapis.com/https/request_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "loadbalancing.googleapis.com/https/request_count",
+   "resourceTypes": [
+    "https_lb_rule"
+   ]
+  },
+  {
+   "metricType": "loadbalancing.googleapis.com/https/total_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "loadbalancing.googleapis.com/https/total_latencies",
+   "resourceTypes": [
+    "https_lb_rule"
+   ]
+  },
+  {
+   "metricType": "loadbalancing.googleapis.com/https/backend_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "loadbalancing.googleapis.com/https/backend_latencies",
+   "resourceTypes": [
+    "https_lb_rule"
+   ]
+  },
+  {
+   "metricType": "loadbalancing.googleapis.com/https/internal/request_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "loadbalancing.googleapis.com/https/internal/request_count",
+   "resourceTypes": [
+    "internal_http_lb_rule"
+   ]
+  },
+  {
+   "metricType": "loadbalancing.googleapis.com/https/internal/total_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "loadbalancing.googleapis.com/https/internal/total_latencies",
+   "resourceTypes": [
+    "internal_http_lb_rule"
+   ]
+  },
+  {
+   "metricType": "loadbalancing.googleapis.com/https/internal/backend_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "loadbalancing.googleapis.com/https/internal/backend_latencies",
+   "resourceTypes": [
+    "internal_http_lb_rule"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/request_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "run.googleapis.com/request_count",
+   "resourceTypes": [
+    "cloud_run_revision"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/request_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "run.googleapis.com/request_latencies",
+   "resourceTypes": [
+    "cloud_run_revision"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/container/instance_count",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "run.googleapis.com/container/instance_count",
+   "resourceTypes": [
+    "cloud_run_revision"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/container/cpu/utilizations",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "run.googleapis.com/container/cpu/utilizations",
+   "resourceTypes": [
+    "cloud_run_revision",
+    "cloud_run_job"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/container/memory/utilizations",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "1",
+   "group": "memory",
+   "storedName": "run.googleapis.com/container/memory/utilizations",
+   "resourceTypes": [
+    "cloud_run_revision",
+    "cloud_run_job"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/container/max_request_concurrencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "1",
+   "group": "traffic",
+   "storedName": "run.googleapis.com/container/max_request_concurrencies",
+   "resourceTypes": [
+    "cloud_run_revision"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/container/billable_instance_time",
+   "aligner": "ALIGN_RATE",
+   "unit": "s/s",
+   "group": "compute",
+   "storedName": "run.googleapis.com/container/billable_instance_time",
+   "resourceTypes": [
+    "cloud_run_revision"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/job/completed_execution_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "run.googleapis.com/job/completed_execution_count",
+   "resourceTypes": [
+    "cloud_run_job"
+   ]
+  },
+  {
+   "metricType": "run.googleapis.com/job/running_executions",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "traffic",
+   "storedName": "run.googleapis.com/job/running_executions",
+   "resourceTypes": [
+    "cloud_run_job"
+   ]
+  },
+  {
+   "metricType": "cloudfunctions.googleapis.com/function/execution_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "cloudfunctions.googleapis.com/function/execution_count",
+   "resourceTypes": [
+    "cloud_function"
+   ]
+  },
+  {
+   "metricType": "cloudfunctions.googleapis.com/function/execution_times",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ns",
+   "group": "latency",
+   "storedName": "cloudfunctions.googleapis.com/function/execution_times",
+   "resourceTypes": [
+    "cloud_function"
+   ]
+  },
+  {
+   "metricType": "cloudfunctions.googleapis.com/function/user_memory_bytes",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "By",
+   "group": "memory",
+   "storedName": "cloudfunctions.googleapis.com/function/user_memory_bytes",
+   "resourceTypes": [
+    "cloud_function"
+   ]
+  },
+  {
+   "metricType": "cloudfunctions.googleapis.com/function/active_instances",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "cloudfunctions.googleapis.com/function/active_instances",
+   "resourceTypes": [
+    "cloud_function"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/subscription/num_undelivered_messages",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "backlog",
+   "storedName": "pubsub.googleapis.com/subscription/num_undelivered_messages",
+   "resourceTypes": [
+    "pubsub_subscription"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/subscription/oldest_unacked_message_age",
+   "aligner": "ALIGN_MAX",
+   "unit": "s",
+   "group": "backlog",
+   "storedName": "pubsub.googleapis.com/subscription/oldest_unacked_message_age",
+   "resourceTypes": [
+    "pubsub_subscription"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/subscription/sent_message_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "pubsub.googleapis.com/subscription/sent_message_count",
+   "resourceTypes": [
+    "pubsub_subscription"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/subscription/ack_message_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "pubsub.googleapis.com/subscription/ack_message_count",
+   "resourceTypes": [
+    "pubsub_subscription"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/subscription/expired_ack_deadlines_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "errors",
+   "storedName": "pubsub.googleapis.com/subscription/expired_ack_deadlines_count",
+   "resourceTypes": [
+    "pubsub_subscription"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/subscription/dead_letter_message_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "errors",
+   "storedName": "pubsub.googleapis.com/subscription/dead_letter_message_count",
+   "resourceTypes": [
+    "pubsub_subscription"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/topic/message_sizes",
+   "aligner": "ALIGN_SUM",
+   "unit": "1",
+   "group": "traffic",
+   "readAs": "count",
+   "storedName": "pubsub.googleapis.com/topic/message_sizes_count",
+   "resourceTypes": [
+    "pubsub_topic"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/topic/send_request_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "pubsub.googleapis.com/topic/send_request_count",
+   "resourceTypes": [
+    "pubsub_topic"
+   ]
+  },
+  {
+   "metricType": "pubsub.googleapis.com/topic/message_sizes",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "By",
+   "group": "traffic",
+   "storedName": "pubsub.googleapis.com/topic/message_sizes",
+   "resourceTypes": [
+    "pubsub_topic"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/memory/usage_ratio",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "memory",
+   "storedName": "redis.googleapis.com/stats/memory/usage_ratio",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/clients/connected",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "connections",
+   "storedName": "redis.googleapis.com/clients/connected",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/memory/system_memory_usage_ratio",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "memory",
+   "storedName": "redis.googleapis.com/stats/memory/system_memory_usage_ratio",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/cache_hit_ratio",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "cache",
+   "storedName": "redis.googleapis.com/stats/cache_hit_ratio",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/evicted_keys",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "cache",
+   "storedName": "redis.googleapis.com/stats/evicted_keys",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/keyspace/keys",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "cache",
+   "storedName": "redis.googleapis.com/keyspace/keys",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/cpu_utilization",
+   "aligner": "ALIGN_RATE",
+   "unit": "s{CPU}/s",
+   "group": "compute",
+   "storedName": "redis.googleapis.com/stats/cpu_utilization",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/reject_connections_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "errors",
+   "storedName": "redis.googleapis.com/stats/reject_connections_count",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/stats/network_traffic",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "redis.googleapis.com/stats/network_traffic",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "redis.googleapis.com/replication/master/slaves/lag",
+   "aligner": "ALIGN_MAX",
+   "unit": "s",
+   "group": "replication",
+   "storedName": "redis.googleapis.com/replication/master/slaves/lag",
+   "resourceTypes": [
+    "redis_instance"
+   ]
+  },
+  {
+   "metricType": "spanner.googleapis.com/instance/cpu/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "spanner.googleapis.com/instance/cpu/utilization",
+   "resourceTypes": [
+    "spanner_instance"
+   ]
+  },
+  {
+   "metricType": "spanner.googleapis.com/instance/cpu/smoothed_utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "spanner.googleapis.com/instance/cpu/smoothed_utilization",
+   "resourceTypes": [
+    "spanner_instance"
+   ]
+  },
+  {
+   "metricType": "spanner.googleapis.com/instance/storage/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "storage",
+   "storedName": "spanner.googleapis.com/instance/storage/utilization",
+   "resourceTypes": [
+    "spanner_instance"
+   ]
+  },
+  {
+   "metricType": "spanner.googleapis.com/instance/storage/used_bytes",
+   "aligner": "ALIGN_MEAN",
+   "unit": "By",
+   "group": "storage",
+   "storedName": "spanner.googleapis.com/instance/storage/used_bytes",
+   "resourceTypes": [
+    "spanner_instance"
+   ]
+  },
+  {
+   "metricType": "spanner.googleapis.com/api/request_count",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "spanner.googleapis.com/api/request_count",
+   "resourceTypes": [
+    "spanner_instance"
+   ]
+  },
+  {
+   "metricType": "spanner.googleapis.com/api/request_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "s",
+   "group": "latency",
+   "storedName": "spanner.googleapis.com/api/request_latencies",
+   "resourceTypes": [
+    "spanner_instance"
+   ]
+  },
+  {
+   "metricType": "cloudtasks.googleapis.com/queue/depth",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "backlog",
+   "storedName": "cloudtasks.googleapis.com/queue/depth",
+   "resourceTypes": [
+    "cloud_tasks_queue"
+   ]
+  },
+  {
+   "metricType": "cloudtasks.googleapis.com/queue/task_attempt_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "cloudtasks.googleapis.com/queue/task_attempt_count",
+   "resourceTypes": [
+    "cloud_tasks_queue"
+   ]
+  },
+  {
+   "metricType": "cloudtasks.googleapis.com/queue/task_attempt_delays",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "cloudtasks.googleapis.com/queue/task_attempt_delays",
+   "resourceTypes": [
+    "cloud_tasks_queue"
+   ]
+  },
+  {
+   "metricType": "appengine.googleapis.com/http/server/response_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "traffic",
+   "storedName": "appengine.googleapis.com/http/server/response_count",
+   "resourceTypes": [
+    "gae_app"
+   ]
+  },
+  {
+   "metricType": "appengine.googleapis.com/http/server/response_latencies",
+   "aligner": "ALIGN_PERCENTILE_95",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "appengine.googleapis.com/http/server/response_latencies",
+   "resourceTypes": [
+    "gae_app"
+   ]
+  },
+  {
+   "metricType": "appengine.googleapis.com/system/instance_count",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "appengine.googleapis.com/system/instance_count",
+   "resourceTypes": [
+    "gae_app"
+   ]
+  },
+  {
+   "metricType": "appengine.googleapis.com/system/cpu/utilization",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "compute",
+   "storedName": "appengine.googleapis.com/system/cpu/utilization",
+   "resourceTypes": [
+    "gae_app"
+   ]
+  },
+  {
+   "metricType": "appengine.googleapis.com/system/memory/usage",
+   "aligner": "ALIGN_MEAN",
+   "unit": "By",
+   "group": "memory",
+   "storedName": "appengine.googleapis.com/system/memory/usage",
+   "resourceTypes": [
+    "gae_app"
+   ]
+  },
+  {
+   "metricType": "router.googleapis.com/nat/sent_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "router.googleapis.com/nat/sent_bytes_count",
+   "resourceTypes": [
+    "nat_gateway"
+   ]
+  },
+  {
+   "metricType": "router.googleapis.com/nat/received_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "router.googleapis.com/nat/received_bytes_count",
+   "resourceTypes": [
+    "nat_gateway"
+   ]
+  },
+  {
+   "metricType": "router.googleapis.com/nat/open_connections",
+   "aligner": "ALIGN_MAX",
+   "unit": "{connection}",
+   "group": "connections",
+   "storedName": "router.googleapis.com/nat/open_connections",
+   "resourceTypes": [
+    "nat_gateway"
+   ]
+  },
+  {
+   "metricType": "router.googleapis.com/nat/new_connections_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "{connection}/s",
+   "group": "connections",
+   "storedName": "router.googleapis.com/nat/new_connections_count",
+   "resourceTypes": [
+    "nat_gateway"
+   ]
+  },
+  {
+   "metricType": "router.googleapis.com/nat/port_usage",
+   "aligner": "ALIGN_MAX",
+   "unit": "{port}",
+   "group": "connections",
+   "storedName": "router.googleapis.com/nat/port_usage",
+   "resourceTypes": [
+    "nat_gateway"
+   ]
+  },
+  {
+   "metricType": "router.googleapis.com/nat/dropped_sent_packets_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "{packet}/s",
+   "group": "errors",
+   "storedName": "router.googleapis.com/nat/dropped_sent_packets_count",
+   "resourceTypes": [
+    "nat_gateway"
+   ]
+  },
+  {
+   "metricType": "vpn.googleapis.com/tunnel_established",
+   "aligner": "ALIGN_MEAN",
+   "unit": "1",
+   "group": "availability",
+   "storedName": "vpn.googleapis.com/tunnel_established",
+   "resourceTypes": [
+    "vpn_gateway"
+   ]
+  },
+  {
+   "metricType": "vpn.googleapis.com/network/sent_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "vpn.googleapis.com/network/sent_bytes_count",
+   "resourceTypes": [
+    "vpn_gateway"
+   ]
+  },
+  {
+   "metricType": "vpn.googleapis.com/network/received_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "network",
+   "storedName": "vpn.googleapis.com/network/received_bytes_count",
+   "resourceTypes": [
+    "vpn_gateway"
+   ]
+  },
+  {
+   "metricType": "vpn.googleapis.com/network/dropped_sent_packets_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "errors",
+   "storedName": "vpn.googleapis.com/network/dropped_sent_packets_count",
+   "resourceTypes": [
+    "vpn_gateway"
+   ]
+  },
+  {
+   "metricType": "vpn.googleapis.com/network/dropped_received_packets_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "1/s",
+   "group": "errors",
+   "storedName": "vpn.googleapis.com/network/dropped_received_packets_count",
+   "resourceTypes": [
+    "vpn_gateway"
+   ]
+  },
+  {
+   "metricType": "vpn.googleapis.com/gateway/connections",
+   "aligner": "ALIGN_MAX",
+   "unit": "1",
+   "group": "connections",
+   "storedName": "vpn.googleapis.com/gateway/connections",
+   "resourceTypes": [
+    "vpn_gateway"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/used_bytes_percent",
+   "aligner": "ALIGN_MEAN",
+   "unit": "%",
+   "group": "storage",
+   "storedName": "file.googleapis.com/nfs/server/used_bytes_percent",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/used_bytes",
+   "aligner": "ALIGN_MEAN",
+   "unit": "By",
+   "group": "storage",
+   "storedName": "file.googleapis.com/nfs/server/used_bytes",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/read_ops_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "{operation}/s",
+   "group": "storage",
+   "storedName": "file.googleapis.com/nfs/server/read_ops_count",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/write_ops_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "{operation}/s",
+   "group": "storage",
+   "storedName": "file.googleapis.com/nfs/server/write_ops_count",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/read_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "storage",
+   "storedName": "file.googleapis.com/nfs/server/read_bytes_count",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/write_bytes_count",
+   "aligner": "ALIGN_RATE",
+   "unit": "By/s",
+   "group": "storage",
+   "storedName": "file.googleapis.com/nfs/server/write_bytes_count",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/average_read_latency",
+   "aligner": "ALIGN_MEAN",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "file.googleapis.com/nfs/server/average_read_latency",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  },
+  {
+   "metricType": "file.googleapis.com/nfs/server/average_write_latency",
+   "aligner": "ALIGN_MEAN",
+   "unit": "ms",
+   "group": "latency",
+   "storedName": "file.googleapis.com/nfs/server/average_write_latency",
+   "resourceTypes": [
+    "filestore_instance"
+   ]
+  }
+ ]
+}

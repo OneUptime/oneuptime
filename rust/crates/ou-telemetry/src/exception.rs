@@ -15,11 +15,15 @@
 //! - Full 8-candidate lookup `[v1, kv1, v2, kv2, v3, kv3, v4, kv4]` + rekey map.
 //! - Log exception extraction: fingerprinted PRE-scrub, stored POST-scrub!
 
+use crate::apple_crash_match::APPLE_CRASH_REPORTER_ATTRIBUTE;
+use crate::apple_crash_register::build_signature;
 use crate::apple_crash_report::{
     get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report, AppleCrashFrame,
     AppleCrashReport,
 };
 use crate::apple_symbolication::{symbolicate_stack_trace, AppleSymbolTableSource};
+use crate::billable::{EXCEPTION_SOURCE_ATTRIBUTE, EXCEPTION_SOURCE_LOG, EXCEPTION_SOURCE_SPAN};
+use crate::mobile_app_telemetry::with_app_installation_id;
 use crate::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
     SpanItemV3,
@@ -27,10 +31,10 @@ use crate::otlp_codec::{
 use crate::stack_trace_parser::{
     clamp_str, detect_mobile_app_fault, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
-    MobileAppFaultKind, MAX_EXTRACTED_MESSAGE_LEN, MAX_LOG_BODY_PARSE_LEN,
-    MAX_STORED_STACK_TRACE_LEN,
+    MobileAppFaultKind, LOG_EVENT_NAME_ATTRIBUTE, MAX_EXTRACTED_MESSAGE_LEN,
+    MAX_LOG_BODY_PARSE_LEN, MAX_STORED_STACK_TRACE_LEN, METRICKIT_HANG_DURATION_ATTRIBUTE,
 };
-use crate::swift_demangle::to_apple_symbol_display_name;
+use crate::swift_demangle::{js_trim, to_apple_symbol_display_name};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use regex_automata::meta::Regex;
@@ -1063,6 +1067,16 @@ pub fn extract_exceptions_with_fingerprints_from_span(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
             });
 
+        // Where it was found: a span, billed with Traces (#6590). Written over whatever the
+        // emitter put under the key, so only the logs ingest can mark an occurrence as found in
+        // a log.
+        let mut attributes = span.attributes.clone();
+        attributes.insert(
+            EXCEPTION_SOURCE_ATTRIBUTE.to_string(),
+            EXCEPTION_SOURCE_SPAN.to_string(),
+        );
+        let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+
         let row = ExceptionItemV3 {
             id: Uuid::now_v7().to_string(),
             created_at: format_ch_datetime(now),
@@ -1101,8 +1115,8 @@ pub fn extract_exceptions_with_fingerprints_from_span(
                 .or_else(|| span.attributes.get("deployment.environment"))
                 .cloned(),
             parsed_frames,
-            attributes: span.attributes.clone(),
-            attribute_keys: span.attribute_keys.clone(),
+            attributes,
+            attribute_keys,
             entity_keys: span.entity_keys.clone(),
             scalar_entity_keys: span.scalar_entity_keys.clone(),
             retention_date: format_retention_date(now, retention_days),
@@ -1288,6 +1302,9 @@ pub struct LogExceptionContents {
     /// Whether the record is a mobile app's fault (Node's `getMobileAppFaultKind` of the
     /// record's attributes as the rules and pipelines left them).
     pub is_mobile_app_fault: bool,
+    /// The record's severity before the pipelines, as its occurrence keeps it (Node's
+    /// `severityText` handed to `collectExceptionFromLog`).
+    severity_text: String,
 }
 
 /// Reads the exception a log record holds across all three Node paths:
@@ -1310,6 +1327,7 @@ pub fn extract_log_exception_contents(
         arrived,
         stored,
         is_mobile_app_fault: detect_mobile_app_fault(&post_scrub_log.attributes).is_some(),
+        severity_text: pre_scrub_log.severity_text.clone(),
     })
 }
 
@@ -1368,6 +1386,7 @@ pub async fn symbolicate_log_exception(
         arrived,
         stored: found,
         is_mobile_app_fault,
+        severity_text,
     } = contents;
     let stored = symbolicated(&source, project_id, found.clone()).await;
     let arrived = if arrived.content.stack_trace == found.content.stack_trace {
@@ -1386,6 +1405,7 @@ pub async fn symbolicate_log_exception(
         arrived,
         stored,
         is_mobile_app_fault,
+        severity_text,
     }
 }
 
@@ -1427,7 +1447,10 @@ pub fn finish_log_exception(
     retention_days: i64,
 ) -> (ExceptionItemV3, OccurrenceFingerprints, Vec<String>) {
     let LogExceptionContents {
-        arrived, stored, ..
+        arrived,
+        stored,
+        severity_text,
+        ..
     } = contents;
     let arrived = arrived.content;
     let stored_content = stored.content;
@@ -1465,6 +1488,9 @@ pub fn finish_log_exception(
         }
     }
 
+    let attributes = log_exception_attributes(post_scrub_log, &severity_text, &stored_content);
+    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+
     let row = ExceptionItemV3 {
         id: Uuid::now_v7().to_string(),
         created_at: format_ch_datetime(now),
@@ -1481,12 +1507,9 @@ pub fn finish_log_exception(
         trace_id: post_scrub_log.trace_id.clone(),
         span_id: post_scrub_log.span_id.clone(),
         session_id: post_scrub_log.session_id.clone(),
-        user_id: post_scrub_log
-            .attributes
-            .get("user.id")
-            .or_else(|| post_scrub_log.attributes.get("enduser.id"))
-            .cloned()
-            .unwrap_or_default(),
+        // The user the record names, read here because the row's attributes keep none of the
+        // record's.
+        user_id: read_exception_user_id(&[&post_scrub_log.attributes]),
         duplicate_of: String::new(),
         fingerprint: fps.primary_fingerprint.clone(),
         span_name: None,
@@ -1504,14 +1527,116 @@ pub fn finish_log_exception(
             })
             .cloned(),
         parsed_frames: Some(parsed_frames),
-        attributes: post_scrub_log.attributes.clone(),
-        attribute_keys: post_scrub_log.attribute_keys.clone(),
+        attributes,
+        attribute_keys,
         entity_keys: post_scrub_log.entity_keys.clone(),
         scalar_entity_keys: post_scrub_log.scalar_entity_keys.clone(),
         retention_date: format_retention_date(now, retention_days),
     };
 
     (row, fps, stored_only)
+}
+
+/// The attribute an exception found in a log keeps its record's severity in.
+pub const LOG_SEVERITY_TEXT_ATTRIBUTE: &str = "log.severityText";
+
+/// The attributes an exception found in a log record keeps (Node's `exceptionAttributes` and
+/// `rowAttributes`, `OtelLogsIngestService.collectExceptionFromLog`). None of the record's own -
+/// the record keeps them - but:
+/// - where it was found: a log, billed with Logs beside the record (#6590);
+/// - the record's severity;
+/// - for a mobile app's crash, ANR or hang, the event it was reported as (`app.crash`,
+///   `device.anr`, `metrickit.diagnostic.hang`), so an occurrence says which it was - a crash's
+///   own exception type does not - and for an iOS hang how long it lasted, which its message,
+///   the same for every hang so that they group, leaves out;
+/// - for an iOS crash, which of KSCrash and MetricKit reported it (#9923);
+/// - and the install it happened on, from the record's resource (#9716), so a mobile app's
+///   crash-free installs count the installs of its crashes as they count their sessions.
+///
+/// `log` is the record as the rules and pipelines left it, `severity_text` its severity before
+/// the pipelines, and `stored` its exception as stored.
+fn log_exception_attributes(
+    log: &LogItemV3,
+    severity_text: &str,
+    stored: &ExceptionContent,
+) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::from([
+        (
+            EXCEPTION_SOURCE_ATTRIBUTE.to_string(),
+            EXCEPTION_SOURCE_LOG.to_string(),
+        ),
+        (
+            LOG_SEVERITY_TEXT_ATTRIBUTE.to_string(),
+            severity_text.to_string(),
+        ),
+    ]);
+    if let Some(fault) = detect_mobile_app_fault(&log.attributes) {
+        attributes.insert(
+            LOG_EVENT_NAME_ATTRIBUTE.to_string(),
+            fault.event_name.to_string(),
+        );
+        if fault.kind == MobileAppFaultKind::Hang {
+            if let Some(duration) = log.attributes.get(METRICKIT_HANG_DURATION_ATTRIBUTE) {
+                attributes.insert(
+                    METRICKIT_HANG_DURATION_ATTRIBUTE.to_string(),
+                    duration.clone(),
+                );
+            }
+        }
+        if fault.kind == MobileAppFaultKind::Crash {
+            let time_ms = i64::try_from(log.time_unix_nano / 1_000_000).unwrap_or(i64::MAX);
+            if let Some(signature) = build_signature(
+                &log.attributes,
+                &stored.stack_trace,
+                &stored.exception_type,
+                time_ms,
+            ) {
+                attributes.insert(
+                    APPLE_CRASH_REPORTER_ATTRIBUTE.to_string(),
+                    signature.reporter.as_str().to_string(),
+                );
+            }
+        }
+    }
+    with_app_installation_id(&mut attributes, &log.attributes);
+    attributes
+}
+
+/// The attributes an occurrence names its user in, the first one it carries winning
+/// (`EXCEPTION_USER_ID_ATTRIBUTE_KEYS`): the person, its older spelling, and the random id an
+/// application sends when it may not name the person.
+pub const EXCEPTION_USER_ID_ATTRIBUTE_KEYS: [&str; 3] =
+    ["user.id", "enduser.id", "enduser.pseudo.id"];
+
+/// The longest user id kept, in UTF-16 code units (`MAX_EXCEPTION_USER_ID_LENGTH`).
+pub const MAX_EXCEPTION_USER_ID_LENGTH: usize = 256;
+
+/// One attribute value as a user id: trimmed and cut, cut before trimming so a megabyte of text
+/// is never copied whole (Node's `toExceptionUserId`).
+fn to_exception_user_id(value: &str) -> String {
+    let cut = truncate_utf16(value, MAX_EXCEPTION_USER_ID_LENGTH * 2);
+    truncate_utf16(js_trim(&cut), MAX_EXCEPTION_USER_ID_LENGTH).into_owned()
+}
+
+/// The user an occurrence happened to, from its attribute bags in the order given (an exception
+/// event's, then its span's or log record's), as they are stored: each bag's own keys before any
+/// resource attribute, so a record that names its request's user wins over the user a whole
+/// process was started for. `""` when none of them names one (Node's `readExceptionUserId`).
+pub fn read_exception_user_id(bags: &[&BTreeMap<String, String>]) -> String {
+    for prefix in ["", "resource."] {
+        for bag in bags {
+            for key in EXCEPTION_USER_ID_ATTRIBUTE_KEYS {
+                let Some(value) = bag.get(&format!("{prefix}{key}")) else {
+                    continue;
+                };
+                let user_id = to_exception_user_id(value);
+                if !user_id.is_empty() {
+                    return user_id;
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 /// Extracts an `ExceptionItemV3` from a log record carrying `exception.*` attributes,
