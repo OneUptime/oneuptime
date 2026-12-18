@@ -107,7 +107,7 @@ fn is_resource_id(value: &str) -> bool {
 }
 
 /// Microsoft Entra refuses an expired client secret with AADSTS7000222.
-fn explain_expired_secret(error: CloudError) -> CloudError {
+pub(crate) fn explain_expired_secret(error: CloudError) -> CloudError {
     if format!("{} {}", error.body, error.message).contains("AADSTS7000222") {
         return CloudError {
             message: "The app's client secret has expired. Run the setup command again and paste what it prints.".to_string(),

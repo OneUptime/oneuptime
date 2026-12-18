@@ -546,7 +546,9 @@ impl MerakiClient {
         api_key: &str,
         budget: MerakiBudget,
     ) -> Result<Self, ListError> {
-        let http = reqwest::Client::builder()
+        // The certificates the server trusts, as every client of the app does (#14233): behind a
+        // proxy that inspects TLS, Meraki is reached through them.
+        let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .timeout(MERAKI_REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
