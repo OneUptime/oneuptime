@@ -32,6 +32,7 @@ members = [
     "crates/ou-realtime",
     "crates/ou-kubernetes",
     "crates/ou-databases",
+    "crates/ou-message-queues",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
     "crates/ou-ingest",

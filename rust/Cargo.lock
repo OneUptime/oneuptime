@@ -3264,6 +3264,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-message-queues"
+version = "18.8.0"
+
+[[package]]
 name = "ou-model-hooks"
 version = "18.8.0"
 dependencies = [
