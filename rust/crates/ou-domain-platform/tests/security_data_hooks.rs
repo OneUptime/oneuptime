@@ -1077,7 +1077,8 @@ async fn the_registered_hooks_refuse_a_block_whose_protection_cannot_be_read() -
     let service = service(&pool, hooks);
     let table = table_of("SecurityBlock")?;
 
-    // Unprotected IP is permitted once live PgBlockTargets reads SecurityProtectedEntity (#14476).
+    // An address nothing protects is blocked once PgBlockTargets reads what the project protects
+    // (#14476).
     let created = service
         .create(
             table,
@@ -1096,7 +1097,7 @@ async fn the_registered_hooks_refuse_a_block_whose_protection_cannot_be_read() -
         r#"INSERT INTO "SecurityProtectedEntity" (
                "_id", "projectId", "entityType", "value", "description",
                "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, 'IpRange', '203.0.113.0/24', 'Office egress', 1, 'System', NOW(), NOW())"#,
+           ) VALUES ($1, $2, 'IP Address', '203.0.113.0/24', 'Office egress', 1, 'System', NOW(), NOW())"#,
     )
     .bind(Uuid::new_v4())
     .bind(Uuid::parse_str(PROJECT)?)
@@ -1111,7 +1112,10 @@ async fn the_registered_hooks_refuse_a_block_whose_protection_cannot_be_read() -
             Vec::new(),
         )
         .await;
-    assert!(refused_protected.is_err());
+    assert_eq!(
+        refusal(refused_protected),
+        "203.0.113.42 is inside 203.0.113.0/24. 203.0.113.0/24 is on your Protected Entities list."
+    );
 
     // UnreadBlockTargets itself still fails closed when protection cannot be read.
     let ctx = HookContext {
