@@ -2088,6 +2088,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
         )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
+        )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
         .route(
@@ -2385,6 +2390,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
+        )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
         )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
