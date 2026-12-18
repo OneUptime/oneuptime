@@ -68,6 +68,7 @@ use crate::llm::{
     LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmError, LlmType,
     SystemDnsLookup, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
+use crate::llm_context_window;
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
 };
@@ -5843,7 +5844,9 @@ async fn code_fix_llm_completion(
         } else {
             answer.tool_calls.unwrap_or_default()
         };
-        let mut reply = code_fix_completion_answer(answer.content, tool_calls);
+        let context_window_tokens = code_fix_context_window(&state, &answer.llm_log).await;
+        let mut reply =
+            code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
         if let Some(hold) = &hold {
             hold.tell(&mut reply, call_tokens, output_tokens);
         }
@@ -5902,7 +5905,16 @@ async fn code_fix_llm_completion(
     } else {
         resp.tool_calls.unwrap_or_default()
     };
-    let mut reply = code_fix_completion_answer(resp.content, tool_calls);
+    let context_window_tokens = llm_context_window::context_window_tokens(
+        Some(llm_context_window::llm_type_name(
+            state.default_provider.llm_type,
+        )),
+        resp.model_name
+            .as_deref()
+            .or(state.default_provider.model_name.as_deref()),
+        None,
+    );
+    let mut reply = code_fix_completion_answer(resp.content, tool_calls, context_window_tokens);
     if let Some(hold) = &hold {
         hold.tell(&mut reply, call_tokens, usage.completion_tokens);
     }
@@ -6055,7 +6067,43 @@ const CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL: u32 = 16_384;
 
 /// The answer of `/ai-agent-data/llm-completion`: Node's `stopReason` is `tool_use` when the
 /// model asked for tools and `stop` otherwise.
-fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> Value {
+/// The window of the model a code-fix call went to (`CodeFixAgentCompletion.getContextWindowTokens`,
+/// `LLMContextWindow`): by the AI Log's provider type and model - an Ollama provider's by the
+/// `num_ctx` of its own Additional Parameters, read from it with any type the log lacks. None
+/// when OneUptime cannot tell: the worker keeps its default size.
+async fn code_fix_context_window(state: &AiState, log: &LlmLogRecord) -> Option<u64> {
+    let needs_provider = log
+        .llm_type
+        .as_deref()
+        .is_none_or(|llm_type| llm_type == "Ollama");
+    let provider = match (&state.llm_provider_store, log.llm_provider_id) {
+        (Some(store), Some(id)) if needs_provider => store.provider_by_id(id).await.ok().flatten(),
+        _ => None,
+    };
+    let llm_type = log.llm_type.as_deref().or_else(|| {
+        provider
+            .as_ref()
+            .and_then(|provider| provider.llm_type.as_deref())
+    });
+    let model_name = log.model_name.as_deref().or_else(|| {
+        provider
+            .as_ref()
+            .and_then(|provider| provider.model_name.as_deref())
+    });
+    llm_context_window::context_window_tokens(
+        llm_type,
+        model_name,
+        provider
+            .as_ref()
+            .and_then(|provider| provider.additional_params.as_ref()),
+    )
+}
+
+fn code_fix_completion_answer(
+    content: String,
+    tool_calls: Vec<LLMToolCall>,
+    context_window_tokens: Option<u64>,
+) -> Value {
     let tool_calls: Vec<Value> = tool_calls
         .into_iter()
         .map(|tc| {
@@ -6080,9 +6128,9 @@ fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> 
             "content": content,
             "toolCalls": tool_calls,
         },
-        // How many tokens one request to the model may hold: this server cannot tell yet
-        // (Node's `LLMContextWindow`), so the worker keeps its default size.
-        "contextWindowTokens": null,
+        // How many tokens one request to the model may hold (`LLMContextWindow`): the worker
+        // sizes its conversation to it, and keeps its default size when it is null.
+        "contextWindowTokens": context_window_tokens,
     })
 }
 

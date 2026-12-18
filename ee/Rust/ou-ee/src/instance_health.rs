@@ -1189,7 +1189,7 @@ impl<'a> HealthNotifier<'a> {
     }
 
     /// Node's `sendInstanceHealthNotificationToMasterAdmins`: `(attempted, succeeded, failed)`.
-    async fn tell_master_admins(
+    pub(crate) async fn tell_master_admins(
         &self,
         notification: &HealthNotification,
         check: &HealthCheck,
