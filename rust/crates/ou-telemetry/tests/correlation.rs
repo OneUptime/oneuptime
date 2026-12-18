@@ -886,9 +886,16 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
             ("openstack.instance.id", "inst-99")
         ])
     )));
-    assert!(extra_keys.contains(&entity_key(
+    // A database's row is keyed by the row discovery found for the resource, never by the
+    // id it says: it is no entity the attributes name.
+    let row_key = entity_key(
         "proj-1",
         EntityType::DatabaseServer,
-        &attrs(&[("oneuptime.database.server.id", "db-srv-1")])
-    )));
+        &attrs(&[("oneuptime.database.server.id", "db-srv-1")]),
+    );
+    assert!(!extra_keys.contains(&row_key));
+    assert_eq!(
+        ou_telemetry::correlation::key_for_database_server_row("proj-1", "db-srv-1"),
+        row_key
+    );
 }

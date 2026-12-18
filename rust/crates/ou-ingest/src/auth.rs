@@ -270,8 +270,8 @@ pub enum CloudStreamRefusalReason {
     #[serde(rename = "wrong-key")]
     WrongKey,
     /// Cloud connection is switched off (`isEnabled = false`).
-    #[serde(rename = "disabled")]
-    Disabled,
+    #[serde(rename = "turned-off")]
+    TurnedOff,
     /// Project plan disallows telemetry, project is blocked, or PAYG payment required.
     #[serde(rename = "not-allowed")]
     NotAllowed,
@@ -294,7 +294,7 @@ impl CloudStreamRefusalReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WrongKey => "wrong-key",
-            Self::Disabled => "disabled",
+            Self::TurnedOff => "turned-off",
             Self::NotAllowed => "not-allowed",
             Self::Throttled => "throttled",
             Self::TooLarge => "too-large",
@@ -2036,5 +2036,43 @@ impl TelemetryState {
             recorded_at: Utc::now(),
             payload,
         });
+    }
+}
+
+#[cfg(test)]
+mod refusal_reason_tests {
+    use super::CloudStreamRefusalReason;
+
+    /// Node's `CLOUD_STREAM_REFUSAL_REASONS`: a stored refusal whose reason is not one of these
+    /// is dropped when the summary is read, and the connection's page never says it.
+    const NODE_REASONS: [&str; 9] = [
+        "wrong-key",
+        "turned-off",
+        "not-allowed",
+        "too-large",
+        "malformed",
+        "throttled",
+        "wrong-token",
+        "no-access",
+        "unreachable",
+    ];
+
+    #[test]
+    fn every_refusal_is_stored_in_nodes_words() {
+        for reason in [
+            CloudStreamRefusalReason::WrongKey,
+            CloudStreamRefusalReason::TurnedOff,
+            CloudStreamRefusalReason::NotAllowed,
+            CloudStreamRefusalReason::Throttled,
+            CloudStreamRefusalReason::TooLarge,
+            CloudStreamRefusalReason::Malformed,
+            CloudStreamRefusalReason::WrongToken,
+        ] {
+            assert!(NODE_REASONS.contains(&reason.as_str()), "{reason:?}");
+            assert_eq!(
+                serde_json::to_value(reason).ok(),
+                Some(serde_json::Value::from(reason.as_str()))
+            );
+        }
     }
 }

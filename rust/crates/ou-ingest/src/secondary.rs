@@ -2580,7 +2580,7 @@ async fn handle_firehose(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return firehose_response(
             StatusCode::FORBIDDEN,
             &hdr_request_id,
@@ -3136,7 +3136,7 @@ async fn gcp_pubsub_ingest(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
     }
 
