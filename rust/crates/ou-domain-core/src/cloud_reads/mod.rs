@@ -18,7 +18,8 @@
 //! - [`lanes`]: what a read does on slower beats of its own - the inventory, every resource of
 //!   the accounts with its tags, properties, relationships and endpoints ([`inventory`]), of an
 //!   Azure connection's subscriptions from Resource Graph ([`azure_inventory`]) and of a Google
-//!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]).
+//!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]);
+//! - [`readings`]: what each resource's newest metrics say of it, judged by [`health`].
 
 pub mod aws_added;
 pub mod aws_catalog;
@@ -33,8 +34,10 @@ pub mod azure_read;
 pub mod gcp_catalog;
 pub mod gcp_inventory;
 pub mod gcp_read;
+pub mod health;
 pub mod inventory;
 pub mod lanes;
 pub mod payload;
+pub mod readings;
 pub mod resource_sync;
 pub mod windows;
