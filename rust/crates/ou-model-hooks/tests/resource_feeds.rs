@@ -77,7 +77,13 @@ const NODE_WORDS: &[(&str, &str, &str, &str, Option<(&str, &str)>)] = &[
         "Kubernetes cluster",
         Some(("Cluster identifier", "clusterIdentifier")),
     ),
-    ("OpenStackCloud", "OpenStack Cloud", "openstack", "OpenStack cloud", None),
+    (
+        "OpenStackCloud",
+        "OpenStack Cloud",
+        "openstack",
+        "OpenStack cloud",
+        None,
+    ),
     (
         "PodmanHost",
         "Podman Host",
@@ -85,9 +91,21 @@ const NODE_WORDS: &[(&str, &str, &str, &str, Option<(&str, &str)>)] = &[
         "Podman host",
         Some(("Host identifier", "hostIdentifier")),
     ),
-    ("ProxmoxCluster", "Proxmox Cluster", "proxmox", "Proxmox cluster", None),
+    (
+        "ProxmoxCluster",
+        "Proxmox Cluster",
+        "proxmox",
+        "Proxmox cluster",
+        None,
+    ),
     ("Service", "Service", "service", "service", None),
-    ("StorageArray", "Storage Array", "storage-arrays", "storage array", None),
+    (
+        "StorageArray",
+        "Storage Array",
+        "storage-arrays",
+        "storage array",
+        None,
+    ),
     ("VMwareVCenter", "vCenter", "vmware", "vCenter", None),
     ("XcpNgPool", "XCP-ng Pool", "xcp-ng", "XCP-ng pool", None),
 ];
@@ -268,7 +286,12 @@ fn bo_link() -> String {
 /// The words Node gave `table_name`.
 fn words_of(
     table_name: &str,
-) -> TestResult<(&'static str, &'static str, &'static str, Option<(&'static str, &'static str)>)> {
+) -> TestResult<(
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<(&'static str, &'static str)>,
+)> {
     NODE_WORDS
         .iter()
         .find(|(table, ..)| *table == table_name)
@@ -325,7 +348,9 @@ async fn a_resource_a_person_adds_is_told_on_its_feed_as_node_told_it() -> TestR
             let label = match source.as_deref() {
                 Some("manual") => "Added manually",
                 None => "Unknown",
-                Some(other) => return Err(format!("a database added by a person is {other}").into()),
+                Some(other) => {
+                    return Err(format!("a database added by a person is {other}").into())
+                }
             };
             more.push(format!("**Discovered from**: {label}"));
         }

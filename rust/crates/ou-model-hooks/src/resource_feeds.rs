@@ -27,8 +27,8 @@ use crate::DashboardUrl;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
 use ou_db_pg::{
-    DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate, PgHookRegistry,
-    PgRow, PgService,
+    DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow,
+    PgService,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use std::sync::Arc;
@@ -407,9 +407,10 @@ impl ResourceFeedHooks {
     ) -> Result<(MarkdownText, MarkdownText), DbError> {
         let discovered_from = FeedMarkdown::template(
             &["**Discovered from**: ", ""],
-            &[MarkdownArg::Text(database_discovery_source_label(
-                text_of(created, "discoverySource"),
-            ))],
+            &[MarkdownArg::Text(database_discovery_source_label(text_of(
+                created,
+                "discoverySource",
+            )))],
         );
         if created_by.is_some() {
             let (summary, more) = self
@@ -466,8 +467,8 @@ impl ResourceFeedHooks {
         let updated_by = actor_of(&on_update.update_by.props);
         for id in updated_ids {
             let record_id = id.to_string();
-            let Some(row) = find_by_id(service, self.words.table, &record_id, &["projectId"])
-                .await?
+            let Some(row) =
+                find_by_id(service, self.words.table, &record_id, &["projectId"]).await?
             else {
                 continue;
             };
@@ -514,7 +515,7 @@ impl ResourceFeedHooks {
             if !others.is_empty() {
                 let fields: Vec<MarkdownText> = others
                     .iter()
-                    .map(|column| FeedMarkdown::template(&["`", "`"], &[MarkdownArg::Text(*column)]))
+                    .map(|column| FeedMarkdown::template(&["`", "`"], &[MarkdownArg::Text(column)]))
                     .collect();
                 let fields: Vec<MarkdownArg<'_>> =
                     fields.iter().map(MarkdownArg::Markdown).collect();
@@ -696,11 +697,14 @@ async fn parent_name(
 /// "the pods of StatefulSet data/postgres", "pod data/pg-debug": the Kubernetes workload a
 /// database was detected from (`describeKubernetesWorkload`).
 fn kubernetes_workload(row: &PgRow) -> String {
-    let name = [clean(row, "kubernetesNamespace"), clean(row, "workloadName")]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("/");
+    let name = [
+        clean(row, "kubernetesNamespace"),
+        clean(row, "workloadName"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("/");
     let kind = clean(row, "workloadKind");
     if name.is_empty() {
         return "a Kubernetes workload's pods".to_string();
@@ -777,7 +781,9 @@ fn description_line(row: &PgRow) -> Option<MarkdownText> {
         .map(|description| {
             FeedMarkdown::template(
                 &["**Description**: ", ""],
-                &[MarkdownArg::Markdown(&FeedMarkdown::as_markdown(description))],
+                &[MarkdownArg::Markdown(&FeedMarkdown::as_markdown(
+                    description,
+                ))],
             )
         })
 }
@@ -820,7 +826,10 @@ impl ModelHooks for ResourceFeedHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Err(error) = self.write_updated(ctx.service, on_update, updated_ids).await {
+        if let Err(error) = self
+            .write_updated(ctx.service, on_update, updated_ids)
+            .await
+        {
             tracing::error!(
                 "{}: the lines of a resource changed were not written: {error}",
                 self.words.table
@@ -845,14 +854,23 @@ mod tests {
                 "{} has no feed",
                 words.table
             );
-            assert!(ou_db_pg::find_table(words.table).is_some(), "{}", words.table);
+            assert!(
+                ou_db_pg::find_table(words.table).is_some(),
+                "{}",
+                words.table
+            );
         }
     }
 
     #[test]
     fn only_what_a_person_recognises_earns_a_line() {
         let mut data = PgRow::new();
-        for column in ["lastSeenAt", "otelCollectorStatus", "agentVersion", "nodeCount"] {
+        for column in [
+            "lastSeenAt",
+            "otelCollectorStatus",
+            "agentVersion",
+            "nodeCount",
+        ] {
             data.insert(column.to_string(), json!(1));
         }
         assert!(columns_worth_recording(&data).is_empty());
@@ -877,11 +895,11 @@ mod tests {
             )
         );
         row.insert("cloudResourceKind".to_string(), json!("environment"));
+        assert_eq!(Naming::CloudResource.of(&row).0, "cloud environment");
         assert_eq!(
-            Naming::CloudResource.of(&row).0,
+            Naming::CloudResource.of(&PgRow::new()).0,
             "cloud environment"
         );
-        assert_eq!(Naming::CloudResource.of(&PgRow::new()).0, "cloud environment");
     }
 
     #[test]
@@ -891,7 +909,10 @@ mod tests {
             database_discovery_source_label(Some("client-spans")),
             "Application traces"
         );
-        assert_eq!(database_discovery_source_label(Some("constructor")), "Unknown");
+        assert_eq!(
+            database_discovery_source_label(Some("constructor")),
+            "Unknown"
+        );
         assert_eq!(database_discovery_source_label(None), "Unknown");
     }
 
@@ -908,21 +929,35 @@ mod tests {
             "the pods of StatefulSet data/postgres"
         );
         assert_eq!(
-            kubernetes_workload(&row(json!({"kubernetesNamespace": "data", "workloadName": "pg-debug", "workloadKind": "Pod"}))),
+            kubernetes_workload(&row(
+                json!({"kubernetesNamespace": "data", "workloadName": "pg-debug", "workloadKind": "Pod"})
+            )),
             "pod data/pg-debug"
         );
-        assert_eq!(kubernetes_workload(&row(json!({}))), "a Kubernetes workload's pods");
         assert_eq!(
-            container_workload(&row(json!({"workloadName": "shop-postgres", "workloadKind": "Compose service"}))),
+            kubernetes_workload(&row(json!({}))),
+            "a Kubernetes workload's pods"
+        );
+        assert_eq!(
+            container_workload(&row(
+                json!({"workloadName": "shop-postgres", "workloadKind": "Compose service"})
+            )),
             "Compose service shop-postgres"
         );
         assert_eq!(
-            container_workload(&row(json!({"workloadName": "e2e-mariadb", "workloadKind": "Container"}))),
+            container_workload(&row(
+                json!({"workloadName": "e2e-mariadb", "workloadKind": "Container"})
+            )),
             "container e2e-mariadb"
         );
-        assert_eq!(container_workload(&row(json!({"workloadKind": "Swarm service"}))), "a Swarm service");
         assert_eq!(
-            creation_endpoint(&row(json!({"serverAddress": " DB.Internal ", "serverPort": 5432}))),
+            container_workload(&row(json!({"workloadKind": "Swarm service"}))),
+            "a Swarm service"
+        );
+        assert_eq!(
+            creation_endpoint(&row(
+                json!({"serverAddress": " DB.Internal ", "serverPort": 5432})
+            )),
             "db.internal:5432"
         );
         assert_eq!(
@@ -930,10 +965,15 @@ mod tests {
             "[::1]:3306"
         );
         assert_eq!(
-            creation_endpoint(&row(json!({"serverAddress": "sql\\prod", "serverPort": 1433}))),
+            creation_endpoint(&row(
+                json!({"serverAddress": "sql\\prod", "serverPort": 1433})
+            )),
             "sql\\prod:1433"
         );
-        assert_eq!(creation_endpoint(&row(json!({"serverAddress": "Db.Internal"}))), "Db.Internal");
+        assert_eq!(
+            creation_endpoint(&row(json!({"serverAddress": "Db.Internal"}))),
+            "Db.Internal"
+        );
         assert_eq!(creation_endpoint(&row(json!({}))), "");
     }
 

@@ -90,8 +90,15 @@ fn resource_data(table_name: &str, extra: Value) -> TestResult<Map<String, Value
             || column.default_value.is_some()
             || column.primary
             || data.contains_key(column.name)
-            || ["name", "createdAt", "updatedAt", "deletedAt", "version", "slug"]
-                .contains(&column.name)
+            || [
+                "name",
+                "createdAt",
+                "updatedAt",
+                "deletedAt",
+                "version",
+                "slug",
+            ]
+            .contains(&column.name)
         {
             continue;
         }
@@ -188,7 +195,10 @@ async fn a_resource_added_without_a_name_is_named_after_its_identifier_and_store
     )
     .await?;
     assert_eq!(stored(&pool, "Host", &host, "name").await?, "web-01");
-    assert_eq!(stored(&pool, "Host", &host, "hostIdentifier").await?, "web-01");
+    assert_eq!(
+        stored(&pool, "Host", &host, "hostIdentifier").await?,
+        "web-01"
+    );
 
     // A name a person gives is kept, without the spaces around it.
     let cluster = added(
@@ -228,7 +238,10 @@ async fn a_resource_added_without_a_name_is_named_after_its_identifier_and_store
         &bo(),
     )
     .await?;
-    assert_eq!(stored(&pool, "XcpNgPool", &pool_id, "name").await?, "Pool 3f2a9c1e");
+    assert_eq!(
+        stored(&pool, "XcpNgPool", &pool_id, "name").await?,
+        "Pool 3f2a9c1e"
+    );
     assert_eq!(
         stored(&pool, "XcpNgPool", &pool_id, "poolIdentifier").await?,
         "3f2a9c1e-1111-4111-8111-111111111111"
@@ -250,8 +263,8 @@ async fn a_resource_added_without_a_name_is_named_after_its_identifier_and_store
 }
 
 #[tokio::test]
-async fn a_resource_that_is_already_there_is_refused_by_its_identifier_then_its_name(
-) -> TestResult {
+async fn a_resource_that_is_already_there_is_refused_by_its_identifier_then_its_name() -> TestResult
+{
     let Some((_database, pool)) = database().await? else {
         return Ok(());
     };
@@ -356,12 +369,28 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
     )
     .await?;
 
-    change(&service, "Host", &web, json!({"hostIdentifier": "  web-1  "}), &bo())
-        .await?
-        .map_err(|error| format!("renaming: {error}"))?;
-    assert_eq!(stored(&pool, "Host", &web, "hostIdentifier").await?, "web-1");
+    change(
+        &service,
+        "Host",
+        &web,
+        json!({"hostIdentifier": "  web-1  "}),
+        &bo(),
+    )
+    .await?
+    .map_err(|error| format!("renaming: {error}"))?;
+    assert_eq!(
+        stored(&pool, "Host", &web, "hostIdentifier").await?,
+        "web-1"
+    );
 
-    let Err(blank) = change(&service, "Host", &web, json!({"hostIdentifier": "   "}), &bo()).await?
+    let Err(blank) = change(
+        &service,
+        "Host",
+        &web,
+        json!({"hostIdentifier": "   "}),
+        &bo(),
+    )
+    .await?
     else {
         return Err("a blank host name was saved".into());
     };
@@ -370,7 +399,14 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
         "Enter the host name this host's telemetry reports."
     );
 
-    let Err(taken) = change(&service, "Host", &web, json!({"hostIdentifier": "DB-01"}), &bo()).await?
+    let Err(taken) = change(
+        &service,
+        "Host",
+        &web,
+        json!({"hostIdentifier": "DB-01"}),
+        &bo(),
+    )
+    .await?
     else {
         return Err("another host's host name was saved".into());
     };
@@ -382,7 +418,10 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
             Some("hostIdentifier".to_string())
         )
     );
-    assert_eq!(stored(&pool, "Host", &web, "hostIdentifier").await?, "web-1");
+    assert_eq!(
+        stored(&pool, "Host", &web, "hostIdentifier").await?,
+        "web-1"
+    );
 
     // The value sent back unchanged with a save is not looked up.
     change(
@@ -398,8 +437,14 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
     // A resource matched by its name is refused in its own words, with the name's code.
     let checkout = added(&service, "Service", json!({"name": "checkout"}), &bo()).await?;
     added(&service, "Service", json!({"name": "payments"}), &bo()).await?;
-    let Err(taken) =
-        change(&service, "Service", &checkout, json!({"name": " Payments "}), &bo()).await?
+    let Err(taken) = change(
+        &service,
+        "Service",
+        &checkout,
+        json!({"name": " Payments "}),
+        &bo(),
+    )
+    .await?
     else {
         return Err("another service's name was saved".into());
     };
@@ -430,6 +475,9 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
     )
     .await?
     .map_err(|error| format!("OneUptime's write: {error}"))?;
-    assert_eq!(stored(&pool, "Host", &web, "hostIdentifier").await?, " web-1 ");
+    assert_eq!(
+        stored(&pool, "Host", &web, "hostIdentifier").await?,
+        " web-1 "
+    );
     Ok(())
 }

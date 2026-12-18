@@ -34,8 +34,7 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 /// Said after a refusal whose clash is with a resource no list shows (`ARCHIVED_RESOURCE_HINT`).
-pub const ARCHIVED_RESOURCE_HINT: &str =
-    "It is archived: unarchive it instead of adding it again.";
+pub const ARCHIVED_RESOURCE_HINT: &str = "It is archived: unarchive it instead of adding it again.";
 
 /// What a resource added without a name is named after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,12 +390,7 @@ fn environment_name(platform: &str, account_id: &str, region: &str) -> String {
 /// from its platform, account and Region; when only its key ("aws_ecs|123456789012|us-east-1")
 /// was given, from the parts of the key; the key itself when that has no platform; empty when
 /// there is nothing to name it after. Every value is already trimmed.
-pub fn cloud_environment_name(
-    platform: &str,
-    account_id: &str,
-    region: &str,
-    key: &str,
-) -> String {
+pub fn cloud_environment_name(platform: &str, account_id: &str, region: &str, key: &str) -> String {
     if !platform.is_empty() {
         return environment_name(platform, account_id, region);
     }
@@ -503,7 +497,13 @@ pub async fn refuse_clash(
     let values = &create_by.data;
     let project_id = Some(id_of(values, "projectId"))
         .filter(|id| !id.is_empty())
-        .or_else(|| create_by.props.tenant_id.clone().filter(|id| !id.is_empty()));
+        .or_else(|| {
+            create_by
+                .props
+                .tenant_id
+                .clone()
+                .filter(|id| !id.is_empty())
+        });
     let Some(project_id) = project_id else {
         return Ok(());
     };
@@ -807,11 +807,11 @@ mod tests {
             cloud_environment_name("", "", "", "gcp_cloud_run|my-project|europe-west1"),
             "GCP Cloud Run · europe-west1 · my-project"
         );
+        assert_eq!(cloud_environment_name("", "", "", "nomad||"), "nomad");
         assert_eq!(
-            cloud_environment_name("", "", "", "nomad||"),
-            "nomad"
+            cloud_environment_name("", "", "", "just-a-key"),
+            "just-a-key"
         );
-        assert_eq!(cloud_environment_name("", "", "", "just-a-key"), "just-a-key");
         assert_eq!(cloud_environment_name("", "", "", "|1|2"), "|1|2");
         assert_eq!(cloud_environment_name("", "", "", ""), "");
 
@@ -834,10 +834,7 @@ mod tests {
         );
         assert_eq!(default_pool_name("abcdefghijk"), "Pool abcdefgh");
         assert_eq!(default_pool_name(""), "Pool ");
-        assert_eq!(
-            normalize_pool_identifier(" 3F2A9C1E-AA "),
-            "3f2a9c1e-aa"
-        );
+        assert_eq!(normalize_pool_identifier(" 3F2A9C1E-AA "), "3f2a9c1e-aa");
     }
 
     #[test]
@@ -864,7 +861,10 @@ mod tests {
             host.blank_message(),
             "Enter the host name this host's telemetry reports."
         );
-        assert_eq!(host.shared_message(), "Each host needs a host name of its own.");
+        assert_eq!(
+            host.shared_message(),
+            "Each host needs a host name of its own."
+        );
         let service = MATCH_COLUMNS[9];
         assert_eq!(service.table, "Service");
         assert_eq!(
