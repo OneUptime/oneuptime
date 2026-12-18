@@ -21,12 +21,14 @@ mod args;
 mod attributes;
 mod azure_metrics;
 mod baseline;
+mod change_details;
 mod changes;
 mod citation;
 mod containers;
 mod context;
 mod error;
 mod exceptions;
+mod feature_flags;
 mod insights;
 mod investigation;
 mod logs;
@@ -52,6 +54,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::Utc;
+use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::meaning;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
 use ou_analytics_api::AnalyticsApiState;
@@ -339,6 +342,21 @@ static TOOLS: &[Tool] = &[
         run: |read, args| Box::pin(changes::recent_changes(read, args)),
     },
     Tool {
+        name: "get_change_details",
+        // The same gate as recent_changes, which hands out the changeIds this reads.
+        gate: Gate::ReadsTable("Monitor"),
+        products: &[],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(change_details::get_change_details(read, args)),
+    },
+    Tool {
+        name: "query_feature_flag_impact",
+        gate: Gate::AnyOf(TRACE_READERS),
+        products: &[ProductKey::Traces],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(feature_flags::query_feature_flag_impact(read, args)),
+    },
+    Tool {
         name: "query_monitors",
         gate: Gate::ReadsTable("Monitor"),
         products: &[ProductKey::Monitors],
@@ -523,6 +541,9 @@ pub(crate) struct Toolbox<'a> {
     pub(crate) products: Option<&'a ServerProducts>,
     /// The dashboard's address (`DashboardClientUrl`), which an answer links what it read to.
     pub(crate) dashboard_base_url: Option<&'a str>,
+    /// What repositories' histories are opened with, which `get_change_details` reads a
+    /// change's commits through; none on a server that reads no repository.
+    pub(crate) code_commits: Option<&'a CodeHostCommits>,
 }
 
 impl Toolbox<'_> {
@@ -569,6 +590,7 @@ impl Toolbox<'_> {
             service: self.service,
             api,
             analytics: self.analytics,
+            code_commits: self.code_commits,
             caller: &caller,
         };
         let output = tokio::time::timeout(

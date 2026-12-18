@@ -627,9 +627,25 @@ async fn a_merged_fix_is_watched_from_its_merge_only_with_a_check_this_server_ru
         Some("AwaitingDeploy")
     );
 
-    // A regression test changes nothing production shows; an incident's fix is watched with a
+    // An investigation's fix: watched for its incident's recurrence.
+    let incident_fix = h
+        .open_fix(h.run("FixFromIncident", None, None).await?)
+        .await?;
+    reads
+        .record(&incident_fix, merged(FIX_SHA), None, &mut task_types)
+        .await?;
+    let row = h.fix_row(incident_fix.id).await?;
+    assert_eq!(
+        (
+            row.production_check.as_deref(),
+            row.production_status.as_deref()
+        ),
+        (Some("Recurrence"), Some("AwaitingDeploy"))
+    );
+
+    // A regression test changes nothing production shows; an LLM quality fix is watched with a
     // check this server does not run: neither is said to be watched.
-    for task_type in ["WriteRegressionTest", "FixFromIncident", "CodeRequest"] {
+    for task_type in ["WriteRegressionTest", "FixLlmQuality", "CodeRequest"] {
         let fix = h.open_fix(h.run(task_type, None, None).await?).await?;
         reads
             .record(&fix, merged(FIX_SHA), None, &mut task_types)
@@ -1004,9 +1020,9 @@ async fn a_fix_watched_with_a_check_this_server_does_not_run_is_left_as_it_is() 
     };
     let fix_id = h
         .merged_fix(
-            Some(h.run("FixFromIncident", None, None).await?),
+            Some(h.run("FixLlmQuality", None, None).await?),
             Duration::days(20),
-            Some("Recurrence"),
+            Some("LlmQuality"),
             Some(FIX_SHA),
         )
         .await?;
@@ -1457,6 +1473,399 @@ async fn a_slow_operations_fix_is_verified_when_its_p99_falls_by_a_fifth_and_reg
     assert_eq!(
         row.baseline.unwrap_or_default()["performance"]["spanName"],
         json!("POST /checkout")
+    );
+    Ok(())
+}
+
+/// An incident's (or an alert's) world: its states, a severity, and the monitor that raises it.
+struct Raised {
+    monitor_id: Uuid,
+    created_state_id: Uuid,
+    resolved_state_id: Uuid,
+    severity_id: Uuid,
+}
+
+impl Harness {
+    /// The project's incident states (created, then resolved), a severity, and the monitor
+    /// "API health".
+    async fn raised(&self) -> Result<Raised, Box<dyn std::error::Error>> {
+        let raised = Raised {
+            monitor_id: Uuid::new_v4(),
+            created_state_id: Uuid::new_v4(),
+            resolved_state_id: Uuid::new_v4(),
+            severity_id: Uuid::new_v4(),
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+               VALUES ('{created}', 1, '{project}', 'Created', 'created-{created}', '#ef4444', 1, true, false),
+                      ('{resolved}', 1, '{project}', 'Resolved', 'resolved-{resolved}', '#22c55e', 3, false, true);
+               INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'Sev1', 'sev1-{severity}', '#ef4444', 1);
+               INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+               VALUES ('{created}', 1, '{project}', 'Created', '#ef4444', 1, true, false),
+                      ('{resolved}', 1, '{project}', 'Resolved', '#22c55e', 3, false, true);
+               INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'Sev1', 'a-sev1-{severity}', '#ef4444', 1);
+               INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+               VALUES ('{monitor}', 1, '{project}', 'Operational', 'operational-{monitor}', '#22c55e', 1);
+               INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ('{monitor}', 1, '{project}', 'API health', 'api-health-{monitor}', 'Manual', '{monitor}');"#,
+            created = raised.created_state_id,
+            resolved = raised.resolved_state_id,
+            severity = raised.severity_id,
+            monitor = raised.monitor_id,
+            project = self.project_id,
+        )))
+        .execute(&self.pool)
+        .await?;
+        Ok(raised)
+    }
+
+    /// An incident numbered `number` the monitor raised at `at`, resolved unless `open`.
+    async fn incident_raised(
+        &self,
+        raised: &Raised,
+        number: i32,
+        at: DateTime<Utc>,
+        open: bool,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                   "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
+                   "incidentNumberWithPrefix", "createdAt")
+               VALUES ($1, 1, $2, 'API is down', $3, $4, $5, $6, $7, $8)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(format!("api-down-{id}"))
+        .bind(if open {
+            raised.created_state_id
+        } else {
+            raised.resolved_state_id
+        })
+        .bind(raised.severity_id)
+        .bind(number)
+        .bind(format!("INC-{number}"))
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(id)
+            .bind(raised.monitor_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(id)
+    }
+
+    /// An alert numbered `number` the monitor raised at `at`, resolved.
+    async fn alert_raised(
+        &self,
+        raised: &Raised,
+        number: i32,
+        at: DateTime<Utc>,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId",
+                   "alertSeverityId", "monitorId", "alertNumber", "createdAt")
+               VALUES ($1, 1, $2, 'Latency is high', $3, $4, $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(raised.resolved_state_id)
+        .bind(raised.severity_id)
+        .bind(raised.monitor_id)
+        .bind(number)
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// An investigation's fix of `incident_id` (or `alert_id`): its run, and its pull request
+    /// that merged `merged_ago` ago, watched for recurrence.
+    async fn recurrence_fix(
+        &self,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+        merged_ago: Duration,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let run_id = self.run("FixFromIncident", None, None).await?;
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "triggeredByIncidentId" = $2, "triggeredByAlertId" = $3 WHERE "_id" = $1"#,
+        )
+        .bind(run_id)
+        .bind(incident_id)
+        .bind(alert_id)
+        .execute(&self.pool)
+        .await?;
+        self.merged_fix(Some(run_id), merged_ago, Some("Recurrence"), Some(FIX_SHA))
+            .await
+    }
+
+    /// What the incident's (or alert's) feed says, in the order written.
+    async fn feed(
+        &self,
+        table: &str,
+        key: &str,
+        id: Uuid,
+    ) -> Result<Vec<(String, Option<String>)>, Box<dyn std::error::Error>> {
+        let event_type = if table == "IncidentFeed" {
+            "incidentFeedEventType"
+        } else {
+            "alertFeedEventType"
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{table}"
+               WHERE "{key}" = $1 AND "{event_type}" = 'AutoRemediation' ORDER BY "createdAt""#
+        )))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    row.try_get::<String, _>("feedInfoInMarkdown")
+                        .unwrap_or_default(),
+                    row.try_get::<Option<String>, _>("displayColor")
+                        .ok()
+                        .flatten(),
+                )
+            })
+            .collect())
+    }
+}
+
+/// An investigation's fix, watched for what its incident's monitor raises: quiet long enough to
+/// expect three at its rate before is verified, and said so on the incident's feed; a new
+/// incident from the monitor after the deploy is regressed, and said so on both incidents'.
+#[tokio::test]
+async fn an_incidents_fix_is_verified_when_its_monitor_stays_quiet_and_regressed_when_it_raises_another(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let raised = h.raised().await?;
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    // In the month before the merge the monitor raised 90 incidents, 3 a day; the one the fix
+    // was opened for is among them, and one older than the month is not counted.
+    let mut investigated = None;
+    for (index, at) in spread(merged_at, 30, 90).into_iter().enumerate() {
+        let number = i32::try_from(index).unwrap_or_default() + 1;
+        let id = h.incident_raised(&raised, number, at, false).await?;
+        investigated.get_or_insert(id);
+    }
+    h.incident_raised(&raised, 500, merged_at - Duration::days(40), false)
+        .await?;
+    let investigated = investigated.ok_or("no incident")?;
+    let quiet = h
+        .recurrence_fix(Some(investigated), None, merged_ago)
+        .await?;
+    // The deploy that ships it, an hour after the merge, recorded for the whole project.
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        None,
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(quiet).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.clone().unwrap_or_default();
+    assert!(
+        summary.starts_with("Monitor \"API health\" raised no incident in the ")
+            && summary.ends_with(
+                " since version 2.3.2 shipped the fix; it raised 90 incidents in the 30 days before the fix."
+            ),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(baseline["recurrence"]["subjectKind"], json!("incident"));
+    assert_eq!(
+        baseline["recurrence"]["monitorIds"],
+        json!([raised.monitor_id.to_string()])
+    );
+    assert_eq!(baseline["recurrence"]["count"], json!(90));
+    assert_eq!(row.deployed_version.as_deref(), Some("2.3.2"));
+    // Said on the investigated incident's feed.
+    let feed = h.feed("IncidentFeed", "incidentId", investigated).await?;
+    assert_eq!(
+        feed,
+        vec![(
+            format!("✅ **OneUptime AI's fix worked in production:** {summary} [Pull request #41](https://github.com/acme/api/pull/41)"),
+            Some("#22c55e".to_string())
+        )]
+    );
+
+    // Another fix of the same incident: the monitor raised INC-777 after the rollout grace.
+    let regressed = h
+        .recurrence_fix(Some(investigated), None, merged_ago)
+        .await?;
+    let recurrence = h
+        .incident_raised(&raised, 777, deployed_at + Duration::hours(5), false)
+        .await?;
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(regressed).await?;
+    assert_eq!(row.production_status.as_deref(), Some("Regressed"));
+    assert_eq!(
+        row.production_summary.as_deref(),
+        Some("Monitor \"API health\" raised incident INC-777 after version 2.3.2 shipped the fix, so the fix did not stop it.")
+    );
+    let feed = h.feed("IncidentFeed", "incidentId", investigated).await?;
+    assert_eq!(feed.len(), 2, "{feed:?}");
+    assert_eq!(
+        feed[1],
+        (
+            "⚠️ **OneUptime AI's fix did not stop this:** Monitor \"API health\" raised incident INC-777 after version 2.3.2 shipped the fix, so the fix did not stop it. [Pull request #41](https://github.com/acme/api/pull/41)".to_string(),
+            Some("#ef4444".to_string())
+        )
+    );
+    // And on the recurrence's, so whoever answers it knows a fix already shipped.
+    assert_eq!(
+        h.feed("IncidentFeed", "incidentId", recurrence).await?,
+        vec![(
+            "⚠️ **This happened again after an AI fix shipped:** OneUptime AI's fix for incident INC-1 shipped in version 2.3.2, and monitor \"API health\" raised this incident since, so its root cause may not be fixed. [Pull request #41](https://github.com/acme/api/pull/41)".to_string(),
+            Some("#ef4444".to_string())
+        )]
+    );
+    // Decided: the next run finds nothing to check.
+    assert_eq!(h.verify(&h.verifier()).await?.due, 0);
+    Ok(())
+}
+
+/// An open incident of the monitor keeps a fix watched - the monitor raises no other while one
+/// is - and is remembered, so quiet counts from after it; an alert's fix is watched by its
+/// alerts; a subject no monitor raised, or one that is gone, cannot be watched.
+#[tokio::test]
+async fn an_open_incident_keeps_a_fix_watched_and_a_subject_without_a_monitor_cannot_be_verified(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let raised = h.raised().await?;
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let investigated = h
+        .incident_raised(&raised, 1, merged_at - Duration::days(2), false)
+        .await?;
+    for (index, at) in spread(merged_at, 30, 30).into_iter().enumerate() {
+        h.incident_raised(
+            &raised,
+            100 + i32::try_from(index).unwrap_or_default(),
+            at,
+            false,
+        )
+        .await?;
+    }
+    // Still open since before the merge.
+    h.incident_raised(&raised, 99, merged_at - Duration::hours(3), true)
+        .await?;
+    let watched = h
+        .recurrence_fix(Some(investigated), None, merged_ago)
+        .await?;
+    // An alert's fix: the monitor raised 60 alerts in the month before, none since.
+    let alert = h
+        .alert_raised(&raised, 5, merged_at - Duration::days(1))
+        .await?;
+    for (index, at) in spread(merged_at, 30, 59).into_iter().enumerate() {
+        h.alert_raised(&raised, 10 + i32::try_from(index).unwrap_or_default(), at)
+            .await?;
+    }
+    let alert_fix = h.recurrence_fix(None, Some(alert), merged_ago).await?;
+    // An incident no monitor raised, and one that is gone.
+    let unmonitored = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
+           VALUES ($1, 1, $2, 'Reported by hand', $3, $4, $5, 3)"#,
+    )
+    .bind(unmonitored)
+    .bind(h.project_id)
+    .bind(format!("by-hand-{unmonitored}"))
+    .bind(raised.resolved_state_id)
+    .bind(raised.severity_id)
+    .execute(&h.pool)
+    .await?;
+    let by_hand = h
+        .recurrence_fix(Some(unmonitored), None, merged_ago)
+        .await?;
+    let gone = h
+        .recurrence_fix(Some(Uuid::new_v4()), None, merged_ago)
+        .await?;
+    h.change(
+        merged_at + Duration::hours(1),
+        None,
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (4, 0), "{report:?}");
+    let row = h.fix_row(watched).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Watching"),
+        "{row:?}"
+    );
+    assert_eq!(
+        row.production_summary.as_deref(),
+        Some("Version 2.3.2 shipped the fix. Monitor \"API health\" has raised no incident since, but one of its incidents is still open, and it raises no other while one is; it raised 32 incidents in the 30 days before the fix.")
+    );
+    assert!(row.baseline.unwrap_or_default()["recurrence"]["openSeenAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
+    // Watched, not decided: nothing on the incident's feed.
+    assert!(h
+        .feed("IncidentFeed", "incidentId", investigated)
+        .await?
+        .is_empty());
+
+    let row = h.fix_row(alert_fix).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.clone().unwrap_or_default();
+    assert!(
+        summary.starts_with("Monitor \"API health\" raised no alert in the ")
+            && summary.ends_with("; it raised 60 alerts in the 30 days before the fix."),
+        "{summary}"
+    );
+    let feed = h.feed("AlertFeed", "alertId", alert).await?;
+    assert_eq!(feed.len(), 1, "{feed:?}");
+    assert!(feed[0]
+        .0
+        .starts_with("✅ **OneUptime AI's fix worked in production:** Monitor"));
+
+    assert_eq!(
+        h.fix_row(by_hand).await?.production_summary.as_deref(),
+        Some("No monitor raised the incident this fix was opened for, so there is no monitor to watch for it again.")
+    );
+    assert_eq!(
+        h.fix_row(by_hand).await?.production_status.as_deref(),
+        Some("Unverifiable")
+    );
+    let row = h.fix_row(gone).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The incident or alert this fix was opened for no longer exists, so whether it happens again cannot be watched.")
+        )
     );
     Ok(())
 }

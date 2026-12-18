@@ -4,14 +4,31 @@
 //! A crash log record is read for its signature ([`build_signature`]): which of the two
 //! reporters sent it, the install it happened on, and what its report says
 //! ([`crate::apple_crash_match`]).
+//!
+//! KSCrash's report of a crash and MetricKit's reach ingest in different requests, minutes to a
+//! day apart, often to different workers: one install's recent crash reports are kept in the
+//! cache (Valkey), and each new report is compared with them under a short lock on that install
+//! ([`pair_or_record`]), so two of its reports read at once by two workers still pair, and each
+//! report pairs once. A report that repeats one is not recorded: nothing pairs with a duplicate.
+//! Kept for twice the match window after the last report. When the cache or the lock cannot be
+//! had, nothing pairs: the crash is counted as every crash was before, twice at worst, never
+//! lost.
 
 use crate::apple_crash_match::{
-    build_apple_crash_signature, AppleCrashReporter, AppleCrashSignature, AppleCrashSignatureInput,
+    build_apple_crash_signature, find_apple_crash_partner, AppleCrashReporter, AppleCrashSignature,
+    AppleCrashSignatureInput, MATCH_WINDOW_MS,
 };
 use crate::apple_crash_report::{parse_apple_crash_report, AppleCrashReport};
+use crate::exception::OccurrenceFingerprints;
 use crate::mobile_app_telemetry::read_stored_app_install;
 use crate::stack_trace_parser::{mobile_app_fault_event_name, METRICKIT_CRASH_EVENT_NAME};
-use std::collections::BTreeMap;
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// The attribute MetricKit's crash names its signal in (`METRICKIT_SIGNAL_NAME`).
 pub const METRICKIT_SIGNAL_NAME: &str = "metrickit.diagnostic.crash.exception.signal.name";
@@ -68,6 +85,192 @@ pub fn build_signature(
             .map(String::as_str),
         objc_exception_name: attributes.get(METRICKIT_OBJC_NAME).map(String::as_str),
     })
+}
+
+/// The register's namespace in the cache and the lock (`NAMESPACE`).
+pub const APPLE_CRASH_REGISTER_NAMESPACE: &str = "apple-crash-register";
+
+/// The most recent reports kept per install (`MAX_REGISTERED_CRASHES_PER_INSTALL`).
+pub const MAX_REGISTERED_CRASHES_PER_INSTALL: usize = 64;
+
+/// How long an install's reports are kept after the last one, in seconds: twice the match
+/// window, so a report that arrives as late as its pair can be stamped still finds it
+/// (`APPLE_CRASH_REGISTER_TTL_SECONDS`).
+pub const APPLE_CRASH_REGISTER_TTL_SECONDS: u64 = (2 * MATCH_WINDOW_MS as u64).div_ceil(1000);
+
+/// How long a report waits for another of its install's to be compared (`LOCK_TIMEOUT_MS`).
+const LOCK_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// An iOS crash report an install sent lately (Node's `RegisteredAppleCrash`), as the register
+/// keeps it in the cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredAppleCrash {
+    /// The occurrence (`ExceptionItemV3`) the report was stored as.
+    pub occurrence_id: String,
+    /// Its exception's fingerprints, for a repeat to be filed under: grouping v1's ...
+    pub fingerprint: String,
+    /// ... and the one a new exception is made under.
+    pub fingerprint_v2: String,
+    /// And the exceptions it may already belong to, tried in order. Not kept by a report
+    /// recorded before them, whose repeat tries its v1 alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint_candidates: Option<Vec<String>>,
+    /// What the report says of its crash.
+    pub signature: AppleCrashSignature,
+    /// The occurrence that repeats it, once one has.
+    pub paired_with: Option<String>,
+    /// When it was recorded, in milliseconds since the epoch.
+    pub recorded_at: i64,
+}
+
+impl RegisteredAppleCrash {
+    /// The fingerprints a repeat of it is filed under: its exception's, never moved (a repeat
+    /// moves no exception).
+    pub fn fingerprints_of_repeat(&self, own: &OccurrenceFingerprints) -> OccurrenceFingerprints {
+        OccurrenceFingerprints {
+            primary_fingerprint: self.fingerprint_v2.clone(),
+            fingerprint_v1: self.fingerprint.clone(),
+            candidates: self
+                .fingerprint_candidates
+                .clone()
+                .unwrap_or_else(|| vec![self.fingerprint.clone()]),
+            rekeys: HashMap::new(),
+            hashes: own.hashes.clone(),
+        }
+    }
+}
+
+/// The cache this process's crash register is kept in, when there is one: Valkey, as Node kept
+/// it in its `GlobalCache`. None: nothing pairs, every crash counted on its own as before.
+static VALKEY: RwLock<Option<Arc<ValkeyCacheBackend>>> = RwLock::new(None);
+
+/// Sets the Valkey this process's crash register is kept in (none: nothing pairs).
+pub fn configure(valkey: Option<Arc<ValkeyCacheBackend>>) {
+    *VALKEY.write() = valkey;
+}
+
+fn valkey() -> Option<Arc<ValkeyCacheBackend>> {
+    VALKEY.read().clone()
+}
+
+/// An install's register in the cache, by project, resource and install (Node's `getKey`).
+pub fn register_key(project_id: &str, primary_entity_id: &str, install: &str) -> String {
+    format!("{project_id}:{primary_entity_id}:{install}")
+}
+
+/// The cache key Node's `GlobalCache` keeps `key` of the register under: `namespace-key`.
+pub fn register_cache_key(key: &str) -> String {
+    format!("{APPLE_CRASH_REGISTER_NAMESPACE}-{key}")
+}
+
+/// An install's kept reports, the ones too old to pair any more, and anything not a report,
+/// left out (Node's `readEntries`).
+pub fn read_entries(raw: Option<&str>, now_ms: i64) -> Vec<RegisteredAppleCrash> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(raw)
+    else {
+        return Vec::new();
+    };
+    let kept_for_ms = i64::try_from(APPLE_CRASH_REGISTER_TTL_SECONDS)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1000);
+    entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<RegisteredAppleCrash>(entry).ok())
+        .filter(|entry| now_ms - entry.recorded_at <= kept_for_ms)
+        .collect()
+}
+
+/// The report the new one repeats - the same crash, from the other reporter - marked as paired,
+/// or none, the new one then recorded for a later report to pair with (Node's `pairOrRecord`).
+/// Compared under a short lock on the install, so two of its reports read at once by two
+/// workers still pair, and each pairs once. When the cache or the lock cannot be had, nothing
+/// pairs: the crash is counted as every crash was before, twice at worst, never lost.
+pub async fn pair_or_record(
+    project_id: &str,
+    primary_entity_id: &str,
+    signature: &AppleCrashSignature,
+    occurrence: RegisteredAppleCrash,
+    now_ms: i64,
+) -> Option<RegisteredAppleCrash> {
+    if signature.install.is_empty() {
+        return None;
+    }
+    let valkey = valkey()?;
+    let key = register_key(project_id, primary_entity_id, &signature.install);
+    let semaphore = Semaphore::from_backend(Some(valkey.as_ref()));
+    let mut request = LockRequest::new(APPLE_CRASH_REGISTER_NAMESPACE, key.clone());
+    request.lock_timeout = Some(LOCK_TIMEOUT);
+    request.acquire_timeout = Some(LOCK_TIMEOUT);
+    let lock = match semaphore.lock(request).await {
+        Ok(lock) => lock,
+        Err(err) => {
+            tracing::warn!(
+                "Could not compare an iOS crash with its install's other reports; it is counted on its own: {err}"
+            );
+            return None;
+        }
+    };
+    let paired = pair_or_record_locked(valkey.as_ref(), &key, signature, occurrence, now_ms).await;
+    // The lock runs out on its own.
+    let _ = semaphore.release(&lock).await;
+    match paired {
+        Ok(partner) => partner,
+        Err(err) => {
+            tracing::warn!(
+                "Could not compare an iOS crash with its install's other reports; it is counted on its own: {err}"
+            );
+            None
+        }
+    }
+}
+
+async fn pair_or_record_locked(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    signature: &AppleCrashSignature,
+    occurrence: RegisteredAppleCrash,
+    now_ms: i64,
+) -> Result<Option<RegisteredAppleCrash>, Box<dyn std::error::Error + Send + Sync>> {
+    let cache_key = register_cache_key(key);
+    let raw = valkey.get(&cache_key).await?;
+    let mut entries = read_entries(raw.as_deref(), now_ms);
+    let partner = find_apple_crash_partner(
+        signature,
+        entries.iter_mut(),
+        |entry| &entry.signature,
+        |entry| {
+            entry
+                .paired_with
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+        },
+    )
+    .map(|partner| {
+        partner.paired_with = Some(occurrence.occurrence_id.clone());
+        partner.clone()
+    });
+    if partner.is_none() {
+        entries.push(RegisteredAppleCrash {
+            paired_with: None,
+            recorded_at: now_ms,
+            ..occurrence
+        });
+    }
+    let kept = entries
+        .len()
+        .saturating_sub(MAX_REGISTERED_CRASHES_PER_INSTALL);
+    valkey
+        .set(
+            &cache_key,
+            serde_json::to_string(&entries[kept..])?,
+            Duration::from_secs(APPLE_CRASH_REGISTER_TTL_SECONDS),
+        )
+        .await?;
+    Ok(partner)
 }
 
 #[cfg(test)]
@@ -185,6 +388,91 @@ mod tests {
             signature.exception_name.as_deref(),
             Some("NSRangeException")
         );
+        Ok(())
+    }
+
+    fn entry(id: &str, recorded_at: i64) -> RegisteredAppleCrash {
+        RegisteredAppleCrash {
+            occurrence_id: id.to_string(),
+            fingerprint: "v1".to_string(),
+            fingerprint_v2: "v4".to_string(),
+            fingerprint_candidates: Some(vec!["v1".to_string(), "v4".to_string()]),
+            signature: AppleCrashSignature {
+                reporter: AppleCrashReporter::KsCrash,
+                install: "install-1".to_string(),
+                time: recorded_at,
+                signal: Some("SIGSEGV".to_string()),
+                mach_exception: None,
+                exception_name: None,
+                frames: Vec::new(),
+            },
+            paired_with: None,
+            recorded_at,
+        }
+    }
+
+    #[test]
+    fn what_the_register_holds_is_read_with_care() -> Result<(), Box<dyn std::error::Error>> {
+        let now = 10_000_000_000;
+        let kept_for = i64::try_from(APPLE_CRASH_REGISTER_TTL_SECONDS)? * 1000;
+        let raw = serde_json::json!([
+            entry("fresh", now - 1000),
+            entry("old", now - kept_for - 1),
+            {"occurrenceId": 7},
+            "not a report",
+        ])
+        .to_string();
+        let read = read_entries(Some(&raw), now);
+        assert_eq!(
+            read.iter()
+                .map(|entry| entry.occurrence_id.as_str())
+                .collect::<Vec<_>>(),
+            ["fresh"]
+        );
+        assert!(read_entries(Some("{not json"), now).is_empty());
+        assert!(read_entries(Some("{}"), now).is_empty());
+        assert!(read_entries(None, now).is_empty());
+        // Twice the match window, in seconds.
+        assert_eq!(APPLE_CRASH_REGISTER_TTL_SECONDS, 187_200);
+        assert_eq!(
+            register_cache_key(&register_key("p", "e", "i")),
+            "apple-crash-register-p:e:i"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeat_is_filed_under_its_first_report_s_exception(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let own = crate::exception::compute_occurrence_fingerprints(
+            "project",
+            "entity",
+            &crate::exception::ExceptionContent::default(),
+            None,
+            "secret",
+        );
+        // A report recorded before candidates were kept is repeated under its v1 alone.
+        let first = RegisteredAppleCrash {
+            fingerprint_candidates: None,
+            ..entry("k1", 5)
+        };
+        let repeat = first.fingerprints_of_repeat(&own);
+        assert_eq!(repeat.candidates, vec!["v1".to_string()]);
+        assert_eq!(repeat.primary_fingerprint, "v4");
+        assert_eq!(repeat.fingerprint_v1, "v1");
+        assert!(repeat.rekeys.is_empty());
+        let with_candidates = entry("k2", 5).fingerprints_of_repeat(&own);
+        assert_eq!(
+            with_candidates.candidates,
+            vec!["v1".to_string(), "v4".to_string()]
+        );
+        // As Node kept it in the cache.
+        let json = serde_json::to_value(entry("k3", 5))?;
+        assert_eq!(json["occurrenceId"], "k3");
+        assert_eq!(json["fingerprintV2"], "v4");
+        assert_eq!(json["pairedWith"], serde_json::Value::Null);
+        assert_eq!(json["recordedAt"], 5);
+        assert_eq!(json["signature"]["reporter"], "kscrash");
         Ok(())
     }
 }

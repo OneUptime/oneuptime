@@ -279,7 +279,8 @@ impl Endpoints {
 
     /// Every cloud answered at `base` (a test's fake cloud): AWS's services under
     /// `{base}/aws/{service}/{region}/`, Entra under `{base}/azure-login`, Resource Manager
-    /// under `{base}/azure`, Google's token under `{base}/gcp-token`, Compute Engine
+    /// under `{base}/azure`, Azure Monitor's regional data plane under
+    /// `{base}/azure-metrics/{region}`, Google's token under `{base}/gcp-token`, Compute Engine
     /// under `{base}/gcp`, BigQuery under `{base}/gcp-bigquery` and Resource Manager under
     /// `{base}/gcp-resource-manager`.
     pub fn local(base: impl Into<String>) -> Self {
@@ -321,6 +322,15 @@ impl Endpoints {
         }
     }
 
+    /// Azure Monitor's regional metrics data plane, where `metrics:getBatch` is asked: a host of
+    /// the Region's own (`<region>.metrics.monitor.azure.com`), in the public cloud alone.
+    pub fn azure_metrics_batch(&self, region: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/azure-metrics/{region}"),
+            None => format!("https://{region}.metrics.monitor.azure.com"),
+        }
+    }
+
     /// The scope a Resource Manager token is asked for: always the real host's.
     pub fn azure_scope(us_government: bool) -> &'static str {
         if us_government {
@@ -359,6 +369,14 @@ impl Endpoints {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-monitoring"),
             None => "https://monitoring.googleapis.com/v3".to_string(),
+        }
+    }
+
+    /// Cloud Asset Inventory's API (v1), where a project's resources are listed.
+    pub fn gcp_asset(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-asset"),
+            None => "https://cloudasset.googleapis.com/v1".to_string(),
         }
     }
 
