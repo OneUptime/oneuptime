@@ -2,8 +2,8 @@
 //! live PostgreSQL and ClickHouse, with a GitHub on this machine: a merged fix is watched from
 //! its merge, its deploy found among the recorded changes - by its own commit, or a later one
 //! GitHub says is ahead of it - and what it was for watched there. Each test checks what was
-//! written to the fix's row, its exception and its insight, what GitHub was asked, and what was
-//! announced - never a date the check stamped alone.
+//! written to the fix's row, its exception and its insight, the lessons its repository keeps,
+//! what GitHub was asked, and what was announced - never a date the check stamped alone.
 
 use std::sync::Arc;
 
@@ -19,8 +19,12 @@ use ou_ai::code_fix::fix_production::verifier::{FixProductionVerifier, VerifyRep
 use ou_ai::code_fix::fix_pull_request_read::{
     FixPullRequestRead, FixPullRequestReads, FixPullRequestRow, RunTaskTypes,
 };
+use ou_ai::code_fix::lessons::capture::LessonCapture;
+use ou_ai::code_fix::lessons::model::{LessonCategory, LessonSource};
+use ou_ai::code_fix::lessons::store::LessonStore;
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore};
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
+use ou_cache::LocalCacheBackend;
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -1166,5 +1170,158 @@ async fn a_verified_fix_whose_service_burns_an_slo_much_faster_is_regressed() ->
         "{summary}"
     );
     assert!(!h.exception_state(exception_id).await?.0);
+    Ok(())
+}
+
+/// A fix production showed made things worse teaches its repository not to repeat it - what was
+/// watched, what production showed and the version it shipped in, bound to the files OneUptime
+/// AI changed and their folder - and a fix of a private incident teaches nothing, failing closed
+/// (`captureFromProductionRegression`).
+#[tokio::test]
+async fn a_regressed_fix_teaches_its_repository_a_lesson_and_one_of_a_private_incident_none(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let exception_id = h.exception("fp-lesson").await?;
+    let run_id = h.run("FixException", Some(exception_id), None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "codeChanges" = $2 WHERE "_id" = $1"#)
+        .bind(run_id)
+        .bind(json!({ "files": [{
+            "path": "src/checkout/Card.ts",
+            "status": "Modified",
+            "additions": 3,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-card.charge()\n+card?.charge()",
+        }] }))
+        .execute(&h.pool)
+        .await?;
+    let fix_id = h
+        .merged_fix(Some(run_id), merged_ago, Some("Exception"), Some(FIX_SHA))
+        .await?;
+    // Before the merge: 21 occurrences in its week. A deploy with the fix an hour after the
+    // merge, and one occurrence a day later.
+    h.occurrences("fp-lesson", &spread(merged_at, 7, 21))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.occurrences("fp-lesson", &[deployed_at + Duration::days(1)])
+        .await?;
+
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let verifier = h.verifier().with_lessons(LessonCapture::new(
+        lessons.clone(),
+        h.pool.clone(),
+        Arc::clone(&h.service),
+    ));
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    assert_eq!(
+        h.fix_row(fix_id).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    let (project, repository) = (h.project_id.to_string(), h.repository_id.to_string());
+    let kept = lessons.list(&project, &repository, Utc::now()).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let lesson = &kept[0];
+    assert_eq!(lesson.source, LessonSource::ProductionRegression);
+    assert_eq!(lesson.category, LessonCategory::ErrorHandling);
+    assert_eq!(
+        lesson.summary,
+        "Avoid repeating regressed Exception fix: Fix the checkout"
+    );
+    assert_eq!(
+        lesson.guidance,
+        "A previously merged AI fix regressed in production (Exception). Production verdict: The exception happened once after version 2.3.2 shipped the fix, so the fix did not stop it.. Deployed version: 2.3.2. Regressed files: src/checkout/Card.ts. Verify root-cause fix and add regression coverage before modifying these files."
+    );
+    assert_eq!(
+        lesson.file_patterns,
+        vec![
+            "src/checkout/Card.ts".to_string(),
+            "src/checkout".to_string()
+        ]
+    );
+    assert_eq!(lesson.pull_request_number, Some(41));
+    assert_eq!(
+        lesson.pull_request_url.as_deref(),
+        Some("https://github.com/acme/api/pull/41")
+    );
+    // A regressed fix is decided: the next check reads it no more, and keeps nothing again.
+    let report = h.verify(&verifier).await?;
+    assert_eq!(report.due, 0, "{report:?}");
+    assert_eq!(
+        lessons.list(&project, &repository, Utc::now()).await.len(),
+        1
+    );
+
+    // The fix of a private incident regresses too: what it teaches could tell a reader of the
+    // repository what they may not read.
+    let (incident_id, state_id, severity_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false)"#,
+    )
+    .bind(state_id)
+    .bind(h.project_id)
+    .bind(format!("created-{state_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(h.project_id)
+    .bind(format!("sev1-{severity_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+           VALUES ($1, 1, $2, 'Checkout down', $3, $4, $5, true)"#,
+    )
+    .bind(incident_id)
+    .bind(h.project_id)
+    .bind(format!("checkout-down-{incident_id}"))
+    .bind(state_id)
+    .bind(severity_id)
+    .execute(&h.pool)
+    .await?;
+    let private_exception = h.exception("fp-private").await?;
+    let private_run = h.run("FixException", Some(private_exception), None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "carriedIncidentIds" = $2 WHERE "_id" = $1"#)
+        .bind(private_run)
+        .bind(json!([incident_id.to_string()]))
+        .execute(&h.pool)
+        .await?;
+    let private_fix = h
+        .merged_fix(
+            Some(private_run),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.occurrences("fp-private", &spread(merged_at, 7, 21))
+        .await?;
+    h.occurrences("fp-private", &[deployed_at + Duration::days(1)])
+        .await?;
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    assert_eq!(
+        h.fix_row(private_fix).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    assert_eq!(
+        lessons.list(&project, &repository, Utc::now()).await.len(),
+        1
+    );
     Ok(())
 }
