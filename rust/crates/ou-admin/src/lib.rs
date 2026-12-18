@@ -33,6 +33,7 @@ pub mod admin_health_routes;
 pub mod admin_log_level;
 pub mod admin_self_monitoring;
 pub mod answers;
+pub mod capacity_plan;
 pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
@@ -200,6 +201,13 @@ pub struct HealthSettings {
     /// workers apart from the app run the background jobs, which the
     /// Capacity page's Workers setting is worded for (`readQueueJobsRunBy`).
     pub are_queue_workers_off: bool,
+    /// The critical queues this install leaves to critical workers of their
+    /// own (`WORKER_QUEUES=-critical`, #12914): the Capacity page words their
+    /// Workers setting as the critical workers'.
+    pub critical_worker_queues: Vec<String>,
+    /// How the server was installed, as the Capacity plan reads it: what the
+    /// Helm chart told the app, or how `npm start` ran it (#12915).
+    pub plan_install: capacity_plan::PlanInstall,
 }
 
 /// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
@@ -223,6 +231,8 @@ impl Default for HealthSettings {
             clickhouse_cluster: DEFAULT_CLICKHOUSE_CLUSTER.to_string(),
             telemetry_refused_from_percent: valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             are_queue_workers_off: false,
+            critical_worker_queues: Vec::new(),
+            plan_install: capacity_plan::PlanInstall::default(),
         }
     }
 }
@@ -271,6 +281,8 @@ impl HealthSettings {
                 false,
                 &mut warnings,
             ),
+            critical_worker_queues: capacity_plan::left_to_critical_workers(env),
+            plan_install: capacity_plan::PlanInstall::from_env(env),
         }
     }
 }

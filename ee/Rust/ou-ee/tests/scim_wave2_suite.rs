@@ -1091,3 +1091,136 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     assert_eq!(st, StatusCode::CREATED);
     Ok(())
 }
+
+/// A SCIM connection can add people to any team of its project, Owners included, so only
+/// someone who may hand on every permission saves one (Node's `SsoProviderTeamGrant`,
+/// `SCIM_SAVE_REFUSAL_MESSAGE`). Saving one takes Project Owner (Node's table rule), so a Project
+/// Admin is refused outright; a Project Owner whose Project Owner reaches only some labels, or
+/// only what they own, may not hand on every permission and is refused in Node's words, whether
+/// adding a connection or changing one; a Project Owner over the whole project saves it.
+#[tokio::test]
+async fn pg_a_scim_connection_is_saved_only_by_someone_who_may_hand_on_every_permission(
+) -> TestResult {
+    use ou_db_pg::grant_ceiling::SCIM_SAVE_REFUSAL_MESSAGE;
+    use ou_db_pg::{DbError, PermissionScope, UserPermission, UserTenantAccessPermission};
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut hooks = PgHookRegistry::new();
+    register_scim_model_hooks(&mut hooks, Arc::new(RwLock::new("scim-save-secret".into())))?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'SCIM Save Org', $2, 'Scale')"#,
+    )
+    .bind(project_id)
+    .bind(format!("scim-save-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let project = project_id.to_string();
+    let holding = |row: UserPermission| {
+        let mut props = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(&project));
+        props.user_tenant_access_permission.insert(
+            project.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![row],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    };
+    let label = Uuid::new_v4().to_string();
+    let admin = holding(UserPermission::allow("ProjectAdmin"));
+    let narrowed_owners = [
+        holding(UserPermission {
+            scope: Some(PermissionScope::Labels),
+            ..UserPermission::allow("ProjectOwner").with_labels([label.as_str()])
+        }),
+        holding(UserPermission {
+            scope: Some(PermissionScope::Owned),
+            ..UserPermission::allow("ProjectOwner")
+        }),
+    ];
+    let owner = holding(UserPermission::allow("ProjectOwner"));
+    let table = ou_db_pg::find_table(PROJECT_SCIM_TABLE).ok_or("no ProjectSCIM")?;
+    let connection = |name: &str| {
+        let mut data = Map::new();
+        data.insert("projectId".into(), json!(project));
+        data.insert("name".into(), json!(name));
+        data
+    };
+    let db = &pool;
+    let count = move || async move {
+        sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM "ProjectSCIM" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(db)
+            .await
+    };
+    let name_of = move |id: Uuid| async move {
+        sqlx::query_scalar::<_, String>(r#"SELECT name FROM "ProjectSCIM" WHERE _id = $1"#)
+            .bind(id)
+            .fetch_one(db)
+            .await
+    };
+
+    // A Project Admin adds no connection: saving one takes Project Owner.
+    let refused = service
+        .create(table, connection("Admin's Okta"), &admin, Vec::new())
+        .await;
+    assert!(
+        matches!(refused, Err(DbError::NotAuthorized(_))),
+        "an admin's SCIM connection was not refused: {refused:?}"
+    );
+    // Nor does a Project Owner who may not hand on every permission.
+    for narrowed in &narrowed_owners {
+        let refused = service
+            .create(table, connection("Narrowed Okta"), narrowed, Vec::new())
+            .await;
+        match refused {
+            Err(DbError::NotAuthorized(message)) => {
+                assert_eq!(message, SCIM_SAVE_REFUSAL_MESSAGE);
+            }
+            other => return Err(format!("a narrowed owner's SCIM connection: {other:?}").into()),
+        }
+    }
+    assert_eq!(count().await?, 0);
+
+    // A Project Owner over the whole project adds one.
+    let created = service
+        .create(table, connection("Owner's Okta"), &owner, Vec::new())
+        .await?;
+    let id = Uuid::parse_str(created.record["_id"].as_str().ok_or("no id")?)?;
+    assert_eq!(count().await?, 1);
+
+    // The narrowed owners change it no more than they could add it; the owner can.
+    for narrowed in &narrowed_owners {
+        let mut rename = Map::new();
+        rename.insert("name".into(), json!("Renamed by a narrowed owner"));
+        let refused = service
+            .update_one_by_id(table, id, rename, None, narrowed)
+            .await;
+        match refused {
+            Err(DbError::NotAuthorized(message)) => {
+                assert_eq!(message, SCIM_SAVE_REFUSAL_MESSAGE);
+            }
+            other => return Err(format!("a narrowed owner's SCIM change: {other:?}").into()),
+        }
+    }
+    assert_eq!(name_of(id).await?, "Owner's Okta");
+    let mut rename = Map::new();
+    rename.insert("name".into(), json!("Renamed by the owner"));
+    let written = service
+        .update_one_by_id(table, id, rename, None, &owner)
+        .await?;
+    assert_eq!(written, 1);
+    assert_eq!(name_of(id).await?, "Renamed by the owner");
+    Ok(())
+}
