@@ -9,8 +9,9 @@
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
 //!   OpenAI or Anthropic organization's admin key, an Azure subscription's app registration, a
 //!   Google Cloud project's service account or an AWS access key reads its last days of usage,
-//!   and one of a Claude Enterprise compliance access key counts its last days of chats
-//!   ([`crate::llm_connections`]); a test of another provider is refused, naming it.
+//!   and one of a Claude Enterprise compliance access key or a Microsoft 365 tenant's app
+//!   registration counts its last days of conversations ([`crate::llm_connections`]); a test of
+//!   Cursor is refused, naming it.
 //! - `POST /llm-observability-connection/{id}/read-now`: a read of the connection is queued now
 //!   ([`crate::llm_connections::read`]), after the caller is checked as Node checks them.
 //!

@@ -5,7 +5,8 @@
 //! OpenAI and Microsoft Foundry resources of an Azure subscription, read as an app
 //! registration, a Google Cloud project's Vertex AI models, read as a service account, and
 //! Amazon Bedrock in an AWS account's Regions, read with an access key; and of the company AI
-//! tools, Claude Enterprise's chats, read with a compliance access key. "Test connection"
+//! tools, Claude Enterprise's chats, read with a compliance access key, and Microsoft 365
+//! Copilot's interactions, read as an app registration. "Test connection"
 //! (`POST /llm-observability-connection/test`) reads the last
 //! [`test_results::LLM_CONNECTION_TEST_DAYS`] days through the guarded connector transport and
 //! stores nothing; a read ([`read`]) keeps a provider account's usage as daily metrics, and a
@@ -18,8 +19,8 @@
 //! - [`chats`], [`chat_spans`], [`chat_import`]: a company AI tool's turns, as GenAI spans,
 //!   kept through the trace ingest (`LlmChatSpanPayload`, `LlmConnectionPullRunner.importTurns`).
 //! - [`test_results`]: what a test answers (`LlmConnectorTestResults`).
-//! - [`openai`], [`anthropic`], [`azure`], [`vertex`], [`bedrock`], [`claude_enterprise`]: the
-//!   connectors' clients and readers; [`entra`] the Microsoft sign-in.
+//! - [`openai`], [`anthropic`], [`azure`], [`vertex`], [`bedrock`], [`claude_enterprise`],
+//!   [`copilot`]: the connectors' clients and readers; [`entra`] the Microsoft sign-in.
 
 pub mod anthropic;
 pub mod azure;
@@ -28,6 +29,7 @@ pub mod chat_import;
 pub mod chat_spans;
 pub mod chats;
 pub mod claude_enterprise;
+pub mod copilot;
 pub mod entra;
 pub mod error;
 pub mod http;
@@ -81,6 +83,9 @@ pub enum TestedProvider {
     /// The claude.ai chats of a Claude Enterprise organization
     /// (`LlmConnectionProvider.ClaudeEnterprise`).
     ClaudeEnterprise,
+    /// What a Microsoft 365 tenant's people ask Copilot
+    /// (`LlmConnectionProvider.Microsoft365Copilot`).
+    Microsoft365Copilot,
 }
 
 /// What a connection brings in (`LlmConnectionKind`).
@@ -171,6 +176,35 @@ const BEDROCK_CONFIG_FIELDS: [ConnectorField; 2] = [
     },
 ];
 
+/// What a Microsoft 365 Copilot connection reads with: Azure's sign-in, and the group whose
+/// people alone are read when it names one.
+const COPILOT_CONFIG_FIELDS: [ConnectorField; 4] = [
+    ConnectorField {
+        key: "tenantId",
+        title: "Directory (tenant) ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "clientId",
+        title: "Application (client) ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "groupId",
+        title: "Only people in this group",
+        kind: FieldKind::Text,
+        required: false,
+    },
+    ConnectorField {
+        key: "cloud",
+        title: "Cloud",
+        kind: FieldKind::Dropdown(&MICROSOFT_CLOUDS),
+        required: true,
+    },
+];
+
 /// The compliance access key Claude Enterprise's chats are read with.
 const CLAUDE_ENTERPRISE_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
     key: "complianceAccessKey",
@@ -197,6 +231,7 @@ impl TestedProvider {
             "google-vertex-ai" => Some(Self::GoogleVertexAi),
             "aws-bedrock" => Some(Self::AwsBedrock),
             "claude-enterprise" => Some(Self::ClaudeEnterprise),
+            "microsoft-365-copilot" => Some(Self::Microsoft365Copilot),
             _ => None,
         }
     }
@@ -210,6 +245,7 @@ impl TestedProvider {
             Self::GoogleVertexAi => "google-vertex-ai",
             Self::AwsBedrock => "aws-bedrock",
             Self::ClaudeEnterprise => "claude-enterprise",
+            Self::Microsoft365Copilot => "microsoft-365-copilot",
         }
     }
 
@@ -222,13 +258,14 @@ impl TestedProvider {
             Self::GoogleVertexAi => "Google Vertex AI",
             Self::AwsBedrock => "Amazon Bedrock",
             Self::ClaudeEnterprise => "Claude Enterprise",
+            Self::Microsoft365Copilot => "Microsoft 365 Copilot",
         }
     }
 
     /// What it brings in (`kind`).
     pub const fn kind(self) -> ConnectionKind {
         match self {
-            Self::ClaudeEnterprise => ConnectionKind::CompanyTool,
+            Self::ClaudeEnterprise | Self::Microsoft365Copilot => ConnectionKind::CompanyTool,
             Self::OpenAi
             | Self::Anthropic
             | Self::AzureOpenAi
@@ -244,6 +281,7 @@ impl TestedProvider {
             Self::AzureOpenAi => &AZURE_CONFIG_FIELDS,
             Self::GoogleVertexAi => &VERTEX_CONFIG_FIELDS,
             Self::AwsBedrock => &BEDROCK_CONFIG_FIELDS,
+            Self::Microsoft365Copilot => &COPILOT_CONFIG_FIELDS,
         }
     }
 
@@ -251,7 +289,7 @@ impl TestedProvider {
     pub fn secret_fields(self) -> &'static [ConnectorField] {
         match self {
             Self::OpenAi | Self::Anthropic => &ADMIN_KEY_FIELDS,
-            Self::AzureOpenAi => &AZURE_SECRET_FIELDS,
+            Self::AzureOpenAi | Self::Microsoft365Copilot => &AZURE_SECRET_FIELDS,
             Self::GoogleVertexAi => &VERTEX_SECRET_FIELDS,
             Self::AwsBedrock => &BEDROCK_SECRET_FIELDS,
             Self::ClaudeEnterprise => &CLAUDE_ENTERPRISE_SECRET_FIELDS,
@@ -371,6 +409,7 @@ pub(crate) fn validate_connector_settings(settings: &Settings) -> Result<(), Str
         TestedProvider::GoogleVertexAi => vertex::validate(settings),
         TestedProvider::AwsBedrock => bedrock::validate(settings),
         TestedProvider::ClaudeEnterprise => claude_enterprise::validate(settings),
+        TestedProvider::Microsoft365Copilot => copilot::validate(settings),
     }
 }
 
@@ -437,6 +476,9 @@ pub async fn test_connection(
     let read = match settings.provider {
         TestedProvider::ClaudeEnterprise => {
             return claude_enterprise::test_connection(settings, transport, now, timeout).await
+        }
+        TestedProvider::Microsoft365Copilot => {
+            return copilot::test_connection(settings, transport, now, timeout).await
         }
         TestedProvider::OpenAi => {
             let mut client = openai::client(transport, &settings.admin_key(), timeout, None);

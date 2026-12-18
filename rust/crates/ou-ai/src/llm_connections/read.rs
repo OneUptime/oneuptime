@@ -14,9 +14,9 @@
 //! guarded, so one connection's trouble never stops the others.
 //!
 //! OpenAI and Anthropic accounts, Azure OpenAI and Foundry subscriptions, Google Vertex AI
-//! projects, Amazon Bedrock Regions and Claude Enterprise organizations are read. A connection of
-//! a provider whose connector is not ported records, as before, a failed read that says nothing
-//! was imported (#14466).
+//! projects, Amazon Bedrock Regions, Claude Enterprise organizations and Microsoft 365 Copilot
+//! tenants are read. A Cursor connection, whose connector is not ported, records, as before, a
+//! failed read that says nothing was imported (#14466).
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -37,8 +37,8 @@ use super::error::{FailureKind, LlmProviderError};
 use super::usage::{days_between, next_window, start_of_utc_day, UsageFetch, UsageWindow};
 use super::writer::{write, WriteStores, WriteSummary, WriteTarget};
 use super::{
-    anthropic, azure, bedrock, claude_enterprise, openai, vertex, ConnectionKind, Settings,
-    TestedProvider,
+    anthropic, azure, bedrock, claude_enterprise, copilot, openai, vertex, ConnectionKind,
+    Settings, TestedProvider,
 };
 
 /// The job that reads one connection (`LLM_CONNECTION_PULL_JOB`).
@@ -76,7 +76,8 @@ impl TestedProvider {
             | Self::AzureOpenAi
             | Self::GoogleVertexAi
             | Self::AwsBedrock
-            | Self::ClaudeEnterprise => 15,
+            | Self::ClaudeEnterprise
+            | Self::Microsoft365Copilot => 15,
         }
     }
 
@@ -88,7 +89,7 @@ impl TestedProvider {
             | Self::AzureOpenAi
             | Self::GoogleVertexAi
             | Self::AwsBedrock => 30,
-            Self::ClaudeEnterprise => 7,
+            Self::ClaudeEnterprise | Self::Microsoft365Copilot => 7,
         }
     }
 
@@ -100,6 +101,7 @@ impl TestedProvider {
             Self::AzureOpenAi => "azure.ai.openai",
             Self::GoogleVertexAi => "gcp.vertex_ai",
             Self::AwsBedrock => "aws.bedrock",
+            Self::Microsoft365Copilot => "microsoft.copilot",
         }
     }
 
@@ -112,6 +114,7 @@ impl TestedProvider {
             Self::GoogleVertexAi => "Google Vertex AI",
             Self::AwsBedrock => "Amazon Bedrock",
             Self::ClaudeEnterprise => "Claude Enterprise",
+            Self::Microsoft365Copilot => "Microsoft 365 Copilot",
         }
     }
 }
@@ -813,7 +816,7 @@ async fn read_usage(
         TestedProvider::AwsBedrock => {
             bedrock::fetch_usage(stores.transport, settings, window, None, now).await?
         }
-        TestedProvider::ClaudeEnterprise => {
+        TestedProvider::ClaudeEnterprise | TestedProvider::Microsoft365Copilot => {
             return Err(unreachable(
                 "this provider has no usage to read".to_string(),
             ))
@@ -949,6 +952,7 @@ async fn read_chats(
         TestedProvider::ClaudeEnterprise => {
             claude_enterprise::fetch_chats(settings, &options).await?
         }
+        TestedProvider::Microsoft365Copilot => copilot::fetch_chats(settings, &options).await?,
         TestedProvider::OpenAi
         | TestedProvider::Anthropic
         | TestedProvider::AzureOpenAi

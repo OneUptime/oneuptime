@@ -1,8 +1,10 @@
 //! The company AI tools' connections (Node's `ClaudeEnterpriseConnector`,
-//! `ClaudeComplianceClient` and `LlmConnectionPullRunner`'s chat path) against a fake Compliance
-//! API: the key and what is refused, the chats walked by update time with an overlap, each chat's
-//! messages read and paired into turns, deleted chats, the read budget and where it resumes, and a
-//! test that never reads a message. Then a read over PostgreSQL and ClickHouse: the turns kept as
+//! `ClaudeComplianceClient`, `Microsoft365CopilotConnector`, `GraphCopilotClient` and
+//! `LlmConnectionPullRunner`'s chat path) against a fake Compliance API and a fake Entra ID and
+//! Microsoft Graph: the credential and what is refused, the chats walked by update time with an
+//! overlap, each chat's messages read and paired into turns, Copilot's interactions read person by
+//! person in one window and paired by request, deleted chats, the read budget and where it
+//! resumes, and a test that never says what anyone wrote. Then a read over PostgreSQL and ClickHouse: the turns kept as
 //! GenAI calls of the connection's own service through the trace ingest, with the project's scrub
 //! rules applied, only once that service is private to owners and admins on every server, nothing
 //! anyone wrote kept when the connection keeps no text, a turn read again never imported twice,
@@ -15,14 +17,17 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
 use ou_ai::llm_connections::chat_spans::span_id_of;
-use ou_ai::llm_connections::chats::{parse_time, ChatFetchOptions, PullState};
+use ou_ai::llm_connections::chats::{
+    parse_time, ChatFetchOptions, ChatPart, ChatPartKind, PullState,
+};
 use ou_ai::llm_connections::claude_enterprise::{fetch_chats, test_connection};
+use ou_ai::llm_connections::copilot;
 use ou_ai::llm_connections::error::FailureKind;
 use ou_ai::llm_connections::read::{read_connection, ReadStatus, ReadStores};
 use ou_ai::llm_connections::test_results::TestStatus;
 use ou_ai::llm_connections::{validate_settings, TestedProvider};
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_security_connectors::testing::{answer, path_of, query_of, FakeApi};
+use ou_security_connectors::testing::{answer, field_of, path_of, query_of, FakeApi};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -711,5 +716,693 @@ async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_nev
         Some("Claude Enterprise read did not complete: this server keeps no telemetry to import the conversations into")
     );
     assert_eq!(stored_spans(&clickhouse, project_id).await?.len(), 3);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Microsoft 365 Copilot: Graph's Copilot interaction history, one person at a time.
+// ---------------------------------------------------------------------------------------------
+
+const TENANT: &str = "b3c1b5fc-828c-45fa-a1e1-10d74f6d6e9c";
+const CLIENT: &str = "00001111-aaaa-2222-bbbb-3333cccc4444";
+const GROUP: &str = "f0e1d2c3-b4a5-4697-8899-aabbccddeeff";
+const COPILOT_SECRET: &str = "copilot~secret~value~for~tests~5678";
+const GRAPH_TOKEN: &str = "eyJ0eXAiOiJKV1QifQ.eyJhdWQiOiJncmFwaCJ9.c2lnbmF0dXJl";
+const ANA_PATH: &str = "/v1.0/copilot/users/u-1/interactionHistory/getAllEnterpriseInteractions";
+const BOB_PATH: &str = "/v1.0/copilot/users/u-2/interactionHistory/getAllEnterpriseInteractions";
+
+fn copilot_settings(config: Value) -> Result<ou_ai::llm_connections::Settings, String> {
+    let mut merged = object(json!({ "tenantId": TENANT, "clientId": CLIENT, "cloud": "public" }));
+    merged.extend(object(config));
+    validate_settings(
+        TestedProvider::Microsoft365Copilot,
+        merged,
+        object(json!({ "clientSecret": COPILOT_SECRET })),
+        true,
+    )
+}
+
+fn users() -> Value {
+    json!([
+        { "id": "u-2", "mail": "bob@contoso.com", "displayName": "Bob", "accountEnabled": true },
+        { "id": "u-1", "mail": null, "userPrincipalName": "ana@contoso.onmicrosoft.com",
+          "displayName": "Ana", "accountEnabled": true },
+        { "id": "u-3", "mail": "gone@contoso.com", "displayName": "Gone", "accountEnabled": false }
+    ])
+}
+
+fn interaction(
+    id: &str,
+    request_id: &str,
+    session_id: &str,
+    app: &str,
+    prompt: bool,
+    at: &str,
+    body: Value,
+    extra: Value,
+) -> Value {
+    let mut interaction = json!({
+        "id": id, "sessionId": session_id, "requestId": request_id,
+        "appClass": format!("IPM.SkypeTeams.Message.Copilot.{app}"),
+        "interactionType": if prompt { "userPrompt" } else { "aiResponse" },
+        "createdDateTime": at, "locale": "en-us", "body": body,
+        "attachments": [], "links": [], "mentions": []
+    });
+    if let (Some(interaction), Some(extra)) = (interaction.as_object_mut(), extra.as_object()) {
+        interaction.extend(extra.clone());
+    }
+    interaction
+}
+
+/// The card of Node's fixture: the answer in its message field, beside other blocks.
+fn card() -> Value {
+    json!({ "type": "AdaptiveCard", "body": [
+        { "type": "TextBlock", "text": "Copilot" },
+        { "type": "Container", "items": [
+            { "type": "TextBlock", "id": "MessageTextField", "text": "You have 3 meetings today." },
+            { "type": "TextBlock", "text": "AI-generated content may be incorrect" }
+        ] }
+    ] })
+}
+
+fn ana_interactions() -> Vec<Value> {
+    vec![
+        interaction(
+            "i1",
+            "r1",
+            "s1",
+            "Word",
+            true,
+            "2026-10-19T09:00:00Z",
+            json!({ "contentType": "text", "content": "Is latency < 200ms in the report?" }),
+            json!({}),
+        ),
+        interaction(
+            "i2",
+            "r1",
+            "s1",
+            "Word",
+            false,
+            "2026-10-19T09:00:05Z",
+            json!({ "contentType": "html",
+                    "content": "<p>Yes &amp; it is <b>180ms</b>.</p>\n<p>See the table.</p><script>x()</script>" }),
+            json!({ "links": [{ "displayName": "Q3 report.docx",
+                                "linkUrl": "https://contoso.sharepoint.com/q3.docx" }] }),
+        ),
+        interaction(
+            "i3",
+            "r2",
+            "s2",
+            "BizChat",
+            true,
+            "2026-10-19T09:10:00Z",
+            json!({ "contentType": "text", "content": "What is on my calendar?" }),
+            json!({}),
+        ),
+        interaction(
+            "i4",
+            "r2",
+            "s2",
+            "BizChat",
+            false,
+            "2026-10-19T09:10:07Z",
+            json!({ "contentType": "html", "content": "<attachment id=\"card-1\"></attachment>" }),
+            json!({ "attachments": [{ "attachmentId": "card-1",
+                                      "contentType": "application/vnd.microsoft.card.adaptive",
+                                      "content": card().to_string() }] }),
+        ),
+        // A prompt still waiting for its answer, asked 10 minutes ago.
+        interaction(
+            "i5",
+            "r3",
+            "s2",
+            "BizChat",
+            true,
+            "2026-10-19T11:50:00Z",
+            json!({ "contentType": "text", "content": "And tomorrow?" }),
+            json!({}),
+        ),
+    ]
+}
+
+fn bob_interactions() -> Vec<Value> {
+    vec![
+        interaction(
+            "b1",
+            "rb",
+            "sb",
+            "Teams",
+            true,
+            "2026-10-18T15:00:00Z",
+            json!({ "contentType": "text", "content": "Summarize this meeting" }),
+            json!({}),
+        ),
+        interaction(
+            "b2",
+            "rb",
+            "sb",
+            "Teams",
+            false,
+            "2026-10-18T15:00:09Z",
+            json!({ "contentType": "html", "content": "<div>The team agreed to ship Friday.</div>" }),
+            json!({}),
+        ),
+    ]
+}
+
+/// Entra ID and Graph, answering as Node's fixture answers.
+fn tenant() -> Arc<FakeApi> {
+    FakeApi::new(|request, _| {
+        let path = path_of(request);
+        Ok(if path == format!("/{TENANT}/oauth2/v2.0/token") {
+            answer(
+                200,
+                &json!({ "token_type": "Bearer", "expires_in": 3599,
+                                 "access_token": GRAPH_TOKEN }),
+            )
+        } else if path == "/v1.0/users" {
+            answer(200, &json!({ "value": users() }))
+        } else if path == format!("/v1.0/groups/{GROUP}/transitiveMembers/microsoft.graph.user") {
+            answer(200, &json!({ "value": [users()[0]] }))
+        } else if path == ANA_PATH {
+            answer(200, &json!({ "value": ana_interactions() }))
+        } else if path == BOB_PATH {
+            answer(200, &json!({ "value": bob_interactions() }))
+        } else {
+            answer(404, &json!({ "error": format!("no {path}") }))
+        })
+    })
+}
+
+fn copilot_options<'a>(
+    api: &'a FakeApi,
+    state: PullState,
+    max_requests: usize,
+) -> ChatFetchOptions<'a> {
+    ChatFetchOptions {
+        transport: api,
+        now: at("2026-10-19T12:00:00Z"),
+        state,
+        backfill_start: at("2026-10-12T12:00:00Z"),
+        window_end: at("2026-10-19T11:55:00Z"),
+        max_requests,
+        max_duration: Duration::from_secs(60),
+        timeout: None,
+    }
+}
+
+fn paths(api: &FakeApi, path: &str) -> Vec<ou_security_connectors::HttpRequest> {
+    api.requests()
+        .into_iter()
+        .filter(|request| path_of(request) == path)
+        .collect()
+}
+
+#[tokio::test]
+async fn copilot_signs_in_once_for_graph_and_reads_every_enabled_person_in_one_window() -> TestResult
+{
+    let api = tenant();
+    let fetched = copilot::fetch_chats(
+        &copilot_settings(json!({}))?,
+        &copilot_options(&api, PullState::default(), 400),
+    )
+    .await?;
+    assert!(fetched.complete);
+    let ids: Vec<&str> = fetched
+        .turns
+        .iter()
+        .map(|turn| turn.turn_id.as_str())
+        .collect();
+    // r3's prompt has waited ten minutes: not a turn yet.
+    assert_eq!(ids, ["r1", "r2", "rb"]);
+    assert_eq!(fetched.turns[2].person_email, "bob@contoso.com");
+    assert_eq!(fetched.turns[2].app, "Teams");
+    assert!(fetched.deleted_conversation_ids.is_empty());
+    assert_eq!(
+        fetched.next_state.to_value(),
+        json!({ "cursor": "2026-10-19T11:55:00.000Z" })
+    );
+    let requests = api.requests();
+    // One sign-in, the people, Ana's and Bob's interactions; never the disabled account.
+    assert_eq!(requests.len(), 4);
+    let sign_in = &requests[0];
+    assert_eq!(
+        sign_in.url,
+        format!("https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token")
+    );
+    assert_eq!(
+        field_of(sign_in, "grant_type").as_deref(),
+        Some("client_credentials")
+    );
+    assert_eq!(field_of(sign_in, "client_id").as_deref(), Some(CLIENT));
+    assert_eq!(
+        field_of(sign_in, "scope").as_deref(),
+        Some("https://graph.microsoft.com/.default")
+    );
+    for request in &requests[1..] {
+        assert!(
+            request.url.starts_with("https://graph.microsoft.com/v1.0/"),
+            "{}",
+            request.url
+        );
+        assert_eq!(
+            request.header_value("Authorization"),
+            Some(format!("Bearer {GRAPH_TOKEN}").as_str())
+        );
+        assert!(!format!("{request:?}").contains(COPILOT_SECRET));
+        assert!(!request.url.contains("/users/u-3/"));
+    }
+    let people = &paths(&api, "/v1.0/users")[0];
+    assert_eq!(
+        query_of(people, "$select").as_deref(),
+        Some("id,mail,userPrincipalName,displayName,accountEnabled")
+    );
+    assert_eq!(query_of(people, "$top").as_deref(), Some("999"));
+    for path in [ANA_PATH, BOB_PATH] {
+        let read = &paths(&api, path)[0];
+        assert_eq!(
+            query_of(read, "$filter").as_deref(),
+            Some("createdDateTime gt 2026-10-12T12:00:00.000Z and createdDateTime lt 2026-10-19T11:55:00.000Z")
+        );
+        assert_eq!(query_of(read, "$top").as_deref(), Some("100"));
+    }
+
+    // Each prompt and its answers share a requestId: one turn, its text read as text.
+    let first = &fetched.turns[0];
+    assert_eq!(first.conversation_id, "s1");
+    assert_eq!(first.conversation_title, "");
+    assert_eq!(first.person_email, "ana@contoso.onmicrosoft.com");
+    assert_eq!(first.person_id, "u-1");
+    assert_eq!(first.person_name, "Ana");
+    assert_eq!(first.model, "Microsoft 365 Copilot");
+    assert_eq!(first.app, "Word");
+    assert_eq!(first.started_at, at("2026-10-19T09:00:00Z"));
+    assert_eq!(first.ended_at, at("2026-10-19T09:00:05Z"));
+    assert_eq!(
+        first.question[0].parts[0].text,
+        "Is latency < 200ms in the report?"
+    );
+    // The file the answer pointed to is named, never read.
+    assert_eq!(
+        first.answer[0].parts,
+        vec![
+            ChatPart::new(ChatPartKind::Text, "Yes & it is 180ms.\n\nSee the table."),
+            ChatPart::new(ChatPartKind::File, "Q3 report.docx"),
+        ]
+    );
+    // An answer held in an adaptive card is read from its message field.
+    assert_eq!(fetched.turns[1].app, "Copilot Chat");
+    assert_eq!(
+        fetched.turns[1].answer[0].parts[0].text,
+        "You have 3 meetings today."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn copilot_reads_resume_person_by_person_and_a_later_window_overlaps_two_hours() -> TestResult
+{
+    // Sign-in, people and Ana's interactions: three requests.
+    let first = tenant();
+    let stopped = copilot::fetch_chats(
+        &copilot_settings(json!({}))?,
+        &copilot_options(&first, PullState::default(), 3),
+    )
+    .await?;
+    assert!(!stopped.complete);
+    let ids: Vec<&str> = stopped
+        .turns
+        .iter()
+        .map(|turn| turn.turn_id.as_str())
+        .collect();
+    assert_eq!(ids, ["r1", "r2"]);
+    assert_eq!(
+        stopped.next_state.to_value(),
+        json!({ "windowStart": "2026-10-12T12:00:00.000Z",
+                "windowEnd": "2026-10-19T11:55:00.000Z", "nextIndex": 1 })
+    );
+    assert!(paths(&first, BOB_PATH).is_empty());
+
+    // The next read finishes the same window from Bob on.
+    let second = tenant();
+    let mut later = copilot_options(&second, stopped.next_state.clone(), 400);
+    later.window_end = at("2026-10-19T12:30:00Z");
+    let resumed = copilot::fetch_chats(&copilot_settings(json!({}))?, &later).await?;
+    assert!(resumed.complete);
+    let ids: Vec<&str> = resumed
+        .turns
+        .iter()
+        .map(|turn| turn.turn_id.as_str())
+        .collect();
+    assert_eq!(ids, ["rb"]);
+    assert!(paths(&second, ANA_PATH).is_empty());
+    assert_eq!(
+        query_of(&paths(&second, BOB_PATH)[0], "$filter").as_deref(),
+        Some("createdDateTime gt 2026-10-12T12:00:00.000Z and createdDateTime lt 2026-10-19T11:55:00.000Z")
+    );
+    assert_eq!(
+        resumed.next_state.to_value(),
+        json!({ "cursor": "2026-10-19T11:55:00.000Z" })
+    );
+
+    // A later window starts two hours before the cursor; one with nothing in it yet sends
+    // nothing.
+    let third = tenant();
+    let state = PullState {
+        cursor: Some("2026-10-19T10:00:00.000Z".to_string()),
+        ..PullState::default()
+    };
+    copilot::fetch_chats(
+        &copilot_settings(json!({}))?,
+        &copilot_options(&third, state, 400),
+    )
+    .await?;
+    assert_eq!(
+        query_of(&paths(&third, ANA_PATH)[0], "$filter").as_deref(),
+        Some("createdDateTime gt 2026-10-19T08:00:00.000Z and createdDateTime lt 2026-10-19T11:55:00.000Z")
+    );
+    let empty = tenant();
+    let state = PullState {
+        cursor: Some("2026-10-19T14:00:00.000Z".to_string()),
+        ..PullState::default()
+    };
+    let fetched = copilot::fetch_chats(
+        &copilot_settings(json!({}))?,
+        &copilot_options(&empty, state, 400),
+    )
+    .await?;
+    assert!(fetched.complete && fetched.turns.is_empty());
+    assert_eq!(fetched.request_count, 0);
+    assert_eq!(
+        fetched.next_state.to_value(),
+        json!({ "cursor": "2026-10-19T14:00:00.000Z" })
+    );
+    assert!(empty.requests().is_empty());
+
+    // A group setting reads that group's people only, nested groups included.
+    let group = tenant();
+    let fetched = copilot::fetch_chats(
+        &copilot_settings(json!({ "groupId": GROUP }))?,
+        &copilot_options(&group, PullState::default(), 400),
+    )
+    .await?;
+    let ids: Vec<&str> = fetched
+        .turns
+        .iter()
+        .map(|turn| turn.turn_id.as_str())
+        .collect();
+    assert_eq!(ids, ["rb"]);
+    assert!(paths(&group, ANA_PATH).is_empty());
+    assert!(paths(&group, "/v1.0/users").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn copilot_pages_stay_on_the_graph_host_and_azure_government_reads_its_own() -> TestResult {
+    let api = FakeApi::new(|request, before| {
+        let path = path_of(request);
+        Ok(if path.ends_with("/oauth2/v2.0/token") {
+            answer(
+                200,
+                &json!({ "access_token": GRAPH_TOKEN, "expires_in": 3599 }),
+            )
+        } else if path == "/v1.0/users" && before == 0 {
+            answer(
+                200,
+                &json!({ "value": [users()[0]],
+                                 "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?$skiptoken=page2" }),
+            )
+        } else if path == "/v1.0/users" {
+            answer(
+                200,
+                &json!({ "value": [users()[1]],
+                                 "@odata.nextLink": "https://attacker.example.com/v1.0/users?$skiptoken=page3" }),
+            )
+        } else {
+            answer(200, &json!({ "value": [] }))
+        })
+    });
+    let fetched = copilot::fetch_chats(
+        &copilot_settings(json!({}))?,
+        &copilot_options(&api, PullState::default(), 400),
+    )
+    .await?;
+    assert!(fetched.complete);
+    let people = paths(&api, "/v1.0/users");
+    assert_eq!(people.len(), 2);
+    assert_eq!(query_of(&people[1], "$skiptoken").as_deref(), Some("page2"));
+    assert!(api
+        .requests()
+        .iter()
+        .all(|request| !request.url.contains("attacker.example.com")));
+    // Both people were read.
+    assert_eq!(paths(&api, ANA_PATH).len() + paths(&api, BOB_PATH).len(), 2);
+
+    let gov = tenant();
+    copilot::test_connection(
+        &copilot_settings(json!({ "cloud": "usgov" }))?,
+        gov.as_ref(),
+        at("2026-10-19T12:00:00Z"),
+        None,
+    )
+    .await;
+    let requests = gov.requests();
+    assert!(requests[0]
+        .url
+        .starts_with("https://login.microsoftonline.us/"));
+    assert_eq!(
+        field_of(&requests[0], "scope").as_deref(),
+        Some("https://graph.microsoft.us/.default")
+    );
+    assert!(requests[1]
+        .url
+        .starts_with("https://graph.microsoft.us/v1.0/"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copilot_test_counts_people_and_one_persons_conversations_and_says_nothing_written(
+) -> TestResult {
+    let api = tenant();
+    let now = at("2026-10-19T12:00:00Z");
+    let result =
+        copilot::test_connection(&copilot_settings(json!({}))?, api.as_ref(), now, None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    assert_eq!(
+        serde_json::to_value(&result)?["counts"],
+        json!({ "days": 7, "conversations": 2, "people": 2 })
+    );
+    // Sign-in, people, and the first person's interactions only.
+    assert_eq!(api.requests().len(), 3);
+    assert!(paths(&api, BOB_PATH).is_empty());
+    assert_eq!(
+        query_of(&paths(&api, ANA_PATH)[0], "$filter").as_deref(),
+        Some("createdDateTime gt 2026-10-12T12:00:00.000Z and createdDateTime lt 2026-10-19T12:00:00.000Z")
+    );
+    let said = serde_json::to_string(&result)?;
+    for words in ["latency", "180ms", "meetings", "Q3 report"] {
+        assert!(!said.contains(words), "{words}");
+    }
+
+    // A tenant with nobody in it is a warning.
+    let nobody = FakeApi::new(|request, _| {
+        Ok(if path_of(request).ends_with("/token") {
+            answer(
+                200,
+                &json!({ "access_token": GRAPH_TOKEN, "expires_in": 3599 }),
+            )
+        } else {
+            answer(200, &json!({ "value": [] }))
+        })
+    });
+    let result =
+        copilot::test_connection(&copilot_settings(json!({}))?, nobody.as_ref(), now, None).await;
+    assert_eq!(result.status, TestStatus::Warn);
+    assert_eq!(serde_json::to_value(&result)?["counts"]["people"], json!(0));
+
+    // A wrong secret is an authentication failure, without the secret.
+    let refused = FakeApi::new(|_, _| {
+        Ok(answer(
+            401,
+            &json!({ "error": "invalid_client",
+            "error_description": format!("AADSTS7000215: Invalid client secret provided: {COPILOT_SECRET}") }),
+        ))
+    });
+    let result =
+        copilot::test_connection(&copilot_settings(json!({}))?, refused.as_ref(), now, None).await;
+    assert_eq!(result.status, TestStatus::Fail);
+    assert_eq!(result.failure_kind, Some(FailureKind::Authentication));
+    assert!(!serde_json::to_string(&result)?.contains(COPILOT_SECRET));
+
+    // An app without the Copilot permission is a permission failure.
+    let forbidden = FakeApi::new(|request, _| {
+        let path = path_of(request);
+        Ok(if path.ends_with("/token") {
+            answer(
+                200,
+                &json!({ "access_token": GRAPH_TOKEN, "expires_in": 3599 }),
+            )
+        } else if path == "/v1.0/users" {
+            answer(200, &json!({ "value": users() }))
+        } else {
+            answer(
+                403,
+                &json!({ "error": { "code": "Forbidden",
+                                            "message": "Missing role AiEnterpriseInteraction.Read.All" } }),
+            )
+        })
+    });
+    let result =
+        copilot::test_connection(&copilot_settings(json!({}))?, forbidden.as_ref(), now, None)
+            .await;
+    assert_eq!(result.failure_kind, Some(FailureKind::Permission));
+    assert!(
+        result.message.contains("interactions request"),
+        "{}",
+        result.message
+    );
+
+    // Settings that cannot be right are refused before anything is sent.
+    for (config, words) in [
+        (json!({ "clientId": "my-app" }), "Application (client) ID"),
+        (json!({ "groupId": "all-staff" }), "Group object ID"),
+        (json!({ "cloud": "china" }), "Cloud"),
+        (json!({ "tenantId": "not a tenant" }), "tenant"),
+    ] {
+        let refused = copilot_settings(config.clone()).err().unwrap_or_default();
+        assert!(refused.contains(words), "{config}: {refused}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copilot_tenant_is_read_into_ai_calls_of_each_person_in_the_app_they_asked_in(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, clickhouse)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Contoso', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("contoso-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "llm-company-tools-encryption".to_string(),
+            hooks: PgHookRegistry::new(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection")
+        .ok_or("no LlmObservabilityConnection table")?;
+    let created = service
+        .create(
+            table,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "name": "Copilot at Contoso",
+                "provider": "microsoft-365-copilot",
+                "config": { "tenantId": TENANT, "clientId": CLIENT, "cloud": "public" },
+                "secrets": json!({ "clientSecret": COPILOT_SECRET }).to_string(),
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let connection = Uuid::parse_str(created.record["_id"].as_str().ok_or("no id")?)?;
+    // Ana asked Copilot in Word an hour and a half ago, and was answered.
+    let now = Utc::now();
+    let asked = iso(now - chrono::Duration::minutes(90));
+    let answered = iso(now - chrono::Duration::minutes(89));
+    let api = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        Ok(if path.ends_with("/oauth2/v2.0/token") {
+            answer(
+                200,
+                &json!({ "access_token": GRAPH_TOKEN, "expires_in": 3599 }),
+            )
+        } else if path == "/v1.0/users" {
+            answer(200, &json!({ "value": [users()[1]] }))
+        } else if path == ANA_PATH {
+            answer(
+                200,
+                &json!({ "value": [
+                interaction("i1", "r1", "s1", "Word", true, &asked,
+                    json!({ "contentType": "text", "content": "Shorten the Q3 summary." }), json!({})),
+                interaction("i2", "r1", "s1", "Word", false, &answered,
+                    json!({ "contentType": "html", "content": "<p>Revenue grew 12%.</p>" }), json!({})),
+            ] }),
+            )
+        } else {
+            answer(404, &json!({ "error": format!("no {path}") }))
+        })
+    });
+    let dir = tempfile::tempdir()?;
+    let importer = OtlpChatImporter::draining(trace_ingest(&pool, dir.path())?, clickhouse.clone());
+    let stores = ReadStores {
+        pool: &pool,
+        service: &service,
+        clickhouse: Some(&clickhouse),
+        valkey: None,
+        transport: api.as_ref(),
+        chat_importer: Some(&importer),
+        telemetry_ingestion_disabled: false,
+    };
+    // The first read makes the private service; the next one imports.
+    assert_eq!(
+        read_connection(&stores, connection, now).await.status,
+        ReadStatus::Partial
+    );
+    let outcome = read_connection(&stores, connection, now).await;
+    assert_eq!(outcome.status, ReadStatus::Success, "{outcome:?}");
+    assert_eq!(outcome.result["turnsImported"], json!(1), "{outcome:?}");
+    assert_eq!(outcome.result["conversationsImported"], json!(1));
+    // Everyone's interactions were read up to five minutes ago, from the seven days before.
+    let read = paths(&api, ANA_PATH);
+    let window = format!(
+        "createdDateTime gt {} and createdDateTime lt {}",
+        (now - chrono::Duration::days(7)).to_rfc3339_opts(SecondsFormat::Millis, true),
+        (now - chrono::Duration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true)
+    );
+    assert_eq!(
+        query_of(&read[0], "$filter").as_deref(),
+        Some(window.as_str())
+    );
+    let row = connection_row(&pool, connection).await?;
+    assert_eq!(
+        row["pullState"],
+        json!({ "cursor": (now - chrono::Duration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true) }),
+        "{row}"
+    );
+    let spans = stored_spans(&clickhouse, project_id).await?;
+    assert_eq!(spans.len(), 1, "{spans:?}");
+    let span = &spans[0];
+    assert_eq!(
+        span["spanId"],
+        json!(span_id_of(&connection.to_string(), "r1"))
+    );
+    assert_eq!(span["name"], json!("chat Microsoft 365 Copilot"));
+    assert_eq!(span["llmConversationId"], json!("s1"));
+    assert_eq!(span["llmUserEmail"], json!("ana@contoso.onmicrosoft.com"));
+    let attributes = &span["attributes"];
+    assert_eq!(
+        attributes["gen_ai.provider.name"],
+        json!("microsoft.copilot")
+    );
+    assert_eq!(attributes["oneuptime.llm.app"], json!("Word"));
+    assert_eq!(attributes["user.id"], json!("u-1"));
+    assert!(attributes["gen_ai.output.messages"]
+        .as_str()
+        .is_some_and(|answer| answer.contains("Revenue grew 12%.")));
+    assert!(!span.to_string().contains(COPILOT_SECRET));
     Ok(())
 }
