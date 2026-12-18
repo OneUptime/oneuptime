@@ -61,6 +61,70 @@ pub struct DetectedMobileFault {
     pub kind: MobileAppFaultKind,
     /// Whether the fault came from an Apple MetricKit diagnostic event.
     pub is_metrickit: bool,
+    /// The event it was reported as (`app.crash`, `device.anr`, `metrickit.diagnostic.hang`):
+    /// Node's `getMobileAppFaultEventName`.
+    pub event_name: &'static str,
+}
+
+/// The attribute log ingest keeps a record's event name in (`LogEventNameAttributeKey`).
+pub const LOG_EVENT_NAME_ATTRIBUTE: &str = "event.name";
+
+/// opentelemetry-swift's MetricKit diagnostics, one per Apple diagnostic
+/// (`METRICKIT_DIAGNOSTIC_PREFIX`).
+pub const METRICKIT_DIAGNOSTIC_PREFIX: &str = "metrickit.diagnostic.";
+
+/// MetricKit's crash (`METRICKIT_CRASH_EVENT_NAME`).
+pub const METRICKIT_CRASH_EVENT_NAME: &str = "metrickit.diagnostic.crash";
+
+/// MetricKit's hang (`METRICKIT_HANG_EVENT_NAME`).
+pub const METRICKIT_HANG_EVENT_NAME: &str = "metrickit.diagnostic.hang";
+
+/// The attribute opentelemetry-swift names each MetricKit diagnostic in, the only place 2.3.0
+/// named it (`METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE`).
+pub const METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE: &str = "name";
+
+/// How long a MetricKit hang lasted, in seconds (`METRICKIT_HANG_DURATION_ATTRIBUTE`).
+pub const METRICKIT_HANG_DURATION_ATTRIBUTE: &str = "metrickit.diagnostic.hang.hang_duration";
+
+/// The event names each fault is reported under, in every SDK OneUptime reads
+/// (`MOBILE_APP_FAULT_EVENT_NAMES`), in Node's order of the kinds.
+const MOBILE_APP_FAULT_EVENT_NAMES: &[(MobileAppFaultKind, &[&str])] = &[
+    (
+        MobileAppFaultKind::Crash,
+        &["app.crash", "device.crash", METRICKIT_CRASH_EVENT_NAME],
+    ),
+    (MobileAppFaultKind::Anr, &["device.anr"]),
+    (MobileAppFaultKind::Hang, &[METRICKIT_HANG_EVENT_NAME]),
+];
+
+/// The MetricKit diagnostic a record's `name` attribute names: a name in the
+/// `metrickit.diagnostic.` namespace, the only `name` values read as an event's, since a `name`
+/// attribute can mean anything elsewhere (Node's `readMetricKitDiagnosticName`).
+pub fn read_metrickit_diagnostic_name(attrs: &BTreeMap<String, String>) -> Option<&str> {
+    let trimmed = js_trim(attrs.get(METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE)?);
+    (trimmed.starts_with(METRICKIT_DIAGNOSTIC_PREFIX)
+        && trimmed.len() > METRICKIT_DIAGNOSTIC_PREFIX.len())
+    .then_some(trimmed)
+}
+
+/// The fault a name is the event of, as it is reported.
+fn mobile_app_fault_of_event_name(name: &str) -> Option<(MobileAppFaultKind, &'static str)> {
+    MOBILE_APP_FAULT_EVENT_NAMES
+        .iter()
+        .find_map(|(kind, names)| names.iter().find(|n| **n == name).map(|n| (*kind, *n)))
+}
+
+/// The fault event name a log record reports - from its `event.name`, or from a MetricKit
+/// diagnostic's `name` attribute, the first that names a fault - or none when it is not a mobile
+/// app's crash, ANR or hang (Node's `getMobileAppFaultEventName`).
+pub fn mobile_app_fault_event_name(attrs: &BTreeMap<String, String>) -> Option<&'static str> {
+    let event_name = attrs
+        .get(LOG_EVENT_NAME_ATTRIBUTE)
+        .map(|name| js_trim(name));
+    event_name
+        .into_iter()
+        .chain(read_metrickit_diagnostic_name(attrs))
+        .find_map(|name| mobile_app_fault_of_event_name(name).map(|(_, name)| name))
 }
 
 impl MobileAppFaultKind {
@@ -84,29 +148,16 @@ impl MobileAppFaultKind {
 }
 
 /// Detects mobile fault events (`app.crash`, `device.crash`, `device.anr`,
-/// `metrickit.diagnostic.crash`, `metrickit.diagnostic.hang`) from log attributes.
+/// `metrickit.diagnostic.crash`, `metrickit.diagnostic.hang`) from log attributes: the event
+/// [`mobile_app_fault_event_name`] reads, and its kind (Node's `getMobileAppFaultKind`).
 pub fn detect_mobile_app_fault(attrs: &BTreeMap<String, String>) -> Option<DetectedMobileFault> {
-    let candidate = attrs
-        .get("event.name")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            attrs
-                .get("name")
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|s| s.starts_with("metrickit.diagnostic."))
-        })?;
-
-    let is_metrickit = candidate.starts_with("metrickit.diagnostic.");
-    let kind = match candidate {
-        "app.crash" | "device.crash" | "metrickit.diagnostic.crash" => MobileAppFaultKind::Crash,
-        "device.anr" => MobileAppFaultKind::Anr,
-        "metrickit.diagnostic.hang" => MobileAppFaultKind::Hang,
-        _ => return None,
-    };
-    Some(DetectedMobileFault { kind, is_metrickit })
+    let event_name = mobile_app_fault_event_name(attrs)?;
+    let (kind, _) = mobile_app_fault_of_event_name(event_name)?;
+    Some(DetectedMobileFault {
+        kind,
+        is_metrickit: event_name.starts_with(METRICKIT_DIAGNOSTIC_PREFIX),
+        event_name,
+    })
 }
 
 // ============================================================================

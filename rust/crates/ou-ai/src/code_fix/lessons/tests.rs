@@ -9,8 +9,9 @@ use ou_cache::LocalCacheBackend;
 
 use super::brief::{assemble_brief, neutralize_memory_closing_tag, MAX_MEMORY_BRIEF_CHARS};
 use super::extractor::{
-    extract_from_human_merged_edit, extract_from_review_comments, find_human_follow_up_commits,
-    is_bot_login, ChangedFile, CommitSnapshot, PullRequestMeta, ReviewComment, ReviewOutcome,
+    extract_from_human_merged_edit, extract_from_production_regression,
+    extract_from_review_comments, find_human_follow_up_commits, is_bot_login, ChangedFile,
+    CommitSnapshot, ProductionRegression, PullRequestMeta, ReviewComment, ReviewOutcome,
     MAX_LESSONS_PER_EXTRACTION,
 };
 use super::model::*;
@@ -898,6 +899,156 @@ fn a_reviews_secrets_are_redacted_and_comments_commanding_a_model_are_refused() 
         .guidance
         .contains(CODE_REPOSITORY_LESSON_REDACTED));
     assert!(lessons[0].guidance.contains("validate webhook signatures"));
+}
+
+#[test]
+fn a_regressed_fix_teaches_a_confident_lesson_by_its_check_bound_to_its_files() {
+    let fake_token = ["glpat", "AbCdEfGhIjKlMnOpQrSt"].join("-");
+    let files = vec!["src/checkout/OrderQuery.ts".to_string()];
+    let summary =
+        format!("p99 latency increased from 120ms to 480ms after deploy (token {fake_token})");
+    let slow = extract_from_production_regression(&ProductionRegression {
+        pull_request_number: Some(310),
+        pull_request_url: Some("https://github.com/acme/checkout/pull/310"),
+        pull_request_title: Some("Optimize checkout query batching"),
+        production_check: Some("Performance"),
+        production_summary: &summary,
+        changed_file_paths: &files,
+        deployed_version: Some("v2.14.0"),
+        ..ProductionRegression::default()
+    });
+    assert_eq!(slow.len(), 1);
+    let lesson = &slow[0];
+    assert_eq!(lesson.source, LessonSource::ProductionRegression);
+    assert_eq!(lesson.category, LessonCategory::Performance);
+    assert_eq!(lesson.confidence, Some(0.85));
+    assert_eq!(
+        lesson.summary,
+        "Avoid repeating regressed Performance fix: Optimize checkout query batching"
+    );
+    assert_eq!(
+        lesson.file_patterns,
+        vec![
+            "src/checkout/OrderQuery.ts".to_string(),
+            "src/checkout".to_string()
+        ]
+    );
+    assert!(lesson.guidance.contains("v2.14.0"));
+    assert!(!lesson.guidance.contains(&fake_token));
+    assert!(lesson.guidance.contains(CODE_REPOSITORY_LESSON_REDACTED));
+    assert!(lesson
+        .guidance
+        .starts_with("A previously merged AI fix regressed in production (Performance). Production verdict: p99 latency increased"));
+    assert!(lesson.guidance.ends_with(
+        "Regressed files: src/checkout/OrderQuery.ts. Verify root-cause fix and add regression coverage before modifying these files."
+    ));
+    assert_eq!(lesson.pull_request_number, Some(310));
+    assert_eq!(
+        lesson.pull_request_url.as_deref(),
+        Some("https://github.com/acme/checkout/pull/310")
+    );
+
+    let leak_files = vec!["src/telemetry/Scrubber.ts".to_string()];
+    let leak = extract_from_production_regression(&ProductionRegression {
+        pull_request_number: Some(311),
+        pull_request_title: Some("Scrub auth header in telemetry"),
+        production_check: Some("TelemetryLeak"),
+        production_summary: "Sensitive header leak persisted after deploy",
+        changed_file_paths: &leak_files,
+        ..ProductionRegression::default()
+    });
+    assert_eq!(leak.len(), 1);
+    assert_eq!(leak[0].category, LessonCategory::DomainInvariant);
+}
+
+#[test]
+fn a_regression_is_classified_by_what_production_showed_when_its_check_does_not_say() {
+    let of = |summary: &str| {
+        extract_from_production_regression(&ProductionRegression {
+            production_summary: summary,
+            ..ProductionRegression::default()
+        })
+        .first()
+        .map(|lesson| lesson.category)
+    };
+    assert_eq!(
+        of("The fix held, but the service's error rate spike came after it."),
+        Some(LessonCategory::DomainInvariant)
+    );
+    assert_eq!(
+        of("It held while the CPU of the service doubled."),
+        Some(LessonCategory::Performance)
+    );
+    assert_eq!(
+        of("The exception happened once after version 2.3.2 shipped the fix."),
+        Some(LessonCategory::ErrorHandling)
+    );
+}
+
+#[test]
+fn a_regression_s_lesson_names_its_subject_by_title_exception_file_or_check() {
+    let files = vec!["src/api/Router.ts".to_string()];
+    let lesson = |title: Option<&str>, exception: Option<&str>, files: &[String]| {
+        extract_from_production_regression(&ProductionRegression {
+            pull_request_title: title,
+            production_check: Some("Recurrence"),
+            production_summary: "The incident happened again after the deploy.",
+            changed_file_paths: files,
+            exception_type: exception,
+            exception_message: exception.map(|_| "Cannot read properties of null"),
+            ..ProductionRegression::default()
+        })
+        .into_iter()
+        .next()
+    };
+    let named =
+        lesson(None, Some("TypeError"), &files).map(|lesson| (lesson.summary, lesson.guidance));
+    assert_eq!(
+        named.as_ref().map(|(summary, _)| summary.as_str()),
+        Some("Avoid repeating regressed Recurrence fix: TypeError")
+    );
+    assert!(named.as_ref().is_some_and(|(_, guidance)| guidance
+        .contains("Observed failure: TypeError: Cannot read properties of null.")));
+    assert_eq!(
+        lesson(None, None, &files).map(|lesson| lesson.summary),
+        Some("Avoid repeating regressed Recurrence fix: src/api/Router.ts".to_string())
+    );
+    let bare = lesson(None, None, &[]);
+    assert_eq!(
+        bare.as_ref().map(|lesson| lesson.summary.as_str()),
+        Some("Avoid repeating regressed Recurrence fix: Recurrence fix")
+    );
+    assert!(bare.as_ref().is_some_and(|lesson| {
+        lesson.guidance.ends_with(
+        "Verify the underlying root cause and add regression coverage before proposing another fix."
+    ) && lesson.file_patterns.is_empty()
+    }));
+    // A check it names none of is an exception's.
+    let unnamed = extract_from_production_regression(&ProductionRegression {
+        pull_request_title: Some("Guard the card"),
+        production_summary: "It came back.",
+        ..ProductionRegression::default()
+    });
+    assert_eq!(
+        unnamed.first().map(|lesson| lesson.summary.as_str()),
+        Some("Avoid repeating regressed Exception fix: Guard the card")
+    );
+}
+
+#[test]
+fn a_regression_with_neither_a_verdict_nor_a_title_teaches_nothing() {
+    assert!(extract_from_production_regression(&ProductionRegression {
+        production_summary: "   ",
+        ..ProductionRegression::default()
+    })
+    .is_empty());
+    // White space alone is neither.
+    assert!(extract_from_production_regression(&ProductionRegression {
+        production_summary: "",
+        pull_request_title: Some("   "),
+        ..ProductionRegression::default()
+    })
+    .is_empty());
 }
 
 fn ranked(lesson: Lesson, matched: &[&str]) -> RankedLesson {

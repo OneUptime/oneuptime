@@ -830,15 +830,9 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
         }), &["steps"]),
         setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
         setup_tool(&crate::setup_actions::monitor::SetUpMonitor),
-        write_tool("set_up_service_monitor", "Create a recommended telemetry monitor for a discovered service.", true, true, json!({
-            "service": {"type": "string"},
-            "monitor": {"type": "string"}
-        }), &["service"]),
+        setup_tool(&crate::setup_actions::service_monitor::SetUpServiceMonitor),
         setup_tool(&crate::setup_actions::slo::SetUpSlo),
-        write_tool("publish_status_page", "Create a new status page and attach monitors to it.", true, true, json!({
-            "name": {"type": "string"},
-            "monitors": {"type": "array"}
-        }), &["name"]),
+        setup_tool(&crate::setup_actions::status_page::PublishStatusPage),
         write_tool("add_monitors_to_status_page", "Attach monitors to an existing status page.", true, true, json!({
             "statusPage": {"type": "string"},
             "monitors": {"type": "array"}
@@ -1336,22 +1330,36 @@ pub async fn enqueue_kubectl_job(
     })
 }
 
+/// A resource command as it is queued: the policy's tier, and the argv the agent runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JudgedResourceCommand {
+    tier: String,
+    /// The policy's program and arguments, the form its own grammar writes (a cloud command's
+    /// canonical words): what the job carries, so the agent reads exactly what was judged.
+    argv: Option<(String, Vec<String>, String)>,
+}
+
 /// The tier a resource command is queued with, judged as the resource's agent will judge it
 /// (Node's chokepoint: `InfrastructureInvestigationToolkit` and `ResourceCommandJobRunner` asked
 /// `ResourceCommandPolicy` before a job was queued, and the agent asks it again): a command its
 /// policy denies, or one that would change something when the request may only read, is never
 /// queued, and the tier is the policy's, never the caller's. A type whose policy the agent alone
-/// carries (`has_tool_policy` false) is left to the agent.
-fn resource_command_tier(
+/// carries (`has_tool_policy` false) is left to the agent. Like Node's job payload
+/// (`RunnerJobService`: `program: policy.program, args: policy.args`), the job carries the argv
+/// as the policy read it.
+fn judge_resource_command(
     resource_type: &str,
     command: &str,
     requested_tier: &str,
     allow_writes: bool,
-) -> Result<String, String> {
+) -> Result<JudgedResourceCommand, String> {
     let Some(resource_type) = ou_resource_policy::AiResourceType::parse(resource_type)
         .filter(|resource_type| ou_resource_policy::has_tool_policy(*resource_type))
     else {
-        return Ok(requested_tier.to_string());
+        return Ok(JudgedResourceCommand {
+            tier: requested_tier.to_string(),
+            argv: None,
+        });
     };
     let policy = ou_resource_policy::evaluate_command(resource_type, command);
     let noun = resource_type.info().sentence_name;
@@ -1368,7 +1376,10 @@ fn resource_command_tier(
             policy.tier.as_str()
         ));
     }
-    Ok(policy.tier.as_str().to_string())
+    Ok(JudgedResourceCommand {
+        tier: policy.tier.as_str().to_string(),
+        argv: Some((policy.program, policy.args, policy.display_command)),
+    })
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
@@ -1428,7 +1439,11 @@ pub async fn enqueue_resource_command_job(
         switch,
     )
     .await?;
-    let tier = resource_command_tier(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
+    let judged = judge_resource_command(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
+    let tier = judged.tier;
+    let (program, args, command) = judged
+        .argv
+        .unwrap_or_else(|| (program, args, req.command.clone()));
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
@@ -1442,7 +1457,7 @@ pub async fn enqueue_resource_command_job(
         "resourceIdentifier": resource_identifier.unwrap_or_default(),
         "program": program,
         "args": args,
-        "command": req.command,
+        "command": command,
         "tier": tier,
     });
 
@@ -1934,8 +1949,17 @@ impl PgClickHouseToolExecutor {
                 self.run_setup_action(&crate::setup_actions::monitor::SetUpMonitor, args)
                     .await
             }
-            "set_up_service_monitor" => self.tool_create_monitor(args).await,
-            "publish_status_page" => self.tool_publish_status_page(args).await,
+            "set_up_service_monitor" => {
+                self.run_setup_action(
+                    &crate::setup_actions::service_monitor::SetUpServiceMonitor,
+                    args,
+                )
+                .await
+            }
+            "publish_status_page" => {
+                self.run_setup_action(&crate::setup_actions::status_page::PublishStatusPage, args)
+                    .await
+            }
             "set_up_slo" => {
                 self.run_setup_action(&crate::setup_actions::slo::SetUpSlo, args)
                     .await
@@ -3867,6 +3891,7 @@ impl PgClickHouseToolExecutor {
             planned: Vec::new(),
             billing_enabled: false,
             products: None,
+            public_origin: None,
         };
         let arguments = args.as_object().cloned().unwrap_or_default();
         let outcome = crate::setup_actions::execute(action, &arguments, &ctx).await;
@@ -3930,43 +3955,6 @@ impl PgClickHouseToolExecutor {
             .await?;
         Ok(json_outcome(
             json!({ "workflowId": record_id(&created), "isEnabled": false }),
-            1,
-        ))
-    }
-
-    async fn tool_create_monitor(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name")
-            .or_else(|| arg_str(args, "address"))
-            .or_else(|| arg_str(args, "service"))
-            .ok_or_else(|| "name or address is required.".to_string())?;
-        let monitor_type = arg_str(args, "kind").unwrap_or("Website");
-        let created = self
-            .create_record(
-                "Monitor",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("monitorType".to_string(), json!(monitor_type)),
-                ]),
-                "create_monitor",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "monitorId": record_id(&created), "name": name }),
-            1,
-        ))
-    }
-
-    async fn tool_publish_status_page(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let created = self
-            .create_record(
-                "StatusPage",
-                Map::from_iter([("name".to_string(), json!(name))]),
-                "publish_status_page",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "statusPageId": record_id(&created), "name": name }),
             1,
         ))
     }
