@@ -372,6 +372,7 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
+    ou_domain_security::register_executors(&mut executors, &deps);
     // The pull requests people link to security cases, followed on their code hosts with the
     // reader that checked them when they were linked; a change shows on the case's page at once.
     executors.register_job(

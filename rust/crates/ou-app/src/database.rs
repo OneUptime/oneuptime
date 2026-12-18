@@ -1261,6 +1261,9 @@ struct HookRelays {
     undelivered_levels: UndeliveredLevelsRelay,
     /// What reads a pull request linked to a security case.
     linked_pull_requests: LinkedPullRequestsRelay,
+    /// What answers a key pressed on another telephony provider's call (the notification
+    /// stores ask it; the incidents domain fills it).
+    keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
 }
 
 fn register_model_hooks_inner(
@@ -1327,6 +1330,11 @@ fn register_model_hooks_inner(
         // A pull request linked to a security case is read through the reader the server fills
         // once its database service is built.
         .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone())),
+    )?;
+    ou_domain_security::register_model_hooks(
+        registry,
+        deps.postgres.clone(),
+        Arc::new(deps.workspace_messaging.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
@@ -1703,6 +1711,13 @@ impl AppDatabase {
     /// tells through it at once whoever it puts on call.
     pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
         self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// What answers a key pressed on the call of an on-call page that another provider than
+    /// Twilio placed: the notification stores hold it, and the incidents domain fills it once it
+    /// is built, so the key is answered as one pressed on Twilio's call is.
+    pub fn keypad_answers(&self) -> ou_notifications::on_call_answers::OnCallKeypadAnswersRelay {
+        self.relays.keypad_answers.clone()
     }
 
     /// Hands what moves an on-call run on from a level whose every page was reported
