@@ -15,8 +15,8 @@
 //! step at once ([`Engine::advance`]); the step job takes the rest.
 //!
 //! Every change a saving's plan offers is made, in each cloud, as Node made it: a stop, a
-//! resize, a volume type, a clean-up (a disk, a snapshot, an image, an address). A pull
-//! request for one declared in code is not opened by this server yet ([`fix_in_code`]).
+//! resize, a volume type, a clean-up (a disk, a snapshot, an image, an address). One declared
+//! in code is offered as a pull request instead ([`code_fix::fix_in_code`]).
 
 use super::code_fix::{self, SavingsCodeTasks};
 use super::environment::{self, Readings};

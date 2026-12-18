@@ -706,7 +706,9 @@ pub(crate) async fn start_for(
         .get_readable_repository(repository_id)
         .await?;
     assert_can_start(state, props, project_id, &repository).await?;
-    let title = title_from_message(message);
+    // Held to what a typed request is: not empty, not over the limit (`readMessage`).
+    let message = read_message(Some(&Value::String(message.to_string())))?;
+    let title = title_from_message(&message);
     let runs = TaskRuns { state, project_id };
     let task_id = runs
         .create(NewTurn {
