@@ -40,6 +40,10 @@ use crate::clickhouse_health::{
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
+use crate::custom_channels::{
+    custom_channel_findings, read_custom_channels, CustomChannelFact, CUSTOM_CHANNELS_CHECK,
+    CUSTOM_CHANNEL_FAILING,
+};
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
 use crate::delivery_ledger::{
@@ -78,6 +82,10 @@ use crate::runtime_config::{
 use crate::scheduled_jobs::{
     scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
     SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
+};
+use crate::shared_visitor_addresses::{
+    read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
+    SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK,
 };
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
@@ -140,6 +148,8 @@ pub const CHECKS_MADE: &[&str] = &[
     ENTERPRISE_LICENSE_CHECK,
     NOTIFICATION_DELIVERY_CHECK,
     PROBE_FLEET_CHECK,
+    SHARED_VISITOR_ADDRESSES_CHECK,
+    CUSTOM_CHANNELS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -176,6 +186,8 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
     (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
+    (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
+    (CUSTOM_CHANNEL_FAILING, CUSTOM_CHANNELS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -906,6 +918,8 @@ impl PgInstallationHealthFindings {
             clocks,
             delivery,
             probe_fleet,
+            shared_addresses,
+            custom_channels,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -987,6 +1001,18 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_shared_visitor_addresses(&self.pool, Utc::now())).await
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_custom_channels(&self.pool)).await
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -1036,6 +1062,8 @@ impl PgInstallationHealthFindings {
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
         self.judge_probe_fleet(&mut checks, probe_fleet);
+        self.judge_shared_addresses(&mut checks, shared_addresses);
+        self.judge_custom_channels(&mut checks, custom_channels);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1809,6 +1837,43 @@ impl PgInstallationHealthFindings {
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
             ),
+        }
+    }
+
+    /// The custom notification channels that are on (`custom-channels`, the
+    /// Node release's `customChannelFindings`): each whose pages fail.
+    fn judge_custom_channels(
+        &self,
+        checks: &mut Checks,
+        channels: Result<Result<Vec<CustomChannelFact>, String>, UncheckedReason>,
+    ) {
+        match channels {
+            Ok(Ok(channels)) => {
+                for found in custom_channel_findings(&channels, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(CUSTOM_CHANNELS_CHECK, err),
+            Err(reason) => checks.not_run(CUSTOM_CHANNELS_CHECK, reason),
+        }
+    }
+
+    /// Where people sign in from (`shared-visitor-addresses`, the Node
+    /// release's `SharedVisitorAddresses`): a private address several of
+    /// them share.
+    fn judge_shared_addresses(
+        &self,
+        checks: &mut Checks,
+        shared: Result<Result<Vec<SharedVisitorAddress>, String>, UncheckedReason>,
+    ) {
+        match shared {
+            Ok(Ok(addresses)) => {
+                for found in shared_visitor_address_findings(&addresses, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(SHARED_VISITOR_ADDRESSES_CHECK, err),
+            Err(reason) => checks.not_run(SHARED_VISITOR_ADDRESSES_CHECK, reason),
         }
     }
 

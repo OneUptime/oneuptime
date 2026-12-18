@@ -145,32 +145,27 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:CleanupStaleResources",
-        14468,
-        "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
+        14927,
+        "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
-        14468,
+        14927,
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
-        "Cloud:SendCloudCostReports",
-        14598,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
-    ),
-    partial(
         "CloudConnection:Read",
-        14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
+        14927,
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
-        14468,
+        14928,
         "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
     ),
     not_run(
         "CloudStream:ReadEventHubs",
-        14468,
+        14928,
         "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
     ),
     not_run(
@@ -378,11 +373,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
-    not_run(
-        "Marketplace:VercelBilling",
-        14512,
-        "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
-    ),
     partial(
         "Measurement:Backfill",
         14513,
@@ -412,11 +402,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "MonitorTemplate:SweepTemplateChanges",
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
-    ),
-    not_run(
-        "NetworkControllerConnection:AddDevices",
-        14515,
-        "Added the chosen controller devices as network devices; the route adds them itself, and the job here only stamped a time.",
     ),
     partial(
         "NetworkControllerConnection:Read",
@@ -561,12 +546,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub and Google Workspace only; a poll of Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace and Cloudflare only; a poll of Google SecOps fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub or Google Workspace connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -616,7 +601,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerSending:CheckServerCredentials",
         14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
+        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
     ),
     partial(
         "Slo:EvaluateSlos",
