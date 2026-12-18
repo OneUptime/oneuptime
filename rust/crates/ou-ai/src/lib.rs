@@ -104,6 +104,7 @@ pub mod service;
 pub mod service_knowledge;
 pub mod stack_frame_enricher;
 pub mod store;
+pub mod suspect_commits;
 pub mod telemetry;
 pub mod telemetry_ai;
 pub mod tokens;

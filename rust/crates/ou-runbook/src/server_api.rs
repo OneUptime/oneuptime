@@ -16,7 +16,9 @@ use crate::governance::{
 };
 use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
-use crate::linked_records::{Linked, LinkedRecords};
+use crate::linked_records::{
+    Linked, LinkedRecords, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+};
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key, sha256_hex,
     AiAgentTable, CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
@@ -1447,6 +1449,9 @@ const RUNBOOK_EDIT_PERMISSIONS: &[&str] = &[
 
 struct OperatorPrincipal {
     user_id: Uuid,
+    /// The person who asks: none for an API key, whose runs and actions name no one, as Node's
+    /// (`props.userId`).
+    person_id: Option<Uuid>,
     project_id: Uuid,
     can_execute: bool,
     can_advance: bool,
@@ -1484,6 +1489,7 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
 
     Ok(OperatorPrincipal {
         user_id,
+        person_id: Some(user_id),
         project_id,
         can_execute,
         can_advance: can_execute,
@@ -1519,6 +1525,13 @@ fn principal_from_interaction_props(
         })
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED_MESSAGE))?;
 
+    // An API key's requests name no person (`props.userId`).
+    let person_id = props
+        .user_id
+        .as_deref()
+        .filter(|_| props.user_type != UserType::Api && props.api_key_id.is_none())
+        .and_then(|s| Uuid::parse_str(s).ok());
+
     let project_id = props
         .tenant_id
         .as_deref()
@@ -1536,6 +1549,7 @@ fn principal_from_interaction_props(
         let can_write = !props.is_read_only_credential;
         return Ok(OperatorPrincipal {
             user_id,
+            person_id,
             project_id,
             can_execute: can_write,
             can_advance: can_write,
@@ -1574,6 +1588,7 @@ fn principal_from_interaction_props(
 
     Ok(OperatorPrincipal {
         user_id,
+        person_id,
         project_id,
         can_execute,
         can_advance,
@@ -1926,7 +1941,24 @@ async fn check_may_advance(
     records
         .check_may_advance(run.id, linked, props)
         .await
-        .map_err(|refused| refusal_of(&refused))
+        .map_err(|refused| refusal_of(&refused))?;
+    // Whoever may run its runbook moves a run along (`RunbookRunAccess.assertMayAdvance`).
+    match records
+        .reaches_runbook(
+            principal.project_id,
+            run.runbook_id,
+            props,
+            &RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
+        )
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_ADVANCE_REFUSED_MESSAGE,
+        )),
+        Err(refused) => Err(refusal_of(&refused)),
+    }
 }
 
 async fn handle_operator_run_runbook(
@@ -1977,8 +2009,36 @@ async fn handle_operator_run_runbook(
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok());
 
-    if let Err(err) = state.load_runbook(runbook_id).await {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    let runbook = match state.load_runbook(runbook_id).await {
+        Ok(runbook) => runbook,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    // The runbooks the grant that lets them run reaches, by its labels and owned scope
+    // (`RunbookRunAccess.assertMayStart`). One that is not there, or another project's, is the
+    // engine's to refuse.
+    if let (Some(_), Some(records), Some(props)) = (
+        runbook.filter(|runbook| runbook.project_id == principal.project_id),
+        &state.linked_records,
+        &principal.props,
+    ) {
+        match records
+            .reaches_runbook(
+                principal.project_id,
+                runbook_id,
+                props,
+                &RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    RUNBOOK_RUN_REFUSED_MESSAGE,
+                )
+            }
+            Err(refused) => return refusal_of(&refused),
+        }
     }
     if let Some(ref store) = state.pg_store {
         if incident_id.is_some() || alert_id.is_some() || scheduled_maintenance_id.is_some() {
@@ -2040,7 +2100,7 @@ async fn handle_operator_run_runbook(
                 incident_id,
                 alert_id,
                 scheduled_maintenance_id,
-                triggered_by_user_id: Some(principal.user_id),
+                triggered_by_user_id: principal.person_id,
             },
             Utc::now(),
         )
@@ -2153,7 +2213,7 @@ async fn handle_manual_step_action(
             &step_id,
             action,
             None,
-            Some(principal.user_id),
+            principal.person_id,
             note,
             Utc::now(),
         )
@@ -2196,7 +2256,7 @@ async fn handle_cancel_execution(
     match state.engine.cancel_execution(
         execution_id,
         principal.project_id,
-        Some(principal.user_id),
+        principal.person_id,
         now,
     ) {
         Ok(exec) => {
