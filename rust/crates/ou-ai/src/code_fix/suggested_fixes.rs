@@ -1,6 +1,7 @@
 //! What the fixes OneUptime AI offers outside Code read - the fix pull request of an
-//! incident's or alert's investigation ([`super::fix_from_incident`]) - and start when a person
-//! asks: Code's gate, the repositories a person may use in Code, Code's runs, and the
+//! incident's or alert's investigation ([`super::fix_from_incident`]) and a trace's performance
+//! fix ([`super::fix_performance`]) - and start when a person asks: Code's gate, the
+//! repositories a person may use in Code, Code's runs, the traces a person may read, and the
 //! repositories a fix's facts resolve to.
 
 use std::fmt;
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use super::start_gate::StartGate;
 use crate::code_task::readiness::CodeFixReadiness;
 use crate::code_task::reads::Runs;
+use crate::code_task::telemetry::TelemetryReads;
 use crate::code_task::CodeTaskApiState;
 
 /// What the offered fixes read: Code's state, and the readiness checks that resolve a fix's
@@ -55,6 +57,17 @@ impl SuggestedFixes {
             gate: self.code.gate(),
             readiness: &self.readiness,
         }
+    }
+
+    /// What reads a trace's spans as a person may read them; none on a server that reads no
+    /// telemetry for Code.
+    pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
+        self.code.telemetry()
+    }
+
+    /// The readiness checks, which resolve a fix's repository by its stack trace too.
+    pub(crate) fn readiness(&self) -> &CodeFixReadiness {
+        &self.readiness
     }
 
     /// Code's runs of `project_id`.

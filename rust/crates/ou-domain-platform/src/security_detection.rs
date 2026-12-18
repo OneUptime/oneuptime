@@ -26,7 +26,6 @@ use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
-use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::{
@@ -37,22 +36,20 @@ use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security::entity_risk::{
     add_risk_observation, compute_entity_risk, entity_risk_key, parse_risk_contributions,
-    risk_points_for_severity, EntityRiskObservation,
+    EntityRiskObservation,
 };
-use ou_security::event_normalizer::{normalize_security_event, NormalizedSecurityEvent};
-use ou_security::sigma::{matches_sigma_event, parse_sigma_yaml, SigmaWatchlistValues};
 use ou_security::watchlist::{
-    ip_in_cidr, is_ip_entity_type, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
+    ip_in_cidr, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
     OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
 };
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -60,421 +57,14 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
+pub use crate::detection_rule_evaluator::real_time::evaluate_real_time;
 pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
 
-/// Evaluates real-time enabled detection rules against an incoming event payload.
-pub async fn evaluate_realtime_detection(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    event: &NormalizedSecurityEvent,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rules = sqlx::query(
-        r#"SELECT "_id", "name", "sigmaRuleYaml", "riskScore"
-           FROM "DetectionRule"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND COALESCE("isEnabled", false) = true
-             AND COALESCE("isRealTime", false) = true"#,
-    )
-    .bind(project_id)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch real-time detection rules: {err}"))?;
-
-    if rules.is_empty() {
-        return Ok(0);
-    }
-    let watchlists = load_project_watchlists_map(&deps.pool, project_id).await?;
-    let mut fired = 0u64;
-
-    for r in rules {
-        let rule_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let rule_name: String = r.try_get("name").unwrap_or_default();
-        let yaml: String = r.try_get("sigmaRuleYaml").unwrap_or_default();
-        let risk_override: Option<i64> = r
-            .try_get::<Option<i32>, _>("riskScore")
-            .unwrap_or(None)
-            .map(i64::from);
-
-        let Ok(parsed) = parse_sigma_yaml(&yaml) else {
-            continue;
-        };
-        if !matches_sigma_event(&parsed, event, &watchlists) {
-            continue;
-        }
-        let ev_json = event.to_clickhouse_json();
-        let entities = extract_entities_from_ch_event(&ev_json);
-        let grouping_key = format!("rt-rule:{rule_id}");
-        let case_id = ensure_security_case_for_detection(
-            &deps.pool,
-            project_id,
-            &rule_name,
-            &event.message,
-            &event.severity_name,
-            "Detection Rule",
-            &grouping_key,
-            &entities,
-            &event.mitre_tactics,
-            &event.mitre_techniques,
-            now,
-        )
-        .await?;
-        let fp = sha256_hex(&format!("rt:{rule_id}:{}", event.event_uid));
-        insert_or_update_security_detection(
-            &deps.pool,
-            project_id,
-            case_id,
-            &rule_name,
-            &event.message,
-            &event.severity_name,
-            "Detection Rule",
-            &fp,
-            &rule_name,
-            Some(rule_id),
-            None,
-            None,
-            None,
-            &entities,
-            &event.mitre_tactics,
-            &event.mitre_techniques,
-            1,
-            Some(event.event_uid.as_str()),
-            &[ev_json],
-            now,
-        )
-        .await?;
-        let pts = risk_override.unwrap_or_else(|| risk_points_for_severity(&event.severity_name));
-        if pts > 0 {
-            let obs = EntityRiskObservation {
-                source_key: format!("rule:{rule_id}"),
-                source: "Detection Rule".to_string(),
-                source_name: rule_name.clone(),
-                severity: event.severity_name.clone(),
-                points: pts,
-                seen_at_ms: now.timestamp_millis(),
-                mitre_tactics: event.mitre_tactics.clone(),
-                mitre_techniques: event.mitre_techniques.clone(),
-                detection_rule_id: Some(rule_id.to_string()),
-                threat_intel_feed_id: None,
-                security_event_connection_id: None,
-                firing_key: Some(fp),
-            };
-            let _ =
-                record_entity_risk_for_entities(&deps.pool, project_id, &entities, &obs, now).await;
-        }
-        fired += 1;
-    }
-    Ok(fired)
-}
-
-pub(crate) async fn load_project_watchlists_map(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<BTreeMap<String, SigmaWatchlistValues>, String> {
-    let wls = sqlx::query(
-        r#"SELECT "_id", "name", "entityType"
-           FROM "SecurityWatchlist"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to load SecurityWatchlists: {err}"))?;
-
-    let mut out = BTreeMap::new();
-    for wl in wls {
-        let wl_id: Uuid = wl.try_get("_id").map_err(|e| e.to_string())?;
-        let name: String = wl.try_get("name").unwrap_or_default();
-        let entity_type: String = wl.try_get("entityType").unwrap_or_default();
-        let slug = slugify(&name);
-        let items: Vec<String> = sqlx::query_scalar(
-            r#"SELECT "value" FROM "SecurityWatchlistItem"
-               WHERE "securityWatchlistId" = $1 AND "deletedAt" IS NULL
-                 AND ("expiresAt" IS NULL OR "expiresAt" > NOW())"#,
-        )
-        .bind(wl_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let mut vals = SigmaWatchlistValues::default();
-        for item in items {
-            let trimmed = item.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if is_ip_entity_type(&entity_type) && parse_cidr(trimmed).is_some() {
-                vals.ranges.push(trimmed.to_string());
-            } else if trimmed.contains('*') {
-                vals.patterns.push(trimmed.to_ascii_lowercase());
-            } else {
-                vals.exact_values.push(trimmed.to_ascii_lowercase());
-            }
-        }
-        out.insert(slug, vals.clone());
-        out.insert(wl_id.to_string(), vals);
-    }
-    Ok(out)
-}
-
 // ============================================================================
-// 2. Log/Telemetry Scans & SIEM Forwarding (#14474 Finding 3)
+// 2. Connected security products (`crate::security_connections`), the log and telemetry scans
+// (`crate::security_log_scan`, `crate::security_telemetry_scan`) and SIEM forwarding
+// (`crate::security_event_forward`) (#14474 Finding 3)
 // ============================================================================
-
-/// Scans ClickHouse `SpanItemV3` for enabled `"SecurityTelemetrySource"` rows.
-pub async fn scan_telemetry_for_security_events(deps: &ExecutorDeps) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err(
-            "ClickHouse is unavailable; cannot scan telemetry for security events.".to_string(),
-        );
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "lastScannedAt"
-           FROM "SecurityTelemetrySource"
-           WHERE "deletedAt" IS NULL AND COALESCE("isEnabled", false) = true
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch SecurityTelemetrySource rows: {err}"))?;
-
-    let now = Utc::now();
-    let mut total_emitted = 0u64;
-    for r in rows {
-        let src_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let since = r
-            .try_get::<Option<DateTime<Utc>>, _>("lastScannedAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::minutes(15));
-
-        let mut stmt = Statement::from_sql(
-            "SELECT _id, startTime, name, statusCode, statusMessage, traceId, spanId, sessionId, attributes \
-             FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND startTime > ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
-        stmt.push_sql(" AND startTime <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        stmt.push_sql(
-            " AND (attributes['http.response.status_code'] IN ('401', '403') \
-             OR attributes['http.status_code'] IN ('401', '403')) LIMIT 200",
-        );
-
-        match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(spans) => {
-                let mut ndjson = String::new();
-                let proj_str = project_id.to_string();
-                let src_str = src_id.to_string();
-                let now_ms = now.timestamp_millis();
-                for sp in &spans {
-                    let span_name = sp
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("HTTP request");
-                    let payload = json!({
-                        "message": format!("Unauthorized/forbidden request on {span_name}"),
-                        "severity": "Medium",
-                        "status": "Failure",
-                        "traceId": sp.get("traceId").and_then(Value::as_str).unwrap_or(""),
-                        "spanId": sp.get("spanId").and_then(Value::as_str).unwrap_or(""),
-                        "sessionId": sp.get("sessionId").and_then(Value::as_str).unwrap_or(""),
-                        "vendor": "OneUptime",
-                        "product": "Telemetry Scanner",
-                    });
-                    let norm = normalize_security_event(
-                        &proj_str,
-                        &src_str,
-                        &payload,
-                        None,
-                        90,
-                        Some(now_ms),
-                    );
-                    ndjson.push_str(&norm.to_clickhouse_json().to_string());
-                    ndjson.push('\n');
-                }
-                if !ndjson.is_empty() {
-                    ch.insert_json_each_row_bytes("SecurityEventItemV1", ndjson.as_bytes())
-                        .await
-                        .map_err(|err| {
-                            format!("Failed inserting scanned telemetry events: {err}")
-                        })?;
-                }
-                let found = spans.len() as u64;
-                total_emitted += found;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityTelemetrySource"
-                       SET "lastScannedAt" = $2,
-                           "lastEventFoundAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastEventFoundAt" END,
-                           "lastScanResult" = $4,
-                           "lastError" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(src_id)
-                .bind(now)
-                .bind(found as i64)
-                .bind(json!({ "eventsEmitted": found }))
-                .execute(&deps.pool)
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityTelemetrySource" SET "lastError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(src_id)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(total_emitted)
-}
-
-/// Forwards new `SecurityEventItemV1` rows to enabled `"SecurityEventDestination"`
-/// SIEM endpoints via SSRF-safe HTTP POST; advances `lastSentAt` ONLY on 2xx.
-pub async fn forward_security_events_to_destinations(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot forward security events.".to_string());
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "provider", "config", "secrets", "lastSentAt"
-           FROM "SecurityEventDestination"
-           WHERE "deletedAt" IS NULL AND COALESCE("isEnabled", false) = true
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch SecurityEventDestination rows: {err}"))?;
-
-    let now = Utc::now();
-    let mut total_forwarded = 0u64;
-    for r in rows {
-        let dest_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let since = r
-            .try_get::<Option<DateTime<Utc>>, _>("lastSentAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::minutes(15));
-        let cfg = merge_connection_config_and_secrets(deps, &r);
-        let endpoint = cfg
-            .get("url")
-            .or_else(|| cfg.get("endpointUrl"))
-            .or_else(|| cfg.get("hecUrl"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        let Some(url) = endpoint else {
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventDestination"
-                   SET "lastAttemptAt" = $2, "lastError" = 'Destination missing endpoint URL.', "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(dest_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await;
-            continue;
-        };
-
-        let mut stmt = Statement::from_sql(
-            "SELECT eventUid, time, severityName, statusName, message, vendorName, productName, \
-             principalUser, principalHost, principalIp, targetUser, targetHost, targetIp \
-             FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND time > ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        stmt.push_sql(" ORDER BY time ASC LIMIT 250");
-
-        let events = match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(ev) => ev,
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityEventDestination"
-                       SET "lastAttemptAt" = $2, "lastError" = $3, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(dest_id)
-                .bind(now)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-                continue;
-            }
-        };
-
-        if events.is_empty() {
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventDestination"
-                   SET "lastAttemptAt" = $2, "lastSentAt" = $2, "lastError" = NULL, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(dest_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await;
-            continue;
-        }
-
-        let auth = cfg
-            .get("apiToken")
-            .or_else(|| cfg.get("hecToken"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(|t| format!("Bearer {t}"));
-        let payload = json!({ "events": events });
-        match http_post_json(ssrf_policy, url, auth.as_deref(), &payload).await {
-            Ok(()) => {
-                let sent = events.len() as u64;
-                total_forwarded += sent;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityEventDestination"
-                       SET "lastAttemptAt" = $2,
-                           "lastSentAt" = $2,
-                           "lastSendResult" = $3,
-                           "lastError" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(dest_id)
-                .bind(now)
-                .bind(json!({ "eventsSent": sent }))
-                .execute(&deps.pool)
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityEventDestination"
-                       SET "lastAttemptAt" = $2, "lastError" = $3, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(dest_id)
-                .bind(now)
-                .bind(err.chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(total_forwarded)
-}
 
 // ============================================================================
 // 3. Threat Intelligence Polling & Indicator Matching (#14474 Finding 4)
@@ -1967,31 +1557,7 @@ fn extract_entities_from_ch_event(ev: &Value) -> Vec<Value> {
     out
 }
 
-fn merge_connection_config_and_secrets(deps: &ExecutorDeps, row: &sqlx::postgres::PgRow) -> Value {
-    let mut map = Map::new();
-    if let Ok(Some(Value::Object(cfg))) = row.try_get::<Option<Value>, _>("config") {
-        for (k, v) in cfg {
-            map.insert(k, v);
-        }
-    }
-    if let Ok(Some(raw_sec)) = row.try_get::<Option<String>, _>("secrets") {
-        let prev_secret = deps.env.previous_encryption_secret();
-        let dec = decrypt_with_rotation(
-            &raw_sec,
-            deps.service.encryption_secret(),
-            prev_secret.as_deref(),
-        )
-        .unwrap_or(raw_sec);
-        if let Ok(Value::Object(sec)) = serde_json::from_str::<Value>(&dec) {
-            for (k, v) in sec {
-                map.insert(k, v);
-            }
-        }
-    }
-    Value::Object(map)
-}
-
-async fn http_get_text(
+pub(crate) async fn http_get_text(
     policy: &SsrfPolicy,
     url: &str,
     auth_header: Option<&str>,
@@ -2024,67 +1590,11 @@ async fn http_get_text(
     Ok(String::from_utf8_lossy(&resp.body).into_owned())
 }
 
-async fn http_post_json(
-    policy: &SsrfPolicy,
-    url: &str,
-    auth_header: Option<&str>,
-    body: &Value,
-) -> Result<(), String> {
-    let (_parsed, ips) = resolve_and_validate_url(url, policy)
-        .await
-        .map_err(|err| format!("Blocked or invalid URL `{url}`: {err}"))?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if let Some(auth) = auth_header {
-        if let Ok(hv) = HeaderValue::from_str(auth) {
-            headers.insert(header::AUTHORIZATION, hv);
-        }
-    }
-    let retry = RetryConfig {
-        max_attempts: 2,
-        request_timeout: StdDuration::from_secs(15),
-        ..RetryConfig::default()
-    };
-    let resp = send_pinned_request_direct(
-        policy,
-        &retry,
-        Method::POST,
-        url,
-        ips,
-        headers,
-        Some(Bytes::from(body.to_string())),
-    )
-    .await
-    .map_err(|err| format!("HTTP POST `{url}` failed: {err}"))?;
-    if !resp.status.is_success() {
-        return Err(format!("HTTP {} posting to `{url}`", resp.status.as_u16()));
-    }
-    Ok(())
-}
-
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
-fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
-fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
+pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private = deps.env.parse_switch(
         "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
@@ -2161,26 +1671,29 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "DetectionRules:EvaluateRealTime" => {
-                let Some(project_id) = payload_uuid(ctx, "projectId") else {
-                    return Ok(JobExecutionResult {
-                        records_processed: 0,
-                        summary: "No projectId supplied for real-time evaluation".to_string(),
-                    });
-                };
-                let ev = normalize_security_event(
-                    &project_id.to_string(),
-                    "",
-                    &ctx.payload,
-                    None,
-                    90,
-                    Some(now.timestamp_millis()),
-                );
-                let fired = evaluate_realtime_detection(&self.deps, project_id, &ev, now)
+                let job = serde_json::from_value(ctx.payload.clone()).map_err(|error| {
+                    HandlerError::Failed(format!("The events to judge could not be read: {error}"))
+                })?;
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis);
+                let s = evaluate_real_time(&self.deps, &job, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: fired,
-                    summary: format!("Evaluated real-time detection rules ({fired} matched)"),
+                    records_processed: s.detections_created,
+                    summary: format!(
+                        "Judged {} events with {} real-time rules ({} failed): {} groups matched, {} alerts, {} incidents, {} findings, {} cases",
+                        job.events.len(),
+                        s.rules_checked,
+                        s.rules_failed,
+                        s.detections_created,
+                        s.alerts_created,
+                        s.incidents_created,
+                        s.findings_written,
+                        s.cases_opened
+                    ),
                 })
             }
             "SecurityEvents:PollSecurityEventConnections" => {
@@ -2240,21 +1753,47 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEvents:ScanTelemetryForSecurityEvents" => {
-                let n = scan_telemetry_for_security_events(&self.deps)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // As the log scan: the next goes on from where this one got to.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let s = crate::security_telemetry_scan::scan_telemetry_for_security_events(
+                    &self.deps, budget,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Scanned telemetry and emitted {n} security events"),
+                    records_processed: s.events_found,
+                    summary: format!(
+                        "Scanned {} telemetry sources ({} failed): read {} records, stored {} security events",
+                        s.sources_scanned, s.sources_failed, s.records_read, s.events_found
+                    ),
                 })
             }
             "SecurityEvents:ForwardSecurityEvents" => {
-                let n = forward_security_events_to_destinations(&self.deps, &policy)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // As the scans: the next run goes on from where this one got to.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let s = crate::security_event_forward::forward_security_events(
+                    &self.deps,
+                    &crate::security_event_forward::send::LiveDestinationTransport {
+                        policy: policy.clone(),
+                    },
+                    budget,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Forwarded {n} security events to SIEM destinations"),
+                    records_processed: s.sent,
+                    summary: format!(
+                        "Sent {} security events to {} destinations ({} stopped early): {} refused for good",
+                        s.sent, s.destinations, s.failed, s.rejected
+                    ),
                 })
             }
             "ThreatIntel:PollThreatIntelFeeds" => {

@@ -1,0 +1,668 @@
+//! A Sigma rule as a condition of ClickHouse (`SigmaClickhouseCompiler.ts`): what its selections
+//! ask of `SecurityEventItemV1`'s columns and attributes, every value of the rule bound as a
+//! parameter.
+
+use crate::security_value_match::{any_element, ip_in_any_range, or_all, wildcard_to_like};
+use chrono::Utc;
+use ou_db_ch::{
+    format_clickhouse_datetime64, holds_security_scan_word, ChParamType, ParamOptions, Statement,
+};
+use ou_security::sigma::fields::{resolve_field, SigmaField};
+use ou_security::sigma::rule::matching_selections;
+use ou_security::sigma::watchlists::{
+    missing_message, name_key, read_placeholder, SigmaWatchlist, SigmaWatchlists, WatchlistFeed,
+    WATCHLIST_MODIFIER,
+};
+use ou_security::sigma::{
+    SigmaConditionNode, SigmaFieldRequirement, SigmaQuantifier, SigmaRule, SigmaSelection,
+    SigmaValue,
+};
+
+/// What a scrub rule leaves of a value every scrubbed value shares.
+const SCRUB_REDACTED: &str = "[REDACTED]";
+const SCRUB_MASK: &str = "***";
+
+/// Binds a value; one that reads like an attack stays out of ClickHouse's plans, so its logs do
+/// not read as one.
+fn push_text(stmt: &mut Statement, value: &str) {
+    let options = if holds_security_scan_word(value) {
+        ParamOptions::keep_out_of_plan()
+    } else {
+        ParamOptions::plain()
+    };
+    stmt.push_text_param(value, options);
+}
+
+fn push_number(stmt: &mut Statement, value: f64) {
+    stmt.push_param(ChParamType::Double, SigmaValue::Number(value).to_text());
+}
+
+fn sql(text: impl Into<String>) -> Statement {
+    Statement::from_sql(text)
+}
+
+fn joined(parts: &[Statement], separator: &str) -> Statement {
+    let mut stmt = Statement::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            stmt.push_sql(separator);
+        }
+        stmt.push_sql("(");
+        stmt.append(part);
+        stmt.push_sql(")");
+    }
+    stmt
+}
+
+/// A rule's value as `ILIKE` reads it, and whether it holds a wildcard (`sigmaPatternToLike`):
+/// `*` is any text, `?` one character, and a backslash takes the next as it is.
+pub fn pattern_to_like(value: &str) -> (String, bool) {
+    let mut pattern = String::new();
+    let mut has_wildcard = false;
+    let push = |pattern: &mut String, character: char| {
+        if matches!(character, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    };
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => push(&mut pattern, characters.next().unwrap_or('\\')),
+            '*' => {
+                pattern.push('%');
+                has_wildcard = true;
+            }
+            '?' => {
+                pattern.push('_');
+                has_wildcard = true;
+            }
+            character => push(&mut pattern, character),
+        }
+    }
+    (pattern, has_wildcard)
+}
+
+/// Whether a column holds what a scrub rule leaves of every value it hides
+/// (`buildHoldsSharedScrubPlaceholderSql`).
+pub fn holds_shared_scrub_placeholder(column: &str) -> Statement {
+    let mut stmt = sql(format!("(position({column}, "));
+    stmt.push_text_param(SCRUB_REDACTED, ParamOptions::plain());
+    stmt.push_sql(&format!(") > 0 OR position({column}, "));
+    stmt.push_text_param(SCRUB_MASK, ParamOptions::plain());
+    stmt.push_sql(") > 0)");
+    stmt
+}
+
+fn is_user_column(column: &str) -> bool {
+    matches!(column, "principalUser" | "targetUser")
+}
+
+fn attribute(key: &str) -> Statement {
+    let mut stmt = sql("attributes[");
+    push_text(&mut stmt, key);
+    stmt.push_sql("]");
+    stmt
+}
+
+/// A field as text, to group by (`buildSigmaFieldExpression`).
+pub fn field_expression(field: &str) -> Statement {
+    match resolve_field(field) {
+        SigmaField::Attribute(key) => attribute(&key),
+        SigmaField::Number(column) => sql(format!("toString({column})")),
+        SigmaField::Array(column) => sql(format!("arrayStringConcat({column}, ',')")),
+        SigmaField::Text(column) => sql(column),
+    }
+}
+
+/// What a rule counts the different values of (`buildSigmaDistinctCountExpression`): a hidden
+/// user is no value.
+pub fn distinct_count_expression(field: &str) -> Statement {
+    match resolve_field(field) {
+        SigmaField::Number(column) => sql(format!("toString(nullIf({column}, 0))")),
+        SigmaField::Text(column) if is_user_column(column) => {
+            let mut stmt = sql("if(");
+            stmt.append(&holds_shared_scrub_placeholder(column));
+            stmt.push_sql(&format!(", '', {column})"));
+            stmt
+        }
+        _ => field_expression(field),
+    }
+}
+
+/// Whether an event has a value for a field (`buildSigmaFieldHasValue`).
+pub fn field_has_value(field: &str) -> Statement {
+    match resolve_field(field) {
+        SigmaField::Attribute(key) => {
+            let mut stmt = attribute(&key);
+            stmt.push_sql(" != ''");
+            stmt
+        }
+        SigmaField::Number(column) => sql(format!("{column} != 0")),
+        SigmaField::Array(column) => sql(format!("notEmpty({column})")),
+        SigmaField::Text(column) if is_user_column(column) => {
+            let mut stmt = sql(format!("({column} != '' AND NOT "));
+            stmt.append(&holds_shared_scrub_placeholder(column));
+            stmt.push_sql(")");
+            stmt
+        }
+        SigmaField::Text(column) => sql(format!("{column} != ''")),
+    }
+}
+
+/// The values a feed's indicators of some kinds have now (`buildActiveValuesSubquery`).
+fn feed_values(feed: &WatchlistFeed) -> Statement {
+    let now = format_clickhouse_datetime64(Utc::now());
+    let mut stmt = sql("SELECT lowerUTF8(indicatorValue) FROM (SELECT indicatorValue, stixId AS identityStixId, argMax(indicatorType, version) AS indicatorTypeLatest, argMax(revoked, version) AS revokedLatest, argMax(validFrom, version) AS validFromLatest, argMax(validUntil, version) AS validUntilLatest FROM ThreatIntelIndicatorItemV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, feed.project_id.as_str());
+    stmt.push_sql(" AND feedId = ");
+    stmt.push_param(ChParamType::String, feed.feed_id.as_str());
+    stmt.push_sql(
+        " GROUP BY indicatorValue, stixId HAVING revokedLatest = false AND validFromLatest <= ",
+    );
+    stmt.push_param(ChParamType::DateTime64, now.as_str());
+    stmt.push_sql(" AND validUntilLatest > ");
+    stmt.push_param(ChParamType::DateTime64, now.as_str());
+    stmt.push_sql(") WHERE indicatorTypeLatest IN ");
+    stmt.push_text_array_param(&feed.indicator_types, ParamOptions::plain());
+    stmt
+}
+
+/// Whether `expression` is on a watchlist (`buildWatchlistTextMatch`); an empty list holds
+/// nothing.
+pub fn on_watchlist(expression: &Statement, watchlist: &SigmaWatchlist) -> Statement {
+    let lowered = |comparison: &str| {
+        let mut stmt = sql("lowerUTF8(");
+        stmt.append(expression);
+        stmt.push_sql(comparison);
+        stmt
+    };
+    let mut parts = Vec::new();
+    if !watchlist.exact_values.is_empty() {
+        let mut part = lowered(") IN ");
+        part.push_hex_set_param(&watchlist.exact_values);
+        parts.push(part);
+    }
+    for pattern in &watchlist.patterns {
+        let mut part = lowered(") LIKE ");
+        part.push_text_param(&wildcard_to_like(pattern), ParamOptions::keep_out_of_plan());
+        parts.push(part);
+    }
+    if !watchlist.ranges.is_empty() {
+        parts.push(ip_in_any_range(expression, &watchlist.ranges));
+    }
+    if let Some(feed) = &watchlist.feed {
+        let mut part = lowered(") GLOBAL IN (");
+        part.append(&feed_values(feed));
+        part.push_sql(")");
+        parts.push(part);
+    }
+    match parts.as_slice() {
+        [] => sql("0"),
+        [part] => part.clone(),
+        parts => or_all(parts),
+    }
+}
+
+/// Where a requirement's field is: the column or attribute itself, and the same as text.
+struct Compared {
+    field: SigmaField,
+    raw: Statement,
+    text: Statement,
+}
+
+impl Compared {
+    fn of(field: &str) -> Self {
+        let field = resolve_field(field);
+        let raw = match &field {
+            SigmaField::Attribute(key) => attribute(key),
+            SigmaField::Text(column) | SigmaField::Number(column) | SigmaField::Array(column) => {
+                sql(*column)
+            }
+        };
+        let text = match &field {
+            SigmaField::Number(column) => sql(format!("toString({column})")),
+            _ => raw.clone(),
+        };
+        Self { field, raw, text }
+    }
+
+    /// Whether the event has the attribute.
+    fn has_attribute(key: &str) -> Statement {
+        let mut stmt = sql("mapContains(attributes, ");
+        push_text(&mut stmt, key);
+        stmt.push_sql(")");
+        stmt
+    }
+
+    fn with(start: &Statement, rest: &str) -> Statement {
+        let mut stmt = start.clone();
+        stmt.push_sql(rest);
+        stmt
+    }
+
+    fn value(
+        &self,
+        requirement: &SigmaFieldRequirement,
+        value: &SigmaValue,
+    ) -> Result<Statement, String> {
+        if *value == SigmaValue::Null {
+            return Ok(match &self.field {
+                SigmaField::Attribute(key) => {
+                    let mut stmt = sql("NOT ");
+                    stmt.append(&Self::has_attribute(key));
+                    stmt
+                }
+                SigmaField::Number(_) => Self::with(&self.raw, " = 0"),
+                _ => Self::with(&self.raw, " = ''"),
+            });
+        }
+        if requirement.has("exists") {
+            let wants_it = matches!(value, SigmaValue::Bool(true))
+                || *value == SigmaValue::Text("true".to_string());
+            return Ok(match &self.field {
+                SigmaField::Attribute(key) => {
+                    let mut stmt = sql(if wants_it { "" } else { "NOT " });
+                    stmt.append(&Self::has_attribute(key));
+                    stmt
+                }
+                _ => Self::with(&self.raw, if wants_it { " != ''" } else { " = ''" }),
+            });
+        }
+        let text = value.to_text();
+        if requirement.has("re") {
+            let mut stmt = sql("match(");
+            stmt.append(&self.text);
+            stmt.push_sql(", ");
+            push_text(&mut stmt, &text);
+            stmt.push_sql(")");
+            return Ok(stmt);
+        }
+        if requirement.has("cidr") {
+            return Ok(ip_in_any_range(&self.text, &[text]));
+        }
+        let comparison = [("gt", ">"), ("gte", ">="), ("lt", "<"), ("lte", "<=")]
+            .into_iter()
+            .find(|(modifier, _)| requirement.has(modifier));
+        if let Some((_, operator)) = comparison {
+            let number = value.to_number();
+            if !number.is_finite() {
+                return Err(format!(
+                    "Sigma compiler: field \"{}\" uses a numeric comparison with non-numeric value \"{text}\".",
+                    requirement.field
+                ));
+            }
+            let mut stmt = match self.field {
+                SigmaField::Number(_) => self.raw.clone(),
+                _ => {
+                    let mut stmt = sql("toFloat64OrNull(");
+                    stmt.append(&self.text);
+                    stmt.push_sql(")");
+                    stmt
+                }
+            };
+            stmt.push_sql(&format!(" {operator} "));
+            push_number(&mut stmt, number);
+            return Ok(stmt);
+        }
+        let contains = requirement.has("contains");
+        if let SigmaField::Array(column) = self.field {
+            if contains {
+                let mut stmt = sql("arrayExists(x -> x ILIKE ");
+                push_text(&mut stmt, &format!("%{}%", pattern_to_like(&text).0));
+                stmt.push_sql(&format!(", {column})"));
+                return Ok(stmt);
+            }
+            let mut stmt = sql(format!("has({column}, "));
+            push_text(&mut stmt, &text);
+            stmt.push_sql(")");
+            return Ok(stmt);
+        }
+        let (starts_with, ends_with) = (requirement.has("startswith"), requirement.has("endswith"));
+        let is_partial = contains || starts_with || ends_with;
+        if let (SigmaField::Number(_), SigmaValue::Number(number), false) =
+            (&self.field, value, is_partial)
+        {
+            let mut stmt = Self::with(&self.raw, " = ");
+            push_number(&mut stmt, *number);
+            return Ok(stmt);
+        }
+        let is_cased = requirement.has("cased");
+        let (pattern, has_wildcard) = pattern_to_like(&text);
+        let pattern = if contains {
+            format!("%{pattern}%")
+        } else if starts_with {
+            format!("{pattern}%")
+        } else if ends_with {
+            format!("%{pattern}")
+        } else if has_wildcard {
+            pattern
+        } else if is_cased {
+            let mut stmt = Self::with(&self.text, " = ");
+            push_text(&mut stmt, &text);
+            return Ok(stmt);
+        } else {
+            let mut stmt = sql("lowerUTF8(");
+            stmt.append(&self.text);
+            stmt.push_sql(") = ");
+            push_text(&mut stmt, &text.to_lowercase());
+            return Ok(stmt);
+        };
+        let mut stmt = Self::with(&self.text, if is_cased { " LIKE " } else { " ILIKE " });
+        push_text(&mut stmt, &pattern);
+        Ok(stmt)
+    }
+}
+
+/// A value and, for one written with dashes, the same with slashes: how a Windows command takes
+/// its options either way.
+fn with_slashes(values: &[SigmaValue]) -> Vec<SigmaValue> {
+    values
+        .iter()
+        .flat_map(|value| {
+            let text = value.to_text();
+            let slashed = text
+                .contains('-')
+                .then(|| SigmaValue::Text(text.replace('-', "/")));
+            std::iter::once(SigmaValue::Text(text)).chain(slashed)
+        })
+        .collect()
+}
+
+struct Compiler<'a> {
+    selections: &'a [SigmaSelection],
+    watchlists: Option<&'a SigmaWatchlists>,
+}
+
+impl Compiler<'_> {
+    fn watchlist_value(&self, field: &Compared, value: &SigmaValue) -> Result<Statement, String> {
+        let name = read_placeholder(value).map_or_else(|| value.to_text(), str::to_string);
+        let watchlist = self
+            .watchlists
+            .and_then(|watchlists| watchlists.get(&name_key(&name)))
+            .ok_or_else(|| missing_message(&[name]))?;
+        Ok(match field.field {
+            SigmaField::Array(_) => {
+                any_element(&field.raw, |element| on_watchlist(element, watchlist))
+            }
+            _ => on_watchlist(&field.text, watchlist),
+        })
+    }
+
+    fn requirement(&self, requirement: &SigmaFieldRequirement) -> Result<Statement, String> {
+        let field = Compared::of(&requirement.field);
+        if requirement.has(WATCHLIST_MODIFIER) {
+            let parts = requirement
+                .values
+                .iter()
+                .map(|value| self.watchlist_value(&field, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(joined(&parts, " OR "));
+        }
+        let slashed;
+        let values = if requirement.has("windash") {
+            slashed = with_slashes(&requirement.values);
+            &slashed
+        } else {
+            &requirement.values
+        };
+        let parts = values
+            .iter()
+            .map(|value| field.value(requirement, value))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(joined(
+            &parts,
+            if requirement.has("all") {
+                " AND "
+            } else {
+                " OR "
+            },
+        ))
+    }
+
+    fn selection(&self, selection: &SigmaSelection) -> Result<Statement, String> {
+        if !selection.keywords.is_empty() {
+            let parts: Vec<Statement> = selection
+                .keywords
+                .iter()
+                .map(|keyword| {
+                    let mut stmt = sql("message ILIKE ");
+                    push_text(&mut stmt, &format!("%{}%", pattern_to_like(keyword).0));
+                    stmt
+                })
+                .collect();
+            return Ok(joined(&parts, " OR "));
+        }
+        let parts = selection
+            .field_maps
+            .iter()
+            .map(|requirements| {
+                requirements
+                    .iter()
+                    .map(|requirement| self.requirement(requirement))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|parts| joined(&parts, " AND "))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(joined(&parts, " OR "))
+    }
+
+    fn named(&self, selection: &SigmaSelection) -> Result<Statement, String> {
+        Ok(joined(&[self.selection(selection)?], ""))
+    }
+
+    fn node(&self, node: &SigmaConditionNode) -> Result<Statement, String> {
+        let all_of = |children: &[SigmaConditionNode], separator| {
+            children
+                .iter()
+                .map(|child| self.node(child))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|parts| joined(&parts, separator))
+        };
+        match node {
+            SigmaConditionNode::Selection(name) => self
+                .selections
+                .iter()
+                .find(|selection| selection.name == *name)
+                .ok_or_else(|| format!("Sigma compiler: unknown selection \"{name}\"."))
+                .and_then(|selection| self.named(selection)),
+            SigmaConditionNode::And(children) => all_of(children, " AND "),
+            SigmaConditionNode::Or(children) => all_of(children, " OR "),
+            SigmaConditionNode::Not(child) => {
+                let mut stmt = sql("NOT (");
+                stmt.append(&self.node(child)?);
+                stmt.push_sql(")");
+                Ok(stmt)
+            }
+            SigmaConditionNode::Of {
+                quantifier,
+                pattern,
+            } => {
+                let parts = matching_selections(pattern, self.selections)
+                    .into_iter()
+                    .map(|selection| self.named(selection))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if parts.is_empty() {
+                    return Err(format!(
+                        "Sigma compiler: pattern \"{pattern}\" matches no selection."
+                    ));
+                }
+                Ok(match quantifier {
+                    SigmaQuantifier::Any => joined(&parts, " OR "),
+                    SigmaQuantifier::All => joined(&parts, " AND "),
+                    SigmaQuantifier::Count(count) => {
+                        let mut stmt = sql("(");
+                        for (index, part) in parts.iter().enumerate() {
+                            stmt.push_sql(if index > 0 {
+                                " + toUInt8(("
+                            } else {
+                                "toUInt8(("
+                            });
+                            stmt.append(part);
+                            stmt.push_sql("))");
+                        }
+                        stmt.push_sql(") >= ");
+                        push_number(&mut stmt, *count);
+                        stmt
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// The condition a rule is (`SigmaClickhouseCompiler.compile`), its watchlists bound.
+///
+/// # Errors
+///
+/// When it compares what cannot be compared, or reads a watchlist that is not bound.
+pub fn compile(rule: &SigmaRule) -> Result<Statement, String> {
+    Compiler {
+        selections: &rule.selections,
+        watchlists: rule.watchlists.as_ref(),
+    }
+    .node(&rule.condition)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_security::sigma::parse_rule;
+    use ou_security::sigma::watchlists::split_values;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A condition with its parameters written into it.
+    fn written(stmt: &Statement) -> String {
+        let mut text = stmt.sql.clone();
+        for (name, value) in stmt.params.iter().rev() {
+            for ty in ["String", "Double", "DateTime64(9)", "Array(String)"] {
+                text = text.replace(&format!("{{{name}:{ty}}}"), &format!("'{value}'"));
+            }
+        }
+        text
+    }
+
+    fn compiled(detection: &str) -> String {
+        parse_rule(&format!("title: T\ndetection:\n{detection}"))
+            .and_then(|rule| compile(&rule))
+            .map_or_else(|error| error, |condition| written(&condition))
+    }
+
+    fn field(line: &str) -> String {
+        compiled(&format!("  s:\n    {line}\n  condition: s"))
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .to_string()
+    }
+
+    #[test]
+    fn each_modifier_is_the_comparison_node_made() -> TestResult {
+        for (line, condition) in [
+            ("User: Ana", "lowerUTF8(principalUser) = 'ana'"),
+            ("User|cased: Ana", "principalUser = 'Ana'"),
+            ("User: a*_?", "principalUser ILIKE 'a%\\__'"),
+            ("User|cased: A*", "principalUser LIKE 'A%'"),
+            (
+                "Image|endswith: '\\cmd.exe'",
+                "processPath ILIKE '%cmd.exe'",
+            ),
+            ("message|contains: 50%", "message ILIKE '%50\\%%'"),
+            ("host|startswith: web", "principalHost ILIKE 'web%'"),
+            ("targetPort: 22", "targetPort = '22'"),
+            ("targetPort: '22'", "lowerUTF8(toString(targetPort)) = '22'"),
+            ("targetPort|gte: 1024", "targetPort >= '1024'"),
+            (
+                "EventID|lt: 10",
+                "toFloat64OrNull(attributes['EventID']) < '10'",
+            ),
+            ("observables: 10.0.0.1", "has(observables, '10.0.0.1'"),
+            (
+                "observables|contains: evil",
+                "arrayExists(x -> x ILIKE '%evil%', observables",
+            ),
+            ("message|re: '^a.*b$'", "match(message, '^a.*b$'"),
+            ("User: null", "principalUser = ''"),
+            ("targetPort: null", "targetPort = 0"),
+            ("EventID: null", "NOT mapContains(attributes, 'EventID'"),
+            ("EventID|exists: true", "mapContains(attributes, 'EventID'"),
+            ("User|exists: false", "principalUser = ''"),
+        ] {
+            assert_eq!(field(line), condition, "{line}");
+        }
+        let several = compiled("  s:\n    message|contains|all: [a, b]\n  condition: s");
+        assert_eq!(
+            several,
+            "((((message ILIKE '%a%') AND (message ILIKE '%b%'))))"
+        );
+        let either = compiled("  s:\n    cmdline|windash|contains: ' -enc'\n  condition: s");
+        assert!(
+            either.contains("'% -enc%'") && either.contains("'% /enc%'"),
+            "{either}"
+        );
+        let wrong = parse_rule("detection:\n  s:\n    user|gt: ten\n  condition: s")?;
+        assert!(compile(&wrong)
+            .err()
+            .unwrap_or_default()
+            .contains("non-numeric value \"ten\""));
+        Ok(())
+    }
+
+    #[test]
+    fn selections_go_together_as_the_condition_says() {
+        let rule = "  a: [x]\n  b1: {user: y}\n  b2: {user: z}\n  condition: ";
+        assert_eq!(
+            compiled(&format!("{rule}a and not b1")),
+            "(((message ILIKE '%x%'))) AND (NOT (((((lowerUTF8(principalUser) = 'y'))))))"
+        );
+        assert!(compiled(&format!("{rule}a or all of b*")).contains(") AND ("));
+        let two = compiled(&format!("{rule}2 of them"));
+        assert!(
+            two.starts_with("(toUInt8((") && two.ends_with(" >= '2'"),
+            "{two}"
+        );
+    }
+
+    #[test]
+    fn a_watchlist_is_matched_by_its_values_and_one_not_bound_is_refused() -> TestResult {
+        let yaml = "detection:\n  s:\n    principalIp|expand: '%offices%'\n  condition: s";
+        let mut rule = parse_rule(yaml)?;
+        assert!(compile(&rule)
+            .err()
+            .unwrap_or_default()
+            .starts_with("There is no watchlist named offices"));
+        let list = split_values(["10.0.0.1", "10.1.*", "192.0.2.0/24"], "IP Address");
+        rule.watchlists = Some([("offices".to_string(), list)].into());
+        let condition = compile(&rule)?.sql;
+        for part in [
+            "lowerUTF8(principalIp) IN (SELECT arrayJoin(",
+            "lowerUTF8(principalIp) LIKE ",
+            "isIPAddressInRange(if((isIPv4String(principalIp)",
+        ] {
+            assert!(condition.contains(part), "{condition}");
+        }
+        rule.watchlists = Some([("offices".to_string(), SigmaWatchlist::default())].into());
+        assert_eq!(compile(&rule)?.sql, "((((0))))");
+        Ok(())
+    }
+
+    #[test]
+    fn a_hidden_user_is_no_value_to_count() {
+        assert_eq!(
+            written(&distinct_count_expression("user")),
+            "if((position(principalUser, '[REDACTED]') > 0 OR position(principalUser, '***') > 0), '', principalUser)"
+        );
+        assert_eq!(
+            written(&field_expression("targetPort")),
+            "toString(targetPort)"
+        );
+        assert_eq!(
+            written(&field_has_value("EventID")),
+            "attributes['EventID'] != ''"
+        );
+        assert_eq!(
+            written(&field_has_value("observables")),
+            "notEmpty(observables)"
+        );
+    }
+}

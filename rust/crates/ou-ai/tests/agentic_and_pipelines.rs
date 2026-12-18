@@ -5,7 +5,7 @@ use http_body_util::BodyExt as _;
 use ou_ai::*;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -410,12 +410,16 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert!(!state.subject_lock.try_acquire("incident", "inc-busy"));
     state.subject_lock.release("incident", "inc-busy");
 
-    // The fix pull request of an investigation is read and queued for a signed-in person only,
-    // and asks no model.
+    // The fixes of an investigation, a trace and a service are read and queued for a signed-in
+    // person only, and ask no model.
     let asked_before = model.asked();
     for path in [
         "/ai-investigation/code-fix-suggestion",
         "/ai-investigation/create-fix-task",
+        "/ai-investigation/performance-fix-suggestion",
+        "/ai-investigation/create-performance-fix-task",
+        "/ai-investigation/telemetry-improvement-suggestion",
+        "/ai-investigation/create-telemetry-improvement-task",
     ] {
         let (status, answer) = send_json(
             &app,
@@ -426,14 +430,10 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
     }
-    // The fixes OneUptime AI offers beside a trace, a profile's function or a service are not
-    // ported (#14464): each route says so, and none asks a model - the pages ask each time they
-    // show one - or leaves a task queued with no repository.
-    for path in [
-        "/ai-investigation/performance-fix-suggestion",
-        "/ai-investigation/profile-fix-suggestion",
-        "/ai-investigation/telemetry-improvement-suggestion",
-    ] {
+    // The fix OneUptime AI offers beside a profile's function is not ported (#14464): its routes
+    // say so, ask no model - the page asks each time it shows one - and leave no task queued
+    // with no repository.
+    for path in ["/ai-investigation/profile-fix-suggestion"] {
         let (status, answer) = send_json(
             &app,
             Method::POST,
@@ -448,11 +448,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             "{path}"
         );
     }
-    for path in [
-        "/ai-investigation/create-performance-fix-task",
-        "/ai-investigation/create-profile-fix-task",
-        "/ai-investigation/create-telemetry-improvement-task",
-    ] {
+    for path in ["/ai-investigation/create-profile-fix-task"] {
         let (status, answer) = send_json(
             &app,
             Method::POST,
@@ -639,10 +635,18 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .await?
         .id;
 
-    // 5. Auto-Remediation & GitOpsInspector (requires existing suggestionId, #14463 #2)
+    // 5. Auto-Remediation (requires existing suggestionId, #14463 #2)
     let mut rem_sug = AutoRemediationSuggestionRecord::new("sug-1", "proj-1", "Suggested");
     rem_sug.suggestion_type = "CommandPlan".to_string();
-    rem_sug.command_plan = Some(json!({ "command": "kubectl rollout restart deploy/api" }));
+    rem_sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl rollout restart deployment/api -n shop",
+        "policyVerdict": "RequiresApproval"
+    }]}));
     state
         .pipeline_store
         .create_remediation_suggestion(rem_sug)
@@ -663,39 +667,12 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1", "suggestionId": "sug-1", "command": "kubectl rollout restart deploy/api"}))
+            Some(json!({"projectId": "proj-1", "suggestionId": "sug-1"}))
         )
         .await?
         .0,
         StatusCode::OK
     );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1", "command": "kubectl delete namespace prod"}))
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/auto-remediation/approve",
-            Some(json!({
-                "projectId": "proj-1",
-                "command": "kubectl scale deploy/api --replicas=3",
-                "annotations": { "argocd.argoproj.io/tracking-id": "app:api" }
-            }))
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-
     // A cluster's AI access is core's to answer, signed in, as Node's
     // KubernetesClusterAiAccessAPI answers it: not these routes'.
     for path in [
@@ -993,7 +970,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
 
     // Verify LlmLogStore recorded autonomous calls
     assert!(!state.llm_logs.list_for_project("proj-1").is_empty());
-    assert!(GitOpsInspector::evaluate_command("kubectl get pods", &HashMap::new()).allowed);
 
     Ok(())
 }

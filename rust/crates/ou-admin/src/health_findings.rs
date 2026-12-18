@@ -54,6 +54,10 @@ use crate::enterprise_license::{
     enterprise_license_findings, LicenseSource, ENTERPRISE_LICENSE_CHECK,
     ENTERPRISE_LICENSE_FINDING,
 };
+use crate::extended_channels::{
+    extended_sending_channel_findings, ExtendedChannelFacts, ExtendedChannelSource,
+    EXTENDED_SENDING_CHANNELS_CHECK, EXTENDED_SENDING_CHANNEL_FAILING,
+};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
     HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
@@ -150,6 +154,7 @@ pub const CHECKS_MADE: &[&str] = &[
     PROBE_FLEET_CHECK,
     SHARED_VISITOR_ADDRESSES_CHECK,
     CUSTOM_CHANNELS_CHECK,
+    EXTENDED_SENDING_CHANNELS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -188,6 +193,10 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
     (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
     (CUSTOM_CHANNEL_FAILING, CUSTOM_CHANNELS_CHECK),
+    (
+        EXTENDED_SENDING_CHANNEL_FAILING,
+        EXTENDED_SENDING_CHANNELS_CHECK,
+    ),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -617,6 +626,7 @@ pub struct PgInstallationHealthFindings {
     updates: Option<Arc<dyn UpdateSource>>,
     process_registry_keys: ProcessRegistryKeys,
     license: Option<Arc<dyn LicenseSource>>,
+    extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
     delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
@@ -661,6 +671,7 @@ impl PgInstallationHealthFindings {
             updates: None,
             process_registry_keys: ProcessRegistryKeys::default(),
             license: None,
+            extended_channels: None,
             delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -699,6 +710,15 @@ impl PgInstallationHealthFindings {
 
     /// The license the Enterprise module holds ([`crate::enterprise_license`]):
     /// none on the Community Edition, which has no license to judge.
+    /// Where the server's WhatsApp and Telegram stand (`extended-sending-channels`).
+    pub fn with_extended_channel_source(
+        mut self,
+        channels: Option<Arc<dyn ExtendedChannelSource>>,
+    ) -> Self {
+        self.extended_channels = channels;
+        self
+    }
+
     pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
         self.license = license;
         self
@@ -920,6 +940,7 @@ impl PgInstallationHealthFindings {
             probe_fleet,
             shared_addresses,
             custom_channels,
+            extended_channels,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -1013,6 +1034,13 @@ impl PgInstallationHealthFindings {
                 within_deadline(read_custom_channels(&self.pool)).await
             }),
             Box::pin(async {
+                let source = self.extended_channels.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.channels()).await)
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -1064,6 +1092,7 @@ impl PgInstallationHealthFindings {
         self.judge_probe_fleet(&mut checks, probe_fleet);
         self.judge_shared_addresses(&mut checks, shared_addresses);
         self.judge_custom_channels(&mut checks, custom_channels);
+        self.judge_extended_channels(&mut checks, extended_channels);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1836,6 +1865,29 @@ impl PgInstallationHealthFindings {
             None => checks.not_made(
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
+            ),
+        }
+    }
+
+    /// The server's WhatsApp and Telegram (`extended-sending-channels`, the
+    /// Node release's `extendedSendingChannelFindings`). Not made without a
+    /// reader of where they stand.
+    fn judge_extended_channels(
+        &self,
+        checks: &mut Checks,
+        channels: Option<Result<Result<Vec<ExtendedChannelFacts>, String>, UncheckedReason>>,
+    ) {
+        match channels {
+            Some(Ok(Ok(channels))) => {
+                for found in extended_sending_channel_findings(&channels, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(EXTENDED_SENDING_CHANNELS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(EXTENDED_SENDING_CHANNELS_CHECK, reason),
+            None => checks.not_made(
+                EXTENDED_SENDING_CHANNELS_CHECK,
+                "this process reads no state of the server's WhatsApp and Telegram",
             ),
         }
     }

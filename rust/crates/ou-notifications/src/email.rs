@@ -3,6 +3,8 @@
 //! fallback, delivery event webhook verifiers and BroadcastEmail (batches of 100).
 //! Emails are rendered from Node's own templates (`email_templates`).
 
+use crate::credentials_checks::{read_smtp_failure, run, CredentialsCheckOutcome};
+use crate::email_providers::mail_error_words;
 use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
 use aws_lc_rs::rand::SystemRandom;
@@ -329,6 +331,12 @@ pub trait MailTransport: Send + Sync + std::fmt::Debug {
     fn provider_name(&self) -> &'static str;
     /// Sends a single prepared email message.
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError>;
+
+    /// Whether the mail service still takes these credentials, asked without sending
+    /// anything (#12949): `None` for a transport with nothing to ask.
+    async fn check_credentials(&self) -> Option<CredentialsCheckOutcome> {
+        None
+    }
 }
 
 /// The longest provider message id kept (Node's `MAX_PROVIDER_MESSAGE_ID_LENGTH`).
@@ -586,6 +594,12 @@ pub fn max_in_flight_per_config() -> usize {
 }
 
 impl HttpMailApi {
+    /// The client its requests go out on, for a request of a mail service's that sends
+    /// nothing: a check of the credentials (`crate::credentials_checks`).
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// Builds a non-redirecting HTTP client for mail provider APIs.
     pub fn new(timeout: Duration) -> Self {
         Self {
@@ -2027,6 +2041,10 @@ impl MailTransport for SmtpTransport {
         "SMTP"
     }
 
+    async fn check_credentials(&self) -> Option<CredentialsCheckOutcome> {
+        Some(self.ask_about_credentials().await)
+    }
+
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
         let security = self.security()?;
         let login = self.login().await?;
@@ -2066,6 +2084,62 @@ impl SmtpTransport {
         login: &SmtpLogin<'_>,
         composed: &ComposedMessage,
     ) -> Result<Option<String>, EmailError> {
+        let (mut conn, extensions) = self.signed_in(security, login).await?;
+        let reply = smtp_send(&mut conn, composed, &extensions).await?;
+        Ok(smtp_answer_message_id(&reply, &composed.message_id))
+    }
+
+    /// EHLO and AUTH with the settings the emails go out with, then QUIT, and no message
+    /// (nodemailer's `transporter.verify()`).
+    async fn verify(&self) -> Result<(), EmailError> {
+        let security = self.security()?;
+        let login = self.login().await?;
+        let (mut conn, _) = self.signed_in(&security, &login).await?;
+        let _ = smtp_exchange(&mut conn, "QUIT").await;
+        Ok(())
+    }
+
+    /// SMTP: whether the mail server still takes the credentials the emails go out with,
+    /// asked with EHLO and AUTH and no message (`checkSmtp`).
+    pub async fn ask_about_credentials(&self) -> CredentialsCheckOutcome {
+        let secrets: Vec<&str> = match &self.auth {
+            SmtpAuth::None => Vec::new(),
+            SmtpAuth::Plain { password, .. } => vec![password.as_str()],
+            SmtpAuth::XOAuth2 {
+                access_token,
+                oauth_config,
+                ..
+            } => {
+                let secret = oauth_config.as_ref().map(|config| match &config.grant {
+                    SmtpOAuthGrant::ClientCredentials { client_secret } => client_secret.as_str(),
+                    SmtpOAuthGrant::JwtBearer {
+                        private_key_pem, ..
+                    } => private_key_pem.as_str(),
+                });
+                access_token.as_deref().into_iter().chain(secret).collect()
+            }
+        };
+        run(&secrets, async {
+            Ok(match self.verify().await {
+                Ok(()) => CredentialsCheckOutcome::accepted(),
+                Err(err) => {
+                    let response_code = match &err {
+                        EmailError::Smtp { response_code, .. } => *response_code,
+                        _ => None,
+                    };
+                    read_smtp_failure(response_code, &mail_error_words(&err))
+                }
+            })
+        })
+        .await
+    }
+
+    /// A session signed in: from the connection to the answer to its AUTH.
+    async fn signed_in(
+        &self,
+        security: &SmtpSecurity,
+        login: &SmtpLogin<'_>,
+    ) -> Result<(SmtpConnection, SmtpExtensions), EmailError> {
         let SmtpTimeouts {
             connection,
             greeting,
@@ -2145,8 +2219,7 @@ impl SmtpTransport {
             extensions = smtp_hello(&mut conn, &self.ehlo_domain, require_tls).await?;
         }
         smtp_login(&mut conn, login, &extensions).await?;
-        let reply = smtp_send(&mut conn, composed, &extensions).await?;
-        Ok(smtp_answer_message_id(&reply, &composed.message_id))
+        Ok((conn, extensions))
     }
 }
 
