@@ -1236,7 +1236,10 @@ pub(crate) async fn clear_open_output_state(
         .map(|output| format!(r#""{}" = NULL"#, output.created_column()))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!(r#"UPDATE "{}" SET {columns} WHERE "_id" = $1"#, kind.table());
+    let sql = format!(
+        r#"UPDATE "{}" SET {columns} WHERE "_id" = $1"#,
+        kind.table()
+    );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(source_id)
         .execute(db.pool)
@@ -2153,8 +2156,8 @@ async fn close_output(
             ctx.project_id,
             &source.fingerprint,
         )
-                .await?
-                .is_some();
+        .await?
+        .is_some();
         return Ok((!still_open).then_some(true));
     }
     resolve_open_slo_records(
@@ -2271,8 +2274,8 @@ async fn open_slo_record(
         ctx.project_id,
         &source.fingerprint,
     )
-        .await?
-        .is_some()
+    .await?
+    .is_some()
     {
         tracing::debug!(
             slo_id = %ctx.slo_id,

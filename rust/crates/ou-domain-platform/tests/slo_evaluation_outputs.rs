@@ -2739,26 +2739,39 @@ async fn a_burn_rate_rule_that_stops_raising() -> TestResult {
         resolved_with(&pool, "Incident", raised.rule_incident).await?,
         None
     );
-    assert_eq!(resolved_with(&pool, "Alert", raised.tier_alert).await?, None);
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert).await?,
+        None
+    );
     let [alert_open, incident_open, alert_resolved, incident_resolved] =
         rule_stamps(&pool, raised.rule_id).await?;
     assert!(alert_open.is_none() && incident_open.is_some());
     assert!(alert_resolved.is_none() && incident_resolved.is_none());
 
-    update_through_the_api(&raised.deps, rule, raised.rule_id, json!({ "isEnabled": false }))
-        .await?;
+    update_through_the_api(
+        &raised.deps,
+        rule,
+        raised.rule_id,
+        json!({ "isEnabled": false }),
+    )
+    .await?;
     assert_eq!(
         resolved_with(&pool, "Incident", raised.rule_incident)
             .await?
             .as_deref(),
-        Some("Incident auto-resolved because the SLO burn rate rule that declared it was disabled.")
+        Some(
+            "Incident auto-resolved because the SLO burn rate rule that declared it was disabled."
+        )
     );
     assert_eq!(
         state_changes_told(&pool, "Alert", raised.rule_alert).await?,
         told + 1
     );
     assert_eq!(rule_stamps(&pool, raised.rule_id).await?, [None; 4]);
-    assert_eq!(resolved_with(&pool, "Alert", raised.tier_alert).await?, None);
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert).await?,
+        None
+    );
     Ok(())
 }
 
@@ -2857,7 +2870,10 @@ async fn a_deleted_rule_and_a_deleted_slo() -> TestResult {
         state_changes_told(&pool, "Alert", raised.rule_alert).await?,
         told
     );
-    assert_eq!(resolved_with(&pool, "Alert", raised.tier_alert).await?, None);
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert).await?,
+        None
+    );
 
     delete_through_the_api(&raised.deps, "ServiceLevelObjective", raised.slo_id).await?;
     assert_eq!(

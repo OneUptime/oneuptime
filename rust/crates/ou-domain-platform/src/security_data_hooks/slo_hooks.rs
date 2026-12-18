@@ -146,7 +146,11 @@ async fn rows_a_delete_may_remove(
 }
 
 /// The rules or the tiers of `slo_ids`: each one's project, SLO and own id.
-async fn sources_of_slos(pool: &PgPool, kind: SourceKind, slo_ids: &[Uuid]) -> Vec<(Uuid, Uuid, Uuid)> {
+async fn sources_of_slos(
+    pool: &PgPool,
+    kind: SourceKind,
+    slo_ids: &[Uuid],
+) -> Vec<(Uuid, Uuid, Uuid)> {
     if slo_ids.is_empty() {
         return Vec::new();
     }
@@ -161,7 +165,10 @@ async fn sources_of_slos(pool: &PgPool, kind: SourceKind, slo_ids: &[Uuid]) -> V
         .fetch_all(pool)
         .await
         .unwrap_or_else(|err| {
-            tracing::error!("Failed to read the {}s of the SLOs being deleted: {err}", kind.noun());
+            tracing::error!(
+                "Failed to read the {}s of the SLOs being deleted: {err}",
+                kind.noun()
+            );
             Vec::new()
         })
 }
@@ -447,8 +454,13 @@ impl ModelHooks for SloValidationAndCleanupHooks {
                 .iter()
                 .filter(|(of, (_, slo_id, _))| *of == kind && deleted_ids.contains(slo_id))
                 .map(|(_, ids)| *ids);
-            close_what_deleted_sources_raised(db, kind, sources, SLO_DISABLED_OR_DELETED_ROOT_CAUSE)
-                .await;
+            close_what_deleted_sources_raised(
+                db,
+                kind,
+                sources,
+                SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
+            )
+            .await;
         }
         Ok(())
     }
