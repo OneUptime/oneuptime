@@ -51,6 +51,7 @@ pub mod pg_governance;
 pub mod pg_license;
 pub mod pg_marketplace;
 pub mod pg_scim;
+pub mod plan_change_notices;
 pub mod postgres_tools;
 pub mod restore_drill;
 pub mod restore_preview;

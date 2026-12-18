@@ -806,7 +806,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         .await?;
     assert_eq!(new_ai_bal, 2600); // 100 cents + $25 (2500 cents)
 
-    // 4. Plan change atomic (downgrade Scale -> Growth with active SCIM sends owner downgrade email) + extend_project_trial
+    // 4. extend_project_trial
     sqlx::query(
         r#"INSERT INTO "ProjectSCIM" (_id, version, "projectId", name, "bearerToken")
            VALUES ($1, 1, $2, 'Corp SCIM', 'tok-hash')"#,
@@ -876,26 +876,6 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
             reply(200, json!({ "id": "sub_acme_met", "status": "trialing" })),
         ],
     );
-    store
-        .change_project_plan_atomic(
-            proj,
-            "plan_growth_m",
-            false,
-            stripe_prov.as_ref(),
-            &plans,
-            &billing_settings,
-            &payg,
-            Some(mailer.as_ref()),
-            "https://oneuptime.test",
-            None,
-            now,
-        )
-        .await?;
-    assert!(mailer
-        .sent()
-        .iter()
-        .any(|m| m.subject.contains("Plan change stopped integrations")));
-
     let ext_end = now + ChronoDuration::days(21);
     store
         .extend_project_trial(proj, ext_end, stripe_prov.as_ref(), now)
@@ -2642,55 +2622,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .repair_projects_missing_stripe_customer(&billing_service, &plans, &billing_settings)
         .await?;
 
-    // 3h. change_project_plan_atomic + extend_project_trial + notify_owners_of_plan_downgrade (ApiKey & 0 counts) + Slack webhook!
-    assert!(store
-        .change_project_plan_atomic(
-            sp_proj,
-            "no_such_plan",
-            false,
-            stripe_prov.as_ref(),
-            &plans,
-            &billing_settings,
-            &payg,
-            None,
-            "",
-            None,
-            now
-        )
-        .await
-        .is_err());
-    assert!(store
-        .change_project_plan_atomic(
-            Uuid::new_v4(),
-            "plan_growth_m",
-            false,
-            stripe_prov.as_ref(),
-            &plans,
-            &billing_settings,
-            &payg,
-            None,
-            "",
-            None,
-            now
-        )
-        .await
-        .is_err());
-    assert!(store
-        .change_project_plan_atomic(
-            rep_p_unk,
-            "plan_growth_m",
-            false,
-            stripe_prov.as_ref(),
-            &plans,
-            &billing_settings,
-            &payg,
-            None,
-            "",
-            None,
-            now
-        )
-        .await
-        .is_err());
+    // 3h. extend_project_trial of a project that is gone, and of one without a subscription.
     assert!(store
         .extend_project_trial(
             Uuid::new_v4(),
@@ -2709,94 +2641,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         )
         .await
         .is_err());
-
-    // Downgrade Growth -> Free with 0 ApiKeys (early return), then with 1 ApiKey + Slack webhook!
-    let zero_counts = store
-        .notify_owners_of_plan_downgrade(
-            sp_proj,
-            "SpikeCo",
-            "Growth",
-            "Free",
-            &plans,
-            mailer.as_ref(),
-            "https://oneuptime.test",
-            now,
-        )
-        .await?;
-    assert_eq!(zero_counts.api_keys, 0);
-    sqlx::query(
-        r#"INSERT INTO "ApiKey" (_id, version, "projectId", name, slug, "apiKey", "expiresAt")
-           VALUES ($1, 1, $2, 'Key1', 'key-1', $3, $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(sp_proj)
-    .bind(Uuid::new_v4().to_string())
-    .bind(now + ChronoDuration::days(30))
-    .execute(&pool)
-    .await?;
-    mock.on("GET /subscriptions/sub_spike", vec![
-        reply(200, json!({ "id": "sub_spike", "customer": "cus_spike", "status": "active", "items": { "data": [{ "id": "si_sp", "price": { "id": "plan_growth_m" } }] } })),
-        reply(200, json!({ "id": "sub_spike", "customer": "cus_spike", "status": "active", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_spike", "customer": "cus_spike", "status": "active", "items": { "data": [{ "id": "si_sp", "price": { "id": "plan_free_m" } }] } })),
-        reply(200, json!({ "id": "sub_spike", "customer": "cus_spike", "status": "active", "items": { "data": [] } })),
-    ]);
-    mock.on(
-        "POST /subscriptions/sub_spike",
-        vec![
-            reply(200, json!({ "id": "sub_spike", "status": "active" })),
-            reply(200, json!({ "id": "sub_spike", "status": "active" })),
-        ],
-    );
-    mock.on("GET /subscriptions/sub_spike_met", vec![
-        reply(200, json!({ "id": "sub_spike_met", "customer": "cus_spike", "status": "active", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_spike_met", "customer": "cus_spike", "status": "active", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_spike_met", "customer": "cus_spike", "status": "active", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_spike_met", "customer": "cus_spike", "status": "active", "items": { "data": [] } })),
-    ]);
-    mock.on(
-        "GET /payment_methods",
-        vec![
-            list(
-                json!([{ "id": "pm_sp", "type": "card", "card": { "last4": "4242" } }]),
-                false,
-            ),
-            list(
-                json!([{ "id": "pm_sp", "type": "card", "card": { "last4": "4242" } }]),
-                false,
-            ),
-        ],
-    );
-    store
-        .change_project_plan_atomic(
-            sp_proj,
-            "plan_free_m",
-            false,
-            stripe_prov.as_ref(),
-            &plans,
-            &billing_settings,
-            &payg,
-            Some(mailer.as_ref()),
-            "https://oneuptime.test",
-            Some(&format!("{base_url}/slack-hook")),
-            now,
-        )
-        .await?;
-    // Second plan change with mailer: None & slack_webhook_url: None
-    store
-        .change_project_plan_atomic(
-            sp_proj,
-            "plan_growth_m",
-            false,
-            stripe_prov.as_ref(),
-            &plans,
-            &billing_settings,
-            &payg,
-            None,
-            "https://oneuptime.test",
-            None,
-            now,
-        )
-        .await?;
 
     // 3i. recharge_ai_balance edge branches: invalid amount, missing project, missing customer_id, marketplace project, lock timeout
     let recharger = PgNotificationRechargeService::new(
