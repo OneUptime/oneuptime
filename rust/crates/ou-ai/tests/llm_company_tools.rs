@@ -751,10 +751,9 @@ fn users() -> Value {
     ])
 }
 
+/// One interaction of Graph's history: its id, its request's and its session's.
 fn interaction(
-    id: &str,
-    request_id: &str,
-    session_id: &str,
+    [id, request_id, session_id]: [&str; 3],
     app: &str,
     prompt: bool,
     at: &str,
@@ -788,9 +787,7 @@ fn card() -> Value {
 fn ana_interactions() -> Vec<Value> {
     vec![
         interaction(
-            "i1",
-            "r1",
-            "s1",
+            ["i1", "r1", "s1"],
             "Word",
             true,
             "2026-10-19T09:00:00Z",
@@ -798,9 +795,7 @@ fn ana_interactions() -> Vec<Value> {
             json!({}),
         ),
         interaction(
-            "i2",
-            "r1",
-            "s1",
+            ["i2", "r1", "s1"],
             "Word",
             false,
             "2026-10-19T09:00:05Z",
@@ -810,9 +805,7 @@ fn ana_interactions() -> Vec<Value> {
                                 "linkUrl": "https://contoso.sharepoint.com/q3.docx" }] }),
         ),
         interaction(
-            "i3",
-            "r2",
-            "s2",
+            ["i3", "r2", "s2"],
             "BizChat",
             true,
             "2026-10-19T09:10:00Z",
@@ -820,9 +813,7 @@ fn ana_interactions() -> Vec<Value> {
             json!({}),
         ),
         interaction(
-            "i4",
-            "r2",
-            "s2",
+            ["i4", "r2", "s2"],
             "BizChat",
             false,
             "2026-10-19T09:10:07Z",
@@ -833,9 +824,7 @@ fn ana_interactions() -> Vec<Value> {
         ),
         // A prompt still waiting for its answer, asked 10 minutes ago.
         interaction(
-            "i5",
-            "r3",
-            "s2",
+            ["i5", "r3", "s2"],
             "BizChat",
             true,
             "2026-10-19T11:50:00Z",
@@ -848,9 +837,7 @@ fn ana_interactions() -> Vec<Value> {
 fn bob_interactions() -> Vec<Value> {
     vec![
         interaction(
-            "b1",
-            "rb",
-            "sb",
+            ["b1", "rb", "sb"],
             "Teams",
             true,
             "2026-10-18T15:00:00Z",
@@ -858,9 +845,7 @@ fn bob_interactions() -> Vec<Value> {
             json!({}),
         ),
         interaction(
-            "b2",
-            "rb",
-            "sb",
+            ["b2", "rb", "sb"],
             "Teams",
             false,
             "2026-10-18T15:00:09Z",
@@ -1336,9 +1321,9 @@ async fn a_copilot_tenant_is_read_into_ai_calls_of_each_person_in_the_app_they_a
             answer(
                 200,
                 &json!({ "value": [
-                interaction("i1", "r1", "s1", "Word", true, &asked,
+                interaction(["i1", "r1", "s1"], "Word", true, &asked,
                     json!({ "contentType": "text", "content": "Shorten the Q3 summary." }), json!({})),
-                interaction("i2", "r1", "s1", "Word", false, &answered,
+                interaction(["i2", "r1", "s1"], "Word", false, &answered,
                     json!({ "contentType": "html", "content": "<p>Revenue grew 12%.</p>" }), json!({})),
             ] }),
             )
