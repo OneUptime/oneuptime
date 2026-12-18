@@ -9,7 +9,8 @@ use ou_db_ch::{
     ClickHouseError, CountRequest, FindRequest, LogProjectionRouter, LogProjectionTarget,
     MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, SortOrder, SpanProjectionRouter,
     SpanProjectionTarget, Statement, StatementGenerator, TopKConfig, TopKRankBy,
-    BOUND_WATCHLIST_OP_TYPE, MAX_WILDCARD_PATTERNS, QUERY_OR_GROUPS_KEY,
+    BOUND_WATCHLIST_OP_TYPE, MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_WILDCARD_PATTERNS,
+    QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::{ch_tables, find_ch_table};
 use serde_json::{json, Map, Value};
@@ -889,7 +890,38 @@ fn aggregation_intervals_timezones_percentiles_group_by_attrs_and_top_k(
         assert!(plain.statement.sql.contains("sum(value)"));
     }
 
-    // Error cases: > 4 groupByAttributeKeys, topK count == 0 / > MAX_TOP_K_GROUPS, invalid agg column
+    // Node's MetricService grouped by up to ten attribute keys; OpenStack's capacity history
+    // reads five (its region and four labels).
+    let keys = |count: usize| -> Vec<String> { (0..count).map(|i| format!("k{i}")).collect() };
+    let grouped_by = |group_by_attribute_keys: Vec<String>| AggregateRequest {
+        query: Map::new(),
+        start_timestamp: base,
+        end_timestamp: base + Duration::hours(1),
+        aggregation_type: AggregationType::Max,
+        aggregate_column_name: "value".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys,
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 10,
+        skip: 0,
+    };
+    let five = mgen.to_aggregate_statement(&grouped_by(keys(5)))?;
+    assert!(
+        five.statement.sql.contains("__attr_grp_4"),
+        "{}",
+        five.statement.sql
+    );
+    assert!(mgen
+        .to_aggregate_statement(&grouped_by(keys(MAX_GROUP_BY_ATTRIBUTE_KEYS)))
+        .is_ok());
+
+    // Error cases: > MAX_GROUP_BY_ATTRIBUTE_KEYS groupByAttributeKeys, topK count == 0 / >
+    // MAX_TOP_K_GROUPS, invalid agg column
     assert!(mgen
         .to_aggregate_statement(&AggregateRequest {
             query: Map::new(),
@@ -901,13 +933,7 @@ fn aggregation_intervals_timezones_percentiles_group_by_attrs_and_top_k(
             aggregation_interval: None,
             timezone: None,
             group_by: vec![],
-            group_by_attribute_keys: vec![
-                "a".into(),
-                "b".into(),
-                "c".into(),
-                "d".into(),
-                "e".into()
-            ],
+            group_by_attribute_keys: keys(MAX_GROUP_BY_ATTRIBUTE_KEYS + 1),
             include_sample_attributes: false,
             top_k: None,
             sort: vec![],
