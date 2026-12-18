@@ -437,13 +437,15 @@ async fn project_states(
         .collect())
 }
 
-/// The words a refusal of the person's is answered with.
+/// The words a refusal of the person's is answered with; something passing that stopped it is
+/// answered as such, in the words that ask them to try again.
 fn refused(refusal: ChatRefusal) -> DomainError {
     match refusal {
         ChatRefusal::Said(text) => DomainError::NotAuthorized(text),
         ChatRefusal::NotConnected => {
             DomainError::NotAuthorized(CUSTOM_CHANNEL_INVALID_LINK_MESSAGE.to_string())
         }
+        ChatRefusal::Unavailable(text) => DomainError::ServiceUnavailable(text),
     }
 }
 
