@@ -1112,16 +1112,35 @@ async fn routes_not_mounted_yet_answer_503() -> TestResult {
         })
     };
     let admin = format!("Bearer {}", token(true)?);
-    let info = get(&info_router, "/api/runtime-info", &[("authorization", admin.as_str())])
-        .await?
-        .json()?;
+    let info = get(
+        &info_router,
+        "/api/runtime-info",
+        &[("authorization", admin.as_str())],
+    )
+    .await?
+    .json()?;
     assert_eq!(info["routesMounted"], false);
     assert_eq!(info["mounted"], json!([]));
     let member = format!("Bearer {}", token(false)?);
-    let refused = get(&info_router, "/api/runtime-info", &[("authorization", member.as_str())]).await?;
-    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.body);
+    let refused = get(
+        &info_router,
+        "/api/runtime-info",
+        &[("authorization", member.as_str())],
+    )
+    .await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
     let unsigned = get(&info_router, "/api/runtime-info", &[]).await?;
-    assert_eq!(unsigned.status, StatusCode::UNAUTHORIZED, "{}", unsigned.body);
+    assert_eq!(
+        unsigned.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        unsigned.body
+    );
     Ok(())
 }
 

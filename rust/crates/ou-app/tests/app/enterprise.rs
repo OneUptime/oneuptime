@@ -41,8 +41,7 @@ use serde_json::json;
 
 use crate::support::{
     closed_port, get as get_answer, image, logged, master_admin_cookie, request, send, signing_key,
-    unreachable_pool,
-    Services, TestResult, LIMIT,
+    unreachable_pool, Services, TestResult, LIMIT,
 };
 
 /// A model's hooks that change nothing.
