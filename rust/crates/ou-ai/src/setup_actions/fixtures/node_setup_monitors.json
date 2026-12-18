@@ -1,0 +1,1078 @@
+[
+ {
+  "name": "example.com SSL",
+  "monitorType": "SSL Certificate",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "cc810595-28d5-467d-88ad-d5f7b889b72b",
+       "monitorDestination": {
+        "_type": "URL",
+        "value": "https://example.com/"
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "a21e4aeb-1180-4cfc-b453-1de2236aa66f",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Not A Valid Certificate",
+              "filterType": "True"
+             }
+            ],
+            "incidents": [
+             {
+              "title": "example.com SSL certificate is not valid",
+              "description": "The SSL certificate of example.com SSL is not valid, or could not be checked.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "36a74be0-31bc-4fa5-845a-63b49f4b911d",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "example.com SSL certificate is not valid",
+              "description": "The SSL certificate of example.com SSL is not valid, or could not be checked.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "a958eb28-00f1-44de-94e2-286b8255f966",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if example.com SSL certificate is not valid",
+            "description": "This criteria checks if the example.com SSL SSL certificate is not valid or could not be checked"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "df975c29-53ab-41dc-bf03-3213182a6fe1",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Valid Certificate",
+              "filterType": "True"
+             },
+             {
+              "checkOn": "Expires In Days",
+              "filterType": "Less Than Or Equal To",
+              "value": 30
+             }
+            ],
+            "incidents": [],
+            "alerts": [
+             {
+              "title": "example.com SSL certificate expires soon",
+              "description": "The SSL certificate of example.com SSL expires soon. Renew it before it expires, so visitors do not see a certificate error.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "76711630-ac38-4fdf-8de2-e25c38768860",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": true,
+            "changeMonitorStatus": false,
+            "createIncidents": false,
+            "name": "Check if example.com SSL certificate expires soon",
+            "description": "This criteria checks if the example.com SSL SSL certificate is valid but expires in 14 days or less"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "ec9c58f7-d1e1-4f2d-a2b4-4152b0490a0b",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Valid Certificate",
+              "filterType": "True"
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if example.com SSL certificate is valid",
+            "description": "This criteria checks if the example.com SSL SSL certificate is valid"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "db.internal:5432 Port",
+  "monitorType": "Port",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "0e7933c7-f41d-478d-96df-0e0a5dddfdde",
+       "monitorDestination": {
+        "_type": "Hostname",
+        "value": "db.internal"
+       },
+       "monitorDestinationPort": {
+        "_type": "Port",
+        "value": 5432
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "eb364bdb-d521-4c8a-ac71-cf74d4aacdfb",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "False"
+             }
+            ],
+            "incidents": [
+             {
+              "title": "db.internal:5432 Port is offline",
+              "description": "db.internal:5432 Port is currently offline.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "9bd2cd30-f9e1-4abf-9326-e588b02b23c4",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "db.internal:5432 Port is offline",
+              "description": "db.internal:5432 Port is currently offline.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "ba64b529-2868-4ed1-8b13-67d9e59c6b3f",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if db.internal:5432 Port is offline",
+            "description": "This criteria checks if the db.internal:5432 Port is offline"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "fbaaa793-492a-4637-af6e-bf2f68899147",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "True"
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if db.internal:5432 Port is online",
+            "description": "This criteria checks if the db.internal:5432 Port is online"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "10.0.0.5:6379 Port",
+  "monitorType": "Port",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "98721c95-a4c8-4ed3-be51-de38fbbfa82e",
+       "monitorDestination": {
+        "value": "10.0.0.5",
+        "_type": "IP"
+       },
+       "monitorDestinationPort": {
+        "_type": "Port",
+        "value": 6379
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "72104eab-60a9-4b36-a993-95fd929e3cfc",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "False"
+             }
+            ],
+            "incidents": [
+             {
+              "title": "10.0.0.5:6379 Port is offline",
+              "description": "10.0.0.5:6379 Port is currently offline.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "239c8f9d-93b0-4e5b-ab5e-bda096d49018",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "10.0.0.5:6379 Port is offline",
+              "description": "10.0.0.5:6379 Port is currently offline.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "99764000-6cb1-4a20-b58d-e84d6e913b3c",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if 10.0.0.5:6379 Port is offline",
+            "description": "This criteria checks if the 10.0.0.5:6379 Port is offline"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "928866fd-5c82-4a87-a6de-785e74ad8542",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "True"
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if 10.0.0.5:6379 Port is online",
+            "description": "This criteria checks if the 10.0.0.5:6379 Port is online"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "1.1.1.1 Ping",
+  "monitorType": "Ping",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "b2854c99-14b9-4c7b-8293-4b84d3e182d2",
+       "monitorDestination": {
+        "value": "1.1.1.1",
+        "_type": "IP"
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "29919034-65db-418b-9740-91041ad97b9e",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "False"
+             }
+            ],
+            "incidents": [
+             {
+              "title": "1.1.1.1 Ping is offline",
+              "description": "1.1.1.1 Ping is currently offline.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "ab121c3c-5ecd-4f34-a752-8db3a3cf932a",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "1.1.1.1 Ping is offline",
+              "description": "1.1.1.1 Ping is currently offline.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "7b4ade76-2797-4dab-9de7-4140e1660ec5",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if 1.1.1.1 Ping is offline",
+            "description": "This criteria checks if the 1.1.1.1 Ping is offline"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "45ba721e-61e7-4881-884f-c7af6630c4e4",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "True"
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if 1.1.1.1 Ping is online",
+            "description": "This criteria checks if the 1.1.1.1 Ping is online"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "example.com Ping",
+  "monitorType": "Ping",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "4188a0a2-9467-4586-8d3b-c90d7a20360b",
+       "monitorDestination": {
+        "_type": "Hostname",
+        "value": "example.com"
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "baa53fa2-7ef1-4627-8afc-240fddcb82bf",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "False"
+             }
+            ],
+            "incidents": [
+             {
+              "title": "example.com Ping is offline",
+              "description": "example.com Ping is currently offline.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "1ebe1314-e205-4d05-a6e5-13388ee8a67a",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "example.com Ping is offline",
+              "description": "example.com Ping is currently offline.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "d5d93532-5570-4fe4-acc7-9597b1a8c70f",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if example.com Ping is offline",
+            "description": "This criteria checks if the example.com Ping is offline"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "2702aaf7-d955-4fa0-8734-f9833369d56c",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "True"
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if example.com Ping is online",
+            "description": "This criteria checks if the example.com Ping is online"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "system.cpu.utilization Metric Monitor",
+  "monitorType": "Metrics",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "d3bd94eb-c3bf-4c86-a3c1-4e283eeb9196",
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "c31a38f6-e7d0-4962-a0c0-8596efee8439",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Metric Value",
+              "filterType": "Equal To",
+              "metricMonitorOptions": {
+               "metricAggregationType": "Any Value"
+              },
+              "value": 0
+             }
+            ],
+            "incidents": [
+             {
+              "title": "system.cpu.utilization Metric Monitor is offline",
+              "description": "system.cpu.utilization Metric Monitor is currently offline.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "aebb5540-fcd7-4b7a-a873-9c96b21966a7",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "system.cpu.utilization Metric Monitor is offline",
+              "description": "system.cpu.utilization Metric Monitor is currently offline.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "915a8f4b-fe3f-468c-941e-8c9914d8409b",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if system.cpu.utilization Metric Monitor is offline",
+            "description": "This criteria checks if the system.cpu.utilization Metric Monitor is offline"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "fdda0caa-7cda-4862-81da-e90c4037b9ad",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Metric Value",
+              "filterType": "Greater Than",
+              "metricMonitorOptions": {
+               "metricAggregationType": "Any Value"
+              },
+              "value": 0
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if system.cpu.utilization Metric Monitor is online",
+            "description": "This criteria checks if the system.cpu.utilization Metric Monitor is online"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET",
+       "metricMonitor": {
+        "metricViewConfig": {
+         "queryConfigs": [
+          {
+           "id": "a",
+           "metricAliasData": {
+            "metricVariable": "a",
+            "title": "system.cpu.utilization",
+            "legend": "system.cpu.utilization"
+           },
+           "metricQueryData": {
+            "filterData": {
+             "metricName": "system.cpu.utilization"
+            }
+           }
+          }
+         ],
+         "formulaConfigs": []
+        },
+        "rollingTime": "Past 5 Minutes",
+        "telemetryServiceIds": []
+       }
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "checkout (http.server.request.duration) Metric Monitor",
+  "monitorType": "Metrics",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "e8cb52de-1db8-4953-bd3b-b311679ce304",
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "42b11eed-e8a2-4f39-8e89-673fc46b17ec",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Metric Value",
+              "filterType": "Greater Than Or Equal To",
+              "value": 0.5,
+              "metricMonitorOptions": {
+               "metricAggregationType": "Any Value",
+               "metricAlias": "a"
+              }
+             }
+            ],
+            "incidents": [
+             {
+              "title": "checkout (http.server.request.duration) Metric Monitor threshold breached",
+              "description": "http.server.request.duration crossed threshold 0.5.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "a3e05939-d303-4f14-a2c1-9b4f1066ff8c"
+             }
+            ],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "checkout (http.server.request.duration) Metric Monitor threshold breached",
+            "description": "Triggers when http.server.request.duration crosses 0.5."
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "fa8c0662-c5ce-420c-8c31-3d78d0ac49b0",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Metric Value",
+              "filterType": "Less Than",
+              "value": 0.5,
+              "metricMonitorOptions": {
+               "metricAggregationType": "Any Value",
+               "metricAlias": "a"
+              }
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "checkout (http.server.request.duration) Metric Monitor healthy",
+            "description": "http.server.request.duration returned within threshold 0.5."
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET",
+       "metricMonitor": {
+        "metricViewConfig": {
+         "queryConfigs": [
+          {
+           "id": "a",
+           "metricAliasData": {
+            "metricVariable": "a",
+            "title": "http.server.request.duration",
+            "legend": "http.server.request.duration"
+           },
+           "metricQueryData": {
+            "filterData": {
+             "metricName": "http.server.request.duration"
+            }
+           }
+          }
+         ],
+         "formulaConfigs": []
+        },
+        "rollingTime": "Past 5 Minutes",
+        "telemetryServiceIds": [
+         {
+          "_type": "ObjectID",
+          "value": "55555555-5555-5555-5555-555555555555"
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "queue depth",
+  "monitorType": "Metrics",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "fa040003-d399-47f6-b8eb-ca242e8cf2e2",
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "8fe47610-5af8-46d7-bd3e-b056c7845b96",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Metric Value",
+              "filterType": "Less Than",
+              "value": 10,
+              "metricMonitorOptions": {
+               "metricAggregationType": "Any Value",
+               "metricAlias": "a"
+              }
+             }
+            ],
+            "incidents": [],
+            "alerts": [
+             {
+              "title": "queue depth threshold breached",
+              "description": "queue.depth crossed threshold 10.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "66947e27-6e5a-4305-9797-fa2ea84f86cf"
+             }
+            ],
+            "createAlerts": true,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "queue depth threshold breached",
+            "description": "Triggers when queue.depth crosses 10."
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "61a630ea-e4a0-477b-905c-726b0fa73d1b",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Metric Value",
+              "filterType": "Greater Than Or Equal To",
+              "value": 10,
+              "metricMonitorOptions": {
+               "metricAggregationType": "Any Value",
+               "metricAlias": "a"
+              }
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "queue depth healthy",
+            "description": "queue.depth returned within threshold 10."
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET",
+       "metricMonitor": {
+        "metricViewConfig": {
+         "queryConfigs": [
+          {
+           "id": "a",
+           "metricAliasData": {
+            "metricVariable": "a",
+            "title": "queue.depth",
+            "legend": "queue.depth"
+           },
+           "metricQueryData": {
+            "filterData": {
+             "metricName": "queue.depth"
+            }
+           }
+          }
+         ],
+         "formulaConfigs": []
+        },
+        "rollingTime": "Past 5 Minutes",
+        "telemetryServiceIds": []
+       }
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "Error/Fatal Log Monitor",
+  "monitorType": "Logs",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "e233c387-3cff-4776-864f-ddff93d48bc7",
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "af3ff69e-b6c5-40b4-98c1-368303b622ce",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Log Count",
+              "filterType": "Greater Than",
+              "value": 0
+             }
+            ],
+            "incidents": [],
+            "alerts": [
+             {
+              "title": "Error/Fatal Log Monitor matched logs",
+              "description": "Matching log count exceeded 0.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "688b5628-d152-4cda-a5f2-ab775865c2dc"
+             }
+            ],
+            "createAlerts": true,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Error/Fatal Log Monitor matched logs",
+            "description": "Triggers when matching log count exceeds 0."
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "879cd877-7468-4ca8-9806-d3e757afef91",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Log Count",
+              "filterType": "Less Than Or Equal To",
+              "value": 0
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Error/Fatal Log Monitor healthy",
+            "description": "Matching log count is at or below 0."
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET",
+       "logMonitor": {
+        "attributes": {},
+        "body": "",
+        "severityTexts": [
+         "Error",
+         "Fatal"
+        ],
+        "telemetryServiceIds": [],
+        "entityKeys": [],
+        "lastXSecondsOfLogs": 300,
+        "groupByAttributes": [],
+        "resolvedByAttributes": {}
+       }
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ },
+ {
+  "name": "checkout Log Monitor",
+  "monitorType": "Logs",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "d9943cca-93df-4459-a1d4-f5cc6c73d0b5",
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "ec0f3141-0576-4905-9813-ee2e356fc184",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Log Count",
+              "filterType": "Greater Than",
+              "value": 5
+             }
+            ],
+            "incidents": [
+             {
+              "title": "checkout Log Monitor matched logs",
+              "description": "Matching log count exceeded 5.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "0f9edb47-3ea0-4ecc-ad8d-18d1090939b5"
+             }
+            ],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "checkout Log Monitor matched logs",
+            "description": "Triggers when matching log count exceeds 5."
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "25803496-5567-4646-8e0c-c10a0389a63a",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Log Count",
+              "filterType": "Less Than Or Equal To",
+              "value": 5
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "checkout Log Monitor healthy",
+            "description": "Matching log count is at or below 5."
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET",
+       "logMonitor": {
+        "attributes": {},
+        "body": "timeout",
+        "severityTexts": [
+         "Warning"
+        ],
+        "telemetryServiceIds": [
+         {
+          "_type": "ObjectID",
+          "value": "55555555-5555-5555-5555-555555555555"
+         }
+        ],
+        "entityKeys": [],
+        "lastXSecondsOfLogs": 600,
+        "groupByAttributes": [],
+        "resolvedByAttributes": {}
+       }
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  },
+  "validationError": null
+ }
+]
