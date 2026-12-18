@@ -3611,11 +3611,11 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             else {
                 continue;
             };
-            if !messages.contains_key(&step_index) {
-                let message = self
-                    .playbook_approval_message(pid, run_uuid, step_index)
-                    .await;
-                messages.insert(step_index, message);
+            if let std::collections::hash_map::Entry::Vacant(slot) = messages.entry(step_index) {
+                slot.insert(
+                    self.playbook_approval_message(pid, run_uuid, step_index)
+                        .await,
+                );
             }
             // A step that still waits says what it said: nothing is drawn again.
             let Some(Some(message)) = messages.get(&step_index) else {
