@@ -2431,6 +2431,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-command-redaction"
+version = "18.8.0"
+dependencies = [
+ "fancy-regex",
+ "ou-resource-policy",
+]
+
+[[package]]
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
@@ -3343,6 +3351,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-resource-policy"
+version = "18.8.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "ou-runbook"
 version = "18.8.0"
 dependencies = [
@@ -3357,6 +3372,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
+ "ou-command-redaction",
  "ou-config",
  "ou-crypto",
  "ou-database-agent",
@@ -3366,6 +3382,7 @@ dependencies = [
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
