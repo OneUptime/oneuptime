@@ -8,15 +8,21 @@ use crate::snmp_trap_routing::{
     canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source,
     lookup_device_tiers_by_project_and_source, TrapCandidateDevice,
 };
+use crate::syslog_device_matcher::{
+    attribute_from_source, project_device_index, ProjectDeviceIndex, SyslogDeviceMatchKind,
+};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_network_events::mark_network_event;
-use ou_network_events::syslog::normalizer::normalize as normalize_syslog;
+use ou_network_events::syslog::normalizer::{
+    normalize as normalize_syslog, NormalizedSyslogMessage,
+};
 use ou_network_events::syslog::vendor::SyslogParseInput;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Default retention days for probe syslog rows when no project/service override is given.
@@ -404,7 +410,14 @@ pub fn syslog_message_to_log_item_v3_row(
 /// Builds ClickHouse `LogItemV3` rows from structured probe `SyslogMessage` JSON objects
 /// (`ProbeSyslogIngestService.ts` + `SyslogDeviceMatcher.ts`), preserving probe-parsed
 /// `sourceIpAddress`, `facility`, `severity`, `hostname`, `appName`, `procId`, `msgId`,
-/// `timestamp`, `receivedAt`, `message`, and attributing to matching `NetworkDevice`s.
+/// `timestamp`, `receivedAt` and `message`.
+///
+/// Each message is stored once for each device it is attributed to
+/// ([`attribute_from_source`]): every device of the probe its address is, or the device of their
+/// project the message names instead, with the sender recorded as its relay
+/// (`syslog.relay.id`, `syslog.relay.name`) and how it was found (`syslog.matchedBy`). A message
+/// no device claims is kept, unmatched, for the probe's project; on a global probe it is
+/// dropped.
 pub async fn build_probe_syslog_log_item_v3_rows(
     pool: &PgPool,
     probe_id: Uuid,
@@ -413,7 +426,8 @@ pub async fn build_probe_syslog_log_item_v3_rows(
     now: DateTime<Utc>,
     retention_days: i64,
 ) -> Vec<Value> {
-    let mut source_cache: HashMap<String, Option<TrapCandidateDevice>> = HashMap::new();
+    let mut source_cache: HashMap<String, Vec<TrapCandidateDevice>> = HashMap::new();
+    let mut indexes: HashMap<Uuid, Option<Arc<ProjectDeviceIndex>>> = HashMap::new();
     let mut out = Vec::with_capacity(messages.len());
 
     for msg in messages {
@@ -425,36 +439,18 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 .and_then(Value::as_str)
                 .unwrap_or(""),
         );
-        let matched_dev = if !source_ip.is_empty() {
-            if let Some(cached) = source_cache.get(&source_ip) {
-                cached.clone()
-            } else {
-                let mut dev = lookup_device_tiers_by_probe_and_source(pool, probe_id, &source_ip)
-                    .await
-                    .ok()
-                    .and_then(|t| t.first_non_empty().first().cloned());
-                if dev.is_none() {
-                    if let Some(pid) = probe_project_id {
-                        dev = lookup_device_tiers_by_project_and_source(pool, pid, &source_ip)
-                            .await
-                            .ok()
-                            .and_then(|t| t.first_non_empty().first().cloned());
-                    }
-                }
-                source_cache.insert(source_ip.clone(), dev.clone());
-                dev
-            }
+        // The devices of this probe the address is, read once per address and batch.
+        let source_devices = if source_ip.is_empty() {
+            Vec::new()
+        } else if let Some(cached) = source_cache.get(&source_ip) {
+            cached.clone()
         } else {
-            None
-        };
-
-        let Some(project_id) = matched_dev
-            .as_ref()
-            .map(|d| d.project_id)
-            .or(probe_project_id)
-        else {
-            // Global probe & unmatched source -> drop.
-            continue;
+            let found = lookup_device_tiers_by_probe_and_source(pool, probe_id, &source_ip)
+                .await
+                .map(|tiers| tiers.first_non_empty().to_vec())
+                .unwrap_or_default();
+            source_cache.insert(source_ip.clone(), found.clone());
+            found
         };
 
         let facility = obj
@@ -481,9 +477,9 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             .or_else(|| obj.get("raw").and_then(Value::as_str))
             .unwrap_or("");
 
-        // What the message says: its vendor's fields and the network event it is
-        // (`SyslogEventNormalizer`). The probe split "tag: text" into the app name and the
-        // message; a vendor whose format starts at the tag reads them together again.
+        // What the message says: its vendor's fields, the network event it is, and who it says
+        // it is about (`SyslogEventNormalizer`). The probe split "tag: text" into the app name
+        // and the message; a vendor whose format starts at the tag reads them together again.
         let hostname = obj.get("hostname").and_then(Value::as_str);
         let app_name = obj
             .get("appName")
@@ -496,104 +492,172 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             hostname,
             app_name,
         };
-        let mut normalized = normalize_syslog(&input, None);
-        // A format with no mark of its own (RouterOS without topics, Cambium without its
-        // mnemonic, AOS-Switch without the event number) is read again now that the device, and
-        // so who made it, is known (Node's `normalizedForDevice`).
-        if normalized.parser_id.is_none() {
-            let vendor_text = matched_dev
-                .as_ref()
-                .map(TrapCandidateDevice::vendor_text)
-                .unwrap_or_default();
-            if !vendor_text.is_empty() {
-                normalized = normalize_syslog(&input, Some(vendor_text.as_str()));
+        let normalized = normalize_syslog(&input, None);
+
+        // Every project whose devices may claim it, read once per batch (and per minute).
+        let mut projects: Vec<Uuid> = source_devices.iter().map(|d| d.project_id).collect();
+        projects.extend(probe_project_id);
+        for project_id in projects {
+            if !indexes.contains_key(&project_id) {
+                let index = project_device_index(pool, project_id).await.ok();
+                indexes.insert(project_id, index);
             }
         }
+        let attribution = attribute_from_source(
+            &source_devices,
+            probe_project_id,
+            &source_ip,
+            &normalized.identity,
+            normalized.header_hostname.as_deref(),
+            &|project_id| indexes.get(&project_id).cloned().flatten(),
+        );
 
         // What the message says goes in first, and what ingest knows goes in over it: nothing
         // a line carries can replace where it came from or which device it was matched to.
-        let mut attrs = normalized.attributes.clone();
-        attrs.insert("probe.id".to_string(), Value::String(probe_id.to_string()));
-        if !source_ip.is_empty() {
-            attrs.insert(
-                "syslog.sourceIp".to_string(),
-                Value::String(source_ip.clone()),
-            );
-        }
-        for (src_key, attr_key) in [
-            ("hostname", "syslog.hostname"),
-            ("appName", "syslog.appName"),
-            ("procId", "syslog.processId"),
-            ("msgId", "syslog.messageId"),
-        ] {
-            if let Some(s) = obj
-                .get(src_key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                attrs.insert(attr_key.to_string(), Value::String(s.to_string()));
+        let ingest_attributes = |normalized: &NormalizedSyslogMessage| {
+            let mut attrs = normalized.attributes.clone();
+            for key in [
+                "networkDevice.id",
+                "networkDevice.name",
+                "syslog.matchedBy",
+                "syslog.relay.id",
+                "syslog.relay.name",
+                "syslog.unmatched",
+            ] {
+                attrs.remove(key);
             }
-        }
-        if let Some(dt) = device_time {
-            if (dt - received_at).num_seconds().abs() > 300 {
+            attrs.insert("probe.id".to_string(), Value::String(probe_id.to_string()));
+            if !source_ip.is_empty() {
                 attrs.insert(
-                    "syslog.deviceTime".to_string(),
-                    Value::String(dt.to_rfc3339()),
+                    "syslog.sourceIp".to_string(),
+                    Value::String(source_ip.clone()),
                 );
             }
-        }
-
-        // Which device an event is about, in words: its name here, else the name it gives
-        // itself, else its address, so one device's events can be told apart - and alerted on
-        // apart - before the device has been added.
-        let event_device = matched_dev
-            .as_ref()
-            .map(|dev| dev.name.trim())
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .or_else(|| normalized.identity.hostname.clone())
-            .or_else(|| normalized.header_hostname.clone())
-            .unwrap_or_else(|| source_ip.clone());
-
-        let (entity_id, entity_type) = match matched_dev {
-            Some(ref dev) => {
-                attrs.insert(
-                    "networkDevice.id".to_string(),
-                    Value::String(dev.id.to_string()),
-                );
-                attrs.insert(
-                    "networkDevice.name".to_string(),
-                    Value::String(dev.name.clone()),
-                );
-                (dev.id.to_string(), "NetworkDevice")
+            for (src_key, attr_key) in [
+                ("hostname", "syslog.hostname"),
+                ("appName", "syslog.appName"),
+                ("procId", "syslog.processId"),
+                ("msgId", "syslog.messageId"),
+            ] {
+                if let Some(s) = obj
+                    .get(src_key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    attrs.insert(attr_key.to_string(), Value::String(s.to_string()));
+                }
             }
-            None => {
-                attrs.insert(
-                    "syslog.unmatched".to_string(),
-                    Value::String("true".to_string()),
-                );
-                attrs.insert(
-                    "service.name".to_string(),
-                    Value::String("syslog".to_string()),
-                );
-                (project_id.to_string(), "Project")
+            if let Some(dt) = device_time {
+                if (dt - received_at).num_seconds().abs() > 300 {
+                    attrs.insert(
+                        "syslog.deviceTime".to_string(),
+                        Value::String(dt.to_rfc3339()),
+                    );
+                }
             }
+            attrs
         };
 
-        mark_network_event(&mut attrs, Some(&event_device));
+        if attribution.devices.is_empty() {
+            // Global probe & unmatched source -> drop.
+            let Some(project_id) = attribution.unmatched_project_id else {
+                continue;
+            };
+            let mut attrs = ingest_attributes(&normalized);
+            attrs.insert(
+                "syslog.unmatched".to_string(),
+                Value::String("true".to_string()),
+            );
+            attrs.insert(
+                "service.name".to_string(),
+                Value::String("syslog".to_string()),
+            );
+            // Which device an event is about, in words, before the device has been added: the
+            // name it gives itself, else its address.
+            let event_device = normalized
+                .identity
+                .hostname
+                .clone()
+                .or_else(|| normalized.header_hostname.clone())
+                .unwrap_or_else(|| source_ip.clone());
+            mark_network_event(&mut attrs, Some(&event_device));
+            out.push(syslog_message_to_log_item_v3_row(
+                project_id,
+                &project_id.to_string(),
+                "Project",
+                body,
+                facility,
+                severity,
+                attrs,
+                effective_time,
+                retention_days,
+            ));
+            continue;
+        }
 
-        out.push(syslog_message_to_log_item_v3_row(
-            project_id,
-            &entity_id,
-            entity_type,
-            body,
-            facility,
-            severity,
-            attrs,
-            effective_time,
-            retention_days,
-        ));
+        for found in &attribution.devices {
+            // A format with no mark of its own (RouterOS without topics, Cambium without its
+            // mnemonic, AOS-Switch without the event number) is read again with the device, and
+            // so who made it, known (Node's `normalizedForDevice`).
+            let for_device;
+            let normalized =
+                if normalized.parser_id.is_none() && !found.device.vendor_text.is_empty() {
+                    for_device = normalize_syslog(&input, Some(found.device.vendor_text.as_str()));
+                    &for_device
+                } else {
+                    &normalized
+                };
+            let mut attrs = ingest_attributes(normalized);
+            attrs.insert(
+                "networkDevice.id".to_string(),
+                Value::String(found.device.id.to_string()),
+            );
+            if !found.device.name.is_empty() {
+                attrs.insert(
+                    "networkDevice.name".to_string(),
+                    Value::String(found.device.name.clone()),
+                );
+            }
+            if found.matched_by != SyslogDeviceMatchKind::SourceAddress {
+                attrs.insert(
+                    "syslog.matchedBy".to_string(),
+                    Value::String(found.matched_by.as_str().to_string()),
+                );
+            }
+            if let Some(relay) = &found.relay {
+                attrs.insert(
+                    "syslog.relay.id".to_string(),
+                    Value::String(relay.id.to_string()),
+                );
+                if !relay.name.is_empty() {
+                    attrs.insert(
+                        "syslog.relay.name".to_string(),
+                        Value::String(relay.name.clone()),
+                    );
+                }
+            }
+            // Which device an event is about, in words: its name here, else the name it gives
+            // itself, else its address.
+            let event_device = Some(found.device.name.trim())
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .or_else(|| normalized.identity.hostname.clone())
+                .or_else(|| normalized.header_hostname.clone())
+                .unwrap_or_else(|| source_ip.clone());
+            mark_network_event(&mut attrs, Some(&event_device));
+            out.push(syslog_message_to_log_item_v3_row(
+                found.device.project_id,
+                &found.device.id.to_string(),
+                "NetworkDevice",
+                body,
+                facility,
+                severity,
+                attrs,
+                effective_time,
+                retention_days,
+            ));
+        }
     }
 
     out
