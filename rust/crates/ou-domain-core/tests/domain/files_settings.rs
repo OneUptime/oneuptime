@@ -1295,6 +1295,69 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     Ok(())
 }
 
+/// What the sending status says of OneUptime Health's latest check.
+async fn sending_health(fx: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(reply.json["health"].clone())
+}
+
+/// A master admin's pages count what OneUptime Health found in the Workers'
+/// latest check (#12790, Node's `readInstallationHealthCounts`): how many
+/// things to fix and to watch, the first to fix, and when it was checked,
+/// from the answer the Workers keep - never a check of its own; nothing once
+/// that answer is older than 15 minutes.
+#[tokio::test]
+async fn the_sending_status_counts_what_the_workers_latest_check_found() -> TestResult {
+    let fx = Fixture::new()?;
+    // None kept.
+    assert_eq!(sending_health(&fx).await?, Value::Null);
+
+    let checked_at = |ago: chrono::Duration| {
+        let now = chrono::DateTime::from_timestamp_millis(fx.now_ms()).unwrap_or_default();
+        (now - ago).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let keep = |checked_at: String| {
+        let cache = fx.state.cache.clone();
+        async move {
+            let answer = json!({
+                "checkedAt": checked_at,
+                "checked": ["postgres", "queues"],
+                "unchecked": [],
+                "findings": [
+                    { "id": "postgres-connections", "level": "warn", "title": "PostgreSQL is near its connection limit" },
+                    { "id": "queue-stuck", "level": "fix", "title": "Background jobs are stuck" },
+                    { "id": "disk-low", "level": "fix", "title": "The disk is almost full" },
+                    { "id": "update-available", "level": "info", "title": "A newer release is out" },
+                ],
+            });
+            if let Some(cache) = cache {
+                ou_admin::stored_answer::store_answer(cache.as_ref(), &answer).await;
+            }
+        }
+    };
+    let ten_minutes_ago = checked_at(chrono::Duration::minutes(10));
+    keep(ten_minutes_ago.clone()).await;
+    assert_eq!(
+        sending_health(&fx).await?,
+        json!({
+            "fixCount": 2,
+            "warnCount": 1,
+            "worstTitle": "Background jobs are stuck",
+            "checkedAt": ten_minutes_ago,
+        })
+    );
+
+    // Three checks missed - the Workers stopped: nothing to say.
+    keep(checked_at(chrono::Duration::minutes(16))).await;
+    assert_eq!(sending_health(&fx).await?, Value::Null);
+    Ok(())
+}
+
 /// Whether the server's email and Twilio are set up, as the sending
 /// status, the channel status and the environment pages tell a master
 /// admin, and the email log in Node's `ServerEmailLogAnswer` shape.

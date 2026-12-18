@@ -46,6 +46,7 @@ const VM2: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceG
 const DATABASE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-01/databases/orders";
 const NSG: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/web-nsg";
 const ALERT: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Insights/metricAlerts/cpu-high";
+const SITE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/sites/checkout";
 
 #[derive(Default)]
 struct FakeAzure {
@@ -61,6 +62,8 @@ struct FakeAzure {
     second_vm: Mutex<bool>,
     /// The queries of its metric calls.
     second_queries: Mutex<Vec<String>>,
+    /// An App Service site is listed.
+    site: Mutex<bool>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -168,6 +171,9 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
             json!({ "id": NSG, "name": "web-nsg", "type": "Microsoft.Network/networkSecurityGroups", "location": "westeurope" }),
             json!({ "id": ALERT, "name": "cpu-high", "type": "Microsoft.Insights/metricAlerts", "location": "global" }),
         ];
+        if *fake.site.lock() {
+            value.push(json!({ "id": SITE, "name": "checkout", "type": "Microsoft.Web/sites", "location": "westeurope" }));
+        }
         if *fake.second_vm.lock() {
             value.push(json!({ "id": VM2, "name": "web-02", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }));
         }
@@ -613,5 +619,72 @@ async fn a_machine_azure_refused_its_types_metrics_for_is_read_with_its_own() ->
             .all(|query| !query.contains("Network")),
         "{queries:?}"
     );
+    Ok(())
+}
+
+/// The resource an app is tied to.
+async fn tied_to(pool: &PgPool, app_id: Uuid) -> Result<Option<Uuid>, AnyError> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT "platformCloudResourceId" FROM "CloudApp" WHERE "_id" = $1"#)
+            .bind(app_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn an_app_is_tied_to_the_site_a_read_lists_and_let_go_once_it_is_gone() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.site.lock() = true;
+    // An App Service app whose telemetry names its site by the site's own ID.
+    let environment_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResource" (
+               "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind"
+           ) VALUES (1, $1, 'shop', $2, 'shop', 'environment') RETURNING "_id""#,
+    )
+    .bind(w.project_id)
+    .bind(format!("shop-{}", w.project_id.simple()))
+    .fetch_one(&w.pool)
+    .await?;
+    let app_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudApp" (
+               "version", "projectId", "cloudResourceId", "name", "appKey", "cloudPlatform",
+               "providerResourceId", "lastSeenAt"
+           ) VALUES (1, $1, $2, 'checkout', 'checkout', 'azure_app_service', $3, NOW())
+           RETURNING "_id""#,
+    )
+    .bind(w.project_id)
+    .bind(environment_id)
+    .bind(SITE.to_lowercase())
+    .fetch_one(&w.pool)
+    .await?;
+
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let site_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CloudResource"
+           WHERE "projectId" = $1 AND "cloudConnectionId" = $2 AND "providerResourceId" = $3"#,
+    )
+    .bind(w.project_id)
+    .bind(w.connection_id)
+    .bind(SITE)
+    .fetch_optional(&w.pool)
+    .await?;
+    assert!(site_id.is_some(), "{:?}", w.resources().await?);
+    assert_eq!(tied_to(&w.pool, app_id).await?, site_id);
+
+    // Past the hour the subscription is listed again without the site: it is archived, and
+    // its app runs as no resource the connection reads.
+    *w.fake.site.lock() = false;
+    let pulled = w.read(now + Duration::minutes(75)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert!(w
+        .resources()
+        .await?
+        .iter()
+        .any(|resource| resource.0 == SITE && resource.5));
+    assert_eq!(tied_to(&w.pool, app_id).await?, None);
     Ok(())
 }

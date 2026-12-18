@@ -198,15 +198,32 @@ fn azure_cloud(settings: &DestinationSettings) -> AzureCloud {
     }
 }
 
-/// Checks a destination's settings before anything is sent with them (each sender's
-/// `validateSettings`).
+/// Checks a destination's settings before anything is sent with them: a SIEM this server sends
+/// nothing to yet says so, and the others' settings are held to their own rules.
 ///
 /// # Errors
 ///
 /// What is wrong, in the words the form shows.
 pub fn validate_settings(settings: &DestinationSettings) -> Result<(), String> {
+    if settings.siem == Siem::GoogleSecOps {
+        return Err(GOOGLE_SECOPS_NOT_SENT_MESSAGE.to_string());
+    }
+    validate_siem_rules(settings)
+}
+
+/// The SIEM's own rules for a destination's settings, which a save holds them to (each sender's
+/// `validateSettings`): Google SecOps's included, whose destinations are saved as Node saved
+/// them though nothing is sent to it yet.
+///
+/// # Errors
+///
+/// What is wrong, in the words the form shows.
+pub fn validate_siem_rules(settings: &DestinationSettings) -> Result<(), String> {
     match settings.siem {
-        Siem::GoogleSecOps => Err(GOOGLE_SECOPS_NOT_SENT_MESSAGE.to_string()),
+        Siem::GoogleSecOps => ou_security_connectors::google_secops::validate_instance_settings(
+            &settings.config,
+            &settings.secrets,
+        ),
         Siem::Splunk => {
             https_url(
                 settings.config("hecUrl"),

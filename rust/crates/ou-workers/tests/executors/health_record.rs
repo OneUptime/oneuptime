@@ -225,6 +225,60 @@ async fn each_check_opens_sees_and_closes_the_periods_of_what_it_finds() -> Test
     Ok(())
 }
 
+/// Each check's answer is kept first, for the Admin Dashboard to serve while
+/// it is young and for the banner's counts (#12786, Node's
+/// `storeInstallationHealthAnswer`): the answer the page reads, without an
+/// address proof, of the check the record holds. A source that keeps no
+/// detail records its check alone.
+#[tokio::test]
+async fn each_check_keeps_its_answer_for_the_admin_dashboard() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (base, cache) = deps(&pool, Vec::new());
+    let checking = with_host(base).with_installation_health(Arc::new(
+        ou_admin::health_findings::PgInstallationHealthFindings::new(pool.clone()),
+    ));
+    let ran = run_job(
+        &checking,
+        "InstanceHealth:RecordFindings",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert_eq!(ran.records_processed, 1);
+    let kept = ou_admin::stored_answer::read_stored_answer(cache.as_ref())
+        .await
+        .ok_or("no answer kept")?;
+    assert!(kept["checked"]
+        .as_array()
+        .is_some_and(|checked| checked.contains(&json!("postgres"))));
+    assert_eq!(kept["addressProof"], Value::Null);
+    assert!(kept["version"]["current"].is_string());
+    // Nothing of the Workers' own process.
+    assert!(kept.get("system").is_none());
+    let checked_at: DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "checkedAt" FROM "InstanceHealthCheckRun""#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        kept["checkedAt"],
+        json!(checked_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    );
+
+    let (base, cache) = deps(&pool, Vec::new());
+    let without_detail =
+        base.with_installation_health(Arc::new(NextCheck(Mutex::new(check(Utc::now(), &[], &[])))));
+    run_job(
+        &without_detail,
+        "InstanceHealth:RecordFindings",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert_eq!(
+        ou_admin::stored_answer::read_stored_answer(cache.as_ref()).await,
+        None
+    );
+    Ok(())
+}
+
 /// One look of `ServerAlerts:TellMasterAdmins`, its own subjects standing
 /// where the server's channels stand and nothing else read: what is told
 /// here is OneUptime Health's findings alone.
