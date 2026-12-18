@@ -55,6 +55,7 @@ pub mod whatsapp_templates;
 pub mod workspace_app_health;
 pub mod workspace_ask_to_connect;
 pub mod workspace_bot_posts;
+pub mod workspace_channel_posts;
 pub mod workspace_connection;
 pub mod workspace_message_time;
 pub mod workspace_messaging;

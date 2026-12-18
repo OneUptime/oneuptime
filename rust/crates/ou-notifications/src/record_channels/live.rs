@@ -83,6 +83,21 @@ pub(crate) fn blocks_json(blocks: &[PostBlock]) -> Value {
                         })
                         .collect::<Vec<_>>(),
                 }),
+                PostBlock::LinkButton {
+                    title,
+                    action_id,
+                    url,
+                } => json!({
+                    "_type": "WorkspacePayloadButtons",
+                    "buttons": [{
+                        "_type": "WorkspacePayloadButton",
+                        "title": title,
+                        "value": action_id,
+                        "actionId": action_id,
+                        "url": url,
+                        "isPrimary": true,
+                    }],
+                }),
             })
             .collect(),
     )

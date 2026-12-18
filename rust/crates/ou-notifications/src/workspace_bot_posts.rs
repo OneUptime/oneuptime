@@ -121,6 +121,16 @@ pub enum PostBlock {
     Buttons(Vec<PostButton>),
     /// A line between two pieces (`WorkspacePayloadDivider`).
     Divider,
+    /// The button a message asks for, which opens a page (`WorkspacePayloadButtons` with its
+    /// one primary button).
+    LinkButton {
+        /// Its words.
+        title: String,
+        /// What the workspace names it by (`actionId`).
+        action_id: String,
+        /// The page it opens.
+        url: String,
+    },
 }
 
 /// A button under a message (`WorkspaceMessagePayloadButton`): it opens `url`, or asks this
@@ -360,8 +370,8 @@ pub fn cannot_post_as_bot_reason(workspace_type: WorkspaceType, is_connected: bo
 }
 
 /// A message as a Microsoft Teams card (`buildAdaptiveCardFromMessageBlocks`): its title, its
-/// Markdown and its buttons; a divider is not drawn. A card over what Teams takes has its longest
-/// texts cut to fit.
+/// Markdown and its buttons under them; a divider is not drawn. A card over what Teams takes
+/// has its longest texts cut to fit.
 pub fn teams_card_of(blocks: &[PostBlock]) -> Value {
     teams_card(blocks, &[], false)
 }
@@ -418,6 +428,12 @@ fn teams_card(blocks: &[PostBlock], mentions: &[WorkspaceMention], shows_images:
                 body.push(small);
             }
             PostBlock::Buttons(buttons) => actions.extend(buttons.iter().map(teams_action)),
+            PostBlock::LinkButton { title, url, .. } => actions.push(json!({
+                "type": "Action.OpenUrl",
+                "title": title,
+                "url": url,
+                "style": "positive"
+            })),
             PostBlock::Divider => {}
         }
     }
@@ -488,6 +504,11 @@ pub fn markdown_of(blocks: &[PostBlock]) -> String {
             PostBlock::Markdown(text) | PostBlock::Context(text) => ChatInlineImages::to_text(text),
             PostBlock::Buttons(_) => String::new(),
             PostBlock::Divider => "---".to_string(),
+            PostBlock::LinkButton { title, url, .. } => FeedMarkdown::template(
+                &["[", "](", ")"],
+                &[MarkdownArg::Text(title), MarkdownArg::Text(url)],
+            )
+            .into_string(),
         })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
@@ -557,6 +578,9 @@ fn matrix_message(
             PostBlock::Markdown(text) => MatrixPiece::Markdown(text),
             PostBlock::Context(text) => MatrixPiece::Markdown(text),
             PostBlock::Buttons(_) => MatrixPiece::Links(links_of(std::slice::from_ref(block))),
+            PostBlock::LinkButton { title, url, .. } => {
+                MatrixPiece::Links(vec![(title.as_str(), url.as_str())])
+            }
             PostBlock::Divider => MatrixPiece::Divider,
         })
         .collect();
@@ -603,6 +627,17 @@ fn slack_inputs(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> Vec<Slac
                     })
                     .collect(),
             ),
+            PostBlock::LinkButton {
+                title,
+                action_id,
+                url,
+            } => SlackBlockInput::Buttons(vec![SlackButton {
+                title: title.clone(),
+                action_id: action_id.clone(),
+                value: Some(action_id.clone()),
+                url: Some(url.clone()),
+                style: Some("primary".to_string()),
+            }]),
             PostBlock::Divider => SlackBlockInput::Divider,
         })
         .collect()
@@ -2422,6 +2457,32 @@ mod tests {
             ])
         );
         assert_eq!(card["version"], json!("1.5"));
+        assert_eq!(card["actions"], json!([]));
+    }
+
+    #[test]
+    fn a_button_that_opens_a_page_is_a_cards_action_and_a_link_in_markdown() {
+        let button = PostBlock::LinkButton {
+            title: "Open Costs".to_string(),
+            action_id: "open-cloud-costs".to_string(),
+            url: "https://oneuptime.example.com/costs".to_string(),
+        };
+        let blocks = [PostBlock::Header("Costs".to_string()), button];
+        let card = teams_card_of(&blocks);
+        assert_eq!(card["body"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            card["actions"],
+            json!([{
+                "type": "Action.OpenUrl",
+                "title": "Open Costs",
+                "url": "https://oneuptime.example.com/costs",
+                "style": "positive"
+            }])
+        );
+        assert_eq!(
+            markdown_of(&blocks),
+            "#### Costs\n\n[Open Costs](https://oneuptime.example.com/costs)"
+        );
     }
 
     #[test]

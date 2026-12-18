@@ -20,7 +20,10 @@ pub(crate) fn notification_text(blocks: &[PostBlock]) -> Option<String> {
         .iter()
         .filter_map(|block| match block {
             PostBlock::Header(text) | PostBlock::Markdown(text) => Some(first_line(text)),
-            PostBlock::Context(_) | PostBlock::Buttons(_) | PostBlock::Divider => None,
+            PostBlock::Context(_)
+            | PostBlock::Buttons(_)
+            | PostBlock::LinkButton { .. }
+            | PostBlock::Divider => None,
         })
         .find(|line| !line.is_empty())
 }
