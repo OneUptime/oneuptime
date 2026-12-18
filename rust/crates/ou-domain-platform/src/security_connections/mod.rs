@@ -23,6 +23,7 @@ pub mod pushed;
 pub mod routes;
 pub mod run;
 pub mod run_executor;
+pub mod source_alerts;
 pub mod tester;
 pub mod windows;
 

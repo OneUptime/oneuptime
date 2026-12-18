@@ -389,11 +389,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checked one case's response steps right away; nothing here checks a step.",
     ),
     not_run(
-        "SecurityCases:CloseSourceAlerts",
-        14511,
-        "Closed a closed case's alerts in the connected product, such as Google SecOps, with the verdict and a note; nothing here does.",
-    ),
-    not_run(
         "SecurityCases:FollowLinkedPullRequests",
         14511,
         "Followed the state of the pull requests linked to a case on the code host; nothing here asks a code host.",
