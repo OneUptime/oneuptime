@@ -86,7 +86,7 @@ Entregue ao chart as senhas e as chaves de que ele precisa como Secrets do Kuber
 Cada uma destas configurações também pode vir de um arquivo. Defina `NAME_FILE` com o caminho do arquivo, como `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, e o OneUptime lê `NAME` do arquivo, sem os espaços e as quebras de linha ao redor:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` e `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, e as senhas do Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` e `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, e as senhas do Valkey: `VALKEY_PASSWORD` e `VALKEY_SENTINEL_PASSWORD`
 - Os segredos de e-mail do servidor: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` e `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` e `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, como antes

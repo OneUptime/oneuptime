@@ -86,7 +86,7 @@ Geben Sie dem Chart die Passwörter und Schlüssel, die es braucht, als Kubernet
 Jede dieser Einstellungen kann stattdessen aus einer Datei kommen. Setzen Sie `NAME_FILE` auf den Pfad der Datei, etwa `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, und OneUptime liest `NAME` aus der Datei, ohne die Leerzeichen und Zeilenumbrüche drumherum:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` und `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD` und die Passwörter von Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` und `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD` und die Passwörter von Valkey: `VALKEY_PASSWORD` und `VALKEY_SENTINEL_PASSWORD`
 - Die E-Mail-Geheimnisse des Servers: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` und `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` und `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, wie bisher

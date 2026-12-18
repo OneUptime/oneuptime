@@ -69,14 +69,15 @@ PUBSUB_BATCH_MAX_PENDING_MIB	OneUptime writes each Pub/Sub push to its telemetry
 RECORDING_RULE_CONCURRENCY	OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693).
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.
 REDIS_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
-REDIS_QUEUE_DB	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_PASSWORD	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_PORT	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINELS	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINEL_NAME	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINEL_PASSWORD	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINEL_USERNAME	Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_USERNAME	Nothing in this release of OneUptime reads it.
+REDIS_QUEUE_DB	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_HOST	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_PASSWORD	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_PORT	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINELS	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_NAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_PASSWORD	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 SESSION_REPLAY_INLINE_STAGING_MAX_BYTES	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.
 SESSION_REPLAY_WORKER_CONCURRENCY	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.
 SLO_EVALUATION_CONCURRENCY	OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693).
@@ -111,12 +112,17 @@ TELEMETRY_WRITER_NDJSON	Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_REQUEST_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_URL	Nothing in this release of OneUptime reads it.
 VALKEY_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
-VALKEY_QUEUE_DB	Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_PORT	Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_SENTINELS	Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_SENTINEL_NAME	Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_SENTINEL_USERNAME	Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_USERNAME	Nothing in this release of OneUptime reads it.
+VALKEY_QUEUE_DB	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_HOST	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PASSWORD	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PASSWORD_FILE	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PORT	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINELS	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_NAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_PASSWORD	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_PASSWORD_FILE	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 WATCHED_TABLES_INCLUDED_PER_PROJECT	OneUptime does not price or limit watched tables yet (#14516).
 WATCHED_TABLE_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
 WATCHED_TABLE_VOLUME_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
@@ -138,6 +144,17 @@ billing.watchedTables.pricePerTableInUSD	OneUptime does not price or limit watch
 billing.watchedTables.volumePricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	0.25
 billing.watchedTables.volumeThreshold	OneUptime does not price or limit watched tables yet (#14516).	1000
 externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
+externalValkey.queue.database	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.existingSecret.name	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.host	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
+externalValkey.queue.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.port	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.sentinel.enabled	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	false	[]
+externalValkey.queue.sentinel.existingSecret.name	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.sentinel.masterName	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.sentinel.nodes	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	false	[]
+externalValkey.queue.sentinel.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+externalValkey.queue.username	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 incomingRequests.maxPendingMegabytesPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 incomingRequests.maxPendingRequestsPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
@@ -155,6 +172,10 @@ telemetryWriter.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each inse
 testServer.disableTelemetryCollection	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
 testServer.enableProfiling	The test server has no profiler, so there is nothing to turn on.	false
 valkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
+valkey.queue.auth.existingSecret.name	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+valkey.queue.auth.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+valkey.queue.enabled	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
+valkey.queue.master.persistence.size	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
 worker.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 worker.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
 worker.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6

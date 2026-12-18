@@ -90,7 +90,7 @@ PostgreSQL が保存するのはテレメトリではなく、設定と運用上
 
 ## Valkey: キャッシュ、キュー、セッション
 
-キャッシュ層では、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を、キャッシュ、作業キュー、セッションストアとして実行します。Redis プロトコルのサーバーであれば代わりに使え、以下のサイジングはどちらにも当てはまります。Valkey は **メモリ依存** で、永続化は **デフォルトで無効** です。信頼できる唯一のデータ源ではなく、再構築できます。キューの深さと同時セッション数でサイジングしてください。ほとんどのインストールでは 2〜8 GB のメモリで足ります。チャートは Valkey に 4 Gi のメモリリミットを与え、そのデータを 75%（3 GiB、`valkey.maxmemory`）までに抑えます。そこに達すると書き込みを拒否します。エビクションポリシーは `noeviction` なので、持続的な負荷でキューが詰まったときはメモリを監視してください。`scale` プロファイルが `medium` 以上の新規インストールでは、キュー専用の 2 つ目の Valkey (`valkey.queue`) も動かします。ボリュームに保存されるため、再起動してもキューの作業は残ります。独自に設定しない限りキャッシュと同じリソースを使い、動かすかどうかは `valkey.queue.enabled` で決まります。
+キャッシュ層では、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を、キャッシュ、作業キュー、セッションストアとして実行します。Redis プロトコルのサーバーであれば代わりに使え、以下のサイジングはどちらにも当てはまります。Valkey は **メモリ依存** で、永続化は **デフォルトで無効** です。信頼できる唯一のデータ源ではなく、再構築できます。キューの深さと同時セッション数でサイジングしてください。ほとんどのインストールでは 2〜8 GB のメモリで足ります。チャートは Valkey に 4 Gi のメモリリミットを与え、そのデータを 75%（3 GiB、`valkey.maxmemory`）までに抑えます。そこに達すると書き込みを拒否します。エビクションポリシーは `noeviction` なので、持続的な負荷でキューが詰まったときはメモリを監視してください。
 
 ## アプリケーションのコンピュート
 
@@ -164,18 +164,16 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 7 GB まで | 15 日 | `small` | 50Gi (プロファイルの値) | 25Gi (プロファイルの値) | 2.0 CPU、4.1 GiB | `docker-compose.yml` |
 | 7 GB まで | 30 日 | `small` | 100Gi | 25Gi (プロファイルの値) | 2.0 CPU、4.1 GiB | `docker-compose.yml` |
-| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 10.4 CPU、21.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 10.4 CPU、21.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 10.4 CPU、21.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 45.5 CPU、148.0 GiB | なし |
-| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 45.5 CPU、148.0 GiB | なし |
-| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 121.4 CPU、381.0 GiB | なし |
+| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 10.2 CPU、20.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 44.5 CPU、132.0 GiB | なし |
+| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 44.5 CPU、132.0 GiB | なし |
+| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 119.4 CPU、349.0 GiB | なし |
 
 ClickHouse のボリュームは、測定したインストールではなく [ストレージの計算式](#ストレージの計算式) から出したものです。 [決める前に測定する](#決める前に測定する) のとおり、自分のディスクを見て調整してください。`large` と `petabyte` の行は、新しいインストールで `highAvailability: true` が必要です。これにより ClickHouse は Altinity オペレーター上で、プロファイルのシャード数と、各シャード二つのレプリカで動きます。これらのボリュームは各レプリカのもので、`clickhouseOperator.altinity.persistence.size` で設定し、PostgreSQL のものは `postgresOperator.cnpg.persistence.size` で設定します。
 
 リクエストは、オートスケーリングで増える前の最少の Pod 数での、OneUptime の Pod と組み込みデータベースのリクエストです。`highAvailability` では、オペレーターがデータベースをより多くの Pod で動かし、それぞれが独自にリクエストします。PostgreSQL のインスタンス三つ、ClickHouse の各シャードのレプリカ二つ、ClickHouse Keeper のノード三つです。Docker Compose はすべてを一台のサーバーで動かすため、`medium` までで、行に記載されたファイルを使います ([Docker Compose](/docs/installation/docker-compose) を参照)。
-
-これらは新規インストールのリクエストで、`medium` 以上ではキュー専用の Valkey (`valkey.queue`) を含みます。プロファイルへの `helm upgrade` は、`valkey.queue.enabled` で指定しない限り、それなしで動いているインストールにそれを追加しません。そのようなインストールのリクエストは、`medium` で 10.2 CPU、20.3 GiB、`large` で 44.5 CPU、132.0 GiB、`petabyte` で 119.4 CPU、349.0 GiB です。
 
 プロファイルが大きさを決めるのは新しいボリュームだけです。すでにボリュームがあるインストールでは、大きいサイズを設定して `helm upgrade` を実行してください。ストレージクラスが許す場合、チャートは各ボリュームをその場で拡張します。
 
@@ -189,7 +187,7 @@ ClickHouse のボリュームは、測定したインストールではなく [�
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` で、同梱の [CloudNativePG](https://cloudnative-pg.io) オペレーター (`postgresOperator.cnpg.enabled`) 上で **3 インスタンス** (`postgresOperator.cnpg.instances`) で動きます。プライマリ 1 つとホットスタンバイ 2 つで、自動フェイルオーバーが働きます。 |
 | **ClickHouse** | `highAvailability: true` で、同梱の [Altinity](https://github.com/Altinity/clickhouse-operator) オペレーター (`clickhouseOperator.altinity.enabled`) 上で **シャードあたり 2 つ以上のレプリカ** (`clickhouseOperator.altinity.cluster.replicasCount`) で動きます。同梱の ClickHouse Keeper は、クォーラムのために **3 ノード** で動きます。1 ノードのディスクやメモリが限界になったら、シャード (`shardsCount`) を追加してください。 |
-| **Valkey** | `highAvailability: true` でキューにはボリューム上の専用の Valkey が割り当てられますが、チャートは Valkey を複製しないため、キャッシュは **単一の Pod** のままです。フェイルオーバーするキャッシュが必要な場合は、Sentinel 付きの自分の Redis または Valkey (`externalValkey.sentinel`)、またはマネージドサービスのプライマリエンドポイント (`externalValkey`) を OneUptime の接続先に指定します。クラスターモードのエンドポイントは使えません。 |
+| **Valkey** | チャートは Valkey をレプリケートしないため、キャッシュは**単一のポッド**のままです。フェイルオーバーするキャッシュが必要な場合は、Sentinel 付きの自分の Redis または Valkey (`externalValkey.sentinel`)、またはマネージドサービスのプライマリエンドポイント (`externalValkey`) を OneUptime の接続先に指定します。クラスターモードのエンドポイントは使えません。 |
 
 > [!WARNING]
 > `highAvailability: true` はデータを移動しません。既存のインストールでは、単一インスタンスのデータベースはそのまま残り、インストール時のメモに、それぞれをオペレーターに移すアップグレードが表示されます。手順はチャートのガイドにあります。[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 用と [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md) 用があります。自分でどちらかのオペレーターを有効にすると新しい空のデータベースが起動するため、データが移るまでチャートはそれを拒否します。

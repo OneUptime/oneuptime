@@ -34,6 +34,7 @@ ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-realtime = { version = "18.8.0", path = "../ou-realtime" }
+ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-tz.workspace = true
