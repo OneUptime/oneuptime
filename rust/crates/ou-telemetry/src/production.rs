@@ -46,6 +46,7 @@ use ou_billing::{BillingService, SubscriptionPlans};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_model_hooks::DashboardUrl;
 use sqlx::PgPool;
 use std::fmt;
 use std::net::SocketAddr;
@@ -84,6 +85,9 @@ pub struct ProductionOtlpConfig {
     /// How long the inventories' metric mirrors leave a row whose identity did not
     /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
     pub snapshot_throttle_ms: u64,
+    /// Where the dashboard is (`HTTP_PROTOCOL`, `HOST`): the links of the feed line a
+    /// resource telemetry adds gets.
+    pub dashboard_url: DashboardUrl,
     /// The databases discovery may create for a project
     /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500).
     pub database_server_auto_create_budget: u64,
@@ -128,6 +132,7 @@ impl ProductionOtlpConfig {
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+            dashboard_url: DashboardUrl::default(),
             database_server_auto_create_budget:
                 crate::auto_create_budget::DEFAULT_DATABASE_SERVER_AUTO_CREATE_BUDGET,
         }
@@ -138,6 +143,7 @@ impl ProductionOtlpConfig {
     /// `INGEST_SNAPSHOT_THROTTLE_MS`).
     pub fn apply_env(&mut self, env: &EnvSource) {
         self.snapshot_throttle_ms = throttle_ms_from_setting(env.get(INGEST_SNAPSHOT_THROTTLE_ENV));
+        self.dashboard_url = DashboardUrl::from_env(env);
         let dir = env
             .get_non_empty("TELEMETRY_WAL_DIR")
             .map(std::path::PathBuf::from)
@@ -288,6 +294,7 @@ pub fn build_production_otlp_router(
         Arc::new(
             PgTelemetryServiceStore::new(config.pool)
                 .with_valkey(config.valkey.clone())
+                .with_dashboard_url(config.dashboard_url.clone())
                 .with_database_server_budget(config.database_server_auto_create_budget),
         ),
         service_cache,
