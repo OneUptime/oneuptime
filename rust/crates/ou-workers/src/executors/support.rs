@@ -73,7 +73,8 @@ impl InstallationHealthSource for PgInstallationHealthFindings {
 
 /// Hands telemetry a job read itself to the project's ingest, as a collector would have sent
 /// it: a cloud connection's read of its cloud's metrics (Node's `CloudMetricsImporter`, which
-/// the App gave the read as `OtelMetricsIngestService`).
+/// the App gave the read as `OtelMetricsIngestService`), and an Azure connection's streamed
+/// metrics and logs, read from its event hubs (Node's `AzureEventHubsIngestService`).
 #[async_trait]
 pub trait TelemetryImporter: Send + Sync + fmt::Debug {
     /// Ingests one OTLP/JSON metrics export (`{"resourceMetrics": [...]}`) of `project_id`,
@@ -84,6 +85,20 @@ pub trait TelemetryImporter: Send + Sync + fmt::Debug {
         source_id: &str,
         payload: &serde_json::Value,
     ) -> Result<usize, String>;
+
+    /// Ingests one OTLP/JSON logs export (`{"resourceLogs": [...]}`) of `project_id`, delivered
+    /// by `source_id`: the rows it stored.
+    async fn import_logs(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<usize, String>;
+
+    /// Whether `project_id` may take telemetry now, as every ingest path admits it: a project a
+    /// master admin blocked may not, nor one pay-as-you-go billing refuses
+    /// (`ProjectService.isProjectBlocked`, `PayAsYouGoBillingService.requirePayAsYouGo`).
+    async fn admit(&self, project_id: Uuid) -> Result<bool, String>;
 }
 
 /// The stores and clients the real executors read and write through.
