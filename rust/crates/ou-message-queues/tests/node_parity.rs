@@ -6,6 +6,12 @@
 //! generator. The sections of the resolver (`spans`, `metrics`, `temporary`, `spanKinds`)
 //! wait for its port.
 
+use ou_message_queues::discovery::{
+    discovered_message_queue_broker_address, is_message_queue_auto_create_candidate,
+    merge_discovered_message_queues, message_queue_creation_source, message_queue_min_spans,
+    resolve_messaging_metric_discovery_rows, resolve_messaging_span_discovery_rows,
+    DiscoveredMessageQueue, Evidence, MetricDiscoveryRow, SpanDiscoveryRow,
+};
 use ou_message_queues::identity::{
     azure_namespace_from_host, build_message_queue_display_name, build_message_queue_identifier,
     canonicalize_broker_scope, parse_message_queue_identifier, to_message_queue_identity,
@@ -319,5 +325,128 @@ fn the_datapoint_input_attributes_are_node_s() -> TestResult {
         json!(messaging_metric_resolver_input_attributes()),
         node["inputAttributes"]["metrics"]
     );
+    Ok(())
+}
+
+fn row_attributes(row: &Value, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|column| {
+            row[format!("a{column}")]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+fn count(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_default()
+}
+
+fn evidence_json(evidence: &Option<Evidence>) -> Value {
+    evidence.as_ref().map_or(Value::Null, |evidence| {
+        json!({
+            "count": evidence.count,
+            "errorCount": evidence.error_count,
+            "directions": {
+                "publish": evidence.directions.publish,
+                "consume": evidence.directions.consume,
+                "settle": evidence.directions.settle,
+                "unknown": evidence.directions.unknown,
+            },
+            "brokerAddress": evidence.broker_address,
+            "lastSeenAt": evidence.last_seen_unix_ms,
+        })
+    })
+}
+
+fn discovered_json(queues: &[DiscoveredMessageQueue]) -> Value {
+    Value::Array(
+        queues
+            .iter()
+            .map(|queue| {
+                json!({
+                    "identity": identity_json(Some(queue.identity.clone())),
+                    "identifier": queue.identifier,
+                    "system": queue.system,
+                    "destination": queue.destination,
+                    "spans": evidence_json(&queue.spans),
+                    "brokerMetrics": evidence_json(&queue.broker_metrics),
+                    "clientMetrics": evidence_json(&queue.client_metrics),
+                })
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn discovery_folds_a_window_s_rows_into_node_s_queues() -> TestResult {
+    let node: Value = serde_json::from_str(NODE)?;
+    let discovery = &node["discovery"];
+    let span_inputs = messaging_resolver_input_attributes().len();
+    let span_rows: Vec<SpanDiscoveryRow> = discovery["spanRows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| SpanDiscoveryRow {
+            kind: row["kind"].as_str().map(str::to_string),
+            attributes: row_attributes(row, span_inputs),
+            span_count: count(&row["spanCount"]),
+            error_count: count(&row["errorCount"]),
+            last_seen_unix_ms: row["lastSeenUnixMs"].as_i64().unwrap_or_default(),
+        })
+        .collect();
+    let metric_inputs = messaging_metric_resolver_input_attributes().len();
+    let metric_rows: Vec<MetricDiscoveryRow> = discovery["metricRows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| MetricDiscoveryRow {
+            name: text(&row["name"]).to_string(),
+            attributes: row_attributes(row, metric_inputs),
+            point_count: count(&row["pointCount"]),
+            last_seen_unix_ms: row["lastSeenUnixMs"].as_i64().unwrap_or_default(),
+        })
+        .collect();
+    assert!(!span_rows.is_empty() && !metric_rows.is_empty());
+    let spans = resolve_messaging_span_discovery_rows(&span_rows);
+    assert_eq!(discovered_json(&spans), discovery["spans"]);
+    let metrics = resolve_messaging_metric_discovery_rows(&metric_rows);
+    assert_eq!(discovered_json(&metrics), discovery["metrics"]);
+    let merged = merge_discovered_message_queues(&[spans, metrics]);
+    assert_eq!(discovered_json(&merged), discovery["merged"]);
+    for case in discovery["policy"].as_array().cloned().unwrap_or_default() {
+        let identifier = text(&case["identifier"]);
+        let min_spans = case["minSpans"].as_i64().unwrap_or_default();
+        let queue = merged
+            .iter()
+            .find(|queue| queue.identifier == identifier)
+            .ok_or("the queue is there")?;
+        assert_eq!(
+            json!(is_message_queue_auto_create_candidate(queue, min_spans)),
+            case["autoCreate"],
+            "{identifier} at {min_spans}"
+        );
+        assert_eq!(
+            json!(message_queue_creation_source(queue, min_spans)),
+            case["source"],
+            "{identifier} at {min_spans}"
+        );
+        assert_eq!(
+            json!(discovered_message_queue_broker_address(queue)),
+            case["brokerAddress"],
+            "{identifier}"
+        );
+    }
+    for case in section("minSpans")? {
+        assert_eq!(
+            json!(message_queue_min_spans(case["raw"].as_str())),
+            case["minSpans"],
+            "{}",
+            case["raw"]
+        );
+    }
     Ok(())
 }
