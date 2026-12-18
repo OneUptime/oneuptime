@@ -2,7 +2,7 @@
 //! invariants matching Node's `DatabaseService` subclasses for:
 //!
 //! - `Domain` (`DomainService`)
-//! - `Monitor` (`MonitorService`: default operational status, secret keys, `monitorSteps` IDs, probe attachment)
+//! - `Monitor` (`MonitorService`: default operational status, secret keys, `monitorSteps` IDs, probe attachment, its channels' follow-up job, "Monitor Created" and "Monitor Updated")
 //! - `ScheduledMaintenance` (`ScheduledMaintenanceService`: scheduled state, atomic counter/prefix, initial timeline row)
 //! - `ServiceLevelObjective` (`ServiceLevelObjectiveService`: downtime statuses, numeric coercion, `nextEvaluationAt`, 3 recommended burn-rate rules)
 //! - `MonitorSecret` (`MonitorSecretService`: `monitorAccess` validation and unused list clearing)
@@ -16,10 +16,13 @@
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
 use crate::cloud_cost_report::holds_any_of;
 use crate::deps::HookCache;
+use crate::edit_entries::select_to_tell;
 use crate::js;
 use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use crate::record_entries::RecordFeeds;
+use crate::record_follow_up;
 use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
 use chrono::{
@@ -28,6 +31,7 @@ use chrono::{
 };
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
     DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
@@ -300,8 +304,152 @@ impl ModelHooks for DomainHooks {
 /// - Stamps the project's canonical operational `MonitorStatus` onto `currentMonitorStatusId`.
 /// - Generates secret keys for `Server`, `Incoming Request`, and `Incoming Email` monitors.
 /// - Assigns and preserves stable UUIDs and `defaultMonitorStatusId` inside `monitorSteps`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MonitorHooks;
+/// - Writes a new monitor's "Monitor Created" entry, and holds its follow-up job while its create
+///   runs (`WorkspaceCreatedMessageFirst`): the job opens its Slack, Microsoft Teams, Mattermost
+///   and Matrix channels, posts "Monitor Created" there, and then what the create said meanwhile
+///   (`MonitorService.handleWorkspaceOperationsAsync`).
+/// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
+///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
+#[derive(Debug, Clone, Default)]
+pub struct MonitorHooks {
+    postgres: Option<PgPool>,
+    /// What the monitor's feed is written, and its channels told, with.
+    feeds: RecordFeeds,
+}
+
+impl MonitorHooks {
+    /// The hooks, queueing a new monitor's follow-up job on `postgres` and writing its feed with
+    /// `feeds`.
+    pub fn new(postgres: Option<PgPool>, feeds: RecordFeeds) -> Self {
+        Self { postgres, feeds }
+    }
+
+    /// What a new monitor's create does once the monitor is written, but for its feed and its
+    /// follow-up job: its probes, its first status, and the owners picked on its create form.
+    async fn after_create(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &OnCreate,
+        created: &PgRow,
+        (project_id, monitor_id): (&str, &str),
+    ) {
+        let (project_id, monitor_id) = (project_id.to_string(), monitor_id.to_string());
+        // 1. Attach picked or default auto-enabled probes for probable monitors.
+        if let Some(monitor_type) = extract_str(created.get("monitorType")) {
+            if is_probable_monitor(&monitor_type) {
+                if let Some(monitor_probe_table) = find_table("MonitorProbe") {
+                    let selected =
+                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
+                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
+                        Ok(probe_ids) => {
+                            for probe_id in probe_ids {
+                                let mut mp_data = PgRow::new();
+                                mp_data.insert(
+                                    "projectId".to_string(),
+                                    Value::String(project_id.clone()),
+                                );
+                                mp_data.insert(
+                                    "monitorId".to_string(),
+                                    Value::String(monitor_id.clone()),
+                                );
+                                mp_data
+                                    .insert("probeId".to_string(), Value::String(probe_id.clone()));
+                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
+
+                                let mut mp_create = CreateBy::new(mp_data, root_props());
+                                mp_create
+                                    .misc_data_props
+                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
+
+                                if let Err(err) = ctx
+                                    .service
+                                    .create_with(monitor_probe_table, mp_create)
+                                    .await
+                                {
+                                    tracing::error!(
+                                        project_id = %project_id,
+                                        monitor_id = %monitor_id,
+                                        probe_id = %probe_id,
+                                        error = %err,
+                                        "Failed to attach probe in MonitorHooks::on_create_success"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                monitor_id = %monitor_id,
+                                error = %err,
+                                "Add probes failed in MonitorHooks::on_create_success"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
+        if let Some(status_id) = created
+            .get("currentMonitorStatusId")
+            .and_then(ou_db_pg::relation_id::read)
+        {
+            if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
+                let starts_at = parse_timestamp(created.get("createdAt"))
+                    .unwrap_or_else(Utc::now)
+                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let mut tl_data = PgRow::new();
+                tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+                tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
+                tl_data.insert("monitorStatusId".to_string(), Value::String(status_id));
+                tl_data.insert("startsAt".to_string(), Value::String(starts_at));
+                tl_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
+                tl_data.insert(
+                    "rootCause".to_string(),
+                    Value::String(
+                        "This status was created when the monitor was created.".to_string(),
+                    ),
+                );
+                if let Some(user_id) = on_create.create_by.props.user_id.clone().or_else(|| {
+                    created
+                        .get("createdByUserId")
+                        .and_then(ou_db_pg::relation_id::read)
+                }) {
+                    tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
+                }
+                if let Err(err) = ctx
+                    .service
+                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
+                    .await
+                {
+                    tracing::error!(
+                        project_id = %project_id,
+                        monitor_id = %monitor_id,
+                        error = %err,
+                        "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
+                    );
+                }
+            }
+        }
+
+        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
+        attach_picked_owners(
+            ctx,
+            &project_id,
+            &monitor_id,
+            MONITOR_OWNER_PICKS,
+            &on_create.create_by.misc_data_props,
+        )
+        .await;
+    }
+}
+
+/// The monitors an update writes the name, the description or the labels of, as they were
+/// before it: what their "Monitor Updated" entries compare them with.
+#[derive(Debug, Clone)]
+struct EditedMonitors {
+    before: Vec<PgRow>,
+}
 
 async fn find_default_operational_status_id(
     ctx: HookContext<'_>,
@@ -670,114 +818,19 @@ impl ModelHooks for MonitorHooks {
             return Ok(created);
         };
 
-        // 1. Attach picked or default auto-enabled probes for probable monitors.
-        if let Some(monitor_type) = extract_str(created.get("monitorType")) {
-            if is_probable_monitor(&monitor_type) {
-                if let Some(monitor_probe_table) = find_table("MonitorProbe") {
-                    let selected =
-                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
-                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
-                        Ok(probe_ids) => {
-                            for probe_id in probe_ids {
-                                let mut mp_data = PgRow::new();
-                                mp_data.insert(
-                                    "projectId".to_string(),
-                                    Value::String(project_id.clone()),
-                                );
-                                mp_data.insert(
-                                    "monitorId".to_string(),
-                                    Value::String(monitor_id.clone()),
-                                );
-                                mp_data
-                                    .insert("probeId".to_string(), Value::String(probe_id.clone()));
-                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
-
-                                let mut mp_create = CreateBy::new(mp_data, root_props());
-                                mp_create
-                                    .misc_data_props
-                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
-
-                                if let Err(err) = ctx
-                                    .service
-                                    .create_with(monitor_probe_table, mp_create)
-                                    .await
-                                {
-                                    tracing::error!(
-                                        project_id = %project_id,
-                                        monitor_id = %monitor_id,
-                                        probe_id = %probe_id,
-                                        error = %err,
-                                        "Failed to attach probe in MonitorHooks::on_create_success"
-                                    );
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                project_id = %project_id,
-                                monitor_id = %monitor_id,
-                                error = %err,
-                                "Add probes failed in MonitorHooks::on_create_success"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
-        if let Some(status_id) = created
-            .get("currentMonitorStatusId")
-            .and_then(ou_db_pg::relation_id::read)
-        {
-            if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
-                let starts_at = parse_timestamp(created.get("createdAt"))
-                    .unwrap_or_else(Utc::now)
-                    .to_rfc3339_opts(SecondsFormat::Millis, true);
-                let mut tl_data = PgRow::new();
-                tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
-                tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
-                tl_data.insert("monitorStatusId".to_string(), Value::String(status_id));
-                tl_data.insert("startsAt".to_string(), Value::String(starts_at));
-                tl_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
-                tl_data.insert(
-                    "rootCause".to_string(),
-                    Value::String(
-                        "This status was created when the monitor was created.".to_string(),
-                    ),
-                );
-                if let Some(user_id) = on_create.create_by.props.user_id.clone().or_else(|| {
-                    created
-                        .get("createdByUserId")
-                        .and_then(ou_db_pg::relation_id::read)
-                }) {
-                    tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
-                }
-                if let Err(err) = ctx
-                    .service
-                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
-                    .await
-                {
-                    tracing::error!(
-                        project_id = %project_id,
-                        monitor_id = %monitor_id,
-                        error = %err,
-                        "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
-                    );
-                }
-            }
-        }
-
-        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
-        attach_picked_owners(
-            ctx,
-            &project_id,
-            &monitor_id,
-            MONITOR_OWNER_PICKS,
-            &on_create.create_by.misc_data_props,
-        )
-        .await;
-
+        // What the create says of the monitor - its owners - waits for its "Monitor Created"
+        // message in its channels, which its follow-up job opens once the create is done
+        // (`WorkspaceCreatedMessageFirst.hold`, `handleWorkspaceOperationsAsync`).
+        let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &monitor_id);
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        self.after_create(ctx, on_create, &created, (&project_id, &monitor_id))
+            .await;
+        // Its "Monitor Created" entry, filed when it was created, in Node's words: its name,
+        // description, status, type and labels. Its channels hear it from the follow-up job.
+        self.feeds
+            .write_created(ctx.service, &record, &on_create.create_by.props)
+            .await;
+        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
         Ok(created)
     }
 
@@ -790,15 +843,28 @@ impl ModelHooks for MonitorHooks {
             .data
             .get("monitorSteps")
             .is_some_and(|v| !v.is_null());
+        // A monitor's "Monitor Updated" entry is written for an update a project's member or key
+        // makes: OneUptime's own updates write none (`MonitorService.onUpdateSuccess`).
+        let told = update_by
+            .props
+            .tenant_id
+            .as_ref()
+            .and_then(|_| select_to_tell(WorkspaceEventType::Monitor, &update_by.data));
+        let tells = told.is_some();
+        if !writes_steps && !tells {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let mut select = told.unwrap_or_default();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
         if writes_steps {
-            let mut select = Map::new();
-            select.insert("_id".to_string(), Value::Bool(true));
-            select.insert("projectId".to_string(), Value::Bool(true));
             select.insert("monitorSteps".to_string(), Value::Bool(true));
-            let matched = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
+        }
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if writes_steps {
             let stored_steps = if matched.len() == 1 {
                 matched[0].get("monitorSteps").cloned()
             } else {
@@ -823,7 +889,44 @@ impl ModelHooks for MonitorHooks {
                 assign_monitor_steps_ids(steps, stored_steps.as_ref(), fallback_status.as_deref());
             }
         }
+        if tells {
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(EditedMonitors { before: matched }),
+            ));
+        }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(edited) = on_update.carry_forward.take::<EditedMonitors>() else {
+            return Ok(());
+        };
+        let (data, props) = (&on_update.update_by.data, &on_update.update_by.props);
+        for row in &edited.before {
+            let (Some(id), Some(project_id)) = (
+                row.get("_id").and_then(ou_db_pg::relation_id::read),
+                row.get("projectId").and_then(ou_db_pg::relation_id::read),
+            ) else {
+                continue;
+            };
+            if !updated_ids
+                .iter()
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id))
+            {
+                continue;
+            }
+            let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
+            self.feeds
+                .tell_edited(ctx.service, &record, data, row, props)
+                .await;
+        }
+        Ok(())
     }
 }
 

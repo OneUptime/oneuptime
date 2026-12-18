@@ -336,7 +336,16 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(workspace_project_auth_token::WorkspaceProjectAuthTokenHooks),
         ),
         ("Domain", Arc::new(resource_defaults::DomainHooks)),
-        ("Monitor", Arc::new(resource_defaults::MonitorHooks)),
+        (
+            "Monitor",
+            Arc::new(resource_defaults::MonitorHooks::new(
+                deps.postgres.clone(),
+                record_entries::RecordFeeds::new(
+                    deps.dashboard_url.clone(),
+                    Arc::new(deps.workspace_messaging.clone()),
+                ),
+            )),
+        ),
         (
             "ScheduledMaintenance",
             Arc::new(resource_defaults::ScheduledMaintenanceHooks::new(
