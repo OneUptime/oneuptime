@@ -77,6 +77,7 @@ ou-crypto = { path = "../../rust/crates/ou-crypto" }
 ou-db-ch = { path = "../../rust/crates/ou-db-ch" }
 ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
 ou-domain-core = { path = "../../rust/crates/ou-domain-core" }
+ou-domain-platform = { path = "../../rust/crates/ou-domain-platform" }
 ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
 ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-jobs = { path = "../../rust/crates/ou-jobs" }

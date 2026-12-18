@@ -2771,6 +2771,14 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     if let Some(ai_outcomes) = builder.ai_outcomes.clone() {
         backend = backend.with_ai_outcomes(ai_outcomes);
     }
+    // trigger_workflow starts a run by hand as Run Workflow does, on the workflow tables and
+    // queue the workflow routes write.
+    backend =
+        backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
+            context.datastores,
+            context.database,
+            Arc::clone(&resolver),
+        )));
     backend = backend.with_code_commits(Arc::new(code_commits));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {

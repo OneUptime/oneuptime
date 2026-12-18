@@ -23,6 +23,7 @@ use crate::billing::{
 };
 use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
 use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
+use crate::marketplace::CloudMarketplaceKind;
 use crate::pg_billing::{PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE};
 use crate::pg_marketplace::PgMarketplaceStore;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
@@ -38,6 +39,7 @@ use ou_db_pg::{
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
     PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
+use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::queues::QueueName;
 use parking_lot::{Mutex, RwLock};
@@ -1155,9 +1157,31 @@ async fn bill_last_usage(runtime: &BillingHookRuntime, pool: &PgPool, project_id
     });
 }
 
+/// What bills Vercel's resources, as the hooks call it: the runtime's marketplaces, plans,
+/// locks and cache (`local` when it has none), and Vercel's API.
+fn vercel_billing<'a>(
+    runtime: &'a BillingHookRuntime,
+    vercel: &'a VercelHookAccess,
+    pool: &'a PgPool,
+    local: &'a LocalCacheBackend,
+) -> VercelBilling<'a> {
+    VercelBilling {
+        marketplace: CloudMarketplaceBilling {
+            pool,
+            adapters: &runtime.marketplace_adapters,
+            plans: &runtime.plans,
+            semaphore: &runtime.semaphore,
+            cache: runtime.cache.as_deref().unwrap_or(local),
+        },
+        api: &vercel.api,
+        encryption_secret: &vercel.encryption_secret,
+        previous_encryption_secret: vercel.previous_encryption_secret.as_deref(),
+    }
+}
+
 /// Deletes the Vercel resource whose project was just deleted
-/// (`VercelMarketplaceResources.onProjectDeleted`). Never fails the delete: what goes wrong
-/// is logged.
+/// (`VercelMarketplaceResources.onProjectDeleted`). Never fails the delete: what goes wrong is
+/// logged.
 async fn delete_vercel_resource(
     runtime: &BillingHookRuntime,
     vercel: &VercelHookAccess,
@@ -1165,22 +1189,60 @@ async fn delete_vercel_resource(
     project_id: Uuid,
 ) {
     let local = LocalCacheBackend::new(64);
-    let billing = VercelBilling {
-        marketplace: CloudMarketplaceBilling {
-            pool,
-            adapters: &runtime.marketplace_adapters,
-            plans: &runtime.plans,
-            semaphore: &runtime.semaphore,
-            cache: runtime.cache.as_deref().unwrap_or(&local),
-        },
-        api: &vercel.api,
-        encryption_secret: &vercel.encryption_secret,
-        previous_encryption_secret: vercel.previous_encryption_secret.as_deref(),
-    };
+    let billing = vercel_billing(runtime, vercel, pool, &local);
     if let Err(err) = billing.on_project_deleted(project_id).await {
         tracing::error!(
             "The Vercel resource of deleted project {project_id} could not be ended: {err}"
         );
+    }
+}
+
+/// What a marketplace-billed project's plan change in OneUptime does here
+/// (`ProjectBillingHooks.afterMarketplacePlanChange`): on Vercel the plan is the resource's
+/// billing plan, which the team sees in its Vercel dashboard, and it follows. The other
+/// marketplaces bill the new plan's per-user price from the next hourly usage report on, and
+/// need telling nothing. Asked only with billing on, as Node's `ProjectService` asked.
+#[derive(Debug)]
+pub struct MarketplacePlanChanges {
+    runtime: Arc<BillingHookRuntimeCell>,
+}
+
+impl MarketplacePlanChanges {
+    /// The plan changes of the projects `runtime` bills.
+    pub fn new(runtime: Arc<BillingHookRuntimeCell>) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl CoreProjectBillingHooks for MarketplacePlanChanges {
+    async fn after_marketplace_plan_change(
+        &self,
+        project_id: Uuid,
+        billing_marketplace: &str,
+        payment_provider_plan_id: &str,
+    ) {
+        if billing_marketplace != CloudMarketplaceKind::Vercel.as_db_str() {
+            return;
+        }
+        let runtime = self.runtime.get();
+        let (true, Some(pool), Some(vercel)) = (
+            runtime.is_billing_enabled,
+            runtime.pool.as_ref(),
+            runtime.vercel.as_deref(),
+        ) else {
+            return;
+        };
+        let local = LocalCacheBackend::new(64);
+        let billing = vercel_billing(&runtime, vercel, pool, &local);
+        if let Err(err) = billing
+            .on_plan_changed(project_id, payment_provider_plan_id)
+            .await
+        {
+            tracing::error!(
+                "The Vercel resource of project {project_id} could not be moved to its new plan: {err}"
+            );
+        }
     }
 }
 

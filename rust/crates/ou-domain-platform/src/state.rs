@@ -1226,6 +1226,9 @@ pub struct StatusPageSubscriberPolicy {
     pub logo_url: Option<String>,
     /// Optional custom `ProjectSmtpConfig` ID configured on the status page (`smtpConfigId`).
     pub smtp_config_id: Option<String>,
+    /// The page's own Call & SMS config (`callSmsConfigId`): its subscribers are texted through
+    /// it, or through the server's settings without one.
+    pub call_sms_config_id: Option<String>,
     /// Optional custom email footer text when `enableCustomSubscriberEmailNotificationFooterText` is enabled.
     pub custom_footer_text: Option<String>,
     /// Channel enablement flags.
@@ -1259,6 +1262,7 @@ impl Default for StatusPageSubscriberPolicy {
             is_public_status_page: true,
             logo_url: None,
             smtp_config_id: None,
+            call_sms_config_id: None,
             custom_footer_text: None,
             enable_email_subscribers: true,
             enable_sms_subscribers: true,
@@ -1334,6 +1338,10 @@ pub struct SubscriberNotificationMessage {
     /// Optional custom `ProjectSmtpConfig` ID (`smtpConfigId`).
     #[serde(default)]
     pub smtp_config_id: Option<String>,
+    /// The page's own `ProjectCallSMSConfig` ID (`callSmsConfigId`), which a text goes out
+    /// through; the server's settings send it without one.
+    #[serde(default)]
+    pub call_sms_config_id: Option<String>,
     /// Optional custom email footer text (`subscriberEmailNotificationFooterText`).
     #[serde(default)]
     pub footer_text: Option<String>,
@@ -4413,11 +4421,18 @@ impl PlatformDomainState {
             Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
         let oauth_provider =
             Arc::new(crate::video_call_oauth::LiveVideoCallOAuthProvider::from_env(env));
+        // A subscriber's text is reported on at this server's own address.
+        let public_base_url = format!(
+            "{}://{}",
+            config.http_protocol.trim().trim_end_matches("://"),
+            host.trim_end_matches('/')
+        );
         let notifier = Arc::new(LiveSubscriberNotifier::from_env(
             store.pg_pool().cloned(),
             env,
             is_billing_enabled,
             &host,
+            &public_base_url,
         ));
         let mail_service = notifier.mail_service();
         let external_calendar_reader = store.pg_pool().map(|pool| {
