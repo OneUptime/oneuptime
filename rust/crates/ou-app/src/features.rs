@@ -90,7 +90,7 @@ use ou_notifications::router::{
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
-    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsAppCredentials,
 };
 use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
 use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
@@ -1498,6 +1498,12 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
     let bot_verifier = env
         .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
         .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
+    // What the bot signs in with to answer a press of a card's button where it was pressed.
+    let teams_app_credentials = TeamsAppCredentials::from_settings(
+        env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"),
+        env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
+        env.get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID"),
+    );
 
     let state = NotificationRouterState {
         mail_service: Some(mail),
@@ -1528,6 +1534,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         slack_client: Some(Arc::new(SlackClient::default())),
         slack_signing_secret: env.get_non_empty("SLACK_APP_SIGNING_SECRET"),
         teams_client,
+        teams_app_credentials,
         bot_verifier,
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,

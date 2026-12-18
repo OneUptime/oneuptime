@@ -11,7 +11,9 @@ use crate::messaging_push::{
 use crate::rules::js_number;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
-use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
+use crate::teams::{
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsAppCredentials, TeamsCardButton,
+};
 use crate::telegram_updates::{
     handle_telegram_update, TelegramUpdateContext, DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
 };
@@ -212,6 +214,9 @@ pub struct NotificationRouterState {
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
+    /// The Microsoft Teams app's own credentials: what the bot signs in with to answer a press
+    /// of a card's button in the conversation it was pressed in (else [`Self::teams_bot_token`]).
+    pub teams_app_credentials: Option<TeamsAppCredentials>,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
@@ -243,6 +248,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field(
+                "has_teams_app_credentials",
+                &self.teams_app_credentials.is_some(),
+            )
             .finish()
     }
 }
@@ -315,6 +324,7 @@ impl Default for NotificationRouterState {
             slack_bot_token: None,
             teams_client: None,
             teams_bot_token: None,
+            teams_app_credentials: None,
             bot_verifier: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),

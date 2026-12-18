@@ -1559,7 +1559,7 @@ impl LiveWorkspaceMessaging {
             },
         ];
 
-        let teams = vec![
+        let mut teams = vec![
             TeamsCardButton {
                 title: ack_label.to_owned(),
                 url: None,
@@ -1570,12 +1570,24 @@ impl LiveWorkspaceMessaging {
                 url: None,
                 data: Some(json!({ "actionId": resolve_action, "actionValue": record.id })),
             },
-            TeamsCardButton {
-                title: "View in OneUptime".to_owned(),
-                url: Some(view_path),
-                data: None,
-            },
         ];
+        // Add Note, where a press of it opens the note card in Teams: an incident's and an
+        // alert's.
+        if matches!(
+            record.event_type,
+            WorkspaceEventType::Incident | WorkspaceEventType::Alert
+        ) {
+            teams.push(TeamsCardButton {
+                title: "Add Note".to_owned(),
+                url: None,
+                data: Some(json!({ "actionId": note_action, "actionValue": record.id })),
+            });
+        }
+        teams.push(TeamsCardButton {
+            title: "View in OneUptime".to_owned(),
+            url: Some(view_path),
+            data: None,
+        });
 
         (slack, teams)
     }
