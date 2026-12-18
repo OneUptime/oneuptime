@@ -106,8 +106,9 @@ fn a_frame_named_by_the_devices_symbol_takes_its_offset_from_the_load_address() 
         "2   UIKitCore                     \t0x00000001a3b4c5d8 -[UIApplication sendAction:to:from:forEvent:] + 96",
         1,
     );
-    let frame = parse_apple_crash_report(&text)
-        .and_then(|report| get_attributed_apple_thread(&report).and_then(|t| t.frames.get(2).cloned()));
+    let frame = parse_apple_crash_report(&text).and_then(|report| {
+        get_attributed_apple_thread(&report).and_then(|t| t.frames.get(2).cloned())
+    });
     let Some(frame) = frame else {
         panic_free_fail("the frame reads");
         return;

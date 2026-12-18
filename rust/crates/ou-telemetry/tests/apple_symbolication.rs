@@ -51,7 +51,12 @@ struct FixtureFrame {
     load: u64,
 }
 
-fn frame(binary_name: &'static str, binary_uuid: &'static str, load: u64, offset: u64) -> FixtureFrame {
+fn frame(
+    binary_name: &'static str,
+    binary_uuid: &'static str,
+    load: u64,
+    offset: u64,
+) -> FixtureFrame {
     FixtureFrame {
         binary_name,
         binary_uuid,
@@ -69,8 +74,18 @@ fn crash_main_thread() -> Vec<FixtureFrame> {
         frame("MyApp", APP_UUID, APP_LOAD, 188_420),
         frame("UIKitCore", UIKIT_UUID, UIKIT_LOAD, 1_361_368),
         frame("UIKitCore", UIKIT_UUID, UIKIT_LOAD, 1_053_236),
-        frame("CoreFoundation", COREFOUNDATION_UUID, COREFOUNDATION_LOAD, 1_233_892),
-        frame("GraphicsServices", GRAPHICS_SERVICES_UUID, GRAPHICS_SERVICES_LOAD, 6956),
+        frame(
+            "CoreFoundation",
+            COREFOUNDATION_UUID,
+            COREFOUNDATION_LOAD,
+            1_233_892,
+        ),
+        frame(
+            "GraphicsServices",
+            GRAPHICS_SERVICES_UUID,
+            GRAPHICS_SERVICES_LOAD,
+            6956,
+        ),
         frame("UIKitCore", UIKIT_UUID, UIKIT_LOAD, 2_744_560),
         frame("MyApp", APP_UUID, APP_LOAD, 20320),
         frame("dyld", DYLD_UUID, DYLD_LOAD, 41300),
@@ -80,20 +95,45 @@ fn crash_main_thread() -> Vec<FixtureFrame> {
 /// A thread that was only waiting.
 fn idle_thread() -> Vec<FixtureFrame> {
     vec![
-        frame("libsystem_kernel.dylib", LIBSYSTEM_KERNEL_UUID, LIBSYSTEM_KERNEL_LOAD, 8660),
-        frame("libsystem_kernel.dylib", LIBSYSTEM_KERNEL_UUID, LIBSYSTEM_KERNEL_LOAD, 6312),
+        frame(
+            "libsystem_kernel.dylib",
+            LIBSYSTEM_KERNEL_UUID,
+            LIBSYSTEM_KERNEL_LOAD,
+            8660,
+        ),
+        frame(
+            "libsystem_kernel.dylib",
+            LIBSYSTEM_KERNEL_UUID,
+            LIBSYSTEM_KERNEL_LOAD,
+            6312,
+        ),
     ]
 }
 
 /// The uncaught NSRangeException's throw site and what called it.
 fn throw_site() -> Vec<FixtureFrame> {
     vec![
-        frame("CoreFoundation", COREFOUNDATION_UUID, COREFOUNDATION_LOAD, 1032),
+        frame(
+            "CoreFoundation",
+            COREFOUNDATION_UUID,
+            COREFOUNDATION_LOAD,
+            1032,
+        ),
         frame("MyApp", APP_UUID, APP_LOAD, 150_240),
         frame("MyApp", APP_UUID, APP_LOAD, 188_420),
         frame("UIKitCore", UIKIT_UUID, UIKIT_LOAD, 1_361_368),
-        frame("CoreFoundation", COREFOUNDATION_UUID, COREFOUNDATION_LOAD, 1_233_892),
-        frame("GraphicsServices", GRAPHICS_SERVICES_UUID, GRAPHICS_SERVICES_LOAD, 6956),
+        frame(
+            "CoreFoundation",
+            COREFOUNDATION_UUID,
+            COREFOUNDATION_LOAD,
+            1_233_892,
+        ),
+        frame(
+            "GraphicsServices",
+            GRAPHICS_SERVICES_UUID,
+            GRAPHICS_SERVICES_LOAD,
+            6956,
+        ),
         frame("UIKitCore", UIKIT_UUID, UIKIT_LOAD, 2_744_560),
         frame("MyApp", APP_UUID, APP_LOAD, 20320),
         frame("dyld", DYLD_UUID, DYLD_LOAD, 41300),
@@ -103,7 +143,12 @@ fn throw_site() -> Vec<FixtureFrame> {
 /// KSCrash's crashed thread for it: the exception's own backtrace.
 fn nsexception_kscrash_thread() -> Vec<FixtureFrame> {
     let mut frames = vec![
-        frame("CoreFoundation", COREFOUNDATION_UUID, COREFOUNDATION_LOAD, 646_068),
+        frame(
+            "CoreFoundation",
+            COREFOUNDATION_UUID,
+            COREFOUNDATION_LOAD,
+            646_068,
+        ),
         frame("libobjc.A.dylib", LIBOBJC_UUID, LIBOBJC_LOAD, 101_180),
     ];
     frames.extend(throw_site());
@@ -113,8 +158,18 @@ fn nsexception_kscrash_thread() -> Vec<FixtureFrame> {
 /// MetricKit's: the thread as it aborted, the throw site beneath the abort.
 fn nsexception_metrickit_thread() -> Vec<FixtureFrame> {
     let mut frames = vec![
-        frame("libsystem_kernel.dylib", LIBSYSTEM_KERNEL_UUID, LIBSYSTEM_KERNEL_LOAD, 31452),
-        frame("libsystem_kernel.dylib", LIBSYSTEM_KERNEL_UUID, LIBSYSTEM_KERNEL_LOAD, 29080),
+        frame(
+            "libsystem_kernel.dylib",
+            LIBSYSTEM_KERNEL_UUID,
+            LIBSYSTEM_KERNEL_LOAD,
+            31452,
+        ),
+        frame(
+            "libsystem_kernel.dylib",
+            LIBSYSTEM_KERNEL_UUID,
+            LIBSYSTEM_KERNEL_LOAD,
+            29080,
+        ),
         frame("libobjc.A.dylib", LIBOBJC_UUID, LIBOBJC_LOAD, 102_564),
         frame("libobjc.A.dylib", LIBOBJC_UUID, LIBOBJC_LOAD, 101_300),
     ];
@@ -125,7 +180,12 @@ fn nsexception_metrickit_thread() -> Vec<FixtureFrame> {
 /// The hang: the main thread waiting on a lock the app's sync code held.
 fn hang_main_thread() -> Vec<FixtureFrame> {
     vec![
-        frame("libsystem_kernel.dylib", LIBSYSTEM_KERNEL_UUID, LIBSYSTEM_KERNEL_LOAD, 4812),
+        frame(
+            "libsystem_kernel.dylib",
+            LIBSYSTEM_KERNEL_UUID,
+            LIBSYSTEM_KERNEL_LOAD,
+            4812,
+        ),
         frame("Foundation", FOUNDATION_UUID, 0x1_a2f0_0000, 501_236),
         frame("MyApp", APP_UUID, APP_LOAD, 310_544),
         frame("MyApp", APP_UUID, APP_LOAD, 310_112),
@@ -328,7 +388,9 @@ fn kscrash_report(
     }
 
     lines.push(String::new());
-    lines.push(format!("Thread {crashed_index} crashed with ARM Thread State (64-bit):"));
+    lines.push(format!(
+        "Thread {crashed_index} crashed with ARM Thread State (64-bit):"
+    ));
     lines.push(
         "    x0: 0x0000000000000000   x1: 0x0000000000000010   x2: 0x0000000000000001".to_string(),
     );
@@ -408,8 +470,14 @@ const APP_SYMBOLS: &[(u64, &str)] = &[
 
 fn table_of(moved_by: u64) -> AppleSymbolTable {
     AppleSymbolTable {
-        offsets: APP_SYMBOLS.iter().map(|(offset, _)| offset + moved_by).collect(),
-        names: APP_SYMBOLS.iter().map(|(_, name)| (*name).to_string()).collect(),
+        offsets: APP_SYMBOLS
+            .iter()
+            .map(|(offset, _)| offset + moved_by)
+            .collect(),
+        names: APP_SYMBOLS
+            .iter()
+            .map(|(_, name)| (*name).to_string())
+            .collect(),
         text_end_offset: TEXT_END + moved_by,
     }
 }
@@ -425,7 +493,10 @@ fn symbolicated(text: &str) -> AppleSymbolicationResult {
     symbolicated_with(text, &tables())
 }
 
-fn symbolicated_with(text: &str, tables: &HashMap<String, AppleSymbolTable>) -> AppleSymbolicationResult {
+fn symbolicated_with(
+    text: &str,
+    tables: &HashMap<String, AppleSymbolTable>,
+) -> AppleSymbolicationResult {
     match parse_apple_crash_report(text) {
         Some(report) => symbolicate_apple_report(&report, tables, to_apple_symbol_display_name),
         None => AppleSymbolicationResult {
@@ -486,7 +557,10 @@ fn frame_at(index: u64, offset: Option<u64>) -> AppleCrashFrame {
 #[test]
 fn a_report_asks_for_the_apps_own_builds_once_each() {
     let ask = |text: &str| parse_apple_crash_report(text).map(|r| get_apple_report_debug_ids(&r));
-    assert_eq!(ask(&crash_kscrash_report()), Some(vec![APP_UUID.to_string()]));
+    assert_eq!(
+        ask(&crash_kscrash_report()),
+        Some(vec![APP_UUID.to_string()])
+    );
     let crash_tree = metrickit_tree(&[(idle_thread(), false), (crash_main_thread(), true)]);
     assert_eq!(
         ask(&drawn(&crash_tree, MobileAppFaultKind::Crash)),
@@ -529,8 +603,14 @@ fn a_frame_is_named_by_the_function_it_is_in_a_callers_one_byte_earlier() {
             symbol_offset: 52
         })
     );
-    assert_eq!(resolve_apple_frame(&frame_at(0, Some(100)), &build_one), None);
-    assert_eq!(resolve_apple_frame(&frame_at(0, Some(TEXT_END)), &build_one), None);
+    assert_eq!(
+        resolve_apple_frame(&frame_at(0, Some(100)), &build_one),
+        None
+    );
+    assert_eq!(
+        resolve_apple_frame(&frame_at(0, Some(TEXT_END)), &build_one),
+        None
+    );
     assert_eq!(resolve_apple_frame(&frame_at(0, None), &build_one), None);
 }
 
@@ -551,13 +631,16 @@ fn a_kscrash_crash_names_each_of_the_apps_frames_beside_where_it_was() {
     // Apple's frames and everything else of the report stay as they were.
     let before: Vec<&str> = report.split('\n').collect();
     assert_eq!(lines.len(), before.len());
-    let changed: Vec<usize> = (0..before.len()).filter(|i| before[*i] != lines[*i]).collect();
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|i| before[*i] != lines[*i])
+        .collect();
     assert_eq!(changed.len(), 3);
     for index in changed {
         assert!(before[index].contains("MyApp"));
     }
     assert!(lines.contains(&"Exception Type:  EXC_BAD_ACCESS (SIGSEGV)"));
-    assert!(lines.contains(&"2   UIKitCore                     \t0x00000001a3b4c5d8 0x1a3a00000 + 1361368"));
+    assert!(lines
+        .contains(&"2   UIKitCore                     \t0x00000001a3b4c5d8 0x1a3a00000 + 1361368"));
 
     // It reads back with each frame's function and its offset.
     assert_eq!(
@@ -587,7 +670,11 @@ fn a_kscrash_crash_names_each_of_the_apps_frames_beside_where_it_was() {
 fn an_uncaught_exceptions_backtrace_is_named_too() {
     let named = symbolicated(&nsexception_kscrash_report());
     assert_eq!(named.resolved_frames, 6);
-    assert!(named.text.contains("(Cart.add(_:) + 208)"), "{}", named.text);
+    assert!(
+        named.text.contains("(Cart.add(_:) + 208)"),
+        "{}",
+        named.text
+    );
 }
 
 #[test]
@@ -656,14 +743,23 @@ fn without_dsyms_a_crash_groups_by_offsets_which_hold_within_one_build_only() {
     let one = grouping("EXC_BAD_ACCESS", &crash_kscrash_report());
     let two = grouping("EXC_BAD_ACCESS", &next_build_kscrash_report());
     assert_eq!(one.0, ExceptionGroupingBasis::InAppFrames);
-    assert_eq!(one.1, vec!["MyApp|+229796", "MyApp|+188420", "MyApp|+20320"]);
+    assert_eq!(
+        one.1,
+        vec!["MyApp|+229796", "MyApp|+188420", "MyApp|+20320"]
+    );
     assert_ne!(two.1, one.1);
 }
 
 #[test]
 fn with_each_builds_dsym_the_same_crash_in_two_builds_is_one_exception() {
-    let one = grouping("EXC_BAD_ACCESS", &symbolicated(&crash_kscrash_report()).text);
-    let two = grouping("EXC_BAD_ACCESS", &symbolicated(&next_build_kscrash_report()).text);
+    let one = grouping(
+        "EXC_BAD_ACCESS",
+        &symbolicated(&crash_kscrash_report()).text,
+    );
+    let two = grouping(
+        "EXC_BAD_ACCESS",
+        &symbolicated(&next_build_kscrash_report()).text,
+    );
     assert_eq!(one.0, ExceptionGroupingBasis::InAppFrames);
     assert_eq!(
         one.1,
@@ -678,7 +774,10 @@ fn with_each_builds_dsym_the_same_crash_in_two_builds_is_one_exception() {
     // And so is MetricKit's report of it, in either build.
     for tree in [
         metrickit_tree(&[(idle_thread(), false), (crash_main_thread(), true)]),
-        metrickit_tree(&[(idle_thread(), false), (in_next_build(crash_main_thread()), true)]),
+        metrickit_tree(&[
+            (idle_thread(), false),
+            (in_next_build(crash_main_thread()), true),
+        ]),
     ] {
         assert_eq!(
             grouping(
@@ -691,10 +790,19 @@ fn with_each_builds_dsym_the_same_crash_in_two_builds_is_one_exception() {
 
     // A hang in two builds is one exception too.
     let hang_one = metrickit_tree(&[(hang_main_thread(), true), (idle_thread(), false)]);
-    let hang_two = metrickit_tree(&[(in_next_build(hang_main_thread()), true), (idle_thread(), false)]);
+    let hang_two = metrickit_tree(&[
+        (in_next_build(hang_main_thread()), true),
+        (idle_thread(), false),
+    ]);
     assert_eq!(
-        grouping("Hang", &symbolicated(&drawn(&hang_one, MobileAppFaultKind::Hang)).text),
-        grouping("Hang", &symbolicated(&drawn(&hang_two, MobileAppFaultKind::Hang)).text)
+        grouping(
+            "Hang",
+            &symbolicated(&drawn(&hang_one, MobileAppFaultKind::Hang)).text
+        ),
+        grouping(
+            "Hang",
+            &symbolicated(&drawn(&hang_two, MobileAppFaultKind::Hang)).text
+        )
     );
 }
 
@@ -711,10 +819,17 @@ fn a_frame_the_device_named_mangled_groups_with_the_one_a_dsym_named() {
             "0x0000000100032004 $s5MyApp18CartViewControllerC4loadyyKF + 52",
             1,
         )
-        .replacen("0x0000000100008f60 0x100004000 + 20320", "0x0000000100008f60 main + 320", 1);
+        .replacen(
+            "0x0000000100008f60 0x100004000 + 20320",
+            "0x0000000100008f60 main + 320",
+            1,
+        );
     assert_eq!(
         grouping("EXC_BAD_ACCESS", &device_named),
-        grouping("EXC_BAD_ACCESS", &symbolicated(&crash_kscrash_report()).text)
+        grouping(
+            "EXC_BAD_ACCESS",
+            &symbolicated(&crash_kscrash_report()).text
+        )
     );
 }
 
@@ -823,9 +938,15 @@ async fn a_read_that_fails_leaves_the_stack_as_it_was_and_is_tried_again() {
     let project = uuid::Uuid::new_v4().to_string();
     let report = crash_kscrash_report();
     let source: Arc<dyn AppleSymbolTableSource> = failing.clone();
-    assert_eq!(symbolicate_stack_trace(source, &project, &report).await, None);
+    assert_eq!(
+        symbolicate_stack_trace(source, &project, &report).await,
+        None
+    );
     let source: Arc<dyn AppleSymbolTableSource> = failing.clone();
-    assert_eq!(symbolicate_stack_trace(source, &project, &report).await, None);
+    assert_eq!(
+        symbolicate_stack_trace(source, &project, &report).await,
+        None
+    );
     assert_eq!(failing.reads.load(Ordering::SeqCst), 2);
     // Anything but an Apple report is never read for.
     let source: Arc<dyn AppleSymbolTableSource> = failing.clone();
@@ -834,4 +955,49 @@ async fn a_read_that_fails_leaves_the_stack_as_it_was_and_is_tried_again() {
         None
     );
     assert_eq!(failing.reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_ingest_dropped_while_its_build_is_read_leaves_the_read_to_end_on_its_own() {
+    // The ingest's request is cancelled while the build's table is being read.
+    let source = Arc::new(CountingSource {
+        reads: AtomicUsize::new(0),
+        fail: false,
+    });
+    let project = uuid::Uuid::new_v4().to_string();
+    let report = crash_kscrash_report();
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(5),
+        symbolicate_stack_trace(source.clone(), &project, &report),
+    )
+    .await;
+    assert!(dropped.is_err());
+    // The read ends without it, and its build is kept: the next crash of it reads nothing.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+    let named = symbolicate_stack_trace(source.clone(), &project, &report).await;
+    assert!(named.is_some_and(|text| text.contains("(CartViewController.checkout() + 732)")));
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+
+    // A read that fails while its ingest is gone is taken out of the reads under way all the
+    // same: each crash after it reads the build again, rather than the failure it left.
+    let failing = Arc::new(CountingSource {
+        reads: AtomicUsize::new(0),
+        fail: true,
+    });
+    let project = uuid::Uuid::new_v4().to_string();
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(5),
+        symbolicate_stack_trace(failing.clone(), &project, &report),
+    )
+    .await;
+    assert!(dropped.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    for _ in 0..2 {
+        assert_eq!(
+            symbolicate_stack_trace(failing.clone(), &project, &report).await,
+            None
+        );
+    }
+    assert_eq!(failing.reads.load(Ordering::SeqCst), 3);
 }

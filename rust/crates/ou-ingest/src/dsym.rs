@@ -16,13 +16,6 @@
 //! found again by UUID (`find_symbol_tables`) when crash frames are symbolicated.
 
 use crate::auth::TelemetryKeyPolicy;
-use ou_telemetry::apple_symbols::{is_js_space, parse_int_hex, MAX_SAFE_INTEGER};
-/// A binary's symbols as ingest reads them back, kept beside the rest of Node's `AppleSymbols`
-/// since symbolication moved to ingest's own crate (`ou_telemetry::apple_symbols`).
-pub use ou_telemetry::apple_symbols::{
-    decode_apple_symbols, lookup_apple_symbol, normalize_apple_debug_id, AppleSymbolMatch,
-    AppleSymbolTable, APPLE_SYMBOLS_HEADER, MAX_APPLE_SYMBOLS,
-};
 use crate::dsym_macho::{is_mach_o_file, read_mach_o_symbol_files, AppleSymbolFile};
 use crate::dsym_zip::{read_zip_entries, ZipLimits, DSYM_UPLOAD_ZIP_LIMITS};
 use crate::wire::{json_refusal, json_refusal_with_retry_after, UNEXPLAINED_SERVER_ERROR_MESSAGE};
@@ -30,6 +23,13 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+/// A binary's symbols as ingest reads them back, kept beside the rest of Node's `AppleSymbols`
+/// since symbolication moved to ingest's own crate (`ou_telemetry::apple_symbols`).
+pub use ou_telemetry::apple_symbols::{
+    decode_apple_symbols, lookup_apple_symbol, normalize_apple_debug_id, AppleSymbolMatch,
+    AppleSymbolTable, APPLE_SYMBOLS_HEADER, MAX_APPLE_SYMBOLS,
+};
+use ou_telemetry::apple_symbols::{is_js_space, parse_int_hex, MAX_SAFE_INTEGER};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -464,8 +464,12 @@ impl DsymStoreBackend for PgDsymStore {
         debug_ids: &[&str],
     ) -> Result<HashMap<String, AppleSymbolTable>, DsymStoreError> {
         // The read ingest names a crash's frames with (`TelemetryDsymService.getSymbolTables`).
-        Ok(ou_telemetry::apple_symbolication::read_symbol_tables(&self.pool, project_id, debug_ids)
-            .await?)
+        Ok(
+            ou_telemetry::apple_symbolication::read_symbol_tables(
+                &self.pool, project_id, debug_ids,
+            )
+            .await?,
+        )
     }
 }
 

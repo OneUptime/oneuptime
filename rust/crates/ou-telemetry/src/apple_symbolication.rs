@@ -391,20 +391,95 @@ fn key_of(project_id: &str, debug_id: &str) -> String {
     format!("{project_id}|{debug_id}")
 }
 
+/// Starts the read of the builds `debug_ids` names and marks them as being read, so an ingest
+/// that asks for one of them while it is under way waits for it instead of reading the table
+/// again (Node's `AppleSymbolication.readTables`).
+///
+/// The read runs as a task of its own, which keeps the tables it read and then takes its builds
+/// out of the reads under way: whatever becomes of the ingest that started it, which may be
+/// dropped before the read ends (its request cancelled), the read ends, its tables are kept and
+/// the next ingest of a build it failed to read reads it again. A Node promise always reached
+/// its `finally`; a Rust future that is dropped does not.
+fn start_read(
+    state: &mut CacheState,
+    source: Arc<dyn AppleSymbolTableSource>,
+    project_id: &str,
+    debug_ids: Vec<String>,
+) -> SharedRead {
+    let number = state.next_read;
+    state.next_read += 1;
+    let keys: Vec<String> = debug_ids.iter().map(|id| key_of(project_id, id)).collect();
+    let task_keys = keys.clone();
+    let project = project_id.to_string();
+    let work = async move {
+        let outcome: Result<HashMap<String, Arc<AppleSymbolTable>>, String> = source
+            .symbol_tables(&project, &debug_ids)
+            .await
+            .map(|tables| {
+                tables
+                    .into_iter()
+                    .map(|(debug_id, table)| (debug_id, Arc::new(table)))
+                    .collect()
+            });
+        let mut state = cache().lock();
+        if let Ok(tables_read) = &outcome {
+            let now = Instant::now();
+            for (debug_id, key) in debug_ids.iter().zip(&task_keys) {
+                state.remember(key, tables_read.get(debug_id).cloned(), now);
+            }
+        }
+        // A read that failed is taken out too: the next ingest reads the table again. An entry
+        // a later read put in its place is left alone.
+        for key in &task_keys {
+            if state
+                .reading
+                .get(key)
+                .is_some_and(|(read, _)| *read == number)
+            {
+                state.reading.remove(key);
+            }
+        }
+        Arc::new(outcome)
+    };
+    let read: SharedRead = match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            let task = runtime.spawn(work);
+            async move {
+                task.await.unwrap_or_else(|err| {
+                    Arc::new(Err(format!(
+                        "the read of the symbol tables did not finish: {err}"
+                    )))
+                })
+            }
+            .boxed()
+            .shared()
+        }
+        // No runtime to run it on: it is read where it is awaited.
+        Err(_) => work.boxed().shared(),
+    };
+    for key in keys {
+        state.reading.insert(key, (number, read.clone()));
+    }
+    read
+}
+
 /// The tables of the builds named, by UUID: a build with no dSYM is absent (Node's
 /// `AppleSymbolication.getTables`). A build another ingest is reading is waited for, not read
-/// again; when that read fails, this fails with it.
+/// again; when that read fails, this fails with it, as it would have had it read the table
+/// itself: every ingest of a wave reading the table again after a failed read would be the wave
+/// of reads over again.
 pub async fn get_tables(
     source: Arc<dyn AppleSymbolTableSource>,
     project_id: &str,
     debug_ids: &[String],
 ) -> Result<HashMap<String, Arc<AppleSymbolTable>>, String> {
     let mut tables: HashMap<String, Arc<AppleSymbolTable>> = HashMap::new();
-    let mut to_read: Vec<String> = Vec::new();
+    // Each build not kept, with the read it is waited for: this ingest's own, or another's.
     let mut awaited: Vec<(String, SharedRead)> = Vec::new();
-    let now = Instant::now();
     {
+        let now = Instant::now();
         let mut state = cache().lock();
+        let mut to_read: Vec<String> = Vec::new();
         for debug_id in debug_ids {
             let key = key_of(project_id, debug_id);
             if let Some(cached) = state.fresh(&key, now) {
@@ -419,64 +494,9 @@ pub async fn get_tables(
             }
             to_read.push(debug_id.clone());
         }
-    }
-
-    if !to_read.is_empty() {
-        let read_source = Arc::clone(&source);
-        let read_project = project_id.to_string();
-        let read_ids = to_read.clone();
-        let read: SharedRead = async move {
-            Arc::new(
-                read_source
-                    .symbol_tables(&read_project, &read_ids)
-                    .await
-                    .map(|tables| {
-                        tables
-                            .into_iter()
-                            .map(|(debug_id, table)| (debug_id, Arc::new(table)))
-                            .collect()
-                    }),
-            )
-        }
-        .boxed()
-        .shared();
-        let keys: Vec<String> = to_read.iter().map(|id| key_of(project_id, id)).collect();
-        let read_number = {
-            let mut state = cache().lock();
-            let number = state.next_read;
-            state.next_read += 1;
-            for key in &keys {
-                state.reading.insert(key.clone(), (number, read.clone()));
-            }
-            number
-        };
-        let outcome = read.await;
-        {
-            let mut state = cache().lock();
-            if let Ok(tables_read) = outcome.as_ref() {
-                let now = Instant::now();
-                for (debug_id, key) in to_read.iter().zip(&keys) {
-                    let table = tables_read.get(debug_id).cloned();
-                    state.remember(key, table.clone(), now);
-                    if let Some(table) = table {
-                        tables.insert(debug_id.clone(), table);
-                    }
-                }
-            }
-            // A read that failed is taken out too: the next ingest reads the table again. An
-            // entry a later read put in its place is left alone.
-            for key in &keys {
-                if state
-                    .reading
-                    .get(key)
-                    .is_some_and(|(number, _)| *number == read_number)
-                {
-                    state.reading.remove(key);
-                }
-            }
-        }
-        if let Err(err) = outcome.as_ref() {
-            return Err(err.clone());
+        if !to_read.is_empty() {
+            let read = start_read(&mut state, source, project_id, to_read.clone());
+            awaited.extend(to_read.into_iter().map(|debug_id| (debug_id, read.clone())));
         }
     }
 

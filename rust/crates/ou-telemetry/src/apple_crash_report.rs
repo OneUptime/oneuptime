@@ -415,8 +415,7 @@ fn read_decimal(text: &str) -> Option<u64> {
 /// A device symbol KSCrash could not name reads `(null)`: no symbol at all.
 fn read_symbol(text: &str) -> Option<String> {
     let symbol = js_trim(text);
-    (!symbol.is_empty() && symbol != "(null)" && symbol != "<redacted>")
-        .then(|| symbol.to_string())
+    (!symbol.is_empty() && symbol != "(null)" && symbol != "<redacted>").then(|| symbol.to_string())
 }
 
 /// `^(.+) \+ (\d{1,20})$` (or with `.*\S` for the first group): the text before the last
@@ -444,8 +443,12 @@ fn split_plus_offset(text: &[char], ends_with_non_space: bool) -> Option<(String
 /// `UIKitCore                      UIKitCore + 6948` - the name, padded, then the name again
 /// before the offset, so a name with spaces in it is read whole.
 ///
-/// Node trims both halves again at each white space; the same first split is found here from
-/// where each half's trimmed text starts and ends, so a long line is read in linear time.
+/// Node trims both halves again at each white space. Every index of one run of white space
+/// splits the text into the same two trimmed halves, so only a run's first is asked here, and
+/// the halves are found from where the text's trimmed form starts and ends: the same first
+/// split, read in time in line with the line's length. (Asked at each index, two long names
+/// that differ only at their ends, a long run apart, are compared once per character of the
+/// run: a 4 MB line would take hours.)
 fn read_name_and_offset(rest: &str) -> Option<(String, u64)> {
     let chars: Vec<char> = rest.chars().collect();
     let (doubled, digits) = split_plus_offset(&chars, true)?;
@@ -454,28 +457,31 @@ fn read_name_and_offset(rest: &str) -> Option<(String, u64)> {
     let len = doubled.len();
     // Where the whole text's trimmed form starts and ends.
     let start = doubled.iter().position(|c| !is_ws(*c)).unwrap_or(len);
-    let end = doubled.iter().rposition(|c| !is_ws(*c)).map_or(0, |at| at + 1);
-    // Where the trimmed text from each index on starts.
-    let mut right_start = vec![len; len + 1];
-    for index in (0..len).rev() {
-        right_start[index] = if is_ws(doubled[index]) {
-            right_start[index + 1]
-        } else {
-            index
-        };
-    }
+    let end = doubled
+        .iter()
+        .rposition(|c| !is_ws(*c))
+        .map_or(0, |at| at + 1);
     // Where the trimmed text before each index ends.
     let mut left_end = 0;
     for index in 1..len {
         if !is_ws(doubled[index - 1]) {
             left_end = index;
         }
-        if !is_ws(doubled[index]) {
+        // Not white space, or not the first of its run: the halves of the run's first.
+        if !is_ws(doubled[index]) || is_ws(doubled[index - 1]) {
             continue;
         }
-        let left = if left_end > start { &doubled[start..left_end] } else { &[] };
-        let right_from = right_start[index];
-        let right = if right_from < end { &doubled[right_from..end] } else { &[] };
+        let right_from = run_end(&doubled, index, is_ws);
+        let left = if left_end > start {
+            &doubled[start..left_end]
+        } else {
+            &[]
+        };
+        let right = if right_from < end {
+            &doubled[right_from..end]
+        } else {
+            &[]
+        };
         if !left.is_empty() && left == right {
             return Some((string_of(left), offset));
         }
@@ -643,7 +649,10 @@ fn thread_heading(trimmed: &str) -> Option<(u64, bool)> {
             .then(|| text.parse::<u64>().ok())
             .flatten()
     };
-    if let Some(rest) = trimmed.strip_prefix("Thread ").and_then(|r| r.strip_suffix(':')) {
+    if let Some(rest) = trimmed
+        .strip_prefix("Thread ")
+        .and_then(|r| r.strip_suffix(':'))
+    {
         for (suffix, attributed) in [(" Crashed", true), (" Hung", true), ("", false)] {
             if let Some(number) = rest.strip_suffix(suffix).and_then(five_digits) {
                 return Some((number, attributed));
@@ -694,7 +703,10 @@ fn exception_type(trimmed: &str) -> Option<(String, Option<String>)> {
 
 /// `^Triggered by Thread:\s+(\d{1,5})\s*$`.
 fn triggered_by(trimmed: &str) -> Option<u64> {
-    let rest: Vec<char> = trimmed.strip_prefix("Triggered by Thread:")?.chars().collect();
+    let rest: Vec<char> = trimmed
+        .strip_prefix("Triggered by Thread:")?
+        .chars()
+        .collect();
     let digits_start = run_end(&rest, 0, is_ws);
     if digits_start == 0 {
         return None;
@@ -869,13 +881,17 @@ pub fn find_apple_image<'a>(
 /// address, from the images, gives it one.
 fn fill_offsets_from_images(report: &mut AppleCrashReport) {
     let mut fills: Vec<(Option<usize>, usize, u64, u64)> = Vec::new();
-    let threads = report.threads.iter().enumerate().flat_map(|(thread, found)| {
-        found
-            .frames
-            .iter()
-            .enumerate()
-            .map(move |(at, frame)| (Some(thread), at, frame))
-    });
+    let threads = report
+        .threads
+        .iter()
+        .enumerate()
+        .flat_map(|(thread, found)| {
+            found
+                .frames
+                .iter()
+                .enumerate()
+                .map(move |(at, frame)| (Some(thread), at, frame))
+        });
     let backtrace = report
         .last_exception_backtrace
         .iter()
@@ -1063,3 +1079,6 @@ pub fn is_apple_app_frame(report: &AppleCrashReport, frame: &AppleCrashFrame) ->
         image.and_then(|image| image.path.as_deref()),
     )
 }
+
+#[cfg(test)]
+mod tests;

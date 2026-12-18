@@ -10,6 +10,7 @@
 //! - Exact HTTP responses (`200`, `400`, `401`, `402`, `403`, `413`, `415`, `422`,
 //!   `429`, `503` + `Retry-After: 5`).
 
+use crate::apple_symbolication::{AppleSymbolTableSource, PgAppleSymbolTables};
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, evaluate_validate_endpoint,
     format_refusal_response, is_protobuf_request, AuthorizedIngest, BatchCount, BudgetSignal,
@@ -32,7 +33,6 @@ use crate::discovery::cloud_monitored::MonitoredResources;
 use crate::discovery::probe_read::LeftOutData;
 use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
-use crate::apple_symbolication::{AppleSymbolTableSource, PgAppleSymbolTables};
 use crate::exception::{
     extract_exceptions_with_fingerprints_from_span, extract_log_exception_contents,
     finish_log_exception, symbolicate_log_exception, OccurrenceFingerprints,
@@ -725,9 +725,12 @@ impl OtlpIngestService {
                                 if let Some(pool) = self.service_resolver.pg_pool() {
                                     let source: Arc<dyn AppleSymbolTableSource> =
                                         Arc::new(PgAppleSymbolTables::new(pool.clone()));
-                                    contents =
-                                        symbolicate_log_exception(contents, source, &row.project_id)
-                                            .await;
+                                    contents = symbolicate_log_exception(
+                                        contents,
+                                        source,
+                                        &row.project_id,
+                                    )
+                                    .await;
                                 }
                             }
                             let (exc, fps, stored_only) = finish_log_exception(

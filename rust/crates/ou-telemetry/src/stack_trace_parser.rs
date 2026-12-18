@@ -242,11 +242,7 @@ pub fn is_app_code(file_or_symbol: &str) -> bool {
 /// frame is the app's own unless its binary is Apple's. Node reads the report from its lines
 /// trimmed and joined again.
 fn parse_apple(raw: &str) -> Vec<StackFrame> {
-    let joined = raw
-        .split('\n')
-        .map(js_trim)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let joined = raw.split('\n').map(js_trim).collect::<Vec<_>>().join("\n");
     let Some(report) = parse_apple_crash_report(&joined) else {
         return Vec::new();
     };
@@ -257,10 +253,15 @@ fn parse_apple(raw: &str) -> Vec<StackFrame> {
         .frames
         .iter()
         .map(|frame| StackFrame {
-            function_name: frame.symbol.clone().unwrap_or_else(|| match frame.offset {
-                Some(offset) => format!("{} + {offset}", frame.binary_name),
-                None => frame.binary_name.clone(),
-            }),
+            // An empty name is none, as JavaScript's `frame.symbol || ...` reads it.
+            function_name: frame
+                .symbol
+                .clone()
+                .filter(|symbol| !symbol.is_empty())
+                .unwrap_or_else(|| match frame.offset {
+                    Some(offset) => format!("{} + {offset}", frame.binary_name),
+                    None => frame.binary_name.clone(),
+                }),
             file_name: frame.binary_name.clone(),
             line_number: Some(0),
             column_number: None,

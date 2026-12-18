@@ -11,7 +11,9 @@
 
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::WalConfig;
-use ou_ingest::dsym::{read_symbol_files_from_parts, DsymStoreBackend, PgDsymStore, UploadedDsymPart};
+use ou_ingest::dsym::{
+    read_symbol_files_from_parts, DsymStoreBackend, PgDsymStore, UploadedDsymPart,
+};
 use ou_ingest::dsym_zip::DSYM_UPLOAD_ZIP_LIMITS;
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
@@ -79,16 +81,28 @@ fn dsym_mach_o(uuid: &str, symbols: &[(&str, u64)]) -> Vec<u8> {
     out.extend_from_slice(&0_u32.to_le_bytes());
     out.extend_from_slice(&0xa_u32.to_le_bytes()); // MH_DSYM
     out.extend_from_slice(&3_u32.to_le_bytes());
-    out.extend_from_slice(&u32::try_from(commands_size).unwrap_or_default().to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(commands_size)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
     out.extend_from_slice(&0_u32.to_le_bytes());
     out.extend_from_slice(&0_u32.to_le_bytes());
 
     out.extend_from_slice(&0x1b_u32.to_le_bytes()); // LC_UUID
-    out.extend_from_slice(&u32::try_from(uuid_cmd_size).unwrap_or_default().to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(uuid_cmd_size)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
     out.extend_from_slice(&uuid_bytes(uuid));
 
     out.extend_from_slice(&0x19_u32.to_le_bytes()); // LC_SEGMENT_64
-    out.extend_from_slice(&u32::try_from(seg_cmd_size).unwrap_or_default().to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(seg_cmd_size)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
     let mut seg_name = [0u8; 16];
     seg_name[..6].copy_from_slice(b"__TEXT");
     out.extend_from_slice(&seg_name);
@@ -125,11 +139,31 @@ fn dsym_mach_o(uuid: &str, symbols: &[(&str, u64)]) -> Vec<u8> {
     let strings_offset = symtab_offset + symbols.len() * 16;
 
     out.extend_from_slice(&0x2_u32.to_le_bytes()); // LC_SYMTAB
-    out.extend_from_slice(&u32::try_from(symtab_cmd_size).unwrap_or_default().to_le_bytes());
-    out.extend_from_slice(&u32::try_from(symtab_offset).unwrap_or_default().to_le_bytes());
-    out.extend_from_slice(&u32::try_from(symbols.len()).unwrap_or_default().to_le_bytes());
-    out.extend_from_slice(&u32::try_from(strings_offset).unwrap_or_default().to_le_bytes());
-    out.extend_from_slice(&u32::try_from(strings.len()).unwrap_or_default().to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(symtab_cmd_size)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(
+        &u32::try_from(symtab_offset)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(
+        &u32::try_from(symbols.len())
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(
+        &u32::try_from(strings_offset)
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(
+        &u32::try_from(strings.len())
+            .unwrap_or_default()
+            .to_le_bytes(),
+    );
     for ((_, offset), strx) in symbols.iter().zip(str_indexes) {
         out.extend_from_slice(&strx.to_le_bytes());
         out.push(0x0f); // N_SECT | N_EXT
@@ -243,9 +277,9 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         budget_gate: Arc::new(InMemoryBudgetGate::default()),
         scrub_store: Arc::new(InMemoryScrubRuleStore::default()),
         pipeline_config: Arc::new(InMemoryPipelineConfigProvider::default()),
-        wal_writer: Arc::new(WalBatchWriter::open(WalBatcherConfig::new(WalConfig::new(
-            wal.path(),
-        )))?),
+        wal_writer: Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+            WalConfig::new(wal.path()),
+        ))?),
         encryption_secret: "ios-symbolication-secret".to_string(),
         max_wire_bytes: 50 * 1024 * 1024,
         max_decompressed_bytes: 64 * 1024 * 1024,
@@ -318,7 +352,7 @@ impl Harness {
     async fn occurrences(&self) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
         self.service.wal_writer.flush_all_to_wal().await?;
         let mut rows = Vec::new();
-        for record in self.service.wal_writer.wal().read_pending().await? {
+        for (_, record) in self.service.wal_writer.wal().read_all_sync()? {
             if record.table != TABLE_EXCEPTION_V3 {
                 continue;
             }
@@ -357,7 +391,10 @@ async fn the_same_crash_in_two_builds_is_named_by_their_dsyms_and_is_one_excepti
         .ingest(&crash_record(&kscrash_report(APP_UUID, 0), "4.2"))
         .await?;
     harness
-        .ingest(&crash_record(&kscrash_report(NEXT_BUILD_UUID, MOVED_BY), "4.3"))
+        .ingest(&crash_record(
+            &kscrash_report(NEXT_BUILD_UUID, MOVED_BY),
+            "4.3",
+        ))
         .await?;
 
     let occurrences = harness.occurrences().await?;
@@ -370,11 +407,16 @@ async fn the_same_crash_in_two_builds_is_named_by_their_dsyms_and_is_one_excepti
             stack.contains("(CartViewController.checkout() + 732)"),
             "{stack}"
         );
-        assert!(stack.contains("(CartViewController.load() + 52)"), "{stack}");
+        assert!(
+            stack.contains("(CartViewController.load() + 52)"),
+            "{stack}"
+        );
         // A C function keeps the name its binary gives it, as Node showed it.
         assert!(stack.contains("(_main + 320)"), "{stack}");
         assert!(
-            stack.contains("2   UIKitCore                     \t0x00000001a3b4c5d8 0x1a3a00000 + 1361368"),
+            stack.contains(
+                "2   UIKitCore                     \t0x00000001a3b4c5d8 0x1a3a00000 + 1361368"
+            ),
             "{stack}"
         );
         let frames = occurrence["parsedFrames"].as_str().unwrap_or_default();

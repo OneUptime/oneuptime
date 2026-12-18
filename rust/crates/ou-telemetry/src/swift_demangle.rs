@@ -1010,8 +1010,8 @@ impl<'a> Demangler<'a> {
     }
 
     fn create_suffix(&mut self) -> Res<Id> {
-        let suffix = String::from_utf8_lossy(self.text.get(self.pos..).unwrap_or_default())
-            .into_owned();
+        let suffix =
+            String::from_utf8_lossy(self.text.get(self.pos..).unwrap_or_default()).into_owned();
         self.pos = self.text.len();
         self.create_full(Kind::Suffix, Some(suffix), None)
     }
@@ -1026,7 +1026,8 @@ impl<'a> Demangler<'a> {
                 return Ok(None);
             }
             if is_lower_letter(c) {
-                let Some(node) = self.push_multi_substitutions(repeat_count, usize::from(c - b'a'))?
+                let Some(node) =
+                    self.push_multi_substitutions(repeat_count, usize::from(c - b'a'))?
                 else {
                     return Ok(None);
                 };
@@ -1391,8 +1392,10 @@ impl<'a> Demangler<'a> {
         let mut type_node = self.pop_function_type(Kind::FunctionType)?;
         let label_list = self.pop_function_param_labels(type_node)?;
         if generic_signature.is_some() {
-            let dependent = self
-                .create_with_children(Kind::DependentGenericType, &[generic_signature, type_node])?;
+            let dependent = self.create_with_children(
+                Kind::DependentGenericType,
+                &[generic_signature, type_node],
+            )?;
             type_node = self.create_type(dependent)?;
         }
         let name = self.pop_node_if(is_decl_name_kind);
@@ -1668,7 +1671,8 @@ impl<'a> Demangler<'a> {
         if type_list_index < type_lists.len() {
             let bound_parent = if self.kind(context) == Some(Kind::Extension) {
                 let extended = self.child_at(context, 1);
-                let bound = self.demangle_bound_generic_args(extended, type_lists, type_list_index)?;
+                let bound =
+                    self.demangle_bound_generic_args(extended, type_lists, type_list_index)?;
                 let module = self.child_at(context, 0);
                 let bound_parent = self.create_with_children(Kind::Extension, &[module, bound])?;
                 if self.children_len(context) == 3 {
@@ -1704,8 +1708,10 @@ impl<'a> Demangler<'a> {
             Some(Kind::Protocol) => Kind::BoundGenericProtocol,
             Some(Kind::TypeAlias) => Kind::BoundGenericTypeAlias,
             Some(Kind::Function | Kind::Constructor) => {
-                return self
-                    .create_with_children(Kind::BoundGenericFunction, &[Some(nominal), Some(args)]);
+                return self.create_with_children(
+                    Kind::BoundGenericFunction,
+                    &[Some(nominal), Some(args)],
+                );
             }
             _ => return Ok(None),
         };
@@ -1814,8 +1820,10 @@ impl<'a> Demangler<'a> {
             Some(base) => self.create_type(Some(base))?,
             None => self.pop_node_kind(Kind::Type),
         };
-        let member =
-            self.create_with_children(Kind::DependentMemberType, &[base_type, associated_type_name])?;
+        let member = self.create_with_children(
+            Kind::DependentMemberType,
+            &[base_type, associated_type_name],
+        )?;
         self.create_type(member)
     }
 
@@ -1850,7 +1858,8 @@ impl<'a> Demangler<'a> {
             return Ok(None);
         }
         let identifier = self.pop_node_kind(Kind::Identifier);
-        let associated_type = self.create_with_child(Kind::DependentAssociatedTypeRef, identifier)?;
+        let associated_type =
+            self.create_with_child(Kind::DependentAssociatedTypeRef, identifier)?;
         self.add_child(associated_type, protocol);
         Ok(associated_type)
     }
@@ -1894,8 +1903,10 @@ impl<'a> Demangler<'a> {
         };
         let mut type_node = Some(type_node);
         if generic_signature.is_some() {
-            let dependent = self
-                .create_with_children(Kind::DependentGenericType, &[generic_signature, type_node])?;
+            let dependent = self.create_with_children(
+                Kind::DependentGenericType,
+                &[generic_signature, type_node],
+            )?;
             type_node = self.create_type(dependent)?;
         }
         self.create_with_children(Kind::ProtocolConformance, &[type_node, protocol, module])
@@ -1915,7 +1926,9 @@ impl<'a> Demangler<'a> {
             b'o' => Ok(Some(self.create_node(Kind::ObjCAttribute)?)),
             b'O' => Ok(Some(self.create_node(Kind::NonObjCAttribute)?)),
             b'D' => Ok(Some(self.create_node(Kind::DynamicAttribute)?)),
-            b'd' => Ok(Some(self.create_node(Kind::DirectMethodReferenceAttribute)?)),
+            b'd' => Ok(Some(
+                self.create_node(Kind::DirectMethodReferenceAttribute)?,
+            )),
             b'a' => Ok(Some(self.create_node(Kind::PartialApplyObjCForwarder)?)),
             b'A' => Ok(Some(self.create_node(Kind::PartialApplyForwarder)?)),
             b'm' => Ok(Some(self.create_node(Kind::MergedFunction)?)),
@@ -2048,7 +2061,8 @@ impl<'a> Demangler<'a> {
         let dropped = self.create_node(Kind::GenericSpecialization)?;
         while self.next_if("t") {
             let n = self.demangle_natural();
-            let argument = self.create_index_node(Kind::DroppedArgument, if n < 0 { 0 } else { n + 1 })?;
+            let argument =
+                self.create_index_node(Kind::DroppedArgument, if n < 0 { 0 } else { n + 1 })?;
             self.push_child(dropped, argument);
         }
         let kind = match self.next_char() {
@@ -2069,11 +2083,13 @@ impl<'a> Demangler<'a> {
             }
         }
         while specialization.is_some() && !self.next_if("_") {
-            let param = self.demangle_func_spec_param(Kind::FunctionSignatureSpecializationParam)?;
+            let param =
+                self.demangle_func_spec_param(Kind::FunctionSignatureSpecializationParam)?;
             specialization = self.add_child(specialization, param);
         }
         if !self.next_if("n") {
-            let result = self.demangle_func_spec_param(Kind::FunctionSignatureSpecializationReturn)?;
+            let result =
+                self.demangle_func_spec_param(Kind::FunctionSignatureSpecializationReturn)?;
             specialization = self.add_child(specialization, result);
         }
         let Some(specialization) = specialization else {
@@ -2397,8 +2413,10 @@ impl<'a> Demangler<'a> {
             b'm' => {
                 let representation = self.demangle_metatype_representation()?;
                 let type_node = self.pop_node_kind(Kind::Type);
-                let metatype = self
-                    .create_with_children(Kind::ExistentialMetatype, &[representation, type_node])?;
+                let metatype = self.create_with_children(
+                    Kind::ExistentialMetatype,
+                    &[representation, type_node],
+                )?;
                 self.create_type(metatype)
             }
             b'p' => self.wrap_popped_type(Kind::ExistentialMetatype),
@@ -2433,7 +2451,9 @@ impl<'a> Demangler<'a> {
             b'o' => "@objc_metatype",
             _ => return Ok(None),
         };
-        Ok(Some(self.create_text_node(Kind::MetatypeRepresentation, text)?))
+        Ok(Some(
+            self.create_text_node(Kind::MetatypeRepresentation, text)?,
+        ))
     }
 
     fn demangle_type_annotation(&mut self) -> R {
@@ -4171,8 +4191,9 @@ impl<'a> SimplifiedPrinter<'a> {
     }
 
     fn is_swift_module(&self, node: Option<Id>) -> bool {
-        node.and_then(|id| self.nodes.get(id))
-            .is_some_and(|node| node.kind == Kind::Module && node.text.as_deref() == Some(STDLIB_NAME))
+        node.and_then(|id| self.nodes.get(id)).is_some_and(|node| {
+            node.kind == Kind::Module && node.text.as_deref() == Some(STDLIB_NAME)
+        })
     }
 
     fn is_identifier(&self, node: Option<Id>, text: &str) -> bool {
@@ -4276,13 +4297,14 @@ pub(crate) fn js_trim(text: &str) -> &str {
                 | '\u{0020}'
                 | '\u{00A0}'
                 | '\u{1680}'
-                | '\u{2000}'..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
+                | '\u{2000}'
+                ..='\u{200A}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202F}'
+                    | '\u{205F}'
+                    | '\u{3000}'
+                    | '\u{FEFF}'
         )
     })
 }
@@ -4302,7 +4324,9 @@ pub fn demangle_swift_symbol(symbol: &str) -> Option<String> {
     }
     let mut demangler = Demangler::new(name);
     let root = demangler.demangle_symbol(prefix_length).ok()?;
-    let printed = SimplifiedPrinter::new(&demangler.nodes).print_root(root).ok()?;
+    let printed = SimplifiedPrinter::new(&demangler.nodes)
+        .print_root(root)
+        .ok()?;
 
     // A context that prints as nothing - a closure directly in a module reads "closure #1 in "
     // - leaves the name dangling: not a name.

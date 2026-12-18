@@ -15,13 +15,14 @@
 //! - Full 8-candidate lookup `[v1, kv1, v2, kv2, v3, kv3, v4, kv4]` + rekey map.
 //! - Log exception extraction: fingerprinted PRE-scrub, stored POST-scrub!
 
-use crate::otlp_codec::{
-    format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
-    SpanItemV3,
-};
 use crate::apple_crash_report::{
     get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report, AppleCrashFrame,
     AppleCrashReport,
+};
+use crate::apple_symbolication::{symbolicate_stack_trace, AppleSymbolTableSource};
+use crate::otlp_codec::{
+    format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
+    SpanItemV3,
 };
 use crate::stack_trace_parser::{
     clamp_str, detect_mobile_app_fault, looks_like_stack_trace, parse_log_error_header,
@@ -29,7 +30,6 @@ use crate::stack_trace_parser::{
     MobileAppFaultKind, MAX_EXTRACTED_MESSAGE_LEN, MAX_LOG_BODY_PARSE_LEN,
     MAX_STORED_STACK_TRACE_LEN,
 };
-use crate::apple_symbolication::{symbolicate_stack_trace, AppleSymbolTableSource};
 use crate::swift_demangle::to_apple_symbol_display_name;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
@@ -574,7 +574,8 @@ pub fn apple_grouping_parts(
     let thread = get_attributed_apple_thread(report)?;
     let key_of = |frame: &AppleCrashFrame| -> String {
         let binary = truncate_utf16(&frame.binary_name, MAX_FRAME_TEXT_LEN);
-        if let Some(symbol) = frame.symbol.as_deref() {
+        // An empty name is none, as JavaScript's `if (frame.symbol)` reads it.
+        if let Some(symbol) = frame.symbol.as_deref().filter(|symbol| !symbol.is_empty()) {
             let shown = to_apple_symbol_display_name(symbol);
             return format!("{binary}|{}", truncate_utf16(&shown, MAX_FRAME_TEXT_LEN));
         }
