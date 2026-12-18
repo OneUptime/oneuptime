@@ -1374,8 +1374,12 @@ async fn incident_template_cross_project_reference_is_refused_before_numbering()
 /// `carryOverAlertOwners` in `on_before_create` (without burning incident numbers on
 /// refusal) and executes alert linking, owner carry-over, and alert acknowledgement in
 /// `on_create_success`.
-#[tokio::test]
-async fn incident_create_alert_links_validation_and_ack_carry_over() -> TestResult {
+#[test]
+fn incident_create_alert_links_validation_and_ack_carry_over() -> TestResult {
+    crate::common::on_a_deep_stack(incident_create_alert_links)
+}
+
+async fn incident_create_alert_links() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
     seed(&pool).await?;
     let service = records(&pool)?;
@@ -2211,9 +2215,13 @@ async fn creating_incidents_alerts_and_episodes_schedules_and_pages_real_on_call
 /// `IncidentEpisodeStateTimeline`, and `AlertEpisodeStateTimeline`: refuse deleting the sole
 /// remaining row, re-stitch neighbor `endsAt`, restore `current*StateId`, and clear/restore
 /// episode `resolvedAt`.
-#[tokio::test]
-async fn state_timeline_delete_hooks_protect_sole_row_restitch_and_restore_all_four_tables(
-) -> TestResult {
+#[test]
+fn state_timeline_delete_hooks_protect_sole_row_restitch_and_restore_all_four_tables() -> TestResult
+{
+    crate::common::on_a_deep_stack(state_timeline_delete_hooks)
+}
+
+async fn state_timeline_delete_hooks() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
     seed(&pool).await?;
 

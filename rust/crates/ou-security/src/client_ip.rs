@@ -392,3 +392,57 @@ fn is_private_ipv4(v4: Ipv4Addr) -> bool {
         || a == 127
         || (a == 169 && b == 254)
 }
+
+/// Whether `client_ip` passes an IP allowlist (`FormService.isClientIpAllowed`
+/// over `IP.isInWhitelist`): an empty list lets everyone in, and an address
+/// that cannot be told no one. Entries and the address are compared in
+/// their canonical spelling, an IPv4 host written as IPv6 as its IPv4
+/// address, and an IPv4 `network/prefix` entry takes the addresses in it.
+pub fn ip_allowlist_allows(entries: &[String], client_ip: Option<&str>) -> bool {
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.parse::<IpAddr>() {
+            Ok(_) => canonicalize_ip(entry),
+            Err(_) => entry.to_string(),
+        })
+        .collect();
+    if entries.is_empty() {
+        return true;
+    }
+    let Some(client_ip) = client_ip else {
+        return false;
+    };
+    let client_ip = match get_embedded_ipv4(client_ip) {
+        Some(ipv4) => ipv4.to_string(),
+        None => canonicalize_ip(client_ip),
+    };
+    entries
+        .iter()
+        .any(|entry| *entry == client_ip || in_ipv4_range(entry, &client_ip))
+}
+
+/// `IP.isInWhitelist`'s range check: an IPv4 `network/prefix` entry, its
+/// prefix read as `parseInt` reads it and from 0 to 32, takes the IPv4
+/// addresses in it. A `/0` takes only its own address, as Node's
+/// `1 << 32` leaves it.
+fn in_ipv4_range(entry: &str, client_ip: &str) -> bool {
+    let Some((network, prefix)) = entry.split_once('/') else {
+        return false;
+    };
+    let (Ok(network), Ok(address)) = (network.parse::<Ipv4Addr>(), client_ip.parse::<Ipv4Addr>())
+    else {
+        return false;
+    };
+    let digits: String = prefix
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let Some(prefix) = digits.parse::<u32>().ok().filter(|prefix| *prefix <= 32) else {
+        return false;
+    };
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(u32::MAX);
+    u32::from(address) & mask == u32::from(network) & mask
+}

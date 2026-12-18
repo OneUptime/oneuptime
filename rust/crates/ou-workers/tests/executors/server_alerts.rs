@@ -13,7 +13,7 @@
 //! - the Send Test texts through the server's SMS gateway and emails the
 //!   Admin Notification Email and the admin who pressed it.
 
-use crate::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
+use crate::fixtures::{deps, mail_to, server_email, EveryFeature, Mailbox, TestResult};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -26,6 +26,7 @@ use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_notifications::workspace_app_health::{
     MicrosoftTeamsAppSettings, WorkspaceAppProblem, WorkspaceAppState,
 };
@@ -857,6 +858,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         None,
         None,
         &EnvSource::new(),
+        &CommunityEditionFeatures,
         ServerSendingStates::default(),
         now,
     )
@@ -896,6 +898,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         None,
         None,
         &EnvSource::new(),
+        &CommunityEditionFeatures,
         ServerSendingStates::default(),
         now,
     )
@@ -942,6 +945,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         None,
         None,
         &EnvSource::new(),
+        &CommunityEditionFeatures,
         ServerSendingStates::default(),
         now,
     )
@@ -1345,6 +1349,48 @@ async fn whatsapp_and_a_custom_channel_that_stop_are_told_to_each_destination() 
     Ok(())
 }
 
+/// The custom channels the Outage Notifications read from the server: nothing while custom
+/// channels are not active - no page goes to them then - and the failing channel once they are.
+#[tokio::test]
+async fn a_failing_custom_channel_is_read_only_while_custom_channels_are_active() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+             ("_id", "version", "name", "webhookUrl", "secret", "isEnabled", "pageEveryoneByDefault",
+              "deliveryHealth")
+           VALUES ($1, 1, 'Company app', 'https://hooks.example.com/page', 's', TRUE, TRUE, $2)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(json!({"failingSince": "2026-12-16T09:30:00.000Z", "failure": "http-status", "statusCode": 503}))
+    .execute(&pool)
+    .await?;
+    let read = |features: &'static dyn EnterpriseFeatures| {
+        let pool = pool.clone();
+        async move {
+            read_subject_signals(
+                &pool,
+                None,
+                None,
+                &EnvSource::new(),
+                features,
+                ServerSendingStates::default(),
+                Utc::now(),
+            )
+            .await
+            .custom_channels
+        }
+    };
+
+    // Not active: nothing is said of them, and an alert told before stays as it was.
+    assert!(read(&CommunityEditionFeatures).await.is_none());
+
+    let channels = read(&EveryFeature).await.unwrap_or_default();
+    assert_eq!(channels.len(), 1, "{channels:?}");
+    assert_eq!(channels[0].name, "Company app");
+    assert!(channels[0].is_failing());
+    Ok(())
+}
+
 /// A global Runner that heartbeated `silent_minutes` ago, marked offline or not.
 async fn global_runner(
     pool: &PgPool,
@@ -1373,9 +1419,17 @@ async fn global_runners_are_read_from_their_offline_marks() -> TestResult {
         let pool = pool.clone();
         async move {
             let env = EnvSource::from_pairs([("SERVER_PRODUCTS", products)]);
-            read_subject_signals(&pool, None, None, &env, ServerSendingStates::default(), now)
-                .await
-                .global_runners
+            read_subject_signals(
+                &pool,
+                None,
+                None,
+                &env,
+                &CommunityEditionFeatures,
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .global_runners
         }
     };
     // None ever heartbeated: nothing to say.
@@ -1883,9 +1937,17 @@ async fn the_teams_app_is_read_from_its_check_as_far_as_this_release_learns_it()
     let read = |env: EnvSource| {
         let pool = pool.clone();
         async move {
-            read_subject_signals(&pool, None, None, &env, ServerSendingStates::default(), now)
-                .await
-                .microsoft_teams_app
+            read_subject_signals(
+                &pool,
+                None,
+                None,
+                &env,
+                &CommunityEditionFeatures,
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .microsoft_teams_app
         }
     };
     // No Teams app: not set up, nothing to tell.
@@ -1969,6 +2031,7 @@ async fn a_teams_app_entra_refuses_is_told_to_each_destination_and_back() -> Tes
                 None,
                 None,
                 &deps.env,
+                deps.enterprise_features.as_ref(),
                 ServerSendingStates::default(),
                 now,
             )

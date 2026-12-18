@@ -13,6 +13,7 @@ pub mod investigate;
 pub mod lines;
 pub mod notify;
 pub mod one_step;
+pub mod respond;
 pub mod result;
 pub mod run_hooks;
 pub mod step;
