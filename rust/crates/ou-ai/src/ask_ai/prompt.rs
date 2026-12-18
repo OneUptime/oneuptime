@@ -135,6 +135,10 @@ const CHANGES_NOT_MADE_HERE: &str = "creating an incident or an alert, linking o
 fn action_phrase(name: &str) -> Option<&'static str> {
     match name {
         "set_up_website_monitoring" => Some("a website or API monitor"),
+        "set_up_monitor" => Some("an SSL certificate, TCP port, ping, metric, or log monitor"),
+        "set_up_service_monitor" => Some("the monitors recommended for a service that sends telemetry, one call for each: errors, slow_requests, exceptions, error_logs"),
+        "set_up_slo" => Some("a Monitor Uptime, Request Success, or Request Latency SLO"),
+        "publish_status_page" => Some("a public status page showing monitors"),
         _ => None,
     }
 }
@@ -159,7 +163,7 @@ fn action_guidance(mode: PermissionMode, actions: &[String]) -> String {
     );
     match mode {
         PermissionMode::ReadOnly => format!(
-            "5. This conversation is READ-ONLY. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. If the user asks you to set up a website or API monitor, say that this conversation is Read-only, and that setting its permission mode to Ask to act, in the menu beside the box they type in, lets you propose the change for them to approve. {not_here}"
+            "5. This conversation is READ-ONLY. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. If the user asks you to set up a monitor, say that this conversation is Read-only, and that setting its permission mode to Ask to act, in the menu beside the box they type in, lets you propose the change for them to approve. {not_here}"
         ),
         _ if actions.is_empty() => CONVERSATION_ONLY_READS.to_string(),
         PermissionMode::AutoRun => format!(
@@ -188,17 +192,58 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
         .map(|name| format!("{name} ({})", action_phrase(name).unwrap_or_default()))
         .collect::<Vec<_>>()
         .join(", ");
+    let mut examples = vec![
+        "\"monitor example.com every minute\"",
+        "\"tell me when my site is down\"",
+        "\"watch our API\"",
+    ];
+    if offered.iter().any(|name| name.as_str() == "set_up_monitor") {
+        examples.extend([
+            "\"watch the SSL certificate on api.example.com\"",
+            "\"monitor port 5432 on db.internal\"",
+        ]);
+    }
+    if offered.iter().any(|name| name.as_str() == "set_up_slo") {
+        examples.push("\"create a 99.9% SLO for Checkout\"");
+    }
+    if offered
+        .iter()
+        .any(|name| name.as_str() == "publish_status_page")
+    {
+        examples.push("\"publish a status page\"");
+    }
+    if offered
+        .iter()
+        .any(|name| name.as_str() == "set_up_service_monitor")
+    {
+        examples.push("\"monitor the checkout service\"");
+    }
     let mut lines = vec![
         "## Setting things up".to_string(),
         String::new(),
-        format!("- Asked to set something up - \"monitor example.com every minute\", \"tell me when my site is down\", \"watch our API\" - propose the setup actions: {proposals}. They make the same records as the guided setups, as the person."),
+        format!("- Asked to set something up - {} - propose the setup actions: {proposals}. They make the same records as the guided setups, as the person.", examples.join(", ")),
         "- Propose every part of one request in the same answer, so the person approves the plan once, on one card where each part can be skipped. Do not describe the plan and wait to be told to go on: the card is that question, and it already says what each part creates.".to_string(),
     ];
-    if has("query_monitors") {
-        lines.push(
+    let finds_services = has("query_telemetry_resources")
+        && offered.iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "set_up_monitor" | "set_up_slo" | "set_up_service_monitor"
+            )
+        });
+    match (has("query_monitors"), finds_services) {
+        (true, true) => lines.push(
+            "- Read first what decides the plan: query_monitors finds monitors by name, and query_telemetry_resources finds services.".to_string(),
+        ),
+        (true, false) => lines.push(
             "- Read first what decides the plan: query_monitors finds monitors by name."
                 .to_string(),
-        );
+        ),
+        (false, true) => lines.push(
+            "- Read first what decides the plan: query_telemetry_resources finds services."
+                .to_string(),
+        ),
+        (false, false) => {}
     }
     lines.extend([
         "- Ask only for what you cannot work out, once: the address when none was given.".to_string(),
@@ -747,6 +792,59 @@ mod tests {
         assert!(read_only.contains("Ask to act, in the menu beside the box they type in"));
         assert!(!read_only.contains("## Setting things up"));
         assert!(read_only.contains("Ask AI only reads: it cannot change anything."));
+    }
+
+    #[test]
+    fn a_monitor_of_any_kind_is_offered_with_how_to_find_its_service() {
+        let text = prompt_in(
+            &["query_monitors", "query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_website_monitoring", "set_up_monitor"],
+        );
+        assert!(text.contains(
+            "an SSL certificate, TCP port, ping, metric, or log monitor (set_up_monitor)"
+        ));
+        assert!(text.contains("\"monitor port 5432 on db.internal\""));
+        assert!(text.contains(
+            "query_monitors finds monitors by name, and query_telemetry_resources finds services."
+        ));
+        let without_monitor = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_website_monitoring"],
+        );
+        assert!(!without_monitor.contains("finds services"));
+        assert!(!without_monitor.contains("db.internal"));
+        let slo = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AutoRun,
+            &["set_up_slo"],
+        );
+        assert!(
+            slo.contains("a Monitor Uptime, Request Success, or Request Latency SLO (set_up_slo)")
+        );
+        assert!(slo.contains("\"create a 99.9% SLO for Checkout\""));
+        assert!(slo.contains("query_telemetry_resources finds services."));
+        let page = prompt_in(
+            &[],
+            None,
+            PermissionMode::AskForApproval,
+            &["publish_status_page"],
+        );
+        assert!(page.contains("a public status page showing monitors (publish_status_page)"));
+        assert!(page.contains("\"publish a status page\""));
+        let service = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_service_monitor"],
+        );
+        assert!(service.contains("one call for each: errors, slow_requests, exceptions, error_logs (set_up_service_monitor)"));
+        assert!(service.contains("\"monitor the checkout service\""));
+        assert!(service.contains("query_telemetry_resources finds services."));
     }
 
     #[test]

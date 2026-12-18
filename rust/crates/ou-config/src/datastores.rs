@@ -319,6 +319,61 @@ impl DatastoreConfig {
     }
 }
 
+/// How long a statement of the server may run when
+/// `DATABASE_STATEMENT_TIMEOUT_MS` is unset: Node's 30 s.
+pub const NODE_STATEMENT_TIMEOUT_MS: u64 = 30_000;
+
+/// How long a statement of a schema migration waits for a lock when
+/// `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` is unset: Node's 2 s, below the 3 s
+/// the server's own statements wait, so a query queued behind a migration's
+/// lock is delayed and never failed.
+pub const NODE_MIGRATION_LOCK_TIMEOUT_MS: u64 = 2_000;
+
+/// How long a schema migration that ran out of its lock wait is tried again
+/// when `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` is unset: Node's ten
+/// minutes.
+pub const NODE_MIGRATION_LOCK_RETRY_TIMEOUT_MS: u64 = 600_000;
+
+/// How the statements of a schema migration wait for the locks of the tables
+/// they change, as the Node release's `SchemaMigrationRunner` held them
+/// (#14400, #14725): each waits at most the lock timeout, and a migration
+/// that runs out rolls back and is tried again for the retry window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationLockSettings {
+    /// `DATABASE_MIGRATION_LOCK_TIMEOUT_MS`: the longest a statement waits
+    /// for a lock; unset, Node's 2 s; 0 (none), as long as it takes.
+    pub lock_timeout_ms: Option<u64>,
+    /// `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS`: how long one migration
+    /// that ran out keeps being tried again; unset, Node's ten minutes; 0
+    /// never. 0 without a lock timeout, as a migration then never runs out.
+    pub retry_for_ms: u64,
+}
+
+impl MigrationLockSettings {
+    /// The settings `env` sets, each a whole number of 0 or more, else its
+    /// default with a warning, as Node's `parseIntEnvVar` read them.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let mut read = |key: &str, default: u64| {
+            let default = i64::try_from(default).unwrap_or(i64::MAX);
+            let value = env.parse_int(key, default, Some(0), None, warnings);
+            u64::try_from(value).unwrap_or(0)
+        };
+        let lock_timeout_ms = Some(read(
+            "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
+            NODE_MIGRATION_LOCK_TIMEOUT_MS,
+        ))
+        .filter(|ms| *ms > 0);
+        let retry_for_ms = read(
+            "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
+            NODE_MIGRATION_LOCK_RETRY_TIMEOUT_MS,
+        );
+        Self {
+            lock_timeout_ms,
+            retry_for_ms: lock_timeout_ms.map_or(0, |_| retry_for_ms),
+        }
+    }
+}
+
 /// How long a statement of the server waits for a lock when
 /// `DATABASE_LOCK_TIMEOUT_MS` is unset: Node's 3 s, the `lock_timeout` the
 /// PostgreSQL of Docker Compose and of the chart sets.
@@ -349,19 +404,22 @@ pub const NODE_KEEPALIVE_INITIAL_DELAY_MS: u64 = 10_000;
 /// How the server's PostgreSQL connections are held, as the Node release's
 /// pool held them (`Server/Infrastructure/Postgres/DataSourceOptions.ts`,
 /// #14400): the session settings each connection asks for when it opens, and
-/// the pool's own timings. Unset, most are Node's (#14725): an idle
+/// the pool's own timings. Unset, each is Node's (#14725): an idle
 /// connection is kept 30 s, a connection is replaced at 10 minutes old,
 /// PostgreSQL probes one idle 10 s, statements run without JIT, a statement
-/// waits at most 3 s for a lock, a transaction may sit idle a minute - these
-/// two as the PostgreSQL of Docker Compose and of the chart already set for
-/// every session - and PostgreSQL ends a session idle 5 minutes (the queue's
-/// listeners and the sessions that hold a job's advisory lock keep theirs
-/// open). `statement_timeout` stays off unless it is set: what runs longer
-/// than Node's 30 s is not ready for it yet (#14725). They hold the server's
-/// pool, never `oneuptime migrate`'s.
+/// runs at most 30 s and waits at most 3 s for a lock, a transaction may sit
+/// idle a minute - the lock and idle limits as the PostgreSQL of Docker
+/// Compose and of the chart already set for every session - and PostgreSQL
+/// ends a session idle 5 minutes (the queue's listeners and the sessions that
+/// hold a job's advisory lock keep theirs open). They hold the server's pool,
+/// never `oneuptime migrate`'s: what runs longer than 30 s by design (the
+/// migrations, the startup migrations, the backups' `pg_dump`) runs on
+/// connections of its own, and the few statements that need another limit
+/// set their own with `SET LOCAL statement_timeout`, as Node's did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostgresSessionSettings {
-    /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; 0 or unset, none.
+    /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; unset, Node's
+    /// 30 s; 0, none.
     pub statement_timeout_ms: u64,
     /// `DATABASE_LOCK_TIMEOUT_MS`: `lock_timeout`; unset, Node's 3 s; 0, none.
     pub lock_timeout_ms: u64,
@@ -402,7 +460,8 @@ impl PostgresSessionSettings {
             u64::try_from(value).ok()
         };
         Self {
-            statement_timeout_ms: read("DATABASE_STATEMENT_TIMEOUT_MS").unwrap_or(0),
+            statement_timeout_ms: read("DATABASE_STATEMENT_TIMEOUT_MS")
+                .unwrap_or(NODE_STATEMENT_TIMEOUT_MS),
             lock_timeout_ms: read("DATABASE_LOCK_TIMEOUT_MS").unwrap_or(NODE_LOCK_TIMEOUT_MS),
             idle_in_transaction_session_timeout_ms: read("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS")
                 .unwrap_or(NODE_IDLE_IN_TRANSACTION_TIMEOUT_MS),
@@ -796,10 +855,11 @@ mod tests {
     }
 
     /// What an install that sets none of them gets (#14725): Node's pool
-    /// timings, JIT off, keepalive probes, lock, idle transaction and idle
-    /// session limits, and no statement limit yet.
+    /// timings, JIT off, keepalive probes, and statement, lock, idle
+    /// transaction and idle session limits.
     fn unset_session() -> PostgresSessionSettings {
         PostgresSessionSettings {
+            statement_timeout_ms: 30_000,
             lock_timeout_ms: 3_000,
             idle_in_transaction_session_timeout_ms: 60_000,
             idle_session_timeout_ms: 300_000,
@@ -812,13 +872,14 @@ mod tests {
     }
 
     #[test]
-    fn unset_session_settings_take_nodes_defaults_but_the_statement_limit() {
+    fn unset_session_settings_take_nodes_defaults() {
         let mut warnings = Vec::new();
         let session = PostgresSessionSettings::from_env(&EnvSource::new(), &mut warnings);
         assert_eq!(session, unset_session());
         assert_eq!(
             session.startup_options(),
             vec![
+                ("statement_timeout", "30000".to_string()),
                 ("lock_timeout", "3000".to_string()),
                 ("idle_in_transaction_session_timeout", "60000".to_string()),
                 ("idle_session_timeout", "300000".to_string()),
@@ -830,6 +891,7 @@ mod tests {
         // Empty, as Docker Compose hands a setting config.env leaves out: the same.
         let empty = PostgresSessionSettings::from_env(
             &env(&[
+                ("DATABASE_STATEMENT_TIMEOUT_MS", ""),
                 ("DATABASE_LOCK_TIMEOUT_MS", ""),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", ""),
                 ("DATABASE_IDLE_SESSION_TIMEOUT_MS", ""),
@@ -849,6 +911,7 @@ mod tests {
         let mut warnings = Vec::new();
         let session = PostgresSessionSettings::from_env(
             &env(&[
+                ("DATABASE_STATEMENT_TIMEOUT_MS", "0"),
                 ("DATABASE_LOCK_TIMEOUT_MS", "0"),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", "0"),
                 ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "0"),
@@ -860,7 +923,7 @@ mod tests {
             &mut warnings,
         );
         assert!(warnings.is_empty());
-        // No lock, idle transaction or idle session limit, JIT as PostgreSQL
+        // No statement, lock, idle transaction or idle session limit, JIT as PostgreSQL
         // has it, the operating system's keepalive, and connections kept for
         // ever and at any age.
         assert!(session.startup_options().is_empty());
@@ -935,6 +998,51 @@ mod tests {
                 "DATABASE_DISABLE_JIT"
             ]
         );
+    }
+
+    #[test]
+    fn a_migration_waits_for_a_lock_as_long_as_nodes_did() {
+        let read = |pairs: &[(&str, &str)]| {
+            let mut warnings = Vec::new();
+            let settings = MigrationLockSettings::from_env(&env(pairs), &mut warnings);
+            (settings, warnings.len())
+        };
+        let nodes = MigrationLockSettings {
+            lock_timeout_ms: Some(2_000),
+            retry_for_ms: 600_000,
+        };
+        // Unset, or empty as Docker Compose hands it: Node's 2 s, retried for
+        // Node's ten minutes.
+        assert_eq!(read(&[]), (nodes, 0));
+        let empty = [
+            ("DATABASE_MIGRATION_LOCK_TIMEOUT_MS", ""),
+            ("DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS", ""),
+        ];
+        assert_eq!(read(&empty), (nodes, 0));
+        // An install's own wait and retry window.
+        let own = read(&[
+            ("DATABASE_MIGRATION_LOCK_TIMEOUT_MS", "1500"),
+            ("DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS", "60000"),
+        ]);
+        let expected = MigrationLockSettings {
+            lock_timeout_ms: Some(1_500),
+            retry_for_ms: 60_000,
+        };
+        assert_eq!(own, (expected, 0));
+        // 0 waits as long as it takes, and so is never tried again.
+        let unbounded = MigrationLockSettings {
+            lock_timeout_ms: None,
+            retry_for_ms: 0,
+        };
+        let zero = [("DATABASE_MIGRATION_LOCK_TIMEOUT_MS", "0")];
+        assert_eq!(read(&zero), (unbounded, 0));
+        // Not a whole number of 0 or more: a warning, and Node's.
+        assert_eq!(
+            read(&[("DATABASE_MIGRATION_LOCK_TIMEOUT_MS", "2s")]),
+            (nodes, 1)
+        );
+        let negative = [("DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS", "-1")];
+        assert_eq!(read(&negative), (nodes, 1));
     }
 
     #[test]

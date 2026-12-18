@@ -5,10 +5,10 @@
 
 use crate::auth::{
     authenticate_http, bearer_as_sent, check_project_signal_shed_429, check_telemetry_token,
-    ingestion_disabled_ok_response, read_oneuptime_token, read_token_or, stamp_key_use,
-    thrown_refusal, CloudStreamLookup, CloudStreamRefusalReason, CloudStreamSighting, IngestSignal,
-    IngestionKeyError, KeyType, OidcVerifyError, TelemetryIngestSurface, TelemetryKeyStore,
-    TelemetryState,
+    ingestion_disabled_ok_response, read_oneuptime_token, read_token_or, refused_key,
+    stamp_key_use, thrown_refusal, CloudStreamLookup, CloudStreamRefusalReason,
+    CloudStreamSighting, IngestSignal, IngestionKeyError, KeyType, OidcVerifyError,
+    TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
@@ -75,9 +75,11 @@ use ou_security::event_normalizer::{
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
 use ou_security::request_body_too_large_response;
-use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision};
+use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision, TelemetryIngestionSwitch};
 use ou_telemetry::billable::estimate_row_bytes;
+use ou_telemetry::ingest_refusals::{count_key_refusal, TelemetryIngestRefusalReason};
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
+use ou_telemetry::key_refusals::RefusedKey;
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
@@ -430,7 +432,7 @@ async fn fluent_ingest(
         TelemetryIngestSurface::Fluent,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let content_type = header_str(&headers, "content-type")
         .unwrap_or("")
@@ -1061,7 +1063,7 @@ async fn syslog_http_ingest(
         TelemetryIngestSurface::Syslog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let text = String::from_utf8_lossy(&decoded);
@@ -1892,6 +1894,8 @@ pub struct MqttBroker {
     key_store: Arc<dyn TelemetryKeyStore>,
     ingest_buffer: Arc<dyn IngestBuffer>,
     otlp_service: Option<Arc<OtlpIngestService>>,
+    // `DISABLE_TELEMETRY_INGESTION`, when the broker is told it.
+    ingestion_switch: Option<Arc<TelemetryIngestionSwitch>>,
     max_connections: usize,
     active_connections: AtomicUsize,
 }
@@ -1935,8 +1939,32 @@ impl Drop for ReadyClient {
     }
 }
 
+/// Whether the key `policy` may not send over MQTT, counted against it when it may not
+/// (`isIngestionKeyRefused`, `TelemetryIngestionKeyGuard.getRefusal`): switched off, past its
+/// date, or no server key.
 fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
-    !policy.enabled || policy.expired || policy.key_type != KeyType::Server
+    let reason = if !policy.enabled {
+        TelemetryIngestRefusalReason::KeyDisabled
+    } else if policy.expired {
+        TelemetryIngestRefusalReason::KeyExpired
+    } else {
+        match policy.key_type {
+            KeyType::Server => return false,
+            KeyType::Browser => TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+            KeyType::Mobile => TelemetryIngestRefusalReason::MobileKeyNotAllowedHere,
+        }
+    };
+    count_key_refusal(
+        Some(refused_key(policy)),
+        TelemetryIngestSurface::Mqtt,
+        reason,
+    );
+    true
+}
+
+/// Counts a publish MQTT refuses (`telemetry.ingest.rejected.count`): it carries metrics.
+fn count_mqtt_rejected(reason: &str) {
+    telemetry_ingest::count_rejected("metrics", TelemetryIngestSurface::Mqtt.as_slug(), reason);
 }
 
 impl MqttBroker {
@@ -1950,16 +1978,34 @@ impl MqttBroker {
             key_store,
             ingest_buffer,
             otlp_service: None,
+            ingestion_switch: None,
             max_connections: max_connections.max(1),
             active_connections: AtomicUsize::new(0),
         }
     }
 
     /// Attaches the production [`OtlpIngestService`] so MQTT publishes execute the full
-    /// OTLP metric pipeline (fleet/service resolution, retention, metric rules, WAL).
+    /// OTLP metric pipeline (fleet/service resolution, retention, metric rules, WAL), and
+    /// read its ingestion switch unless told another.
     pub fn with_otlp_service(mut self, service: Arc<OtlpIngestService>) -> Self {
+        if self.ingestion_switch.is_none() {
+            self.ingestion_switch = Some(Arc::clone(&service.switch));
+        }
         self.otlp_service = Some(service);
         self
+    }
+
+    /// Reads `DISABLE_TELEMETRY_INGESTION` from `switch`: while it is on, each publish is taken
+    /// and dropped, as Node's MQTT server dropped it.
+    pub fn with_ingestion_switch(mut self, switch: Arc<TelemetryIngestionSwitch>) -> Self {
+        self.ingestion_switch = Some(switch);
+        self
+    }
+
+    fn is_ingestion_disabled(&self) -> bool {
+        self.ingestion_switch
+            .as_ref()
+            .is_some_and(|switch| switch.is_disabled())
     }
 
     /// Binds and spawns the standalone MQTT v3.1.1 TCP server (`1883` by default)
@@ -2031,7 +2077,33 @@ impl MqttBroker {
         if !is_uuid(candidate) {
             return Ok(None);
         }
-        let Some(policy) = self.key_store.find_key_by_secret(candidate).await? else {
+        let found = match self.key_store.find_key_by_secret(candidate).await {
+            Ok(found) => found,
+            Err(err) => {
+                // A project that may not send, counted against the key the store refused.
+                let reason = match &err {
+                    IngestionKeyError::ProjectBlocked(_) => {
+                        Some(TelemetryIngestRefusalReason::ProjectBlocked)
+                    }
+                    IngestionKeyError::PaymentRequired(_) => {
+                        Some(TelemetryIngestRefusalReason::PaymentRequired)
+                    }
+                    IngestionKeyError::Unavailable(_) => None,
+                };
+                if let Some(reason) = reason {
+                    let billed = self.key_store.refused_key_of(candidate);
+                    let key = billed
+                        .as_ref()
+                        .map(|(project_id, ingestion_key_id)| RefusedKey {
+                            project_id,
+                            ingestion_key_id,
+                        });
+                    count_key_refusal(key, TelemetryIngestSurface::Mqtt, reason);
+                }
+                return Err(err);
+            }
+        };
+        let Some(policy) = found else {
             return Ok(None);
         };
         if is_refused_for_mqtt(&policy) {
@@ -2142,6 +2214,7 @@ impl MqttBroker {
             {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
                 counted("rejected");
+                count_mqtt_rejected("device_scope_violation");
                 return true;
             }
             Some(fleet)
@@ -2153,6 +2226,13 @@ impl MqttBroker {
         if otlp_req.resource_metrics.is_empty() {
             // Nothing to read in it: dropped, as MQTT has no NACK.
             counted("rejected");
+            count_mqtt_rejected("malformed_payload");
+            return true;
+        }
+        // Ingestion switched off: taken and dropped, as every ingest path takes it, and not
+        // counted as a request taken in.
+        if self.is_ingestion_disabled() {
+            count_mqtt_rejected("disabled");
             return true;
         }
         let taken = ingest_otlp_metrics_raw(
@@ -3860,7 +3940,7 @@ async fn vercel_log_drain_ingest(
         TelemetryIngestSurface::VercelLogDrain,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     if body.len() > LARGE_BODY_LIMIT {
         return Err(map_wire_codec_error(WireCodecError::TooLarge {
@@ -4055,7 +4135,7 @@ async fn pyroscope_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -4138,7 +4218,7 @@ async fn pyroscope_push_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -4466,11 +4546,7 @@ async fn security_events_ingest(
         TelemetryIngestSurface::SecurityEvents,
     )
     .await?;
-    check_project_signal_shed_429(
-        &state.shedding,
-        &policy.project_id,
-        IngestSignal::SecurityEvents,
-    )?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::SecurityEvents)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let counted = count_batch(

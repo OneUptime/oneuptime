@@ -82,13 +82,15 @@ use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFor
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
-    QueueShedderSettings, ScrubRuleStore, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter,
-    WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    QueueShedderSettings, ScrubRuleStore, SystemClock, TelemetryIngestionSwitch,
+    ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT,
+    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -836,6 +838,13 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
         clock.clone(),
     ));
     let admission = Arc::new(billing_admission.into_project_admission());
+    // Each refusal of a key this process knows is written to its row, for the key's page
+    // (`TelemetryIngestRefusalRecorder`): one recorder for the process.
+    if key_refusals::installed().is_none() {
+        key_refusals::install(Some(KeyRefusalRecorder::new(Arc::new(
+            PgKeyRefusalWriter::new(pool.clone()),
+        ))));
+    }
     let keys = Arc::new(PgIngestionKeys::new(
         pool,
         KeySecrets::new(config.encryption_secret, config.previous_encryption_secret),
@@ -1112,10 +1121,15 @@ pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
     let ingest_buffer = Arc::new(ClickHouseInserts::new(
         context.datastores.clickhouse.clone(),
     ));
-    let mut broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
-    if let Some(runtime) = context.otlp {
-        broker = broker.with_otlp_service(Arc::clone(&runtime.service));
-    }
+    let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
+    // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
+    // the OTLP service's switch, or the setting's.
+    let broker = match context.otlp {
+        Some(runtime) => broker.with_otlp_service(Arc::clone(&runtime.service)),
+        None => broker.with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(
+            telemetry_ingestion_disabled(context.env),
+        ))),
+    };
     Arc::new(broker)
 }
 

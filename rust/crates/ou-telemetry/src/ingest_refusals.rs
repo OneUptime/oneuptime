@@ -3,13 +3,15 @@
 //! `TelemetryIngestUnknownKeyRefusals` for a missing or unknown one, at 9d77202ce4e).
 //!
 //! A refusal of a request's key is counted under `telemetry.signal` `all`, the surface the
-//! request came by and the reason, in Node's words (`TelemetryIngestRefusalReason`). A refusal by
-//! the telemetry queue is counted under the surface of the signal it refused, whatever endpoint
+//! request came by and the reason, in Node's words (`TelemetryIngestRefusalReason`), and against
+//! the key itself when it is known, for its page ([`crate::key_refusals`]). A refusal by the
+//! telemetry queue is counted under the surface of the signal it refused, whatever endpoint
 //! carried it (`QUEUE_REFUSAL_SURFACE_FOR_SIGNAL`).
 
 use crate::auth::{
     BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, TelemetryIngestSurface,
 };
+use crate::key_refusals::{self, RefusedKey};
 use ou_runtime::app_metrics::telemetry_ingest;
 
 /// Why a request whose key is known was refused (`TelemetryIngestRefusalReason`).
@@ -140,10 +142,18 @@ pub const fn queue_refusal_surface(signal: BudgetSignal) -> TelemetryIngestSurfa
     }
 }
 
-/// Counts a request a key it knows was refused for (`TelemetryIngestRefusalRecorder.record`):
-/// under every signal, the surface it came by and the reason.
-pub fn count_key_refusal(surface: TelemetryIngestSurface, reason: TelemetryIngestRefusalReason) {
+/// Counts a request refused for `reason` (`TelemetryIngestRefusalRecorder.record`): under every
+/// signal, the surface it came by and the reason, and against its key when the key is known, in
+/// the process's recorder (`TelemetryIngestionKeyRefusal`).
+pub fn count_key_refusal(
+    key: Option<RefusedKey<'_>>,
+    surface: TelemetryIngestSurface,
+    reason: TelemetryIngestRefusalReason,
+) {
     telemetry_ingest::count_rejected("all", surface.as_slug(), reason.as_str());
+    if let Some(key) = key {
+        key_refusals::record(key, reason, surface);
+    }
 }
 
 /// Counts a request refused before any key was known
@@ -155,9 +165,10 @@ pub fn count_unknown_key_refusal(
     telemetry_ingest::count_rejected("all", surface.as_slug(), refusal.as_str());
 }
 
-/// Counts a refusal by a budget or the telemetry queue of `signal`, sent by `surface`: under
-/// the signal's own surface for the queue's, under `surface` for a budget's.
+/// Counts a refusal by a budget or the telemetry queue of `signal`, sent by `surface` with
+/// `key`: under the signal's own surface for the queue's, under `surface` for a budget's.
 pub fn count_budget_refusal(
+    key: Option<RefusedKey<'_>>,
     surface: TelemetryIngestSurface,
     signal: BudgetSignal,
     refusal: &BudgetRefusal,
@@ -169,7 +180,7 @@ pub fn count_budget_refusal(
             surface
         }
     };
-    count_key_refusal(counted_under, reason);
+    count_key_refusal(key, counted_under, reason);
 }
 
 /// Counts a request answered while telemetry ingestion is switched off
@@ -273,11 +284,13 @@ mod tests {
     #[test]
     fn a_queues_refusal_is_counted_under_its_signals_surface_and_a_budgets_under_its_own() {
         count_budget_refusal(
+            None,
             TelemetryIngestSurface::Grpc,
             BudgetSignal::Logs,
             &refusal(RateLimited, BudgetScope::QueueBacklogged),
         );
         count_budget_refusal(
+            None,
             TelemetryIngestSurface::Grpc,
             BudgetSignal::Logs,
             &refusal(DailyBudgetExhausted, BudgetScope::ProjectSignal),
