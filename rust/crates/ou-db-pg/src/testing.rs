@@ -250,11 +250,17 @@ pub async fn template_for(
     built.map(|()| template)
 }
 
+/// How [`template_for`] makes a template, in its name: the baseline, then the migrations' statements,
+/// unrecorded.
+const TEMPLATE_LAYOUT: &str = "baseline+unrecorded-migrations/1";
+
 /// `ou_tpl_` and a hash of `baseline` and `migrations`, so a branch that adds
 /// a migration, or changes one, builds a template of its own instead of
 /// copying one that lacks it.
 fn template_name(baseline: &Baseline, migrations: &[SqlMigration]) -> String {
     let mut hasher = Sha256::new();
+    // How a template is made: bump it when that changes, so no server copies one made before.
+    hasher.update(TEMPLATE_LAYOUT.as_bytes());
     hasher.update(baseline.fingerprint().as_bytes());
     for migration in migrations {
         hasher.update(migration.timestamp.to_be_bytes());
