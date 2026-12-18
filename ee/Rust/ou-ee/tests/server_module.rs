@@ -16,7 +16,6 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
-use ou_domain_core::billing_projects::ProjectBillingHooks as _;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
