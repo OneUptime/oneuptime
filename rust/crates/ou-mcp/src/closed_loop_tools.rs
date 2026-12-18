@@ -45,7 +45,10 @@ use ou_db_ch::change_events::{
 use ou_db_ch::format_clickhouse_datetime64;
 use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader};
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
-use ou_db_pg::{find_table, CountBy, DbError, FindBy, PgRow, PgService, ScopePredicate};
+use ou_db_pg::{
+    find_table, CountBy, DbError, FindBy, InteractionProps, PgRow, PgService, ScopePredicate,
+};
+use ou_model_hooks::cloud_cost_report::holds_any_of;
 use ou_sandbox::js::date as js_date;
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use ou_sandbox::js::value::number_to_js_string;
@@ -62,6 +65,7 @@ use crate::catalog::{
     not_run_message, McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure,
     ToolAnnotations, ToolExecutionContext,
 };
+use crate::telemetry_tools::credential_headers;
 
 pub use crate::caller::READ_ONLY_CONNECTION_REFUSAL;
 
@@ -157,6 +161,7 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
             | CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME
             | START_CODE_TASK_TOOL_NAME
             | GET_AI_OUTCOMES_TOOL_NAME
+            | TRIGGER_RUNBOOK_TOOL_NAME
     )
 }
 
@@ -295,6 +300,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         required_permissions: Vec::new(),
         readable_columns: Vec::new(),
         is_analytics: false,
+    }, McpToolDescriptor {
+        name: TRIGGER_RUNBOOK_TOOL_NAME.to_owned(),
+        description: "Start a Runbook execution in this project, optionally linked to an incident, alert, or maintenance event, with optional JSON inputs.".to_owned(),
+        input_schema: trigger_runbook_input_schema(),
+        // `writeToolAnnotations({ openWorld: true })`.
+        annotations: ToolAnnotations {
+            title: "Trigger Runbook".to_owned(),
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: true,
+        },
+        access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
     }]
 }
 
@@ -378,6 +402,7 @@ impl ClosedLoopTools<'_> {
             }
             START_CODE_TASK_TOOL_NAME => Some(self.start_code_task(ctx, arguments).await),
             GET_AI_OUTCOMES_TOOL_NAME => Some(self.get_ai_outcomes(ctx, arguments).await),
+            TRIGGER_RUNBOOK_TOOL_NAME => Some(self.trigger_runbook(ctx, arguments).await),
             _ => None,
         }
     }
@@ -2194,6 +2219,251 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
+// trigger_runbook (`handleTriggerRunbook`)
+// ============================================================================
+
+/// `trigger_runbook`.
+pub const TRIGGER_RUNBOOK_TOOL_NAME: &str = "trigger_runbook";
+
+/// The arguments `trigger_runbook` takes (`additionalProperties: false`).
+const TRIGGER_RUNBOOK_ARGUMENTS: [&str; 5] = [
+    "runbookId",
+    "incidentId",
+    "alertId",
+    "scheduledMaintenanceId",
+    "inputs",
+];
+
+/// Who may start a run (`RUNBOOK_EXECUTE_PERMISSIONS`, RunbookExecution's create list).
+const RUNBOOK_EXECUTE_PERMISSIONS: [&str; 6] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateRunbookExecution",
+    "ProjectMember",
+    "RunbookAdmin",
+    "RunbookMember",
+];
+
+/// A refused start (`RUNBOOK_RUN_REFUSED_MESSAGE`).
+const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
+    "You do not have permission to start runbook executions in this project.";
+
+fn trigger_runbook_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "runbookId": { "type": "string", "description": "Runbook UUID." },
+            "incidentId": { "type": "string", "description": "Incident UUID." },
+            "alertId": { "type": "string", "description": "Alert UUID." },
+            "scheduledMaintenanceId": { "type": "string", "description": "Maintenance UUID." },
+            "inputs": {
+                "type": "object",
+                "description": "JSON inputs for runbook steps.",
+                "additionalProperties": true,
+            },
+        },
+        "required": ["runbookId"],
+        "additionalProperties": false,
+    })
+}
+
+impl ClosedLoopTools<'_> {
+    /// Whether the record `id` of `table` is one of the caller's project they may read, by
+    /// their own permissions (`findOneBy` with the caller's props).
+    async fn reads_record(
+        &self,
+        caller: &ToolCaller,
+        table_name: &str,
+        id: Uuid,
+    ) -> Result<bool, McpToolFailure> {
+        let table = find_table(table_name)
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let query = Map::from_iter([
+            ("_id".to_owned(), json!(id.to_string())),
+            ("projectId".to_owned(), json!(caller.project_id)),
+        ]);
+        let select = Map::from_iter([("_id".to_owned(), json!(true))]);
+        match self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &caller.props,
+                false,
+            )
+            .await
+        {
+            Ok(found) => Ok(!found.rows.is_empty()),
+            Err(DbError::NotAuthorized(_)) => Ok(false),
+            Err(error) => Err(redacted_refusal(status_of(&error), &error.to_string())),
+        }
+    }
+
+    /// `trigger_runbook` (`handleTriggerRunbook`): starts a run of one of the caller's project's
+    /// runbooks, as **Run** on its page does, through the run route as the caller - which holds
+    /// the run to what Node held it to: the permission to run runbooks, the runbook's labels
+    /// and owned scope (`RunbookRunAccess`), the linked records the caller may read and the
+    /// owners of a private one (`RunbookPrivateRecordAccess`), and the runbook's inputs.
+    async fn trigger_runbook(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            TRIGGER_RUNBOOK_TOOL_NAME,
+            &TRIGGER_RUNBOOK_ARGUMENTS,
+            arguments,
+        )?;
+        let (Some(auth), Some(api)) = (self.auth, self.api) else {
+            return Err(McpToolFailure::from(not_run_message(
+                TRIGGER_RUNBOOK_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, FAMILY).await?;
+        if let Some(products) = self.products {
+            if let Some(off) = products.first_off(&[ProductKey::Runbooks]).await {
+                return Err(refusal(403, product_off_message(off)));
+            }
+        }
+        let runbook_id = read_required_uuid(arguments, "runbookId")?;
+        let incident_id = read_optional_uuid(arguments, "incidentId")?;
+        let alert_id = read_optional_uuid(arguments, "alertId")?;
+        let maintenance_id = read_optional_uuid(arguments, "scheduledMaintenanceId")?;
+
+        // The permission to run runbooks before any record of the project is read.
+        if !caller.props.is_master_admin
+            && !holds_any_of(
+                &caller.props,
+                &caller.project_id,
+                &RUNBOOK_EXECUTE_PERMISSIONS,
+            )
+        {
+            return Err(refusal(422, RUNBOOK_RUN_REFUSED_MESSAGE));
+        }
+
+        // The runbook, read as OneUptime: one of another project is not found.
+        let table = find_table("Runbook")
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let select: Map<String, Value> = ["_id", "projectId", "name"]
+            .iter()
+            .map(|column| ((*column).to_owned(), json!(true)))
+            .collect();
+        let runbook = self
+            .service
+            .find_one_by_id(table, runbook_id, Some(&select), &InteractionProps::root())
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?
+            .filter(|row| {
+                row.get("projectId")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .is_some_and(|project| project.eq_ignore_ascii_case(&caller.project_id))
+            })
+            .ok_or_else(|| refusal(404, "Runbook not found."))?;
+        let named = runbook
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned);
+        let runbook_name = named.clone().unwrap_or_else(|| "Runbook".to_owned());
+
+        // The records it is linked to, read as the caller: one they do not see is not found.
+        for (table_name, id, noun) in [
+            ("Incident", incident_id, "Incident"),
+            ("Alert", alert_id, "Alert"),
+            (
+                "ScheduledMaintenance",
+                maintenance_id,
+                "Scheduled Maintenance",
+            ),
+        ] {
+            if let Some(id) = id {
+                if !self.reads_record(&caller, table_name, id).await? {
+                    return Err(refusal(
+                        404,
+                        format!("{noun} not found (or you do not have access to it)."),
+                    ));
+                }
+            }
+        }
+
+        let mut body = Map::new();
+        for (key, id) in [
+            ("incidentId", incident_id),
+            ("alertId", alert_id),
+            ("scheduledMaintenanceId", maintenance_id),
+        ] {
+            if let Some(id) = id {
+                body.insert(key.to_owned(), json!(id.to_string()));
+            }
+        }
+        if let Some(inputs) = arguments.get("inputs").filter(|inputs| !inputs.is_null()) {
+            body.insert("inputs".to_owned(), inputs.clone());
+        }
+        let headers = credential_headers(ctx).map_err(|_| {
+            refusal(
+                401,
+                "API key or OAuth sign-in is required to run closed-loop MCP tools.",
+            )
+        })?;
+        let answer = api
+            .post_json(
+                &format!("/runbook/run/{runbook_id}"),
+                Value::Object(body),
+                &headers,
+            )
+            .await
+            .map_err(|error| redacted_refusal(500, &error))?;
+        if !answer.is_success() {
+            return Err(redacted_refusal(answer.status, &answer.error_message()));
+        }
+        let execution_id = answer.body["runbookExecutionId"].clone();
+        let status = answer.body["status"]
+            .as_str()
+            .filter(|status| !status.is_empty())
+            .unwrap_or("Scheduled")
+            .to_owned();
+
+        let mut out = Map::from_iter([
+            ("success".to_owned(), json!(true)),
+            ("tool".to_owned(), json!(TRIGGER_RUNBOOK_TOOL_NAME)),
+            ("runbookId".to_owned(), json!(runbook_id.to_string())),
+            ("runbookName".to_owned(), json!(runbook_name)),
+            ("runbookExecutionId".to_owned(), execution_id),
+            ("status".to_owned(), json!(status)),
+        ]);
+        for (key, id) in [
+            ("incidentId", incident_id),
+            ("alertId", alert_id),
+            ("scheduledMaintenanceId", maintenance_id),
+        ] {
+            if let Some(id) = id {
+                out.insert(key.to_owned(), json!(id.to_string()));
+            }
+        }
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!(
+                "Runbook started: {}",
+                named.unwrap_or_else(|| runbook_id.to_string())
+            )),
+        )]);
+        if let Some(url) = dashboard_url(
+            self.dashboard_base_url,
+            &caller.project_id,
+            &format!("runbooks/{}", encode_uri_component(&runbook_id.to_string())),
+        ) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        out.insert("citation".to_owned(), Value::Object(citation));
+        Ok(Value::Object(out))
+    }
+}
+
+// ============================================================================
 // Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
 // ============================================================================
 
@@ -2551,7 +2821,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 7] = [
+        let tools: [(&str, Value, &[&str]); 8] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -2587,6 +2857,11 @@ mod tests {
                 get_ai_outcomes_input_schema(),
                 &GET_AI_OUTCOMES_ARGUMENTS,
             ),
+            (
+                TRIGGER_RUNBOOK_TOOL_NAME,
+                trigger_runbook_input_schema(),
+                &TRIGGER_RUNBOOK_ARGUMENTS,
+            ),
         ];
         for (tool, schema, arguments) in tools {
             let mut named: Vec<&str> = schema["properties"]
@@ -2604,7 +2879,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 7);
+        assert_eq!(listed.len(), 8);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
     }
 

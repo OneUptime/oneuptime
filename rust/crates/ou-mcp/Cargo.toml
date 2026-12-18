@@ -64,5 +64,7 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # get_setup_health is tested against the Setup Health routes it calls, on a PostgreSQL
 # database of the tests' own.
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents", features = ["testing"] }
+# trigger_runbook is tested against the runbook routes it starts a run through.
+ou-runbook.workspace = true
 ou-testkit.workspace = true
 tower.workspace = true

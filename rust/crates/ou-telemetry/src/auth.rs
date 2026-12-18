@@ -3,6 +3,10 @@
 //! hierarchy, `/otlp/v1/validate`, and `TelemetryIngestionDisabled` gate.
 
 use crate::ingest_attribution::BatchAttribution;
+use crate::ingest_refusals::{
+    count_budget_refusal, count_key_refusal, count_unknown_key_refusal,
+    TelemetryIngestRefusalReason, UnknownIngestionKeyRefusal,
+};
 use crate::key_rate_limit::check_key_rate;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
@@ -882,8 +886,11 @@ pub enum BudgetScope {
     ProjectSignal,
     /// Ingestion key per-signal limit.
     IngestionKey,
-    /// In-memory queue shedding.
-    QueueShedding,
+    /// The telemetry queue is shedding: OneUptime's buffer is nearly full (`queue-full`).
+    QueueFull,
+    /// The telemetry queue is shedding the project: more of its telemetry is waiting to be
+    /// stored than it may have waiting (`queue-backlogged`).
+    QueueBacklogged,
 }
 
 /// Kind of ingestion budget or shedding refusal.
@@ -959,16 +966,24 @@ impl InMemoryQueueShedder {
 
 impl QueueShedder for InMemoryQueueShedder {
     fn check_shed(&self, project_id: &str, signal: BudgetSignal) -> Option<BudgetRefusal> {
-        let retry = self
+        // A project shed on its own has too much waiting; every project shed at once, a
+        // queue that is nearly full.
+        let (retry, scope) = match self
             .shed_map
             .lock()
             .get(&(project_id.to_string(), signal))
             .copied()
-            .or_else(|| *self.global_shed_retry_after.lock())?;
+        {
+            Some(retry) => (retry, BudgetScope::QueueBacklogged),
+            None => (
+                (*self.global_shed_retry_after.lock())?,
+                BudgetScope::QueueFull,
+            ),
+        };
         let resets_at = Utc::now() + ChronoDuration::seconds(i64::try_from(retry).unwrap_or(5));
         Some(BudgetRefusal {
             kind: BudgetRefusalKind::RateLimited,
-            scope: BudgetScope::QueueShedding,
+            scope,
             message: format!(
                 "Telemetry ingestion queue is busy for {}; please retry shortly.",
                 signal.words()
@@ -1609,6 +1624,10 @@ fn valid_request_id_reference(headers: &HeaderMap) -> Option<String> {
 /// 8. Service-pinned key rejected on identity registration surfaces -> `422`
 /// 9. Per-key RPM limit (fails open if counter unavailable) -> `429` + `Retry-After`
 /// 10. In-memory queue shedding -> `429` + `Retry-After`
+///
+/// Each refusal of a sender is counted in `telemetry.ingest.rejected.count` as Node counted it
+/// ([`crate::ingest_refusals`]): a missing or unknown key, or the reason its key was refused. A
+/// key that could not be read refuses nobody, and is not counted.
 #[allow(clippy::too_many_arguments)]
 pub async fn authorize_before_body(
     headers: &HeaderMap,
@@ -1618,8 +1637,15 @@ pub async fn authorize_before_body(
     shedder: &dyn QueueShedder,
     now: DateTime<Utc>,
 ) -> Result<AuthorizedIngest, AuthRefusal> {
+    // The refusal of a key it knows, counted under its reason.
+    let refused = |reason: TelemetryIngestRefusalReason, refusal: AuthRefusal| {
+        count_key_refusal(surface, reason);
+        refusal
+    };
+
     // Step 1: Missing token -> 401
     let Some(token) = extract_ingestion_token(headers) else {
+        count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Missing);
         return Err(AuthRefusal::simple(
             StatusCode::UNAUTHORIZED,
             MISSING_INGESTION_TOKEN_MESSAGE,
@@ -1628,7 +1654,20 @@ pub async fn authorize_before_body(
 
     // Steps 2 & 3: Resolve key (unknown/revoked -> 401; what the lookup
     // throws: billing -> 402, blocked -> 403, a failure -> 500)
-    let policy = AuthRefusal::of_lookup(key_lookup.lookup(&token).await).map_err(|refusal| {
+    let looked_up = key_lookup.lookup(&token).await;
+    match &looked_up {
+        KeyLookupOutcome::NotFound => {
+            count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Unknown);
+        }
+        KeyLookupOutcome::PaymentRequired(_) => {
+            count_key_refusal(surface, TelemetryIngestRefusalReason::PaymentRequired);
+        }
+        KeyLookupOutcome::ProjectBlocked(_) => {
+            count_key_refusal(surface, TelemetryIngestRefusalReason::ProjectBlocked);
+        }
+        KeyLookupOutcome::Found(_) | KeyLookupOutcome::Unavailable(_) => {}
+    }
+    let policy = AuthRefusal::of_lookup(looked_up).map_err(|refusal| {
         refusal.unwrap_or_else(|| {
             AuthRefusal::simple(StatusCode::UNAUTHORIZED, INVALID_INGESTION_TOKEN_MESSAGE)
         })
@@ -1636,17 +1675,20 @@ pub async fn authorize_before_body(
 
     // Step 4: Disabled key -> 422
     if !policy.is_enabled {
-        return Err(AuthRefusal::simple(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            DISABLED_INGESTION_KEY_MESSAGE,
+        return Err(refused(
+            TelemetryIngestRefusalReason::KeyDisabled,
+            AuthRefusal::simple(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                DISABLED_INGESTION_KEY_MESSAGE,
+            ),
         ));
     }
 
     // Step 5: Expired key -> 401
     if policy.is_expired_at(now) {
-        return Err(AuthRefusal::simple(
-            StatusCode::UNAUTHORIZED,
-            EXPIRED_INGESTION_KEY_MESSAGE,
+        return Err(refused(
+            TelemetryIngestRefusalReason::KeyExpired,
+            AuthRefusal::simple(StatusCode::UNAUTHORIZED, EXPIRED_INGESTION_KEY_MESSAGE),
         ));
     }
 
@@ -1656,17 +1698,20 @@ pub async fn authorize_before_body(
     // Step 6: Browser key surface + origin allowlist (empty fails closed) -> 422
     if policy.key_type == TelemetryIngestionKeyType::Browser {
         if !surface.is_browser_allowed() {
-            return Err(AuthRefusal::simple(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                browser_key_surface_refusal_message(surface),
+            return Err(refused(
+                TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+                AuthRefusal::simple(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    browser_key_surface_refusal_message(surface),
+                ),
             ));
         }
         if let Some(message) =
             browser_key_origin_refusal(resolved_client_origin.as_deref(), &policy.allowed_origins)
         {
-            return Err(AuthRefusal::simple(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                message,
+            return Err(refused(
+                TelemetryIngestRefusalReason::OriginNotAllowed,
+                AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, message),
             ));
         }
     }
@@ -1676,9 +1721,9 @@ pub async fn authorize_before_body(
         if let Some(message) =
             mobile_key_refusal_message(headers, surface, policy.pinned_service_name.as_deref())
         {
-            return Err(AuthRefusal::simple(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                message,
+            return Err(refused(
+                TelemetryIngestRefusalReason::MobileKeyNotAllowedHere,
+                AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, message),
             ));
         }
     }
@@ -1701,7 +1746,10 @@ pub async fn authorize_before_body(
                 surface.readable_name()
             )
         };
-        return Err(AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, msg));
+        return Err(refused(
+            TelemetryIngestRefusalReason::PinnedKeyNotAllowedHere,
+            AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, msg),
+        ));
     }
 
     // Step 9: Per-key RPM limit (fails open if counter unavailable) -> 429 + Retry-After
@@ -1709,19 +1757,24 @@ pub async fn authorize_before_body(
         if let Some(retry_after_seconds) =
             check_key_rate(rpm_limiter, &policy.ingestion_key_id, rpm_limit).await
         {
-            return Err(AuthRefusal {
-                retry_after_seconds: Some(retry_after_seconds),
-                ..AuthRefusal::simple(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    RATE_LIMITED_INGESTION_KEY_MESSAGE,
-                )
-            });
+            return Err(refused(
+                TelemetryIngestRefusalReason::KeyRequestsPerMinute,
+                AuthRefusal {
+                    retry_after_seconds: Some(retry_after_seconds),
+                    ..AuthRefusal::simple(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        RATE_LIMITED_INGESTION_KEY_MESSAGE,
+                    )
+                },
+            ));
         }
     }
 
-    // Step 10: In-memory queue shedding -> 429 + Retry-After
+    // Step 10: In-memory queue shedding -> 429 + Retry-After, counted under the signal's own
+    // surface.
     if let Some(signal) = surface.budget_signal() {
         if let Some(shed_refusal) = shedder.check_shed(&policy.project_id, signal) {
+            count_budget_refusal(surface, signal, &shed_refusal);
             return Err(AuthRefusal::from_budget(shed_refusal));
         }
     }
@@ -1734,9 +1787,11 @@ pub async fn authorize_before_body(
 }
 
 /// Runs step 12 (ingestion budget hierarchy) AFTER step 11 (body read & decompression):
-/// what the batch was counted at.
+/// what the batch was counted at. A refusal is counted under `surface`, the one the batch came
+/// by, as Node counted it.
 pub async fn authorize_budget_after_body(
     authorized: &AuthorizedIngest,
+    surface: TelemetryIngestSurface,
     signal: BudgetSignal,
     body_bytes: u64,
     budget_gate: &dyn IngestionBudgetGate,
@@ -1749,7 +1804,10 @@ pub async fn authorize_budget_after_body(
             body_bytes,
         )
         .await
-        .map_err(AuthRefusal::from_budget)?;
+        .map_err(|refusal| {
+            count_budget_refusal(surface, signal, &refusal);
+            AuthRefusal::from_budget(refusal)
+        })?;
     Ok(BatchCount {
         bytes: body_bytes,
         charge,

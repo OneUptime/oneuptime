@@ -25,6 +25,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
   INSTALLATION_HEALTH_NETWORK_WORDS,
   INSTALLATION_HEALTH_ON_CALL_PAGES,
+  INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_PROBES,
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
@@ -613,6 +614,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
         postgresMultixactWraparound:
           INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
         postgresIdleSlotFix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+        // PostgreSQL's read replica, answering, that failed reads (read_replica.rs).
+        postgresReadReplicaFallback:
+          INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
         clockSkewBehind: CLOCK_SKEW_BEHIND_WORDS,
         // The server's WhatsApp and Telegram, failing (extended_channels.rs).
         messagingChannelFailingSince:

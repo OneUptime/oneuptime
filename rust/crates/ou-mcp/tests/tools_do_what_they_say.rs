@@ -153,6 +153,7 @@ const RUN_HERE: &[&str] = &[
     "confirm_or_dismiss_insight",
     "start_code_task",
     "get_ai_outcomes",
+    "trigger_runbook",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -1093,6 +1094,46 @@ fn start_code_task_is_offered_as_a_write_of_the_closed_loop_toolset() -> TestRes
     assert!(!listed(Some(&["closed-loop"]), read_only));
     assert!(catalog
         .resolve_callable_tool("start_code_task", None, read_only)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn trigger_runbook_is_offered_as_a_write_of_the_closed_loop_and_workflows_toolsets() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("trigger_runbook")
+        .ok_or("trigger_runbook")?;
+    // `writeToolAnnotations({ openWorld: true })`.
+    assert_eq!(tool.access, McpToolAccess::Write);
+    assert!(tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Trigger Runbook");
+    assert!(!tool.annotations.read_only_hint);
+    assert!(tool.annotations.destructive_hint);
+    assert!(!tool.annotations.idempotent_hint);
+    assert!(tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["closed-loop", "workflows"]);
+    assert_eq!(
+        tool.input_schema["required"],
+        serde_json::json!(["runbookId"])
+    );
+    assert_eq!(
+        tool.input_schema["properties"]["inputs"]["additionalProperties"],
+        serde_json::json!(true)
+    );
+    // A read-only server does not offer it.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    assert!(!catalog
+        .list_tools(Some(&["closed-loop"]), read_only)
+        .iter()
+        .any(|t| t.name == "trigger_runbook"));
+    assert!(catalog
+        .resolve_callable_tool("trigger_runbook", None, read_only)
         .is_err());
     Ok(())
 }
