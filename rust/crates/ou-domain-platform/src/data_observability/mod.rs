@@ -55,6 +55,7 @@ pub mod pipeline_schedule_check;
 pub mod product_badge;
 pub mod product_check;
 pub mod product_freshness;
+pub mod product_sync;
 pub mod read_scope;
 pub mod reconciliation;
 pub mod reconciliation_compare;

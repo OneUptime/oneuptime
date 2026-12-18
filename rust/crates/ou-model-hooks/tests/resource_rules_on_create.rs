@@ -11,7 +11,7 @@ use ou_db_pg::{
     find_column, find_relation, find_table, join_table_columns, CreateBy, InteractionProps,
     PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
-use ou_model_hooks::resource_rules::{kinds_ruled_on_create, RuledResource};
+use ou_model_hooks::resource_rules::{kinds_ruled_on_create, ruled_resource, RuledResource};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
@@ -366,7 +366,7 @@ async fn every_kind_takes_its_projects_rules_when_it_is_created() -> TestResult 
     )
     .await?;
     let kinds: Vec<&RuledResource> = kinds_ruled_on_create().collect();
-    assert_eq!(kinds.len(), 27);
+    assert_eq!(kinds.len(), 26);
     for kind in kinds {
         let rules = |action: &str| format!("{}{action}Rule", kind.table);
         if kind.has_label_rules {
@@ -528,9 +528,9 @@ async fn a_hosts_rules_are_applied_together_when_it_is_created() -> TestResult {
     Ok(())
 }
 
-/// A monitor's rules say in its feed every rule that matched and what they did: the labels
-/// they added, the owners they assigned - not one its create form picked, which it has already
-/// - and the one they could not.
+/// A monitor's rules, which its own hooks apply, say in its feed every rule that matched and
+/// what they did: the labels they added, the owners they assigned - not one its create form
+/// picked, which it has already - and the one they could not.
 #[tokio::test]
 async fn a_monitors_feed_says_what_its_rules_did() -> TestResult {
     let Some((_db, pool)) = database().await? else {
@@ -565,7 +565,7 @@ async fn a_monitors_feed_says_what_its_rules_did() -> TestResult {
         .seed(&pool, "MonitorOwnerRule")
         .await?;
 
-    let monitor = kind("Monitor")?;
+    let monitor = ruled_resource("Monitor").ok_or("a monitor has no rules")?;
     let misc = object(json!({ "ownerUsers": [BO] }));
     let id = create_with(&service, "Monitor", row_of(monitor, "Checkout API"), misc).await?;
 

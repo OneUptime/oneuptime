@@ -138,7 +138,6 @@
   "Alerts go here",
   "All PVCs in this cluster with their current status.",
   "All PVs in this cluster with their current status.",
-  "All Tasks",
   "All alerts resolved",
   "All incidents resolved",
   "All nodes in this Proxmox cluster with their current resource usage.",

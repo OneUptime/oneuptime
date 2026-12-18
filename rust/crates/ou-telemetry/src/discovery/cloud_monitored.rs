@@ -101,6 +101,12 @@ pub fn canonical_cloud_resource_type(provider: &str, resource_type: &str) -> Str
     )
 }
 
+/// Whether the catalog lists this type of `provider`, whatever case it is spelled in
+/// (`getCloudResourceTypeDescriptor` is not null).
+pub fn is_catalogued_type(provider: &str, resource_type: &str) -> bool {
+    catalogued_type(provider, resource_type).is_some()
+}
+
 fn catalogued_type(provider: &str, resource_type: &str) -> Option<(&'static str, &'static str)> {
     let resource_type = trim_js(resource_type);
     TYPE_LABELS
