@@ -74,7 +74,7 @@ fn emailed_token(
         .into_iter()
         .rev()
         .find_map(|mail| mail.link.filter(|link| link.contains(page)))
-        .ok_or("no such email")?;
+        .ok_or_else(|| format!("no email links to {page}"))?;
     Ok(link.rsplit('/').next().unwrap_or_default().to_string())
 }
 
@@ -161,15 +161,6 @@ impl TestApp {
         });
 
         let store = ou_auth::testing::store(&cfg);
-        // A server whose email is set up: one that cannot send it refuses every emailed link.
-        store.set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
-            email_server_type: Some("Custom SMTP".to_string()),
-            smtp_host: Some("smtp.example.com".to_string()),
-            smtp_port: Some(587),
-            smtp_from_email: Some("noreply@example.com".to_string()),
-            smtp_from_name: Some("OneUptime".to_string()),
-            ..Default::default()
-        }));
         let challenges = Arc::new(InMemoryChallengeStore::new());
         let fetcher = Arc::new(MockFetcher::default());
         let mailer = Arc::new(InMemoryAccountMailer::new());
@@ -188,6 +179,20 @@ impl TestApp {
             sp_saml_key,
             secret,
         })
+    }
+
+    /// Sets the server's email up: a server whose email is known not to be set up refuses
+    /// every emailed link, as Node's did.
+    fn sends_email(&self) {
+        self.store
+            .set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".to_string()),
+                smtp_host: Some("smtp.example.com".to_string()),
+                smtp_port: Some(587),
+                smtp_from_email: Some("noreply@example.com".to_string()),
+                smtp_from_name: Some("OneUptime".to_string()),
+                ..Default::default()
+            }));
     }
 
     /// Waits for the work routes do once they have answered: a link written and emailed.
@@ -766,6 +771,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    app.sends_email();
     let (st, _, fp) = app
         .post_json(
             "/api/identity/forgot-password",
@@ -2033,6 +2039,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    app.sends_email();
     let (st, _, sp_fp) = app
         .post_json(
             "/status-page/forgot-password",
@@ -2964,6 +2971,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(ans, json!({ "invitation": null }));
 
     // Unknown emails on forgot-password / send-magic-link, invalid reset/verify tokens
+    app.sends_email();
     let (st, _, _) = app
         .post_json(
             "/api/identity/forgot-password",

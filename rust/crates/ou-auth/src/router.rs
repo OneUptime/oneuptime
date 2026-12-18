@@ -8403,9 +8403,14 @@ async fn email_private_password_link(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     details: &PrivateResourceDetails,
-    mut user: PrivateUserRecord,
+    user: PrivateUserRecord,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
+    // Read again: the whole record is written back, and another link may have been made for it
+    // since the answer.
+    let Some(mut user) = state.store.find_private_user_by_id(kind, &user.id).await? else {
+        return Ok(());
+    };
     let resource = &details.config;
     let token = Uuid::new_v4().to_string();
     let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
@@ -8750,9 +8755,15 @@ async fn handle_sp_send_magic_link(
 async fn email_status_page_sign_in_link(
     state: &IdentityAppState,
     details: &PrivateResourceDetails,
-    mut user: PrivateUserRecord,
+    user: PrivateUserRecord,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
+    // Read again: the whole record is written back, and another link may have been made for it
+    // since the answer.
+    let kind = PrivateResourceKind::StatusPage;
+    let Some(mut user) = state.store.find_private_user_by_id(kind, &user.id).await? else {
+        return Ok(());
+    };
     let page = &details.config;
     let token = Uuid::new_v4().to_string();
     let lifetime = ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES);

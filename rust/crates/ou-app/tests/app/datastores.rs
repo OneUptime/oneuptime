@@ -11,7 +11,7 @@ use ou_app::datastores::{
 };
 use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
-use ou_cache::{AtomicCacheBackend, LocalCacheBackend, ValkeyTls};
+use ou_cache::{AtomicCacheBackend, AttemptPace, LocalCacheBackend, PacedAttempt, ValkeyTls};
 use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
 use sqlx::postgres::{PgPoolOptions, PgSslMode};

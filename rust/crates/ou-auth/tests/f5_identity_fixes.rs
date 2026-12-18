@@ -49,10 +49,10 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
                 .await?;
             assert_eq!(status, StatusCode::OK, "{route} {email}");
             assert_eq!(body, json!({}), "{route} {email}");
+            // The link is made once the answer has gone.
+            app.settled().await?;
         }
     }
-    // The links are made once the answers have gone.
-    app.settled().await?;
     let victim = app
         .store
         .find_user_by_email("victim@example.com")
@@ -93,8 +93,8 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
             .await?;
         assert_eq!(status, StatusCode::OK, "{route}");
         assert_eq!(body, json!({}), "{route}");
+        app.settled().await?;
     }
-    app.settled().await?;
     let reader = app
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, "reader@example.com")
