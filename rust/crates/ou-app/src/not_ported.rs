@@ -471,13 +471,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Testing a destination is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-destination/test",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Testing a workspace notification rule is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",

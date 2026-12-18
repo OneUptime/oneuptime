@@ -33,6 +33,8 @@ use ou_security_connectors::transport::GuardedTransport;
 use ou_security_connectors::{
     connector, ConnectorError, ConnectorTransport, Provider, SecurityEventConnector,
 };
+use crate::security_detection::default_ssrf_policy;
+use crate::security_event_forward::send::{DestinationTransport, LiveDestinationTransport};
 use ou_workers::ExecutorDeps;
 use std::fmt;
 use std::sync::Arc;
@@ -45,6 +47,8 @@ const DEFAULT_CLUSTER: &str = "oneuptime";
 pub struct SecurityConnections {
     pub(crate) deps: ExecutorDeps,
     transport: Arc<dyn ConnectorTransport>,
+    /// The way out to the SIEMs security events are sent to, which a destination's test takes.
+    destinations: Arc<dyn DestinationTransport>,
 }
 
 impl fmt::Debug for SecurityConnections {
@@ -68,9 +72,13 @@ impl SecurityConnections {
             &mut warnings,
         );
         let user_agent = outbound_user_agent(&deps.env.app_version());
+        let destinations = Arc::new(LiveDestinationTransport {
+            policy: default_ssrf_policy(&deps),
+        });
         Self {
             deps,
             transport: Arc::new(GuardedTransport::new(block_private, user_agent)),
+            destinations,
         }
     }
 
@@ -79,6 +87,18 @@ impl SecurityConnections {
     pub fn with_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
         self.transport = transport;
         self
+    }
+
+    /// The same, sending to SIEMs through `transport`: a test's fake ones.
+    #[must_use]
+    pub fn with_destination_transport(mut self, transport: Arc<dyn DestinationTransport>) -> Self {
+        self.destinations = transport;
+        self
+    }
+
+    /// The way out to the SIEMs security events are sent to.
+    pub(crate) fn destinations(&self) -> &dyn DestinationTransport {
+        self.destinations.as_ref()
     }
 
     fn connector(

@@ -152,18 +152,29 @@ pub fn merge_secrets(
     stored: &Map<String, Value>,
     provided: &Map<String, Value>,
 ) -> Result<Map<String, Value>, String> {
+    merge_secret_values(definition.title, definition.secret_fields, stored, provided)
+}
+
+/// [`merge_secrets`] for any form whose credentials `secret_fields` describe, such as a security
+/// event destination's: the product is `title`.
+///
+/// # Errors
+///
+/// When a `null` names a credential the product does not have and none is stored under.
+pub fn merge_secret_values(
+    title: &str,
+    secret_fields: &[ConnectorField],
+    stored: &Map<String, Value>,
+    provided: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     let mut merged = stored.clone();
     for (key, value) in provided {
         match value {
             Value::Null => {
-                let is_known = definition
-                    .secret_fields
-                    .iter()
-                    .any(|field| field.key == key);
+                let is_known = secret_fields.iter().any(|field| field.key == key);
                 if !is_known && !stored.contains_key(key) {
                     return Err(format!(
-                        "Credentials contains an unknown setting \"{key}\" for {}.",
-                        definition.title
+                        "Credentials contains an unknown setting \"{key}\" for {title}."
                     ));
                 }
                 merged.remove(key);
