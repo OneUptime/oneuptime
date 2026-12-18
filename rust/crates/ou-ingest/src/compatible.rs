@@ -458,15 +458,16 @@ async fn prometheus_remote_write(
 
     // Prometheus retries a 503 with Retry-After, so the refusal is that, in
     // text, as Node's remote-write route answers it (not 429).
-    if let Some((retry, message)) = state
+    if let Some(shed) = state
         .shedding
-        .check_shed_for(&policy.project_id, IngestSignal::Metrics)
+        .check_shed_refusal(&policy.project_id, IngestSignal::Metrics)
     {
-        let retry = retry.max(1);
+        shed.count();
+        let retry = shed.retry_after_seconds.max(1);
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            message,
+            shed.message,
         )
             .into_response();
         resp.headers_mut()
@@ -503,7 +504,7 @@ async fn prometheus_remote_write(
             &headers,
             &write.request,
             proto_bytes.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::PrometheusRemoteWrite),
         )
         .await
         {
@@ -663,7 +664,7 @@ async fn loki_push(
         &headers,
         &otlp_req,
         decoded.len() as u64,
-        OverBudget::Refused,
+        OverBudget::Refused(TelemetryIngestSurface::Loki),
     )
     .await?;
 
@@ -1269,15 +1270,19 @@ async fn splunk_hec_events(
     }
     let policy = authenticate_splunk(&state, &headers).await?;
 
-    if let (Some((r_logs, _)), Some((r_metrics, _))) = (
+    // Refused when every signal it may carry is shed, counted under the first.
+    if let (Some(logs), Some(metrics)) = (
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Logs),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Logs),
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Metrics),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Metrics),
     ) {
-        return Ok(splunk_shed_response(r_logs.max(r_metrics)));
+        logs.count();
+        return Ok(splunk_shed_response(
+            logs.retry_after_seconds.max(metrics.retry_after_seconds),
+        ));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -1613,11 +1618,12 @@ async fn splunk_hec_raw(
         return Ok(ingestion_disabled_ok_response());
     }
     let policy = authenticate_splunk(&state, &headers).await?;
-    if let Some((retry, _)) = state
+    if let Some(shed) = state
         .shedding
-        .check_shed_for(&policy.project_id, IngestSignal::Logs)
+        .check_shed_refusal(&policy.project_id, IngestSignal::Logs)
     {
-        return Ok(splunk_shed_response(retry));
+        shed.count();
+        return Ok(splunk_shed_response(shed.retry_after_seconds));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -2947,10 +2953,11 @@ async fn sentry_envelope(
     )
     .await?;
 
-    if let (Some((r_traces, msg_traces)), Some(_), Some(_)) = (
+    // Refused when every signal it may carry is shed, counted under the first.
+    if let (Some(traces), Some(_), Some(_)) = (
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Traces),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Traces),
         state
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Logs),
@@ -2958,7 +2965,11 @@ async fn sentry_envelope(
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Profiles),
     ) {
-        return Err(shed_refusal_with_message(r_traces, msg_traces));
+        traces.count();
+        return Err(shed_refusal_with_message(
+            traces.retry_after_seconds,
+            traces.message,
+        ));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -2986,15 +2997,20 @@ async fn sentry_store(
         TelemetryIngestSurface::Sentry,
     )
     .await?;
-    if let (Some((r_traces, msg_traces)), Some(_)) = (
+    // Refused when every signal it may carry is shed, counted under the first.
+    if let (Some(traces), Some(_)) = (
         state
             .shedding
-            .check_shed_for(&policy.project_id, IngestSignal::Traces),
+            .check_shed_refusal(&policy.project_id, IngestSignal::Traces),
         state
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Logs),
     ) {
-        return Err(shed_refusal_with_message(r_traces, msg_traces));
+        traces.count();
+        return Err(shed_refusal_with_message(
+            traces.retry_after_seconds,
+            traces.message,
+        ));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
