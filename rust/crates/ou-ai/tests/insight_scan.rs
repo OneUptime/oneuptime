@@ -1356,3 +1356,290 @@ async fn the_profiles_lane_reads_the_profiled_services_and_files_slow_code() -> 
     assert_eq!(profiler.asked.lock().len(), asked.len());
     Ok(())
 }
+
+/// One log line as the ingest writes it.
+fn log_row(
+    project_id: Uuid,
+    service_id: Uuid,
+    severity: &str,
+    body: &str,
+    trace_id: &str,
+    attributes: Value,
+    at: DateTime<Utc>,
+) -> Value {
+    let keys: Vec<String> = attributes
+        .as_object()
+        .map(|attributes| attributes.keys().cloned().collect())
+        .unwrap_or_default();
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        "time": ch_time(at),
+        "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0),
+        "projectId": project_id.to_string(),
+        "primaryEntityId": service_id.to_string(),
+        "severityText": severity,
+        "severityNumber": if severity == "Error" { 17 } else { 9 },
+        "body": body,
+        "traceId": trace_id,
+        "attributes": attributes,
+        "attributeKeys": keys,
+        "retentionDate": "2099-01-01 00:00:00"
+    })
+}
+
+/// The Logs lane reads every service's logs and spans in ClickHouse and the services in
+/// Postgres, and files an error logged again and again, failures that write no log line, logs
+/// with no trace context and a line that floods a service's logs (#14466 finding 6): once an
+/// hour, the look claimed in the cache.
+#[tokio::test]
+async fn the_logs_lane_files_error_missing_and_noisy_logs() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_lane_project(&pool, false, false).await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableLogInsights" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let payments = seed_service(&pool, project_id, "payments").await?;
+    let edge = seed_service(&pool, project_id, "edge").await?;
+    let chatty = seed_service(&pool, project_id, "chatty").await?;
+    let now = Utc::now();
+    let mut logs = Vec::new();
+
+    // checkout: one error logged 30 times, where its code says; and 8 errors that carry an
+    // exception, which the Exceptions product groups instead.
+    for index in 0..30 {
+        logs.push(log_row(
+            project_id,
+            checkout,
+            "Error",
+            &format!(
+                "payment {} failed for order {}",
+                4700 + index,
+                Uuid::new_v4()
+            ),
+            "",
+            json!({ "code.filepath": "src/pay.ts", "code.lineno": "42", "code.function": "charge" }),
+            now - Duration::minutes(40) + Duration::seconds(index * 30),
+        ));
+    }
+    for index in 0..8 {
+        logs.push(log_row(
+            project_id,
+            checkout,
+            "Error",
+            "TypeError: cannot read properties of undefined",
+            "",
+            json!({ "exception.type": "TypeError" }),
+            now - Duration::minutes(30) + Duration::seconds(index),
+        ));
+    }
+
+    // payments: 150 lines, every one in a request of its own - none in the failed ones.
+    for index in 0..150 {
+        logs.push(log_row(
+            project_id,
+            payments,
+            "Information",
+            "charge accepted",
+            &format!("{:032x}", 90_000 + index),
+            json!({}),
+            now - Duration::minutes(50) + Duration::seconds(index * 10),
+        ));
+    }
+
+    // edge: 600 lines, none with a trace id, while it sends spans.
+    for index in 0..600 {
+        logs.push(log_row(
+            project_id,
+            edge,
+            "Information",
+            "request served",
+            "",
+            json!({}),
+            now - Duration::minutes(55) + Duration::seconds(index * 5),
+        ));
+    }
+
+    // chatty: 14,000 lines, 11,000 of them one Information message.
+    for index in 0..14_000 {
+        let body = if index % 14 < 11 {
+            format!("cache refreshed for tenant {index}")
+        } else {
+            "user signed in".to_string()
+        };
+        logs.push(log_row(
+            project_id,
+            chatty,
+            "Information",
+            &body,
+            "",
+            json!({}),
+            now - Duration::minutes(55) + Duration::milliseconds(index * 200),
+        ));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&logs).as_bytes())
+        .await?;
+
+    let mut spans = Vec::new();
+    // payments: 30 of POST /charge's 100 requests fail, saying why - and write no log line.
+    for index in 0..100 {
+        let failed = index % 10 < 3;
+        let trace_id = format!("{:032x}", 1000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: payments,
+            trace_id: &trace_id,
+            span_id: format!("charge{index}"),
+            parent_span_id: None,
+            name: "POST /charge",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(55) + Duration::seconds(index * 25),
+            duration_ms: 120,
+            status_code: if failed { 2 } else { 1 },
+            status_message: "",
+            events: if failed {
+                json!([{
+                    "name": "exception",
+                    "time": ch_time(now),
+                    "timeUnixNano": 0,
+                    "attributes": {
+                        "exception.type": "TimeoutError",
+                        "exception.message": "payment provider did not answer",
+                    },
+                }])
+            } else {
+                json!([])
+            },
+            attributes: json!({}),
+        }));
+    }
+    // edge: 150 spans.
+    for index in 0..150 {
+        let trace_id = format!("{:032x}", 7000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: edge,
+            trace_id: &trace_id,
+            span_id: format!("edge{index}"),
+            parent_span_id: None,
+            name: "GET /",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 10),
+            duration_ms: 10,
+            status_code: 1,
+            status_message: "",
+            events: json!([]),
+            attributes: json!({}),
+        }));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let claims: Arc<dyn ou_cache::AtomicCacheBackend> =
+        Arc::new(ou_cache::LocalCacheBackend::new(1000));
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::clone(&claims));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 4, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let of = |fingerprint_start: String| {
+        rows.iter()
+            .find(|row| {
+                row.try_get::<String, _>("fingerprint")
+                    .is_ok_and(|fingerprint| fingerprint.starts_with(&fingerprint_start))
+            })
+            .ok_or(format!("no {fingerprint_start} filed"))
+    };
+
+    let error = of(format!("log-error:{checkout}:"))?;
+    assert_eq!(error.try_get::<String, _>("insightType")?, "LogErrorPattern");
+    assert_eq!(
+        error.try_get::<String, _>("title")?,
+        "checkout logged \"payment <num> failed for order <uuid>\" 30 times in an hour"
+    );
+    assert_eq!(
+        error.try_get::<String, _>("fingerprint")?,
+        format!("log-error:{checkout}:payment <num> failed for order <uuid>")
+    );
+    assert_eq!(error.try_get::<String, _>("severity")?, "Medium");
+    assert_eq!(error.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        error.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = error.try_get("evidence")?;
+    assert_eq!(evidence["log"]["kind"], "Error");
+    assert_eq!(evidence["log"]["patternCount"], 30);
+    assert_eq!(evidence["log"]["errorLogCount"], 38);
+    assert_eq!(evidence["log"]["logCount"], 38);
+    assert_eq!(evidence["log"]["severities"], json!(["Error"]));
+    assert_eq!(evidence["log"]["searchText"], "failed for order");
+    assert_eq!(
+        evidence["log"]["codeLocations"],
+        json!([{ "filePath": "src/pay.ts", "functionName": "charge", "lineNumber": 42 }])
+    );
+    let detail: String = error.try_get("detailMarkdown")?;
+    assert!(detail.starts_with("**Error log in checkout**"), "{detail}");
+    assert!(
+        detail.contains("- In the last hour: 30 times, at Error"),
+        "{detail}"
+    );
+    assert!(detail.contains("- Code: `src/pay.ts:42`"), "{detail}");
+
+    let silent = of(format!("log-missing-logging:{payments}:SilentFailures:"))?;
+    assert_eq!(
+        silent.try_get::<String, _>("insightType")?,
+        "LogMissingLogging"
+    );
+    assert_eq!(
+        silent.try_get::<String, _>("title")?,
+        "POST /charge in payments fails without logging"
+    );
+    assert_eq!(silent.try_get::<String, _>("severity")?, "Medium");
+    let evidence: Value = silent.try_get("evidence")?;
+    assert_eq!(evidence["log"]["gap"], "SilentFailures");
+    assert_eq!(evidence["log"]["operationSpanCount"], 100);
+    assert_eq!(evidence["log"]["failedSpanCount"], 30);
+    assert_eq!(evidence["log"]["failedSampleSize"], 20);
+    assert_eq!(evidence["log"]["error"]["exceptionType"], "TimeoutError");
+    assert!(evidence["log"]["sampleTraceId"].is_string());
+
+    let untraced = of(format!("log-missing-logging:{edge}:NoTraceContext:"))?;
+    assert_eq!(
+        untraced.try_get::<String, _>("title")?,
+        "edge's logs carry no trace context"
+    );
+    assert_eq!(untraced.try_get::<String, _>("severity")?, "Low");
+    let evidence: Value = untraced.try_get("evidence")?;
+    assert_eq!(evidence["log"]["logCount"], 600);
+    assert_eq!(evidence["log"]["tracedLogCount"], 0);
+    assert_eq!(evidence["log"]["serviceSpanCount"], 150);
+
+    let noisy = of(format!("log-noisy:{chatty}:"))?;
+    assert_eq!(noisy.try_get::<String, _>("insightType")?, "LogNoisyPattern");
+    assert_eq!(
+        noisy.try_get::<String, _>("title")?,
+        "\"cache refreshed for tenant <num>\" is 79% of chatty's logs"
+    );
+    let evidence: Value = noisy.try_get("evidence")?;
+    assert_eq!(evidence["log"]["patternCount"], 11_000);
+    assert_eq!(evidence["log"]["patternPercent"], 78.6);
+    assert_eq!(evidence["log"]["sampledLogCount"], 14_000);
+    assert_eq!(evidence["log"]["severities"], json!(["Information"]));
+
+    // The hour's look is claimed: a second scan in the hour reads no log again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    Ok(())
+}

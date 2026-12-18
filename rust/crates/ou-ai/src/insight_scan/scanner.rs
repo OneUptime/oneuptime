@@ -24,10 +24,11 @@ use super::looks::{claim_look, LookSchedule};
 use super::profiles::ProfileHotspotDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
+use super::logs::LogLook;
 use super::traces::TraceLook;
 use super::{
-    DetectorContext, InsightCandidate, InsightDetector, TRACE_FAILING_OPERATION,
-    TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
+    DetectorContext, InsightCandidate, InsightDetector, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING,
+    LOG_NOISY_PATTERN, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
 };
 use crate::code_task::telemetry::TelemetryReads;
 use crate::insight_triage::start_waiting_triages;
@@ -52,6 +53,9 @@ pub const PROFILE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Traces lane's look: once an hour (`TELEMETRY_AI_LANES.Trace.scanEveryMinutes`).
 pub const TRACE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
+
+/// The Logs lane's look: once an hour (`TELEMETRY_AI_LANES.Log.scanEveryMinutes`).
+pub const LOG_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Exceptions lane's look: every 15 minutes, which is every scan.
 pub const EXCEPTION_LANE_LOOK: LookSchedule = LookSchedule::every(15);
@@ -88,12 +92,13 @@ impl ScannedProject {
     }
 
     /// The looks of the lanes that are on and run less often than every scan, each schedule
-    /// once (`claimDueLooks`): the Profiles and Traces lanes' hourly one.
+    /// once (`claimDueLooks`): the Profiles, Traces and Logs lanes' hourly one.
     pub fn looks(&self) -> Vec<LookSchedule> {
         let mut looks = Vec::new();
         for (on, look) in [
             (self.enable_profile_insights, PROFILE_LANE_LOOK),
             (self.enable_trace_insights, TRACE_LANE_LOOK),
+            (self.enable_log_insights, LOG_LANE_LOOK),
         ] {
             if on && !look.is_on_every_scan() && !looks.contains(&look) {
                 looks.push(look);
@@ -106,8 +111,9 @@ impl ScannedProject {
     /// `getDetectorsForProject`): AI Insights' while it is on, then each lane's while that is
     /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
     /// failing, slow and untraced operations, the three sharing one look at the project's
-    /// traces; and the Exceptions lane's AI Insights' own two and the services whose exceptions
-    /// carry no stack trace. No other lane's detectors run on this server.
+    /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
+    /// carry no stack trace; and the Logs lane's error, missing and noisy logs, the three
+    /// sharing one look at the project's logs. No other lane's detectors run on this server.
     pub fn detectors(
         &self,
         is_due: &dyn Fn(LookSchedule) -> bool,
@@ -137,6 +143,12 @@ impl ScannedProject {
                 detectors.push(Box::new(ExceptionSpikeDetector));
             }
             detectors.push(Box::new(ExceptionMissingStackTraceDetector));
+        }
+        if self.enable_log_insights && is_due(LOG_LANE_LOOK) {
+            let look = SharedLook::new(LogLook);
+            for insight_type in [LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN] {
+                detectors.push(Box::new(LookKindDetector::new(insight_type, &look)));
+            }
         }
         detectors
     }
@@ -622,6 +634,34 @@ mod tests {
                 "TraceFailingOperation",
                 "TraceSlowOperation",
                 "TraceMissingTracing"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_logs_lane_looks_once_an_hour_for_its_three_kinds() {
+        let mut logged = project(false, false, false);
+        logged.enable_log_insights = true;
+        assert!(logged.is_scanned());
+        assert_eq!(logged.looks(), vec![LOG_LANE_LOOK]);
+        assert_eq!(
+            kinds(&logged),
+            ["LogErrorPattern", "LogMissingLogging", "LogNoisyPattern"]
+        );
+        assert!(logged
+            .detectors(&|look: LookSchedule| look.is_on_every_scan())
+            .is_empty());
+        // After the Exceptions lane, as Node lists the lanes.
+        logged.enable_exception_insights = true;
+        assert_eq!(
+            kinds(&logged),
+            [
+                "NewException",
+                "ExceptionSpike",
+                "ExceptionMissingStackTrace",
+                "LogErrorPattern",
+                "LogMissingLogging",
+                "LogNoisyPattern"
             ]
         );
     }
