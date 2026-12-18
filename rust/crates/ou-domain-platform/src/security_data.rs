@@ -6,6 +6,7 @@
 //! `DataObservabilityAPI`, `DataSecurityAPI`, and `DataSourceAPI` (100,000-char
 //! query cap + <=100 serviceIds / <=100 seriesLabels narrowing).
 
+use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_connections;
 use crate::security_data_hooks::network_address_block::{
@@ -17,6 +18,7 @@ use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
 use crate::security_playbook_decision::{decide_step, StepDecision};
+use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
@@ -24,12 +26,14 @@ use crate::state::{
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions, Unserved,
+    first_refusal, refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions,
+    Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, caller_reads_in_project, PlatformError, RequestHeaders,
 };
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -779,7 +783,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-protected-entity/automatic",
-            refusing(MethodFilter::POST, &AUTOMATIC_PROTECTIONS),
+            post(automatic_protections),
         )
         .route(
             "/security-trusted-proxies/automatic",
@@ -4204,6 +4208,55 @@ static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     ],
     "Reading what OneUptime protects is not served by this OneUptime server yet.",
 );
+
+/// `SecurityProtectedEntityAPI`'s `/security-protected-entity/automatic`: what OneUptime protects
+/// of the project by itself, source by source, read as the caller reads
+/// (`SecurityProtectedAddresses.listAutomaticProtections`): a kind of record they may not read is
+/// listed as not read. Asks what Node's route asks first; a store that reads none of it answers
+/// that it is not served.
+async fn automatic_protections(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let no_params = HashMap::new();
+    if let Some(refused) = first_refusal(
+        AUTOMATIC_PROTECTIONS.checks,
+        AUTOMATIC_PROTECTIONS.envelope,
+        &state,
+        &headers,
+        &no_params,
+        &body,
+    )
+    .await
+    {
+        return refused;
+    }
+    let props = match headers.props() {
+        Ok(props) => props.clone(),
+        Err(refused) => return refused.into_response(),
+    };
+    let project_id = props.normalized_tenant_id().unwrap_or_default();
+    match state
+        .store
+        .list_automatic_protections(&project_id, &props)
+        .await
+    {
+        Ok(Some(groups)) => no_cache_json(json!({
+            "groups": groups
+                .iter()
+                .map(ProtectedAddressGroup::to_json)
+                .collect::<Vec<_>>(),
+        })),
+        Ok(None) => {
+            AUTOMATIC_PROTECTIONS
+                .answer_with_state(&state, &headers, &no_params, &body)
+                .await
+        }
+        Err(error) => error.into_response(),
+    }
+}
 
 /// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
 static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(

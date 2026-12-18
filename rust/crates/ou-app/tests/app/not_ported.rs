@@ -98,6 +98,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production reads with LiveControllerProber",
     ),
     (
+        "Reading what OneUptime protects is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Refreshing a monitor's current status is not served by this OneUptime server yet.",
         "production refreshes with StoreMonitorRefresher",
     ),

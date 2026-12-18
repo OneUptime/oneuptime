@@ -2533,6 +2533,16 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         feed_id: &str,
     ) -> StoreResult<Option<SecurityBlocklistFeedRecord>>;
+    /// What OneUptime protects of `project_id` by itself, source by source, read as `props`
+    /// reads (`SecurityProtectedAddresses.listAutomaticProtections`); `None` from a store that
+    /// reads none of it.
+    async fn list_automatic_protections(
+        &self,
+        _project_id: &str,
+        _props: &InteractionProps,
+    ) -> StoreResult<Option<Vec<crate::security_protected_addresses::ProtectedAddressGroup>>> {
+        Ok(None)
+    }
     /// `feed` held to everything its project protects as it is served
     /// (`SecurityBlocklistFeedProtection.check`), read only once a fetch is let in: its protected
     /// addresses, and whether what would protect an entry could not be read. A store that reads
