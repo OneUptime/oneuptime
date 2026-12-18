@@ -357,7 +357,12 @@ fn the_same_lesson_again_reinforces_it_merges_its_files_and_keeps_it_longer() ->
         now: later,
         ..LessonOf::default()
     })?;
-    let merged = merge_or_reinforce(&[first.clone()], second, later, MAX_LESSONS_PER_REPOSITORY);
+    let merged = merge_or_reinforce(
+        std::slice::from_ref(&first),
+        second,
+        later,
+        MAX_LESSONS_PER_REPOSITORY,
+    );
     assert!(merged.was_reinforced);
     assert_eq!(merged.lessons.len(), 1);
     assert_eq!(merged.merged.id, "lesson-1");
@@ -1005,7 +1010,7 @@ async fn lessons_are_recorded_reinforced_and_read_back_for_their_own_repository_
         human_confirmed: false,
     };
     let first = store
-        .record(PROJECT_ID, REPO_ID, &[candidate.clone()], now)
+        .record(PROJECT_ID, REPO_ID, std::slice::from_ref(&candidate), now)
         .await;
     assert_eq!((first.added_count, first.reinforced_count), (1, 0));
     let again = store.record(PROJECT_ID, REPO_ID, &[candidate], now).await;

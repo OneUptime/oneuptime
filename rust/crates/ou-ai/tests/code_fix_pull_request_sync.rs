@@ -15,7 +15,7 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use ou_ai::code_fix::ci_repair::CiRepairs;
 use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
-use ou_ai::code_fix::lessons::capture::LessonCapture;
+use ou_ai::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use ou_ai::code_fix::lessons::model::{LessonCategory, LessonSource};
 use ou_ai::code_fix::lessons::store::LessonStore;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
@@ -24,6 +24,7 @@ use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequest
 use ou_ai::GitHubApp;
 use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::UnguardedTransportForTests;
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1557,6 +1558,14 @@ async fn a_merged_pull_request_a_person_finished_teaches_its_repository_lessons(
         test_lesson.summary
     );
     assert_eq!(test_lesson.pull_request_number, Some(43));
+    // The files the person changed after OneUptime AI's last commit, compared on GitHub.
+    assert!(
+        github.reads().iter().any(|read| read.contains(
+            "/compare/aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111...bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+        )),
+        "{:?}",
+        github.reads()
+    );
     // Read with a token of the installation that reads contents, pull requests and comments.
     let learning_token = github
         .token_requests()
@@ -1589,11 +1598,10 @@ async fn a_pull_request_of_a_private_incident_teaches_nothing() -> TestResult {
     let github = FakeGitHub::default();
     let app = Arc::new(github.serve().await?);
     let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let capture = LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
+        .with_github_app(Some(Arc::clone(&app)));
     let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
-        .with_lessons(
-            LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
-                .with_github_app(Some(Arc::clone(&app))),
-        )
+        .with_lessons(capture.clone())
         .with_github_app(app);
     let repository = h.github_repository("web", INSTALLATION).await?;
     let run_id = h.run("FixFromIncident", None).await?;
@@ -1650,6 +1658,13 @@ async fn a_pull_request_of_a_private_incident_teaches_nothing() -> TestResult {
         )
         .await
         .is_empty());
+    // Skipped for the incident, failing closed - and the same once it is public again.
+    assert_eq!(
+        capture
+            .capture(id, PullRequestState::Merged, chrono::Utc::now())
+            .await,
+        CaptureOutcome::Skipped("private-or-missing-incident")
+    );
     // Nothing of the pull request was read to learn from it.
     assert!(
         !github

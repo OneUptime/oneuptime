@@ -167,15 +167,16 @@ impl RunFacts {
     }
 }
 
-fn uuid_at(row: &sqlx::postgres::PgRow, column: &str) -> Option<Uuid> {
-    row.try_get::<Option<Uuid>, _>(column).ok().flatten()
+/// A uuid column of `row`. A column that cannot be read is an error, never "none": what decides
+/// a pull request's privacy fails closed.
+fn uuid_at(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Uuid>, sqlx::Error> {
+    row.try_get::<Option<Uuid>, _>(column)
 }
 
 /// A list of ids a row keeps as JSON, lower-case.
-fn ids_at(row: &sqlx::postgres::PgRow, column: &str) -> Vec<String> {
-    row.try_get::<Option<Value>, _>(column)
-        .ok()
-        .flatten()
+fn ids_at(row: &sqlx::postgres::PgRow, column: &str) -> Result<Vec<String>, sqlx::Error> {
+    Ok(row
+        .try_get::<Option<Value>, _>(column)?
         .and_then(|value| value.as_array().cloned())
         .map(|ids| {
             ids.iter()
@@ -184,7 +185,7 @@ fn ids_at(row: &sqlx::postgres::PgRow, column: &str) -> Vec<String> {
                 .filter(|id| !id.is_empty())
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 impl LessonCapture {
@@ -224,20 +225,23 @@ impl LessonCapture {
         .bind(project_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|row| RunFacts {
-            project_id: uuid_at(&row, "projectId"),
-            run_type: row.try_get("runType").ok().flatten(),
-            code_fix_task_type: row.try_get("codeFixTaskType").ok().flatten(),
-            code_task_id: uuid_at(&row, "codeTaskId"),
-            task_context: row.try_get("taskContext").ok().flatten(),
-            carried_incident_ids: ids_at(&row, "carriedIncidentIds"),
-            carried_alert_ids: ids_at(&row, "carriedAlertIds"),
-            triggered_by_incident_id: uuid_at(&row, "triggeredByIncidentId"),
-            triggered_by_alert_id: uuid_at(&row, "triggeredByAlertId"),
-            triggered_by_security_case_id: uuid_at(&row, "triggeredBySecurityCaseId"),
-            triggered_by_data_security_issue_id: uuid_at(&row, "triggeredByDataSecurityIssueId"),
-            code_changes: row.try_get("codeChanges").ok().flatten(),
-            task_outcome: row.try_get("taskOutcome").ok().flatten(),
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(RunFacts {
+            project_id: uuid_at(&row, "projectId")?,
+            run_type: row.try_get("runType")?,
+            code_fix_task_type: row.try_get("codeFixTaskType")?,
+            code_task_id: uuid_at(&row, "codeTaskId")?,
+            task_context: row.try_get("taskContext")?,
+            carried_incident_ids: ids_at(&row, "carriedIncidentIds")?,
+            carried_alert_ids: ids_at(&row, "carriedAlertIds")?,
+            triggered_by_incident_id: uuid_at(&row, "triggeredByIncidentId")?,
+            triggered_by_alert_id: uuid_at(&row, "triggeredByAlertId")?,
+            triggered_by_security_case_id: uuid_at(&row, "triggeredBySecurityCaseId")?,
+            triggered_by_data_security_issue_id: uuid_at(&row, "triggeredByDataSecurityIssueId")?,
+            code_changes: row.try_get("codeChanges")?,
+            task_outcome: row.try_get("taskOutcome")?,
         }))
     }
 
@@ -323,17 +327,17 @@ impl LessonCapture {
         };
 
         // Eligibility (`checkPullRequestEligibility`), failing closed.
-        let Some(project_id) = uuid_at(&row, "projectId") else {
+        let Some(project_id) = uuid_at(&row, "projectId")? else {
             return Ok(CaptureOutcome::Skipped("missing-project-id"));
         };
-        let Some(repository_id) = uuid_at(&row, "codeRepositoryId") else {
+        let Some(repository_id) = uuid_at(&row, "codeRepositoryId")? else {
             return Ok(CaptureOutcome::Skipped("missing-repository-id"));
         };
-        if uuid_at(&row, "securityCaseId").is_some() {
+        if uuid_at(&row, "securityCaseId")?.is_some() {
             return Ok(CaptureOutcome::Skipped("security-case-pull-request"));
         }
         // A person's chat opened no code-fix run: never the repository's shared memory.
-        let Some(ai_run_id) = uuid_at(&row, "aiRunId") else {
+        let Some(ai_run_id) = uuid_at(&row, "aiRunId")? else {
             return Ok(CaptureOutcome::Skipped("no-codefix-run"));
         };
         let Ok(run) = self.read_run(ai_run_id, None).await else {
@@ -374,8 +378,8 @@ impl LessonCapture {
             }
             None => None,
         };
-        let mut incidents = ids_at(&row, "carriedIncidentIds");
-        let mut alerts = ids_at(&row, "carriedAlertIds");
+        let mut incidents = ids_at(&row, "carriedIncidentIds")?;
+        let mut alerts = ids_at(&row, "carriedAlertIds")?;
         run.carried(&mut incidents, &mut alerts);
         if let Some(first_turn) = &first_turn {
             first_turn.carried(&mut incidents, &mut alerts);
@@ -402,9 +406,8 @@ impl LessonCapture {
         }
 
         let Some(number) = row
-            .try_get::<Option<i64>, _>("pullRequestNumber")
-            .ok()
-            .flatten()
+            .try_get::<Option<i32>, _>("pullRequestNumber")?
+            .map(i64::from)
             .filter(|number| *number > 0)
         else {
             return Ok(CaptureOutcome::Skipped("missing-pull-request-metadata"));
