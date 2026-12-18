@@ -2900,6 +2900,7 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
  "ou-http-kit",
