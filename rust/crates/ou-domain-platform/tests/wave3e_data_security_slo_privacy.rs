@@ -282,7 +282,7 @@ impl TrialFeatureGate for NoCardOnFile {
 /// The scan's rows: its status, what it read and found, and why it stopped.
 async fn scans_of(pool: &PgPool, store_id: Uuid) -> TestResult<Vec<(String, Option<String>)>> {
     Ok(sqlx::query_as(
-        r#"SELECT "status", "message" FROM "DataSecurityScan"
+        r#"SELECT "status", "errorMessage" FROM "DataSecurityScan"
            WHERE "dataStoreId" = $1 ORDER BY "createdAt", "_id""#,
     )
     .bind(store_id)
