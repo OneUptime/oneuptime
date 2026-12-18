@@ -39,8 +39,9 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
-    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
+    DeleteBy, FailedStatement, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference,
+    UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_tz::Tz;

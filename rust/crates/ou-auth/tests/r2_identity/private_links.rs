@@ -14,6 +14,10 @@ use ou_auth::invitation_email_window::{
     InvitationEmailWindow, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
 };
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
+use ou_db_pg::private_user_invitations::{
+    InvitationDecision, PrivateUserInvitation, PrivateUserInvitations, PrivateUserResource,
+};
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
     PrivateUserRecord,
@@ -1237,3 +1241,134 @@ ou_auth::twin_tests!(
     private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed,
     private_resource_refusals_match_node_for_archived_master_password_and_sso_only,
 );
+
+/// A private user the team adds is mailed their resource's invitation (Node's
+/// `StatusPagePrivateUserService` and `PrivateUserServiceBase`): a status page's welcome, from the
+/// page's SMTP server and with its logo, and a dashboard's or a form's invitation, each with the
+/// link that sets the first password on the resource's own address. A status page mails one
+/// address once an hour; a project sends one address ten invitations an hour, the eleventh
+/// refused before anything is written.
+#[tokio::test]
+async fn a_private_user_the_team_adds_is_mailed_their_resources_invitation() -> TestResult {
+    let app = App::new()?;
+    for (kind, resource_id, public_url, logo_url, smtp_config_id) in [
+        (
+            PrivateResourceKind::StatusPage,
+            STATUS_PAGE,
+            STATUS_PAGE_URL,
+            Some("https://oneuptime.example.com/status-page-api/logo/sp".to_string()),
+            Some("smtp-1".to_string()),
+        ),
+        (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_URL, None, None),
+        (PrivateResourceKind::Form, FORM, FORM_URL, None, None),
+    ] {
+        app.store.seed_private_resource_details(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: "project-1".to_string(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                allow_magic_link_sign_in: false,
+                public_url: public_url.to_string(),
+                name: "Acme".to_string(),
+            },
+            is_archived: false,
+            has_master_password: false,
+            ip_allowlist: Vec::new(),
+            logo_url,
+            smtp_config_id,
+        });
+    }
+    let invitations = IdentityPrivateUserInvitations::new(
+        Arc::clone(&app.state.store),
+        Arc::clone(&app.state.challenges),
+        Arc::clone(&app.state.mailer),
+        Arc::clone(&app.state.message_limits),
+    );
+    for (kind, resource_id) in [
+        (PrivateUserResource::StatusPage, STATUS_PAGE),
+        (PrivateUserResource::Dashboard, DASHBOARD),
+        (PrivateUserResource::Form, FORM),
+    ] {
+        let decided = invitations
+            .decide(kind, "project-1", resource_id, ADA)
+            .await?;
+        assert!(matches!(decided, InvitationDecision::Send(_)), "{kind:?}");
+        invitations
+            .send(PrivateUserInvitation {
+                kind,
+                resource_id: resource_id.to_string(),
+                email: ADA.to_string(),
+                token: "tok en".to_string(),
+            })
+            .await;
+    }
+    let mailed = app.extended_outbox().await?;
+    let summary: Vec<(ExtendedAccountMailKind, String, String, Option<String>)> = mailed
+        .iter()
+        .map(|mail| {
+            (
+                mail.kind,
+                mail.to.clone(),
+                mail.subject.clone(),
+                mail.link.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                ExtendedAccountMailKind::StatusPageInvitation,
+                ADA.to_string(),
+                "You have been invited to Acme".to_string(),
+                Some("https://status.example.com/reset-password/tok en".to_string()),
+            ),
+            (
+                ExtendedAccountMailKind::PrivateUserInvitation,
+                ADA.to_string(),
+                "You have been invited to Acme".to_string(),
+                Some(format!("{DASHBOARD_URL}/reset-password/tok en")),
+            ),
+            (
+                ExtendedAccountMailKind::PrivateUserInvitation,
+                ADA.to_string(),
+                "You have been invited to Acme".to_string(),
+                Some(format!("{FORM_URL}&resetPasswordToken=tok%20en")),
+            ),
+        ]
+    );
+    // The status page's welcome goes from its SMTP server, with its logo.
+    let delivery = mailed[0]
+        .status_page_delivery
+        .as_ref()
+        .ok_or("status page delivery")?;
+    assert_eq!(delivery.smtp_config_id.as_deref(), Some("smtp-1"));
+    assert!(delivery.logo_url.is_some());
+    assert!(mailed[1].status_page_delivery.is_none());
+
+    // Mailed within the hour: the status page sends the address no second invitation.
+    let again = invitations
+        .decide(PrivateUserResource::StatusPage, "project-1", STATUS_PAGE, ADA)
+        .await?;
+    assert!(matches!(again, InvitationDecision::AlreadySent));
+
+    // Three invitations so far from the project to the address (the status page's, the
+    // dashboard's and the form's); seven more reach its ten an hour, and the next is refused.
+    for _ in 0..7 {
+        let decided = invitations
+            .decide(PrivateUserResource::Dashboard, "project-1", DASHBOARD, ADA)
+            .await?;
+        assert!(matches!(decided, InvitationDecision::Send(_)));
+    }
+    let refused = invitations
+        .decide(PrivateUserResource::Dashboard, "project-1", DASHBOARD, ADA)
+        .await;
+    assert!(
+        matches!(&refused, Err(ou_db_pg::DbError::TooManyRequests(message))
+            if message == &format!("Too many invitations were sent to {ADA} in the last hour. Please try again later.")),
+        "{refused:?}"
+    );
+    Ok(())
+}
