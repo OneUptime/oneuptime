@@ -213,6 +213,7 @@ impl PgMcpBackend {
             auth: self.auth_resolver.as_deref(),
             api: self.api_client.as_deref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
+            products: self.server_products.as_ref(),
         }
     }
 

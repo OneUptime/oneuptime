@@ -377,7 +377,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     // Each waits on its run route holding what Node checked before a run: #14674, #14675.
     "trigger_runbook",
     "trigger_workflow",
-    "confirm_or_dismiss_insight",
     "start_code_task",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
@@ -450,6 +449,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         "closed-loop" => matches!(
             name,
             "get_ai_investigation"
+                | "confirm_or_dismiss_insight"
                 | "list_ai_insights"
                 | "list_code_tasks"
                 | "list_auto_remediation_suggestions"
