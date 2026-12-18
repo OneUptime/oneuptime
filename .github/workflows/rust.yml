@@ -104,13 +104,16 @@ jobs:
     name: Rust Tests, Coverage & Migrate
     runs-on: ubuntu-latest
     # Every run builds the workspace cold (the cache below keeps the tools,
-    # not the target): about 12 to 17 minutes, instrumented. Then every test
-    # runs once, about 9,400 of them in 40 to 45 minutes, and the generate,
-    # migrate and backup checks take a few more. 60 minutes stopped run
-    # 49775890758 with 350 tests left to run. A test that hangs is stopped by
-    # nextest after five minutes (rust/.config/nextest.toml), so this only
-    # bounds a job that is slow throughout.
-    timeout-minutes: 90
+    # not the target), instrumented. Then every test runs once, and the
+    # generate, migrate and backup checks take a few more minutes. On
+    # 2026-12-17 that was 13.5 minutes for 678 test binaries and 30 for 11,730
+    # tests; on 2026-12-18 it was 31.5 minutes for 896 binaries, and 18,076
+    # tests at 1.2 s each, four at a time, need about 95 more: 90 minutes
+    # stopped run 50382008397 with 8,000 tests left to run (and 60 stopped
+    # run 49775890758 before). A test that hangs is stopped by nextest after
+    # five minutes (rust/.config/nextest.toml), so this only bounds a job that
+    # is slow throughout. Fewer test binaries would make it faster (#15509).
+    timeout-minutes: 240
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
