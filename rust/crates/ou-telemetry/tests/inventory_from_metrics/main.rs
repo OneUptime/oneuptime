@@ -5,6 +5,7 @@
 mod ceph;
 mod cloud_apps;
 mod cloud_resources;
+mod databases;
 mod discovery;
 mod harness;
 mod iot;

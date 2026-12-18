@@ -3,6 +3,7 @@
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
 mod admin;
+mod ai_tool_creates;
 mod approval_inbox;
 mod auth;
 mod boot;

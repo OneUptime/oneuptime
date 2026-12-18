@@ -7,8 +7,8 @@ use super::endpoint::{
     Purpose, Scope,
 };
 use super::system::{
-    is_auto_creatable, is_compatibility_version_attribute, is_known, more_specific, normalize,
-    refine_from_version,
+    display_name as engine_display_name, is_auto_creatable, is_compatibility_version_attribute,
+    is_known, more_specific, normalize, refine_from_version,
 };
 use super::text::{canonical, read, trim, Attributes};
 
@@ -36,6 +36,10 @@ pub const DATABASE_SERVER_ID_ATTRIBUTE: &str = "oneuptime.database.server.id";
 
 /// `DATABASE_AGENT_ATTRIBUTE`: the OneUptime database agent's mark.
 pub const DATABASE_AGENT_ATTRIBUTE: &str = "oneuptime.database.agent";
+
+/// `DATABASE_SERVER_FALLBACK_NAME`: what a database's telemetry is called when its resource
+/// names neither an engine nor an endpoint (a bare `oneuptime.database.server.id`).
+pub const FALLBACK_NAME: &str = "Database";
 
 /// `DATABASE_VERSION_ATTRIBUTES`.
 const VERSION_ATTRIBUTES: [&str; 5] = [
@@ -260,10 +264,119 @@ pub fn resolve_resource(
     })
 }
 
+/// `getDatabaseServerDisplayName`: what a database's telemetry is shown as - its endpoint's
+/// display name ("PostgreSQL db.prod:5432"), else its engine's; none for a database only its
+/// row's id names.
+pub fn shown_name(resolved: &ResolvedDatabase) -> Option<String> {
+    if let Some(name) = resolved
+        .display_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    (!resolved.system.is_empty()).then(|| engine_display_name(&resolved.system))
+}
+
+/// `getDatabaseEndpointForEntityKey`: the endpoint whose key the rows of a database's own
+/// telemetry carry, given the row `row_id` discovery found for it. None when the resource
+/// names a row by its id: when that row was found its key places the rows (the address
+/// reported may be another database's, or nobody's yet), and when another or none was, the
+/// rows are not provably that address's. Otherwise the endpoint: its owner's when a row was
+/// found by it, and one a row that owns it later finds when none was.
+pub fn endpoint_for_entity_key<'a>(
+    resolved: &'a ResolvedDatabase,
+    row_id: Option<&str>,
+) -> Option<&'a DatabaseEndpoint> {
+    let endpoint = resolved.endpoint.as_ref()?;
+    if let Some(linked) = &resolved.linked_server_id {
+        let row_id = row_id?;
+        if row_id.to_lowercase() == linked.to_lowercase() {
+            return None;
+        }
+    }
+    Some(endpoint)
+}
+
 /// `readDatabaseVersion`: its own version, and never the one of the engine it stands in for.
 fn version_of<'a>(attributes: &'a Attributes, system: &str) -> Option<&'a str> {
     VERSION_ATTRIBUTES
         .iter()
         .filter(|key| !is_compatibility_version_attribute(system, key))
         .find_map(|key| read(attributes, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolved(pairs: &[(&str, &str)], receiver: Option<&str>) -> Option<ResolvedDatabase> {
+        let attributes: Attributes = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        resolve_resource(&attributes, receiver)
+    }
+
+    const LINKED: &str = "66666666-6666-4666-8666-666666666666";
+    const OTHER: &str = "55555555-5555-4555-8555-555555555555";
+
+    #[test]
+    fn a_database_is_shown_by_its_endpoint_else_its_engine_else_by_nothing() {
+        let by_endpoint = resolved(
+            &[
+                ("server.address", "orders-db.example.com"),
+                ("server.port", "5432"),
+            ],
+            Some("postgresql"),
+        );
+        assert_eq!(
+            by_endpoint.as_ref().and_then(shown_name).as_deref(),
+            Some("PostgreSQL orders-db.example.com:5432")
+        );
+        let by_engine = resolved(
+            &[
+                ("oneuptime.database.server.id", LINKED),
+                ("db.system.name", "postgresql"),
+            ],
+            None,
+        );
+        assert_eq!(
+            by_engine.as_ref().and_then(shown_name).as_deref(),
+            Some("PostgreSQL")
+        );
+        let by_id = resolved(&[("oneuptime.database.server.id", LINKED)], None);
+        assert!(by_id.is_some());
+        assert_eq!(by_id.as_ref().and_then(shown_name), None);
+    }
+
+    #[test]
+    fn a_linked_batch_keys_no_endpoint_and_an_unlinked_one_keys_its_own() -> Result<(), String> {
+        let address = [
+            ("server.address", "orders-db.example.com"),
+            ("server.port", "5432"),
+        ];
+        let unlinked = resolved(&address, Some("postgresql")).ok_or("a database")?;
+        let endpoint = unlinked.endpoint.as_ref();
+        // Resolved by its endpoint, or to no row at all: the endpoint.
+        assert_eq!(endpoint_for_entity_key(&unlinked, Some(OTHER)), endpoint);
+        assert_eq!(endpoint_for_entity_key(&unlinked, None), endpoint);
+
+        let mut pairs = address.to_vec();
+        let upper = LINKED.to_uppercase();
+        pairs.push(("oneuptime.database.server.id", upper.as_str()));
+        let linked = resolved(&pairs, Some("postgresql")).ok_or("a database")?;
+        // The row it names: its key places the rows, the address keys nothing.
+        assert_eq!(endpoint_for_entity_key(&linked, Some(LINKED)), None);
+        assert_eq!(endpoint_for_entity_key(&linked, Some(&upper)), None);
+        // Another row, the endpoint's owner: the endpoint.
+        assert_eq!(endpoint_for_entity_key(&linked, Some(OTHER)), endpoint);
+        // No row: not provably anyone's.
+        assert_eq!(endpoint_for_entity_key(&linked, None), None);
+
+        let without_address =
+            resolved(&[("oneuptime.database.server.id", LINKED)], None).ok_or("a database")?;
+        assert_eq!(endpoint_for_entity_key(&without_address, Some(OTHER)), None);
+        Ok(())
+    }
 }

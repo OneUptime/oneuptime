@@ -26,6 +26,7 @@ pub mod liveness_sweeps;
 pub mod measurement_backfill;
 pub mod message_queue_discovery;
 pub mod rum;
+pub mod service_dependencies;
 pub mod telemetry_usage;
 
 use ou_workers::catalog::DomainExecutorRegistry;

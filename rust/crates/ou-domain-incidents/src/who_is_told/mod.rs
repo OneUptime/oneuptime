@@ -10,24 +10,29 @@
 //! - [`paging`]: the policies a page runs, and whom each reaches (`resolvePaging`).
 //! - [`criteria`]: what a monitor's criteria say they open, at which severity, with which
 //!   words (`getMonitorCriteria`, `pickSeverity`, `MonitorRecordText`).
-//! - [`record_rules`]: the on-call, privacy, label and owner rules of incidents and alerts,
-//!   and which match what opens.
+//! - [`record_rules`]: the on-call, privacy, label, owner, grouping and alert incident rules
+//!   of incidents and alerts, and which match what opens.
 //! - [`plans`]: what its privacy and label rules do to it.
 //! - [`owners`]: who owns it, and the owners no Created email reaches.
+//! - [`episodes`]: the episode a grouping rule opens for it, and the episode rules that tell it.
+//! - [`declarations`]: the incident an alert incident rule declares from an alert.
 //! - [`resolve`]: every monitor's chain at once (`resolveProject`).
+//! - [`reader`]: the private records the chains would open that are hidden from one caller.
 //!
-//! The resources owner and label rules inherit from other than the monitor, the incident an
-//! alert incident rule declares and the episode a grouping rule opens are the rest of the
-//! resolve, not here yet: Setup Health refuses an answer a chain would change
-//! (`setup_health::NOT_SERVED_CHAINS`) until they are.
+//! The resources owner and label rules inherit from other than the monitor are the rest of the
+//! resolve, not here yet: Setup Health refuses an answer such a rule would change
+//! (`setup_health::NOT_SERVED_INHERITED_RESOURCES`) until they are.
 
 pub mod context;
 pub mod criteria;
+pub mod declarations;
+pub mod episodes;
 pub mod levels;
 pub mod model;
 pub mod owners;
 pub mod paging;
 pub mod people;
 pub mod plans;
+pub mod reader;
 pub mod record_rules;
 pub mod resolve;

@@ -28,6 +28,7 @@ ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-markdown.workspace = true
