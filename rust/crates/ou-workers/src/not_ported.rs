@@ -141,7 +141,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -408,10 +408,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
-    not_run(
+    partial(
         "SecurityHunts:RunScheduledHunts",
         14511,
-        "Ran each hunt's query and filters on its schedule and told people about findings; the job here matched the query as plain text.",
+        "Runs each hunt's search and chips on its schedule as the person who set it, as Node did, and keeps what it found on the hunt and in its run history, but tells nobody: SecurityHunts:SendNotification is not run.",
     ),
     not_run(
         "SecurityHunts:SendNotification",

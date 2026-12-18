@@ -26,6 +26,7 @@ mod role_feed_text;
 mod roles;
 mod shift_reminder_logs;
 mod state_lists;
+mod state_on_update;
 pub(crate) mod user_overrides;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
@@ -63,6 +64,9 @@ pub use public_notes::{
 pub(crate) use records::{follow_on_props, DECLARED_BY_ALERT_INCIDENT_RULE_KEY};
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
+pub use state_on_update::{
+    STATE_CHANGED_WITH_ALERT, STATE_CHANGED_WITH_EPISODE, STATE_CHANGED_WITH_INCIDENT,
+};
 pub use user_overrides::{
     GLOBAL_USER_OVERRIDE_ADD_REFUSAL, GLOBAL_USER_OVERRIDE_DELETE_REFUSAL,
     GLOBAL_USER_OVERRIDE_EDIT_REFUSAL, USER_OVERRIDE_CONFLICT_WHAT_TO_DO,

@@ -14,7 +14,7 @@ use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_parity::normalize_cloud_provider;
 use crate::cloud_reads::aws_read::{
-    read_account, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
+    read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{load_known, read_subscriptions, AzureReadAsk};
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
@@ -341,10 +341,6 @@ async fn read_costs(
         .ok()
         .flatten()
         .unwrap_or_default();
-    // The accounts the read reached, as Node's read kept them for its lanes.
-    if !accounts.is_empty() {
-        state.insert("accounts".to_string(), json!(accounts));
-    }
     let lane = CostLane {
         deps: &costs.deps,
         clouds,
@@ -481,10 +477,16 @@ pub async fn read_single_cloud_connection(
     };
     let mut state: Option<Map<String, Value>> = None;
     if let (Some(costs), "pass" | "warn") = (costs, status.as_str()) {
+        // The accounts the sign-in reached, as Node's read kept them for its lanes. A read of
+        // resources keeps its own (an organization's: every account of it).
+        let mut read_state = pull_state_of(&row);
+        if !accounts.is_empty() {
+            read_state.insert("accounts".to_string(), json!(accounts));
+        }
         match read_costs(
             costs,
             &row,
-            pull_state_of(&row),
+            read_state,
             connection_id,
             project_id,
             &provider,
@@ -730,7 +732,7 @@ async fn run_aws_read(
         })
         .await?
     } else {
-        read_account(AwsReadAsk {
+        read_aws(AwsReadAsk {
             clouds,
             settings,
             state: &state,
