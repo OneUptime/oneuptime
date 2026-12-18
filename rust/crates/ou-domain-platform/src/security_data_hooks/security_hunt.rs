@@ -734,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_writes_the_window_from_now_and_a_stop_clears_it() {
+    fn a_start_writes_the_window_from_now_and_a_stop_clears_it() -> Result<(), String> {
         let mut data = PgRow::new();
         write_schedule_start(
             &mut data,
@@ -750,9 +750,10 @@ mod tests {
                 .and_then(Value::as_str)
                 .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
         };
-        let (Some(from), Some(next)) = (at("searchedUpToAt"), at("nextRunAt")) else {
-            panic!("the start wrote no window: {data:?}");
-        };
+        let from =
+            at("searchedUpToAt").ok_or_else(|| format!("the start wrote no window: {data:?}"))?;
+        let next =
+            at("nextRunAt").ok_or_else(|| format!("the start wrote no next run: {data:?}"))?;
         assert_eq!((next - from).num_seconds(), 24 * 3600 + 120);
         let mut stopped = row(json!({ "scheduledByUser": { "_id": MAYA } }));
         write_schedule_start(&mut stopped, None);
@@ -760,6 +761,7 @@ mod tests {
             Value::Object(stopped),
             json!({ "nextRunAt": null, "searchedUpToAt": null, "lastRunError": null, "scheduledByUserId": null })
         );
+        Ok(())
     }
 
     #[test]

@@ -7,10 +7,10 @@
 //! before, counts what its search finds in them as the person who set the schedule may read
 //! them, and keeps what it found.
 //!
-//! - [`hunt`]: schedules, time ranges, limits and words, chips, and the windows runs read.
-//! - [`search`]: the Events search and chips, compiled on the server as the page compiles them.
-//! - [`library`]: the Hunt Library's starters.
-//! - [`scheduler`]: `SecurityHunts:RunScheduledHunts`.
+//! - [`hunt`] has the schedules, time ranges, limits and words, chips, and the windows runs read.
+//! - [`search`] compiles the Events search and chips on the server as the page compiles them.
+//! - [`library`] has the Hunt Library's starters.
+//! - [`scheduler`] is the job `SecurityHunts:RunScheduledHunts`.
 //!
 //! A hunt's saves are checked and its schedule kept by its hooks
 //! (`crate::security_data_hooks::security_hunt`).

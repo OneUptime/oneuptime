@@ -332,6 +332,16 @@ impl World {
         Ok(())
     }
 
+    /// How many hunts the project keeps.
+    async fn hunt_count(&self) -> TestResult<i64> {
+        Ok(
+            sqlx::query_scalar(r#"SELECT count(*) FROM "SecurityHunt" WHERE "projectId" = $1"#)
+                .bind(self.project)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     /// The hunt's columns, as JSON.
     async fn hunt(&self, hunt: Uuid) -> TestResult<Value> {
         let row =
@@ -911,6 +921,23 @@ async fn a_hunt_is_saved_as_node_checks_it_and_its_schedule_is_oneuptime_s_to_ke
         messages::UNKNOWN_LIBRARY_HUNT
     );
 
+    // Whose access its runs read with is OneUptime's to write: a save that names it is refused.
+    let chosen = w
+        .save_hunt(
+            w.noor,
+            json!({
+                "name": "As Maya",
+                "searchQuery": "x",
+                "schedule": "Every Hour",
+                "notifyUsers": [{ "_id": w.noor.to_string() }],
+                "scheduledByUserId": w.maya.to_string(),
+            }),
+        )
+        .await;
+    assert!(chosen.is_err(), "{chosen:?}");
+    // A refused save writes nothing.
+    assert_eq!(w.hunt_count().await?, 0);
+
     // Opened by hand only, over the past week, by default; added from the library, its starter kept.
     let hunt = w
         .save_hunt(
@@ -950,6 +977,26 @@ async fn a_hunt_is_saved_as_node_checks_it_and_its_schedule_is_oneuptime_s_to_ke
         .await?
         .ok_or("searchedUpToAt")?;
     assert_eq!((next - from).num_seconds(), 6 * 3600 + 120);
+
+    // Nor may a change name whom it runs as, or its window; one its rules refuse writes nothing.
+    for sent in [
+        json!({ "scheduledByUserId": w.maya.to_string() }),
+        json!({ "searchedUpToAt": "2020-01-01T00:00:00.000Z" }),
+        json!({ "nextRunAt": "2020-01-01T00:00:00.000Z" }),
+        json!({ "searchQuery": " ", "filters": {} }),
+    ] {
+        let refused = w.change_hunt(w.noor, hunt, sent.clone()).await;
+        assert!(refused.is_err(), "{sent}: {refused:?}");
+    }
+    let unchanged = w.hunt(hunt).await?;
+    assert_eq!(
+        unchanged["scheduledByUserId"],
+        json!(w.noor.to_string()),
+        "{unchanged}"
+    );
+    assert_eq!(unchanged["searchQuery"], json!(SEARCH), "{unchanged}");
+    assert_eq!(w.moment(hunt, "nextRunAt").await?, Some(next));
+    assert_eq!(w.moment(hunt, "searchedUpToAt").await?, Some(from));
 
     // What its runs found stays when it is taken off its schedule; it runs no more, as nobody.
     sqlx::query(r#"UPDATE "SecurityHunt" SET "lastFoundEventCount" = 4 WHERE "_id" = $1"#)
