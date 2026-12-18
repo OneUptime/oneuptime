@@ -24,7 +24,7 @@ const WHATSAPP: &str = "WhatsApp";
 const EMAIL: &str = "Email";
 
 /// Nothing of theirs arrives (`ON_CALL_METHODS_UNDELIVERED_READINESS_REASON`).
-pub(super) const CANNOT_BE_REACHED: &str =
+pub(crate) const CANNOT_BE_REACHED: &str =
     "Their recent pages were not delivered - cannot be reached";
 
 /// Twilio's refusals and delivery reports that are the number's own

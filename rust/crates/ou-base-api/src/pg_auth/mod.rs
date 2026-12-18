@@ -21,7 +21,7 @@ mod standing;
 
 use crate::auth::{
     AuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, ResolvedApiKey,
-    SsoCheckStatus, UserSessionClaims,
+    SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims,
 };
 use crate::signing_key::token_signing_key;
 use async_trait::async_trait;
@@ -429,6 +429,25 @@ impl AuthResolver for PgAuthResolver {
         headers: &HeaderMap,
     ) -> Result<SsoCheckStatus, DbError> {
         self.sso_status(user_id, project_id, headers).await
+    }
+
+    async fn sso_shown(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoShown, DbError> {
+        self.sign_in_shown(user_id, project_id, headers).await
+    }
+
+    async fn is_sso_satisfied_by(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        evidence: Option<&SsoEvidence>,
+    ) -> Result<bool, DbError> {
+        self.is_evidence_satisfied(user_id, project_id, evidence)
+            .await
     }
 
     async fn get_user_global_permissions(
