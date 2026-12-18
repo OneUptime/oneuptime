@@ -98,13 +98,12 @@ pub struct PgScimStore {
     dashboard_url: String,
 }
 
-/// Full SCIM User resource row rendered with RFC 7643 attributes & metadata (`#14489` #3, #12).
+/// A status page's reader as its SCIM connection describes them: the address they sign in with,
+/// and when they were added and last changed (`StatusPageSCIM.ts`).
 #[derive(Debug, Clone)]
 pub(crate) struct PgScimUserView {
     pub(crate) record: ScimUserRecord,
-    pub(crate) external_id: Option<String>,
     pub(crate) email: String,
-    pub(crate) scim_attributes: Map<String, Value>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
 }
@@ -835,36 +834,23 @@ impl PgScimStore {
         }
     }
 
-    /// Renders a full RFC 7643 SCIM User JSON object from stored attributes + metadata (`#14489` #12).
+    /// Renders a status page's reader as an RFC 7643 SCIM User with its metadata (`#14489` #12).
     pub(crate) fn render_user_view(base_url: &str, view: &PgScimUserView) -> Value {
         let mut obj = Map::new();
         obj.insert("schemas".into(), serde_json::json!([SCIM_USER_SCHEMA]));
         obj.insert("id".into(), Value::String(view.record.id.clone()));
-        if let Some(ext) = &view.external_id {
-            obj.insert("externalId".into(), Value::String(ext.clone()));
-        }
         obj.insert(
             "userName".into(),
             Value::String(view.record.user_name.clone()),
         );
-        if let Some(name_val) = view.scim_attributes.get("name") {
-            obj.insert("name".into(), name_val.clone());
-        }
         obj.insert(
             "displayName".into(),
             Value::String(view.record.display_name.clone()),
         );
-        if let Some(emails_val) = view.scim_attributes.get("emails") {
-            obj.insert("emails".into(), emails_val.clone());
-        } else {
-            obj.insert(
-                "emails".into(),
-                serde_json::json!([{ "value": view.email, "primary": true }]),
-            );
-        }
-        if let Some(phones_val) = view.scim_attributes.get("phoneNumbers") {
-            obj.insert("phoneNumbers".into(), phones_val.clone());
-        }
+        obj.insert(
+            "emails".into(),
+            serde_json::json!([{ "value": view.email, "primary": true }]),
+        );
         obj.insert("active".into(), Value::Bool(view.record.active));
         obj.insert(
             "meta".into(),
@@ -917,9 +903,7 @@ impl PgScimStore {
                         active: true,
                         groups: BTreeSet::new(),
                     },
-                    external_id: None,
                     email,
-                    scim_attributes: Map::new(),
                     created_at,
                     updated_at,
                 })
@@ -957,9 +941,7 @@ impl PgScimStore {
                 active: true,
                 groups: BTreeSet::new(),
             },
-            external_id: None,
             email,
-            scim_attributes: Map::new(),
             created_at,
             updated_at,
         })
@@ -1079,9 +1061,7 @@ impl PgScimStore {
                 active: true,
                 groups: BTreeSet::new(),
             },
-            external_id: None,
             email,
-            scim_attributes: Map::new(),
             created_at,
             updated_at,
         })

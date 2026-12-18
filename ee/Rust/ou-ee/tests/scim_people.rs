@@ -846,3 +846,226 @@ async fn a_membership_that_could_not_be_written_fails_the_request() -> TestResul
     assert_eq!(found["totalResults"], 0);
     Ok(())
 }
+
+/// What identity providers send in shapes of their own is read as Node read it: a PATCH that
+/// sends attributes with no `Operations`, a group member named by something that is not an id,
+/// and another person's userName, which the connection keeps for that person. A member who has
+/// joined is described with their account's phone; an account this project does not manage keeps
+/// the address it signs in with.
+#[tokio::test]
+async fn what_identity_providers_send_in_their_own_shapes_is_read_as_before() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let staff = scene.team("Staff", false).await?;
+    let crew = scene.team("Crew", false).await?;
+    let ada = scene.account("Ada Lovelace", "ada@acme.test").await?;
+    let bob = scene.account("Bob", "bob@acme.test").await?;
+    sqlx::query(r#"UPDATE "User" SET "companyPhoneNumber" = '+15550100' WHERE _id = $1"#)
+        .bind(ada)
+        .execute(&scene.pool)
+        .await?;
+    for person in [ada, bob] {
+        scene.join(person, staff, true).await?;
+    }
+
+    // A member the connection never wrote is described with their account, phone included.
+    let (status, described) = scene
+        .ask(Method::GET, &format!("Users/{ada}"), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{described}");
+    assert_eq!(described["phoneNumbers"][0]["value"], json!("+15550100"));
+
+    // A PATCH of attributes with no Operations replaces them.
+    let (status, patched) = scene
+        .ask(
+            Method::PATCH,
+            &format!("Users/{bob}"),
+            Some(json!({ "userName": "bob@acme.test", "displayName": "Robert" })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["displayName"], json!("Robert"));
+
+    // A record the database turns away as another's (two writes at once) is answered as a
+    // conflict, and nothing of it is kept.
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION scim_people_race() RETURNS trigger AS $$
+           BEGIN
+             IF NEW."userName" = 'race@acme.test' THEN
+               RAISE EXCEPTION 'taken' USING ERRCODE = '23505';
+             END IF;
+             RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql;"#,
+    )
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER scim_people_race BEFORE UPDATE ON "ProjectSCIMUser"
+           FOR EACH ROW EXECUTE FUNCTION scim_people_race();"#,
+    )
+    .execute(&scene.pool)
+    .await?;
+    let race = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "race@acme.test" }] });
+    let (status, refused) = scene
+        .ask(Method::PATCH, &format!("Users/{bob}"), Some(race))
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    sqlx::query(r#"DROP TRIGGER scim_people_race ON "ProjectSCIMUser""#)
+        .execute(&scene.pool)
+        .await?;
+
+    // A record Node wrote with a name of parts alone is answered with the name formatted.
+    sqlx::query(
+        r#"UPDATE "ProjectSCIMUser"
+           SET "scimAttributes" = '{"name": {"givenName": "Bob", "familyName": "Builder"}}'::jsonb
+           WHERE "userId" = $1"#,
+    )
+    .bind(bob)
+    .execute(&scene.pool)
+    .await?;
+    let (status, described) = scene
+        .ask(Method::GET, &format!("Users/{bob}"), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{described}");
+    assert_eq!(described["name"]["formatted"], json!("Bob Builder"));
+
+    // A member named by something that is not an id is passed over; the others are added.
+    let add = json!({ "Operations": [{
+        "op": "add",
+        "path": "members",
+        "value": [{ "value": "not-an-id" }, { "value": ada.to_string() }]
+    }] });
+    let (status, answer) = scene
+        .ask(Method::PATCH, &format!("Groups/{crew}"), Some(add))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(scene.teams_of(ada).await?, ["Crew", "Staff"]);
+
+    // An account that is in another project too keeps the address it signs in with.
+    let elsewhere = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Else', $2)"#)
+        .bind(elsewhere)
+        .bind(elsewhere.to_string())
+        .execute(&scene.pool)
+        .await?;
+    let their_team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'T', $3)"#,
+    )
+    .bind(their_team)
+    .bind(elsewhere)
+    .bind(their_team.to_string())
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(elsewhere)
+    .bind(their_team)
+    .bind(ada)
+    .execute(&scene.pool)
+    .await?;
+    let (status, readdressed) = scene
+        .ask(
+            Method::PUT,
+            &format!("Users/{ada}"),
+            Some(json!({ "userName": "countess@acme.test", "active": true })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{readdressed}");
+    assert_eq!(readdressed["userName"], json!("countess@acme.test"));
+    let address: String = sqlx::query_scalar(r#"SELECT email FROM "User" WHERE _id = $1"#)
+        .bind(ada)
+        .fetch_one(&scene.pool)
+        .await?;
+    assert_eq!(address, "ada@acme.test");
+    Ok(())
+}
+
+/// A status page's connection on a project below the plan SCIM needs still takes a reader out,
+/// and changes nothing else of them (`SCIMBelowPlan`).
+#[tokio::test]
+async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult {
+    let setup = Setup {
+        is_hosted: true,
+        plan: "Free",
+        ..Setup::default()
+    };
+    let Some(scene) = Scene::new(setup).await? else {
+        return Ok(());
+    };
+    let (page, connection, reader) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Status', $3)"#,
+    )
+    .bind(page)
+    .bind(scene.project)
+    .bind(page.to_string())
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSCIM"
+           (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
+    )
+    .bind(connection)
+    .bind(scene.project)
+    .bind(page)
+    .bind(ScimConnectionConfig::hash_secret(BEARER))
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUser" (_id, version, "projectId", "statusPageId", email)
+           VALUES ($1, 1, $2, $3, 'reader@acme.test')"#,
+    )
+    .bind(reader)
+    .bind(scene.project)
+    .bind(page)
+    .execute(&scene.pool)
+    .await?;
+    let ask = |body: Value| {
+        let request = Request::builder()
+            .method(Method::PATCH)
+            .uri(format!("/status-page-scim/v2/{connection}/Users/{reader}"))
+            .header("authorization", format!("Bearer {BEARER}"))
+            .header("content-type", "application/scim+json")
+            .body(Body::from(body.to_string()));
+        let app = scene.app.clone();
+        async move { Ok::<_, Box<dyn std::error::Error>>(app.oneshot(request?).await?.status()) }
+    };
+    let rename = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "other@acme.test" }] });
+    assert_eq!(ask(rename).await?, StatusCode::PAYMENT_REQUIRED);
+    // On the plan, an address another reader of the page has is refused as the page refuses it.
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Scale' WHERE _id = $1"#)
+        .bind(scene.project)
+        .execute(&scene.pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUser" (_id, version, "projectId", "statusPageId", email)
+           VALUES ($1, 1, $2, $3, 'taken@acme.test')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .bind(page)
+    .execute(&scene.pool)
+    .await?;
+    let taken = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "taken@acme.test" }] });
+    assert_eq!(ask(taken).await?, StatusCode::BAD_REQUEST);
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Free' WHERE _id = $1"#)
+        .bind(scene.project)
+        .execute(&scene.pool)
+        .await?;
+    let out = json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] });
+    assert_eq!(ask(out).await?, StatusCode::OK);
+    let left: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "StatusPagePrivateUser" WHERE _id = $1"#)
+            .bind(reader)
+            .fetch_one(&scene.pool)
+            .await?;
+    assert_eq!(left, 0);
+    Ok(())
+}
