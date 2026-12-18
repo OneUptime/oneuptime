@@ -7620,5 +7620,10 @@
   "Grace period ended": "Grace period ended",
   "Partly sent": "Partly sent",
   "No recipients": "No recipients",
-  "People": "People"
+  "People": "People",
+  "Blocked Email Domains": "Blocked Email Domains",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.",
+  "Edit Blocked Domains": "Edit Blocked Domains",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "One domain per line, such as example.com. A change applies to the next sign-up.",
+  "No domains are blocked.": "No domains are blocked."
 }

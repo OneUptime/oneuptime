@@ -69,6 +69,7 @@ pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod text;
 pub mod tls_certificates;
+pub mod twilio_callbacks;
 pub mod update_available;
 pub mod valkey_health;
 pub mod version_util;

@@ -3,7 +3,7 @@
 //! (`Common/Server/Utils/AI/Toolbox/ProfileTools.ts`, `Server/Utils/Profile/ProfileEvidence.ts`).
 
 use chrono::{DateTime, Duration, Utc};
-use ou_analytics_api::profile_frames::{frame_origin, FrameOrigin};
+use ou_telemetry::profile_frames::{frame_origin, FrameOrigin};
 use serde_json::{json, Map, Value};
 
 use super::args::{iso, parse_date, Args, TimeRange};

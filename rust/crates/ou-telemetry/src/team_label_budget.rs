@@ -1,16 +1,22 @@
 //! What may be saved of a team's or a label's daily ingestion budget inside a project
 //! (`TelemetryIngestionTeamLabelBudgetService`): it is one team's or one label's, for good;
 //! each signal's budget is a number of GB above 0 and no more than the project's own, read as
-//! it is now; and a budget with none set would limit nothing.
+//! it is now; and a budget with none set would limit nothing. What is saved, changed or
+//! deleted applies at once to the ingest of the server that saved it, and within a minute on
+//! every other ([`crate::budget_gate::forget_project_attribution`]).
 
 use crate::auth::BudgetSignal;
-use crate::budget_gate::{format_budget_gb, gb_to_bytes, PgValkeyBudgetGate};
+use crate::budget_gate::{
+    forget_project_attribution, format_budget_gb, gb_to_bytes, PgValkeyBudgetGate,
+};
 use async_trait::async_trait;
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 /// A budget for a team and a label, or for neither (`TEAM_LABEL_BUDGET_NEEDS_ONE_TARGET`).
 pub const NEEDS_ONE_TARGET: &str =
@@ -185,26 +191,112 @@ impl ModelHooks for TeamLabelBudgetHooks {
         if clears_every_one {
             return Err(bad(NEEDS_A_BUDGET));
         }
-        if budgets.is_empty() {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let select: Map<String, Value> = [("projectId".to_string(), json!(true))]
-            .into_iter()
-            .collect();
         let rows = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &project_column())
             .await?;
+        let projects = BudgetProjects::of(&rows);
+        for project_id in &projects.0 {
+            self.refuse_above_project(project_id, &budgets).await?;
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(projects),
+        ))
+    }
+
+    /// The ingest of this server reads the project's budgets again for its next batch
+    /// (`onCreateSuccess`: `forgetProject`).
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(project_id) = created.get("projectId").and_then(relation_id::read) {
+            forget(&[project_id]);
+        }
+        Ok(created)
+    }
+
+    /// The same for the projects of the budgets it changed (`onUpdateSuccess`).
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        forget(BudgetProjects::carried(&on_update.carry_forward));
+        Ok(())
+    }
+
+    /// Holds the delete to the budgets it finds, so the projects told once it is done are
+    /// exactly those whose budgets went (`onBeforeDelete`).
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &project_column())
+            .await?;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(BudgetProjects::of(&rows)),
+        ))
+    }
+
+    /// The ingest of this server reads their projects' budgets again for its next batch
+    /// (`onDeleteSuccess`).
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        forget(BudgetProjects::carried(&on_delete.carry_forward));
+        Ok(())
+    }
+}
+
+/// A read of the budgets' projects.
+fn project_column() -> Map<String, Value> {
+    [("projectId".to_string(), json!(true))]
+        .into_iter()
+        .collect()
+}
+
+/// The projects of the budgets an update or a delete is held to, carried forward to its
+/// success hook (`carryForward`).
+#[derive(Debug, Default)]
+struct BudgetProjects(Vec<String>);
+
+impl BudgetProjects {
+    /// The projects of `rows`, each once.
+    fn of(rows: &[PgRow]) -> Self {
         let mut projects: Vec<String> = rows
             .iter()
             .filter_map(|row| row.get("projectId").and_then(relation_id::read))
             .collect();
         projects.sort();
         projects.dedup();
-        for project_id in projects {
-            self.refuse_above_project(&project_id, &budgets).await?;
-        }
-        Ok(OnUpdate::new(update_by))
+        Self(projects)
+    }
+
+    /// Those carried forward in `carried`.
+    fn carried(carried: &CarryForward) -> &[String] {
+        carried
+            .get::<Self>()
+            .map_or(&[][..], |projects| projects.0.as_slice())
+    }
+}
+
+/// The ingest of this server reads each of `projects`' budgets again for its next batch
+/// (`forgetProject`).
+fn forget(projects: &[String]) {
+    for project_id in projects {
+        forget_project_attribution(project_id);
     }
 }
 

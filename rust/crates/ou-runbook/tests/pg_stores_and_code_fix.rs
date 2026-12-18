@@ -20,7 +20,7 @@ use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
+    RunnerJobOrigin, RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
     DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -1107,6 +1107,211 @@ async fn pg_runbook_store_encrypts_and_decrypts_webhook_secret_key() -> TestResu
         reloaded.webhook_secret_key.as_deref(),
         Some(rotated.as_str())
     );
+    Ok(())
+}
+
+/// An agent registers only with a project-wide server ingestion key (`TelemetryIngest`): a
+/// browser key, which stands in public web pages, a mobile key and a key pinned to one service are
+/// refused in Node's words, on each of the three registration routes, and register nothing.
+#[tokio::test]
+async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Key Types', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("key-types-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let server = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook-key-types:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = server.router();
+    let mut keys = Vec::new();
+    for (key_type, pinned) in [
+        ("Browser", None),
+        ("Mobile", None),
+        ("Server", Some("checkout-api")),
+        ("Server", None),
+    ] {
+        let key = format!("tik-{}", Uuid::new_v4().simple());
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey"
+                 ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
+                  "secretKeyHash", "isEnabled", "keyType", "pinnedServiceName")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, TRUE, $6, $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(format!("{key_type} key"))
+        .bind(&key)
+        .bind(sha256_hex(&key))
+        .bind(key_type)
+        .bind(pinned)
+        .execute(&pool)
+        .await?;
+        keys.push(key);
+    }
+    let routes = [
+        (
+            "/kubernetes-ai-agent-ingest/register",
+            json!({ "clusterName": "key-types-prod" }),
+            "Kubernetes AI agent registration",
+            "a Kubernetes cluster",
+        ),
+        (
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": "Host", "resourceIdentifier": "key-types-01.internal" }),
+            "infrastructure AI agent registration",
+            "your infrastructure",
+        ),
+        (
+            "/host-ai-agent-ingest/register",
+            json!({ "hostName": "key-types-host" }),
+            "infrastructure AI agent registration",
+            "your infrastructure",
+        ),
+    ];
+    for (route, body, surface, reach) in &routes {
+        let refusals = [
+            format!("A browser ingestion key cannot be used for {surface}. Use a server ingestion key."),
+            format!("A mobile ingestion key cannot be used for {surface}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."),
+            format!("This telemetry ingestion key is pinned to a single service, so it cannot be used for {surface}: that grants access to {reach}, not to one service's telemetry."),
+        ];
+        for (key, refusal) in keys.iter().zip(refusals.iter()) {
+            let (status, answer) = send_json(
+                &router,
+                Method::POST,
+                route,
+                &[("x-oneuptime-token", key.as_str())],
+                body.clone(),
+            )
+            .await?;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route}: {answer}"
+            );
+            let message = answer["message"].as_str().unwrap_or_default();
+            assert!(message.starts_with(refusal.as_str()), "{route}: {message}");
+        }
+    }
+    for table in ["KubernetesAiAgent", "ResourceAiAgent"] {
+        let registered: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(registered, 0, "{table}: a refused key registers nothing");
+    }
+    // The project's unpinned server key registers each agent.
+    for (route, body, _, _) in &routes {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            route,
+            &[("x-oneuptime-token", keys[3].as_str())],
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+    Ok(())
+}
+
+/// A step that picks another project's Runner is refused at dispatch, and a Runner of one project
+/// never claims a job of another: a project's steps run only on its own Runners or a global one.
+#[tokio::test]
+async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for name in ["Runner Owner", "Other Project"] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug) VALUES (1, $1, $2) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("own-runner-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (owner, other) = (projects[0], projects[1]);
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Owner Runner', $3, 'k-owner', FALSE, TRUE)"#,
+    )
+    .bind(runner_id)
+    .bind(owner)
+    .bind(format!("owner-{}", runner_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Dispatch: the other project's step that picks this Runner is refused.
+    let refused = store
+        .resolve_step_runner(other, RunbookStepType::Bash, Some(runner_id))
+        .await?;
+    assert!(
+        matches!(&refused, StepRunnerResolution::Refused(msg) if msg.contains("picked a Runner that is not one of this project's Runners")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store
+            .resolve_step_runner(owner, RunbookStepType::Bash, Some(runner_id))
+            .await?,
+        StepRunnerResolution::Custom(runner_id)
+    );
+
+    // Claim: a job of the other project aimed at this Runner is never handed to it.
+    let job = |job_id: Uuid, project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "targetAgentId",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, 'Runbook', 's1', 'Bash', 'Pending', 'id', '{}'::jsonb, 30000, $4)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(runner_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await
+        }
+    };
+    job(Uuid::new_v4(), other).await?;
+    let claim = || {
+        store.claim_next_runner_job(
+            runner_id,
+            Some(owner),
+            false,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::Bash],
+            None,
+            Utc::now(),
+        )
+    };
+    assert!(
+        claim().await?.is_none(),
+        "another project's job is not claimed"
+    );
+    let own_job = Uuid::new_v4();
+    job(own_job, owner).await?;
+    assert_eq!(claim().await?.map(|claimed| claimed.job_id), Some(own_job));
     Ok(())
 }
 
