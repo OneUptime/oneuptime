@@ -9,6 +9,7 @@
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -45,6 +46,10 @@ pub async fn hold(pool: Option<&PgPool>, record: &WorkspaceRecord) {
     .bind(f64::from(HELD_FOR_AT_MOST_SECONDS))
     .execute(pool)
     .await;
+    count_enqueue(
+        RECORD_FOLLOW_UP_QUEUE,
+        Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+    );
     if let Err(error) = queued {
         tracing::warn!(
             record_id = %record.id,
@@ -91,7 +96,8 @@ async fn try_let_go(
     .execute(pool)
     .await?;
     if held.rows_affected() == 0 {
-        sqlx::query(
+        // Not held: queued now.
+        let queued = sqlx::query(
             r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
                VALUES ($1, $2, 'queued', $3, NOW())
                ON CONFLICT DO NOTHING"#,
@@ -100,7 +106,12 @@ async fn try_let_go(
         .bind(&payload)
         .bind(key)
         .execute(pool)
-        .await?;
+        .await;
+        count_enqueue(
+            RECORD_FOLLOW_UP_QUEUE,
+            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+        );
+        queued?;
     }
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(JOBS_AVAILABLE)
