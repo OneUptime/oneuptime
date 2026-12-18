@@ -70,6 +70,8 @@ use crate::host_checks::{
     host_check_findings, host_checks_facts, host_checks_lines, read_host_checks, HostChecksReport,
     CLUSTER_CHECK, CLUSTER_CHECKS_OVERDUE, HOST_CHECK, HOST_CHECKS_CHECK, HOST_CHECKS_OVERDUE,
 };
+use crate::network_check::NetworkCheckStore;
+use crate::network_page::network_findings;
 use crate::own_work::{
     global_runner_findings, own_checks_finding, process_started_at, read_global_runners,
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
@@ -692,6 +694,7 @@ pub struct PgInstallationHealthFindings {
     valkey_readings_key: String,
     telemetry_refusals_keys: TelemetryRefusalsKeys,
     realtime_connections_keys: RealtimeConnectionsKeys,
+    network_check: Option<NetworkCheckStore>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -743,7 +746,15 @@ impl PgInstallationHealthFindings {
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
             realtime_connections_keys: RealtimeConnectionsKeys::default(),
+            network_check: None,
         }
+    }
+
+    /// Where the last Network check is kept: Valkey, and the process that
+    /// ran it. Without one, it is read from Valkey alone.
+    pub fn with_network_check_store(mut self, store: NetworkCheckStore) -> Self {
+        self.network_check = Some(store);
+        self
     }
 
     /// Where the App servers count the live updates connections: the Node
@@ -1065,6 +1076,7 @@ impl PgInstallationHealthFindings {
             processes,
             telemetry_refusals,
             realtime_connections,
+            network_check,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1237,6 +1249,15 @@ impl PgInstallationHealthFindings {
                 };
                 Some(within_deadline(read).await)
             }),
+            // What the last Network check found (#12778): a fact read beside
+            // the checks, within the deadline, and none when it is not there.
+            Box::pin(async {
+                let store = self
+                    .network_check
+                    .clone()
+                    .unwrap_or_else(|| NetworkCheckStore::new(self.cache.clone()));
+                within_deadline(store.read(Utc::now())).await.ok().flatten()
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
@@ -1255,6 +1276,10 @@ impl PgInstallationHealthFindings {
             valkey.reachable,
         );
         self.judge_realtime_connections(&mut checks, realtime_connections);
+        // The hosts the last Network check could not reach (`networkFindings`).
+        for found in network_findings(network_check.as_ref(), self.install_kind) {
+            checks.push(found);
+        }
         let unreachable: Vec<&str> = [
             (clickhouse.reachable, "ClickHouse"),
             (valkey.reachable, "Valkey"),
