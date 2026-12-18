@@ -26,6 +26,9 @@ use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
+use ou_notifications::workspace_app_health::{
+    MicrosoftTeamsAppSettings, WorkspaceAppProblem, WorkspaceAppState,
+};
 use ou_workers::cron::HandlerError;
 use ou_workers::executors::finding_alerts::{
     self, ServerAlertChannel, ServerAlertSenders, ServerSenders, NO_MASTER_ADMIN_DEVICE,
@@ -1703,6 +1706,356 @@ async fn a_global_probe_that_stops_is_named_to_each_destination_once() -> TestRe
     );
     assert_eq!(
         server_alert_state(&pool).await?["globalProbesDisconnected"]["told"],
+        "working"
+    );
+    Ok(())
+}
+
+/// A connected global probe whose checks `Probe:UpdateBehind` found late at
+/// readings `late_for_seconds` apart, the longest-waiting one due 10 minutes
+/// before the last.
+async fn probe_late(
+    pool: &PgPool,
+    name: &str,
+    connection: &str,
+    late_for_seconds: Option<i64>,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let last = Utc::now() - Duration::seconds(30);
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "name", "key", "probeVersion", "isGlobalProbe", "connectionStatus", "slug", "lastAlive",
+                                "checksLateSince", "checksLastLateAt", "checksLastLateDueAt")
+           VALUES ($1, 1, $2, $3, '1.0.0', TRUE, $4, $5, now(), $6, $7, $8)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(Uuid::new_v4().to_string())
+    .bind(connection)
+    .bind(format!("probe-{}", Uuid::new_v4().simple()))
+    .bind(late_for_seconds.map(|seconds| last - Duration::seconds(seconds)))
+    .bind(late_for_seconds.map(|_| last))
+    .bind(late_for_seconds.map(|_| last - Duration::minutes(10)))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn the_global_probes_behind_are_read_and_told_to_each_destination() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    let eu = probe_late(&pool, "eu-west", "connected", None).await?;
+    probe_late(&pool, "us-east", "connected", None).await?;
+    // Late once only: not behind. Disconnected: never behind, Disconnected says more.
+    probe_late(&pool, "ap-south", "connected", Some(10)).await?;
+    probe_late(&pool, "old", "disconnected", Some(600)).await?;
+
+    let read = || ou_workers::probe_behind::read_global_probes_behind(&pool);
+    assert!(read().await?.is_empty());
+    // One look of the job, the global probes behind read from the server.
+    let tell = |now: chrono::DateTime<Utc>| {
+        let deps = &deps;
+        let sender = &sender;
+        async move {
+            let behind = ou_workers::probe_behind::read_global_probes_behind(&deps.pool)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.global_probes = Some(GlobalProbesCount {
+                    total: 4,
+                    reporting: 3,
+                });
+                signals.global_probes_behind = Some(behind.clone());
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+    assert_eq!(tell(now).await?, (0, Vec::new()));
+    assert_eq!(
+        server_alert_state(&pool).await?["globalProbesBehind"]["told"],
+        "working"
+    );
+
+    // eu-west's checks are found late at readings two minutes apart: behind.
+    sqlx::query(
+        r#"UPDATE "Probe" SET "checksLateSince" = now() - interval '150 seconds',
+                              "checksLastLateAt" = now() - interval '30 seconds',
+                              "checksLastLateDueAt" = now() - interval '10 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(eu)
+    .execute(&pool)
+    .await?;
+    let behind = read().await?;
+    assert_eq!(behind.len(), 1, "{behind:?}");
+    assert_eq!((behind[0].id, behind[0].work), (eu, "monitorChecks"));
+    assert!(behind[0].behind_by_ms.is_some_and(|by| by >= 9 * 60 * 1000));
+    assert_eq!(
+        tell(now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["Global probe eu-west of status.example.com is behind".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:globalProbesBehind");
+    assert!(received[0].body["words"].as_str().is_some_and(|words| words.starts_with(
+        "Global probe eu-west of status.example.com is behind: its monitors are checked less often than set. See OneUptime Health"
+    )));
+
+    // It keeps up again: told on the next look.
+    sqlx::query(
+        r#"UPDATE "Probe" SET "checksLateSince" = NULL, "checksLastLateAt" = NULL, "checksLastLateDueAt" = NULL
+           WHERE "_id" = $1"#,
+    )
+    .bind(eu)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["Global probes of status.example.com keep up again".to_string()]
+        )
+    );
+    Ok(())
+}
+
+/// The server's environment, with a Microsoft Teams app.
+fn with_teams_app() -> EnvSource {
+    EnvSource::from_pairs([
+        ("HOST", "status.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+        (
+            "MICROSOFT_TEAMS_APP_CLIENT_ID",
+            "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf",
+        ),
+        ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "a client secret"),
+        ("MICROSOFT_TEAMS_APP_TENANT_ID", "a tenant"),
+    ])
+}
+
+/// Writes the Teams app's entry, as `MicrosoftTeams:CheckApp` keeps it,
+/// learned with the settings of `env`.
+async fn teams_app_entry(pool: &PgPool, env: &EnvSource, entry: Value) -> TestResult {
+    let settings = MicrosoftTeamsAppSettings::from_lookup(|name| env.get(name).map(str::to_string));
+    let mut entry = entry;
+    entry["fingerprint"] = json!(settings.fingerprint());
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "microsoftTeamsAppHealth")
+           VALUES ($1, NOW(), NOW(), 1, $2)
+           ON CONFLICT ("_id") DO UPDATE SET "microsoftTeamsAppHealth" = $2"#,
+    )
+    .bind(Uuid::nil())
+    .bind(entry)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_teams_app_is_read_from_its_check_as_far_as_this_release_learns_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let read = |env: EnvSource| {
+        let pool = pool.clone();
+        async move {
+            read_subject_signals(&pool, None, None, &env, ServerSendingStates::default(), now)
+                .await
+                .microsoft_teams_app
+        }
+    };
+    // No Teams app: not set up, nothing to tell.
+    let none = read(EnvSource::new()).await.ok_or("read")?;
+    assert_eq!(none.state, WorkspaceAppState::NotSetUp);
+
+    // Entra refuses its expired secret; a Node release had noted the Bot
+    // Framework refusing the bot, which nothing here keeps up to date.
+    let env = with_teams_app();
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({
+            "lastSignedInAt": "2026-12-14T12:00:00.000Z",
+            "failingSince": "2026-12-16T10:00:00.000Z",
+            "lastFailedAt": "2026-12-16T11:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+            "lastCheckedAt": "2026-12-16T11:00:00.000Z",
+            "botRefusedSince": "2026-12-15T10:00:00.000Z",
+            "botRefusal": "403 BotNotRegistered",
+        }),
+    )
+    .await?;
+    let failing = read(env).await.ok_or("read")?;
+    assert_eq!(failing.state, WorkspaceAppState::Failing);
+    assert_eq!(
+        failing
+            .failures
+            .iter()
+            .map(|failure| failure.problem)
+            .collect::<Vec<_>>(),
+        vec![WorkspaceAppProblem::SecretExpired]
+    );
+    assert_eq!(
+        failing.last_worked_at.as_deref(),
+        Some("2026-12-14T12:00:00.000Z")
+    );
+
+    // Learned with another client secret: nothing known yet.
+    let rotated = EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        (
+            "MICROSOFT_TEAMS_APP_CLIENT_ID",
+            "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf",
+        ),
+        ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "a new client secret"),
+        ("MICROSOFT_TEAMS_APP_TENANT_ID", "a tenant"),
+    ]);
+    assert_eq!(
+        read(rotated).await.map(|status| status.state),
+        Some(WorkspaceAppState::Untested)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_teams_app_entra_refuses_is_told_to_each_destination_and_back() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let env = with_teams_app();
+    let deps = server(&pool, &Arc::new(Mailbox::default())).with_env(env.clone());
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    // One look of the job, the Teams app read from the server.
+    let tell = |now: chrono::DateTime<Utc>| {
+        let deps = &deps;
+        let sender = &sender;
+        async move {
+            let teams = read_subject_signals(
+                &deps.pool,
+                None,
+                None,
+                &deps.env,
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .microsoft_teams_app;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.microsoft_teams_app = teams.clone();
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+
+    // Entra signed it in at its last check: noted working, nothing told.
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({"lastSignedInAt": "2026-12-14T12:00:00.000Z", "lastCheckedAt": "2026-12-14T12:00:00.000Z"}),
+    )
+    .await?;
+    assert_eq!(tell(now).await?, (0, Vec::new()));
+    assert!(receiver.take().is_empty());
+    assert_eq!(
+        server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
+        "working"
+    );
+
+    // The check finds its client secret expired: told by push and to the destination.
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({
+            "lastSignedInAt": "2026-12-14T12:00:00.000Z",
+            "failingSince": "2026-12-16T10:00:00.000Z",
+            "lastFailedAt": "2026-12-16T10:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+            "errorDescription": "AADSTS7000222: The provided client secret keys for app 'abc' are expired.",
+            "lastCheckedAt": "2026-12-16T10:00:00.000Z",
+        }),
+    )
+    .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["The Microsoft Teams app of status.example.com stopped working".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:microsoftTeamsApp");
+    let words = received[0].body["words"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("The Microsoft Teams app of status.example.com stopped working: its client secret expired. See OneUptime Health"),
+        "{words}"
+    );
+    // Never Entra's own answer, which names the app.
+    assert!(!words.contains("AADSTS"), "{words}");
+    assert_eq!(
+        server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
+        "failing"
+    );
+
+    // A new secret, and Entra signs it in at the next check: told on the next look.
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({"lastSignedInAt": "2026-12-16T10:30:00.000Z", "lastCheckedAt": "2026-12-16T10:30:00.000Z"}),
+    )
+    .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["The Microsoft Teams app of status.example.com works again".to_string()]
+        )
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
         "working"
     );
     Ok(())

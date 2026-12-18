@@ -4113,7 +4113,10 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 8. App with NO saml_signing_key returns 404 on /saml-signing-certificate and 503 on SLO
+    // 8. An app with no configured key signs with the installation's own, made and kept in the
+    //    database by the first server that needs it (Node's `InstanceSamlSigningKeyService`):
+    //    on PostgreSQL the certificate is served and the SLO route signs; a store that keeps
+    //    none still answers 404 and 503.
     let mut no_key_cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, &app.secret);
     no_key_cfg.saml_signing_key = None;
     let no_key_state = Arc::new(IdentityAppState::new(
@@ -4131,7 +4134,14 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let keeps_a_key = app.store.postgres().is_some();
+    if keeps_a_key {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let certificate = resp.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8(certificate.to_vec())?.contains("BEGIN CERTIFICATE"));
+    } else {
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
     let resp2 = no_key_router
         .oneshot(
             Request::builder()
@@ -4139,7 +4149,12 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp2.status() == StatusCode::SERVICE_UNAVAILABLE,
+        !keeps_a_key,
+        "{}",
+        resp2.status()
+    );
 
     Ok(())
 }

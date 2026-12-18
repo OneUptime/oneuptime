@@ -32,6 +32,14 @@ use url::Url;
 
 /// SAML 2.0 protocol XML namespace.
 pub const SAML_PROTOCOL_NS: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
+
+/// Who the installation's SAML signing certificate says it is, issuer and subject alike
+/// (Node's `SAML_SIGNING_CERTIFICATE_COMMON_NAME`).
+pub const SAML_SIGNING_CERTIFICATE_COMMON_NAME: &str = "OneUptime SAML Service Provider";
+
+/// Why the installation's stored SAML signing key is not signed with (Node's
+/// `UNUSABLE_SAML_SIGNING_KEY_MESSAGE`).
+pub const UNUSABLE_SAML_SIGNING_KEY_MESSAGE: &str = "The InstanceSamlSigningKey table holds no usable SAML signing key, so OneUptime cannot sign people out of SAML identity providers. Delete its row and restart every OneUptime app to make a new key pair, then give every SAML identity provider the new signing certificate.";
 /// SAML 2.0 assertion XML namespace.
 pub const SAML2_ASSERTION_NS: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 /// SAML 1.0 assertion XML namespace (checked when counting assertions).
@@ -1768,6 +1776,20 @@ impl SamlSigningKey {
         RsaKeyPair::from_pkcs8(&self.private_key_pkcs8_der).map_err(|_| {
             AuthError::Internal("Invalid SAML signing PKCS#8 private key.".to_string())
         })
+    }
+
+    /// Whether the certificate is of this key: the public key it carries is the key's own (Node's
+    /// check of a stored key pair), so nothing is published that the key cannot sign for.
+    pub fn is_certificate_of_key(&self) -> bool {
+        use aws_lc_rs::signature::KeyPair as _;
+        let Ok(pair) = self.key_pair() else {
+            return false;
+        };
+        matches!(
+            crate::xml_dsig::extract_public_key_from_pem_cert(&self.certificate_pem),
+            Ok(crate::xml_dsig::CertPublicKey::Rsa { pkcs1_der })
+                if pkcs1_der == pair.public_key().as_ref()
+        )
     }
 }
 
