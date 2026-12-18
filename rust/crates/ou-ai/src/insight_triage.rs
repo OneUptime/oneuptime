@@ -66,11 +66,28 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - unknown: the evidence does not support a confident verdict.
 user-error and expected-denial do not apply to this finding: do not use them.";
 
+/// What the triage of slow code in a service's profiles is told it is
+/// (`PROFILE_TRIAGE_FRAMING`).
+const PROFILE_FRAMING: &str = "IMPORTANT — this is PERFORMANCE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's continuous profiles and found the function described below - part of the application's own code - taking a large or growing share of the service's time, with the numbers it computed. Your job:
+- Establish why that function costs that much: read its code with the code tools when a repository holds it, and its callers and callees with the profile tools.
+- Say whether the cost is avoidable (repeated or unnecessary work, an expensive call inside a loop, a missing cache, a slow algorithm, contention) or inherent to what the service does.
+- Recommend exactly ONE change most likely to win the time back, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code does avoidable work that a code change should remove.
+- infrastructure: the cost comes from the environment (CPU limits or throttling, garbage collector or runtime settings, a slow dependency) rather than the code.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to performance findings: do not use them.";
+
 /// What a triage is told it is, by the kind of finding (`TRIAGE_FRAMING_BY_TYPE`): the
 /// findings of the detectors that run here that have a framing of their own.
 fn framing_of(insight_type: Option<&str>) -> &'static str {
     match insight_type {
         Some(crate::insight_scan::EXCEPTION_MISSING_STACK_TRACE) => EXCEPTION_STACK_TRACE_FRAMING,
+        Some(crate::insight_scan::PROFILE_HOTSPOT) => PROFILE_FRAMING,
         _ => FRAMING,
     }
 }
@@ -646,6 +663,8 @@ mod tests {
         for other in [Some("NewException"), Some("ErrorLogSpike"), None] {
             assert_eq!(framing_of(other), FRAMING);
         }
+        assert!(framing_of(Some("ProfileHotspot"))
+            .starts_with("IMPORTANT — this is PERFORMANCE TRIAGE"));
     }
 
     #[test]

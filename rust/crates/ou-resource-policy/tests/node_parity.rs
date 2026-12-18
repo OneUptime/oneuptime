@@ -129,10 +129,40 @@ fn compare(
     );
 }
 
+/// What differs in tier, verb, targets or approval: what a type sharing the policy must agree on.
+fn compare_shape(
+    label: &str,
+    expected: &Verdict,
+    actual: &ResourceCommandPolicyResult,
+    mismatches: &mut Vec<String>,
+) {
+    if expected.tier != actual.tier.as_str()
+        || expected.verb != actual.verb
+        || expected.targets != actual.targets
+        || expected.requires_human != actual.requires_human
+    {
+        mismatches.push(format!(
+            "{label}\n    node {} {} {:?} {}\n    rust {} {} {:?} {}",
+            expected.tier,
+            expected.verb,
+            expected.targets,
+            expected.requires_human,
+            actual.tier.as_str(),
+            actual.verb,
+            actual.targets,
+            actual.requires_human
+        ));
+    }
+}
+
 fn holds_to_node(fixture_text: &str) -> TestResult {
     let fixture: Fixture = serde_json::from_str(fixture_text)?;
     let mut mismatches: Vec<String> = Vec::new();
-    for type_name in &fixture.resource_types {
+    // The fixture was written for its first resource type: that one is held to every word. A
+    // type that shares the policy (Podman with Docker) is held to the same tiers, verbs and
+    // targets; its refusals name its own agent.
+    for (position, type_name) in fixture.resource_types.iter().enumerate() {
+        let every_word = position == 0;
         let resource_type = AiResourceType::from_wire_name(type_name)
             .ok_or_else(|| format!("{} names no resource type {type_name}", fixture.tool))?;
         assert!(
@@ -151,6 +181,10 @@ fn holds_to_node(fixture_text: &str) -> TestResult {
             let argv = tokenize_resource_command(&case.command).ok();
             let result = evaluate_command(resource_type, &case.command);
             let label = format!("{type_name} {:?}", case.command);
+            if !every_word {
+                compare_shape(&label, &case.verdict, &result, &mut mismatches);
+                continue;
+            }
             compare(
                 &label,
                 &case.verdict,
@@ -208,6 +242,10 @@ fn holds_to_node(fixture_text: &str) -> TestResult {
         for case in &fixture.argvs {
             let result = evaluate_argv(resource_type, &case.argv);
             let label = format!("{type_name} argv {:?}", case.argv);
+            if !every_word {
+                compare_shape(&label, &case.verdict, &result, &mut mismatches);
+                continue;
+            }
             compare(
                 &label,
                 &case.verdict,
@@ -236,4 +274,19 @@ fn holds_to_node(fixture_text: &str) -> TestResult {
 #[test]
 fn the_host_policy_says_what_node_says() -> TestResult {
     holds_to_node(include_str!("fixtures/host.json"))
+}
+
+#[test]
+fn the_docker_engine_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/docker_engine.json"))
+}
+
+#[test]
+fn the_docker_swarm_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/docker_swarm.json"))
+}
+
+#[test]
+fn the_proxmox_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/proxmox.json"))
 }
