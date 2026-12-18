@@ -125,6 +125,35 @@ async fn read_call_status(
     Ok(row.get::<String, _>("status"))
 }
 
+/// A Sinch voice callback `body`, signed by the application `(key, secret)` at `at`.
+async fn sinch_voice(
+    app: &axum::Router,
+    body: &'static str,
+    (key, secret): (&str, &str),
+    at: &str,
+) -> Result<router_support::Reply, Box<dyn std::error::Error>> {
+    let (authorization, timestamp) = sign_sinch_voice_request(
+        "POST",
+        "/call/sinch-voice-callback",
+        body,
+        "application/json",
+        key,
+        secret,
+        at,
+    )?;
+    send(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri("/call/sinch-voice-callback")
+            .header("content-type", "application/json")
+            .header("x-timestamp", &timestamp)
+            .header("authorization", &authorization)
+            .body(Body::from(body))?,
+    )
+    .await
+}
+
 #[test]
 fn alt_provider_status_mappers_and_validators_match_node_parity() {
     assert_eq!(
@@ -812,6 +841,186 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     .await?;
     assert_eq!(sip_bad.status, StatusCode::FORBIDDEN);
 
+    Ok(())
+}
+
+/// A project's provider secret reports only on its own project's messages and calls (Node's
+/// `resolveAuthorizedAwsAccount`, `resolveAuthorizedAzureAccount`, `resolveAuthorizedSinchApp`):
+/// another project's token or application changes nothing of them and hears none of their text,
+/// while the project's own and the installation's still do.
+#[tokio::test]
+async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_messages() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "alt-cb-enc-key-0123456789abcdef".to_owned(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let (alpha, beta) = (seed_project(&pool).await?, seed_project(&pool).await?);
+    let sinch_secret_alpha = STANDARD.encode(b"sinch-secret-of-alpha-123");
+    let sinch_secret_beta = STANDARD.encode(b"sinch-secret-of-beta-4567");
+    let cfg_table = find_table("ProjectCallSMSConfig").ok_or("ProjectCallSMSConfig missing")?;
+    for (project, provider, config, secrets) in [
+        (
+            alpha,
+            "AwsEndUserMessaging",
+            json!({}),
+            json!({ "webhookVerifyToken": "aws-tok-alpha" }),
+        ),
+        (
+            beta,
+            "AwsEndUserMessaging",
+            json!({}),
+            json!({ "webhookVerifyToken": "aws-tok-beta" }),
+        ),
+        (
+            alpha,
+            "AzureCommunicationServices",
+            json!({}),
+            json!({ "webhookSecret": "az-sec-alpha" }),
+        ),
+        (
+            beta,
+            "AzureCommunicationServices",
+            json!({}),
+            json!({ "webhookSecret": "az-sec-beta" }),
+        ),
+        (
+            alpha,
+            "Sinch",
+            json!({ "applicationKey": "sinch-key-alpha" }),
+            json!({ "applicationSecret": sinch_secret_alpha }),
+        ),
+        (
+            beta,
+            "Sinch",
+            json!({ "applicationKey": "sinch-key-beta" }),
+            json!({ "applicationSecret": sinch_secret_beta }),
+        ),
+    ] {
+        let mut row: PgRow = Map::new();
+        row.insert("projectId".to_owned(), json!(project.to_string()));
+        row.insert("name".to_owned(), json!(format!("{provider} of {project}")));
+        row.insert("providerType".to_owned(), json!(provider));
+        row.insert("providerConfig".to_owned(), config);
+        row.insert("providerSecrets".to_owned(), json!(secrets.to_string()));
+        service
+            .create(cfg_table, row, &InteractionProps::root(), Vec::new())
+            .await?;
+    }
+    let state = Arc::new(
+        NotificationRouterState {
+            alt_callback_secrets: AltProviderCallbackSecrets {
+                aws_webhook_verify_tokens: vec!["aws-tok-installation".to_owned()],
+                azure_webhook_secrets: vec!["az-sec-installation".to_owned()],
+                ..AltProviderCallbackSecrets::default()
+            },
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None),
+    );
+    let app = keyed_router(Arc::clone(&state));
+    let store = PgNotificationDataStore::new(pool.clone(), Arc::clone(&service));
+    let sms_of_beta = |provider: &str, message_id: &str| NewSmsLog {
+        project_id: Some(beta.to_string()),
+        to_number: "+15550101010".to_owned(),
+        sms_text: "Beta's alert".to_owned(),
+        status: "Sent".to_owned(),
+        provider_type: Some(provider.to_owned()),
+        provider_message_id: Some(message_id.to_owned()),
+        ..NewSmsLog::default()
+    };
+
+    // AWS End User Messaging: alpha's token is refused for beta's message, which stays as it was.
+    let aws = store
+        .create_sms_log(&sms_of_beta("AwsEndUserMessaging", "aws-mid-beta"))
+        .await?;
+    let delivered = |message_id: &str| {
+        json!({
+            "Type": "Notification",
+            "Message": json!({ "eventType": "TEXT_DELIVERED", "originationMessageId": message_id })
+                .to_string()
+        })
+    };
+    let refused = post_json(
+        &app,
+        "/sms/aws-status-callback/aws-tok-alpha",
+        &delivered("aws-mid-beta"),
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(read_sms_status(&pool, &aws).await?, "Sent");
+    let own = post_json(
+        &app,
+        "/sms/aws-status-callback/aws-tok-beta",
+        &delivered("aws-mid-beta"),
+    )
+    .await?;
+    assert_eq!(own.status, StatusCode::OK);
+    assert_eq!(read_sms_status(&pool, &aws).await?, "Delivered");
+    // The installation's own token reports on any project's message.
+    let aws_2 = store
+        .create_sms_log(&sms_of_beta("AwsEndUserMessaging", "aws-mid-beta-2"))
+        .await?;
+    let installation = post_json(
+        &app,
+        "/sms/aws-status-callback/aws-tok-installation",
+        &delivered("aws-mid-beta-2"),
+    )
+    .await?;
+    assert_eq!(installation.status, StatusCode::OK);
+    assert_eq!(read_sms_status(&pool, &aws_2).await?, "Delivered");
+
+    // Azure Communication Services: alpha's secret changes nothing of beta's message.
+    let azure = store
+        .create_sms_log(&sms_of_beta("AzureCommunicationServices", "az-mid-beta"))
+        .await?;
+    let report = json!([{
+        "eventType": "Microsoft.Communication.SMSDeliveryReportReceived",
+        "data": { "messageId": "az-mid-beta", "deliveryStatus": "Delivered" }
+    }]);
+    let other = post_json(&app, "/sms/azure-acs-events/az-sec-alpha", &report).await?;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(read_sms_status(&pool, &azure).await?, "Sent");
+    let own = post_json(&app, "/sms/azure-acs-events/az-sec-beta", &report).await?;
+    assert_eq!(own.status, StatusCode::OK);
+    assert_eq!(read_sms_status(&pool, &azure).await?, "Delivered");
+
+    // Sinch: alpha's application hears nothing of beta's call and changes nothing of it.
+    let call = store
+        .create_call_log(&NewCallLog {
+            project_id: Some(beta.to_string()),
+            to_number: "+15550101010".to_owned(),
+            call_data: json!({ "message": "Beta's database is down." }),
+            status: "Calling".to_owned(),
+            provider_call_id: Some("sinch-cid-beta".to_owned()),
+            ..NewCallLog::default()
+        })
+        .await?;
+    let ace = r#"{"event":"ace","callid":"sinch-cid-beta"}"#;
+    let dice = r#"{"event":"dice","callid":"sinch-cid-beta","result":"BUSY"}"#;
+    let alpha_app = ("sinch-key-alpha", sinch_secret_alpha.as_str());
+    let beta_app = ("sinch-key-beta", sinch_secret_beta.as_str());
+    let heard = sinch_voice(&app, ace, alpha_app, "2026-12-15T00:00:00.000Z").await?;
+    assert_eq!(heard.status, StatusCode::FORBIDDEN);
+    assert!(!heard.text().contains("database is down"));
+    let ended = sinch_voice(&app, dice, alpha_app, "2026-12-15T00:00:01.000Z").await?;
+    assert_eq!(ended.status, StatusCode::FORBIDDEN);
+    assert_eq!(read_call_status(&pool, &call).await?, "Calling");
+    let heard = sinch_voice(&app, ace, beta_app, "2026-12-15T00:00:02.000Z").await?;
+    assert_eq!(heard.status, StatusCode::OK);
+    assert_eq!(
+        heard.json()?["instructions"][0]["text"],
+        "Beta's database is down."
+    );
+    let ended = sinch_voice(&app, dice, beta_app, "2026-12-15T00:00:03.000Z").await?;
+    assert_eq!(ended.status, StatusCode::OK);
+    assert_eq!(read_call_status(&pool, &call).await?, "Busy");
     Ok(())
 }
 

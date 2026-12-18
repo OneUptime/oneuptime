@@ -101,6 +101,18 @@ impl From<Option<DateTime<Utc>>> for FingerprintPart<'_> {
     }
 }
 
+impl From<Option<bool>> for FingerprintPart<'_> {
+    fn from(value: Option<bool>) -> Self {
+        value.map_or(Self::Null, Self::Bool)
+    }
+}
+
+impl From<Option<f64>> for FingerprintPart<'_> {
+    fn from(value: Option<f64>) -> Self {
+        value.map_or(Self::Null, Self::Number)
+    }
+}
+
 impl<'a> From<Option<&'a Value>> for FingerprintPart<'a> {
     fn from(value: Option<&'a Value>) -> Self {
         value.map_or(Self::Null, Self::Json)

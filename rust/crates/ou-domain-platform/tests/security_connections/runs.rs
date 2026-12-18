@@ -2,8 +2,9 @@
 //! the project's security events.
 
 use crate::support::{
-    falcon, falcon_alert, minutes_ago, okta, okta_event, server, text, Server, TestResult,
-    FALCON_SECRET, OKTA_TOKEN, OKTA_URL,
+    falcon, falcon_alert, minutes_ago, okta, okta_event, secops, secops_detection, secops_key,
+    server, text, Server, TestResult, FALCON_SECRET, OKTA_TOKEN, OKTA_URL, SECOPS_INSTANCE,
+    SECOPS_TOKEN,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_platform::security_connections::run::{RunOptions, RunType};
@@ -166,6 +167,78 @@ async fn a_due_connection_is_polled_and_what_is_new_is_stored_once() -> TestResu
         (&json!(0), &json!(2))
     );
     assert_eq!(server.events().await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_a_poll_stores_is_handed_to_the_rules_that_run_in_real_time() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let connection = server.connect_okta().await?;
+    // A rule of the project's that runs in real time, about who signs in.
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" (
+               "_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled", "isRealTime",
+               "evaluationIntervalInMinutes", "groupByField", "matchCountThreshold",
+               "shouldCreateAlert", "shouldCreateIncident", "shouldWriteDetectionFinding",
+               "shouldCreateCase", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Alice signs in', $3, true, true, 5, 'principalUser', 1,
+                     true, false, true, true, 'System', NOW(), NOW())"#,
+    )
+    .bind(rule)
+    .bind(server.project)
+    .bind("title: Alice\ndetection:\n  s: {user: alice@example.com}\n  condition: s")
+    .execute(&server.pool)
+    .await?;
+    let api = okta(vec![okta_event("A1", minutes_ago(30))]);
+    tick(&server, &server.connections(&api)).await?;
+
+    let events = server.events().await?;
+    let [event] = events.as_slice() else {
+        return Err(format!("{} events", events.len()).into());
+    };
+    // Queued for the rule, to be judged a few seconds later once ClickHouse can read the event.
+    let queued = server
+        .rows(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = 'DetectionRules:EvaluateRealTime'"#,
+        )
+        .await?;
+    let [job] = queued.as_slice() else {
+        return Err(format!("{} real-time jobs", queued.len()).into());
+    };
+    let data = &job["data"];
+    assert_eq!(data["projectId"], json!(server.project.to_string()));
+    let ids: Vec<&str> = data["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|candidate| text(candidate, "id"))
+        .collect();
+    assert_eq!(ids, [text(event, "_id")]);
+    let rules: Vec<&str> = data["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|screened| text(screened, "ruleId"))
+        .collect();
+    assert_eq!(rules, [rule.to_string()]);
+
+    // What is not stored again is not screened again.
+    server
+        .change(
+            connection,
+            r#""lastPolledAt" = NOW() - INTERVAL '5 minutes'"#,
+        )
+        .await?;
+    tick(&server, &server.connections(&api)).await?;
+    let again = server
+        .rows(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = 'DetectionRules:EvaluateRealTime'"#,
+        )
+        .await?;
+    assert_eq!(again.len(), 1);
     Ok(())
 }
 
@@ -358,8 +431,107 @@ async fn a_run_that_read_less_than_its_window_goes_on_from_there_next() -> TestR
 }
 
 #[tokio::test]
-async fn a_product_not_read_here_yet_is_said_and_its_place_kept() -> TestResult {
+async fn a_google_secops_poll_imports_its_detections_once_and_moves_on() -> TestResult {
     let server = ou_testkit::or_skip!(server().await?);
+    let key = secops_key()?;
+    let connection = server
+        .connect(
+            "google-secops",
+            json!({ "region": "us", "instanceResourceName": SECOPS_INSTANCE }),
+            json!({ "serviceAccountJson": key }),
+        )
+        .await?;
+    // Made half an hour ago, of what happened an hour before: read by when Google made it.
+    let api = secops(vec![secops_detection(
+        "de_2f9c4a6e",
+        minutes_ago(30),
+        minutes_ago(90),
+    )]);
+    let connections = server.connections(&api);
+    tick(&server, &connections).await?;
+
+    let runs = server.runs(connection).await?;
+    let [run] = runs.as_slice() else {
+        return Err(format!("{} runs", runs.len()).into());
+    };
+    assert_eq!(
+        (text(run, "type"), text(run, "status")),
+        ("poll", "success")
+    );
+    let result = &run["result"];
+    assert_eq!(
+        (&result["fetchedCount"], &result["ingestedCount"]),
+        (&json!(1), &json!(1))
+    );
+    let passes: Vec<&str> = result["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|check| text(check, "key"))
+        .filter(|key| key.starts_with("read-"))
+        .collect();
+    assert_eq!(
+        passes,
+        [
+            "read-rule-detections",
+            "read-curated-detections",
+            "read-alerts-view"
+        ]
+    );
+    let events = server.events().await?;
+    let [event] = events.as_slice() else {
+        return Err(format!("{} events", events.len()).into());
+    };
+    assert_eq!(text(event, "eventUid"), "de_2f9c4a6e");
+    assert_eq!(text(event, "className"), "Detection Finding");
+    assert_eq!(
+        (text(event, "vendorName"), text(event, "productName")),
+        ("Google", "Google SecOps")
+    );
+    assert_eq!(text(event, "severityName"), "High");
+    assert_eq!(text(event, "principalHost"), "ws-042");
+    assert_eq!(
+        event["attributes"]["oneuptime.security_connection.provider"],
+        "google-secops"
+    );
+    // Google was signed in to with the pasted key, and asked with the token it gave.
+    let requests = api.requests();
+    assert_eq!(requests[0].url, "https://oauth2.googleapis.com/token");
+    let signed = format!("Bearer {SECOPS_TOKEN}");
+    assert!(requests[1..]
+        .iter()
+        .all(|request| request.header_value("Authorization") == Some(signed.as_str())));
+    let row = server.connection(connection).await?;
+    assert_eq!(row["lastError"], Value::Null);
+    assert!(moment(&row, "lastSuccessfulPollAt")? > minutes_ago(5));
+    assert!(!run.to_string().contains("PRIVATE KEY"));
+
+    // What Google returns again is not stored again.
+    server
+        .change(
+            connection,
+            r#""lastPolledAt" = NOW() - INTERVAL '5 minutes'"#,
+        )
+        .await?;
+    tick(&server, &connections).await?;
+    let runs = server.runs(connection).await?;
+    assert_eq!(text(&runs[1], "status"), "success");
+    assert_eq!(
+        (
+            &runs[1]["result"]["ingestedCount"],
+            &runs[1]["result"]["duplicateCount"]
+        ),
+        (&json!(0), &json!(1))
+    );
+    assert_eq!(server.events().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connection_whose_settings_no_longer_pass_fails_its_runs_and_keeps_its_place(
+) -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    // A key that is no key, as one carried over from before today's rules can be.
     let connection = server
         .connect(
             "google-secops",
@@ -390,7 +562,7 @@ async fn a_product_not_read_here_yet_is_said_and_its_place_kept() -> TestResult 
     carry_out(run, json!({ "runId": queued[0]["_id"] }), 1).await?;
 
     let runs = server.runs(connection).await?;
-    let said = "Google SecOps is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.";
+    let said = "Service account JSON must contain client_email and private_key as strings.";
     assert_eq!(
         (text(&runs[0], "status"), text(&runs[0], "error")),
         ("failed", said)

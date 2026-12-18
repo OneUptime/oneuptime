@@ -2,9 +2,11 @@
 //! (OneUptime issue #6619), as Node's `NamePattern`, `NamingLookup` and `NamingRuleMatcher`
 //! (`Common/Utils/NetworkDevice/Naming`) read them: a rule that could never name a device - a
 //! pattern with a typo, a table nothing reads, a range no address is in - is refused where the
-//! person can see it.
+//! person can see it. Also what a pattern writes for a device ([`ParsedNamePattern::render`]),
+//! what a lookup table says of one ([`LookupTable`]), and whether one is in an address range.
 
 use super::scan_targets;
+use crate::network_rule_matching::scan_target_contains;
 use ou_model_hooks::js;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -120,17 +122,200 @@ fn has_control_character(value: &str) -> bool {
         .any(|unit| unit < 0x20 || (0x7f..=0x9f).contains(&unit))
 }
 
+/// One way a placeholder's value is written (`NamePatternFilterStep`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameFilter {
+    /// In capitals.
+    Upper,
+    /// In small letters.
+    Lower,
+    /// Its first characters.
+    First(usize),
+    /// Its last characters.
+    Last(usize),
+    /// Its digits alone.
+    Digits,
+    /// Without its spaces.
+    NoSpaces,
+}
+
+impl NameFilter {
+    /// `applyNameFilter`.
+    fn apply(self, value: &str) -> String {
+        match self {
+            Self::Upper => value.to_uppercase(),
+            Self::Lower => value.to_lowercase(),
+            Self::First(count) => value.chars().take(count).collect(),
+            Self::Last(count) => {
+                let skipped = value.chars().count().saturating_sub(count);
+                value.chars().skip(skipped).collect()
+            }
+            Self::Digits => value.chars().filter(char::is_ascii_digit).collect(),
+            Self::NoSpaces => value.chars().filter(|c| !js::is_space(*c)).collect(),
+        }
+    }
+}
+
+/// One piece of a name pattern (`NamePatternSegment`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameSegment {
+    /// Text, as written.
+    Text(String),
+    /// A placeholder's value, through its filters.
+    Value(&'static str, Vec<NameFilter>),
+    /// The number that makes the name unique, with its least digits.
+    Counter(u32),
+}
+
 /// What a name pattern uses, once it reads (`ParsedNamePattern`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedNamePattern {
+    /// Its pieces, in order.
+    pub segments: Vec<NameSegment>,
     /// The placeholders it uses, each once, in the order they appear.
     pub placeholders: Vec<&'static str>,
     /// The counter's width, when it has one.
     pub counter_width: Option<u32>,
 }
 
+/// What a name pattern writes of a device (`NamePatternValues`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NameValues<'a> {
+    /// The name discovery found.
+    pub discovered_name: Option<&'a str>,
+    /// Its address.
+    pub ip_address: Option<&'a str>,
+    /// Its MAC.
+    pub mac_address: Option<&'a str>,
+    /// Who made it.
+    pub vendor: Option<&'a str>,
+    /// Its site's name.
+    pub site_name: Option<&'a str>,
+    /// Its site's code.
+    pub site_code: Option<&'a str>,
+    /// What the rule's lookup table says of it.
+    pub lookup_value: Option<&'a str>,
+}
+
+impl NameValues<'_> {
+    /// `readPlaceholderValue`: empty when the device has none.
+    fn read(&self, placeholder: &str) -> String {
+        let octet = |index: usize| {
+            self.ip_address
+                .and_then(read_ipv4_octets)
+                .and_then(|octets| octets.get(index).map(u32::to_string))
+                .unwrap_or_default()
+        };
+        let text = |value: Option<&str>| value.map(clean_value).unwrap_or_default();
+        match placeholder {
+            "discoveredName" => text(self.discovered_name),
+            "ip" => text(self.ip_address),
+            "ip.1" => octet(0),
+            "ip.2" => octet(1),
+            "ip.3" => octet(2),
+            "ip.4" => octet(3),
+            "mac" => self
+                .mac_address
+                .and_then(read_mac_address_digits)
+                .unwrap_or_default(),
+            "vendor" => text(self.vendor),
+            "site" => text(self.site_name),
+            "site.code" => text(self.site_code),
+            LOOKUP_PLACEHOLDER => text(self.lookup_value),
+            _ => String::new(),
+        }
+    }
+}
+
+/// A name a pattern wrote, with the place of its number left open (`NamePatternRendering`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RenderedName {
+    /// The whole name, or what comes before its number.
+    pub prefix: String,
+    /// What comes after its number.
+    pub suffix: String,
+    /// Its number's least digits, when it has one.
+    pub counter_width: Option<u32>,
+}
+
+impl RenderedName {
+    /// The name numbered `number` (`composeName`).
+    pub fn numbered(&self, number: u32) -> String {
+        match self.counter_width {
+            None => self.prefix.clone(),
+            Some(width) => format!(
+                "{}{number:0width$}{}",
+                self.prefix,
+                self.suffix,
+                width = width as usize
+            ),
+        }
+    }
+
+    /// The number `name` has as a name of this pattern (`readNameCounter`).
+    pub fn number_of(&self, name: &str) -> Option<u32> {
+        let width = self.counter_width? as usize;
+        let name = name.to_lowercase();
+        let digits = name
+            .strip_prefix(&self.prefix.to_lowercase())?
+            .strip_suffix(&self.suffix.to_lowercase())?;
+        if digits.len() < width || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let number: u32 = digits.parse().ok()?;
+        (number >= 1 && format!("{number:0width$}") == digits).then_some(number)
+    }
+}
+
+impl ParsedNamePattern {
+    /// `renderNamePattern`: the name the pattern writes of a device, or the placeholder the
+    /// device has no value for.
+    pub fn render(&self, values: &NameValues<'_>) -> Result<RenderedName, &'static str> {
+        let (mut prefix, mut suffix) = (String::new(), String::new());
+        let mut is_after_counter = false;
+        for segment in &self.segments {
+            let piece = match segment {
+                NameSegment::Counter(_) => {
+                    is_after_counter = true;
+                    continue;
+                }
+                NameSegment::Text(text) => text.clone(),
+                NameSegment::Value(placeholder, filters) => {
+                    let value = filters
+                        .iter()
+                        .fold(values.read(placeholder), |value, filter| {
+                            filter.apply(&value)
+                        });
+                    let value = js::trim(&value);
+                    if value.is_empty() {
+                        return Err(*placeholder);
+                    }
+                    value.to_string()
+                }
+            };
+            if is_after_counter {
+                suffix.push_str(&piece);
+            } else {
+                prefix.push_str(&piece);
+            }
+        }
+        Ok(match self.counter_width {
+            None => RenderedName {
+                prefix: js::trim(&prefix).to_string(),
+                suffix: String::new(),
+                counter_width: None,
+            },
+            width => RenderedName {
+                prefix: prefix.trim_start_matches(js::is_space).to_string(),
+                suffix: suffix.trim_end_matches(js::is_space).to_string(),
+                counter_width: width,
+            },
+        })
+    }
+}
+
 /// `parseFilter`: one filter of a placeholder, or what is wrong with it.
-fn check_filter(text: &str) -> Result<(), String> {
+fn read_filter(text: &str) -> Result<NameFilter, String> {
     let piece = js::trim(text);
     let colon = piece.find(':');
     let filter_name = js::trim(colon.map_or(piece, |at| &piece[..at])).to_lowercase();
@@ -147,7 +332,12 @@ fn check_filter(text: &str) -> Result<(), String> {
                 &[("filter", piece), ("filterName", filter)],
             ));
         }
-        return Ok(());
+        return Ok(match *filter {
+            "upper" => NameFilter::Upper,
+            "lower" => NameFilter::Lower,
+            "digits" => NameFilter::Digits,
+            _ => NameFilter::NoSpaces,
+        });
     }
     let count_text = colon.map_or("", |at| &piece[at + 1..]);
     let count_digits = js::trim(count_text);
@@ -167,16 +357,15 @@ fn check_filter(text: &str) -> Result<(), String> {
             ],
         ));
     }
-    Ok(())
+    Ok(if *filter == "first" {
+        NameFilter::First(count as usize)
+    } else {
+        NameFilter::Last(count as usize)
+    })
 }
 
 /// One placeholder's insides, read (`parsePlaceholder`).
-enum Segment {
-    Value(&'static str),
-    Counter(u32),
-}
-
-fn read_placeholder(inside: &str) -> Result<Segment, String> {
+fn read_placeholder(inside: &str) -> Result<NameSegment, String> {
     let parts: Vec<&str> = inside.split('|').collect();
     let name = js::trim(parts.first().copied().unwrap_or_default());
     if name.is_empty() {
@@ -190,7 +379,7 @@ fn read_placeholder(inside: &str) -> Result<Segment, String> {
                 &[("counter", &format!("{{{lower}}}"))],
             ));
         }
-        return Ok(Segment::Counter(*width));
+        return Ok(NameSegment::Counter(*width));
     }
     let Some(placeholder) = PLACEHOLDERS
         .iter()
@@ -210,10 +399,12 @@ fn read_placeholder(inside: &str) -> Result<Segment, String> {
             ],
         ));
     };
-    for filter in &parts[1..] {
-        check_filter(filter)?;
-    }
-    Ok(Segment::Value(placeholder))
+    let filters: Result<Vec<NameFilter>, String> = parts
+        .iter()
+        .skip(1)
+        .map(|filter| read_filter(filter))
+        .collect();
+    Ok(NameSegment::Value(placeholder, filters?))
 }
 
 /// `parseNamePattern`: what the pattern uses, or what is wrong with it, in English
@@ -235,10 +426,12 @@ pub fn parse_name_pattern(pattern: Option<&Value>) -> Result<ParsedNamePattern, 
         return Err(problems::CONTROL_CHARACTER.to_string());
     }
     let mut parsed = ParsedNamePattern::default();
+    let mut text = String::new();
     let mut at = 0;
     while at < pattern.len() {
         let rest = &pattern[at..];
         if rest.starts_with("{{") || rest.starts_with("}}") {
+            text.push_str(&rest[..1]);
             at += 2;
             continue;
         }
@@ -246,6 +439,9 @@ pub fn parse_name_pattern(pattern: Option<&Value>) -> Result<ParsedNamePattern, 
             return Err(problems::STRAY_CLOSING_BRACE.to_string());
         }
         if !rest.starts_with('{') {
+            if let Some(c) = rest.chars().next() {
+                text.push(c);
+            }
             at += rest.chars().next().map_or(1, char::len_utf8);
             continue;
         }
@@ -264,20 +460,31 @@ pub fn parse_name_pattern(pattern: Option<&Value>) -> Result<ParsedNamePattern, 
             ));
         }
         let close = close.unwrap_or(rest.len());
-        match read_placeholder(&rest[1..close])? {
-            Segment::Counter(width) => {
+        let segment = read_placeholder(&rest[1..close])?;
+        match &segment {
+            NameSegment::Counter(width) => {
                 if parsed.counter_width.is_some() {
                     return Err(problems::TWO_COUNTERS.to_string());
                 }
-                parsed.counter_width = Some(width);
+                parsed.counter_width = Some(*width);
             }
-            Segment::Value(placeholder) => {
-                if !parsed.placeholders.contains(&placeholder) {
-                    parsed.placeholders.push(placeholder);
+            NameSegment::Value(placeholder, _) => {
+                if !parsed.placeholders.contains(placeholder) {
+                    parsed.placeholders.push(*placeholder);
                 }
             }
+            NameSegment::Text(_) => {}
         }
+        if !text.is_empty() {
+            parsed
+                .segments
+                .push(NameSegment::Text(std::mem::take(&mut text)));
+        }
+        parsed.segments.push(segment);
         at += close + 1;
+    }
+    if !text.is_empty() {
+        parsed.segments.push(NameSegment::Text(text));
     }
     Ok(parsed)
 }
@@ -501,6 +708,75 @@ pub fn validate_lookup_entries(
     Ok(rows)
 }
 
+/// A rule's lookup table, as it is looked up in (`NamingLookupTable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookupTable {
+    kind: &'static str,
+    values: HashMap<String, String>,
+}
+
+impl LookupTable {
+    /// `readNamingLookupTable`: the rows that read; of two with one key, the first.
+    pub fn read(kind: Option<&Value>, entries: Option<&Value>) -> Option<Self> {
+        let kind = kind?.as_str()?;
+        let (kind, _, _) = LOOKUP_KEYS.iter().find(|(name, _, _)| *name == kind)?;
+        let mut values = HashMap::new();
+        for entry in entries?.as_array()?.iter().take(MAX_NAMING_LOOKUP_ENTRIES) {
+            let key = match entry.get("key") {
+                Some(key @ (Value::String(_) | Value::Number(_))) => {
+                    normalize_lookup_key(kind, &js::to_string(key))
+                }
+                _ => None,
+            };
+            let value = entry
+                .get("value")
+                .and_then(Value::as_str)
+                .map(js::trim)
+                .filter(|value| !value.is_empty());
+            if let (Some(key), Some(value)) = (key, value) {
+                values.entry(key).or_insert_with(|| value.to_string());
+            }
+        }
+        Some(Self { kind, values })
+    }
+
+    /// `lookUpNamingValue`: what the table says of a device.
+    pub fn look_up(&self, of: &NameValues<'_>) -> Option<&str> {
+        let key = match self.kind {
+            "lastIpOctet" => read_ipv4_octets(of.ip_address?)?
+                .last()
+                .map(u32::to_string)?,
+            "ipAddress" => normalize_lookup_key(self.kind, of.ip_address?)?,
+            "macAddress" => normalize_lookup_key(self.kind, of.mac_address?)?,
+            _ => normalize_lookup_key(self.kind, of.discovered_name?)?,
+        };
+        self.values.get(&key).map(String::as_str)
+    }
+}
+
+/// The ways a MAC is written that a rule's pattern is matched against
+/// (`getMacAddressSpellings`).
+pub fn mac_address_spellings(value: Option<&str>) -> Vec<String> {
+    let Some(digits) = value.and_then(read_mac_address_digits) else {
+        return Vec::new();
+    };
+    let digits = digits.to_lowercase();
+    let grouped = |size: usize, separator: &str| {
+        digits
+            .as_bytes()
+            .chunks(size)
+            .map(|group| String::from_utf8_lossy(group).into_owned())
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    vec![grouped(2, ":"), grouped(2, "-"), grouped(4, "."), digits]
+}
+
+/// `addressIsInNamingRange`.
+pub fn is_address_in_range(address: Option<&str>, range: &str) -> bool {
+    address.is_some_and(|address| scan_target_contains(&normalize_address_range(range), address))
+}
+
 /// The problem of a pattern that uses `{lookup}` with an empty table, or a table it never uses.
 pub fn lookup_use_problem(uses_lookup: bool, rows: usize) -> Option<String> {
     match (uses_lookup, rows) {
@@ -601,6 +877,93 @@ mod tests {
             Err("A number takes no filters: write \"{nn}\" without \"|\".".to_string())
         );
         assert_eq!(parse("a\nb"), Err(problems::CONTROL_CHARACTER.to_string()));
+    }
+
+    #[test]
+    fn a_pattern_writes_a_devices_name() {
+        let values = NameValues {
+            discovered_name: Some("DMB 5 front"),
+            ip_address: Some("10.48.145.051"),
+            mac_address: Some("0005.0bb0.7ffc"),
+            vendor: Some("SICOM Systems"),
+            site_name: Some("Unit 1216"),
+            site_code: Some("1216"),
+            lookup_value: Some("MNUPLR01"),
+        };
+        let name = |pattern: &str| {
+            parse(pattern).map(|parsed| {
+                parsed
+                    .render(&values)
+                    .map(|rendered| rendered.numbered(7))
+                    .map_err(str::to_string)
+            })
+        };
+        for (pattern, written) in [
+            ("UN{site.code}{lookup}-{nn}", "UN1216MNUPLR01-07"),
+            ("{discoveredName|nospaces|upper|first:4}-{ip.4}", "DMB5-51"),
+            ("{site|digits} {{x}} {mac|last:4}", "1216 {x} 7FFC"),
+            (" {n}{vendor|lower|first:5} ", "7sicom"),
+        ] {
+            assert_eq!(name(pattern), Ok(Ok(written.to_string())), "{pattern}");
+        }
+        let nothing = NameValues::default();
+        assert_eq!(
+            parse("{site.code}-{nn}").map(|parsed| parsed.render(&nothing)),
+            Ok(Err("site.code"))
+        );
+    }
+
+    #[test]
+    fn a_names_number_is_read_back() {
+        let rendered = parse("AP-{nn}-x")
+            .map(|parsed| parsed.render(&NameValues::default()))
+            .unwrap_or(Err("pattern"));
+        let number = |name: &str| {
+            rendered
+                .as_ref()
+                .ok()
+                .and_then(|rendered| rendered.number_of(name))
+        };
+        assert_eq!(number("ap-07-X"), Some(7));
+        assert_eq!(number("AP-112-x"), Some(112));
+        assert_eq!(number("AP-007-x"), None);
+        assert_eq!(number("AP-7-x"), None);
+        assert_eq!(number("AP-00-x"), None);
+        assert_eq!(number("SW-07-x"), None);
+    }
+
+    #[test]
+    fn a_lookup_table_says_what_a_device_is() {
+        let table = |kind: &str, rows: &[(&str, &str)]| {
+            LookupTable::read(Some(&json!(kind)), Some(&rows_json(rows)))
+        };
+        let device = NameValues {
+            ip_address: Some("10.48.145.51"),
+            mac_address: Some("00:05:0B:B0:7F:FC"),
+            ..NameValues::default()
+        };
+        let by_octet = table("lastIpOctet", &[(".51", " MNUPLR01 "), ("51", "other")]);
+        assert_eq!(
+            by_octet.as_ref().and_then(|table| table.look_up(&device)),
+            Some("MNUPLR01")
+        );
+        let by_mac = table("macAddress", &[("00050bb07ffc", "POS")]);
+        assert_eq!(
+            by_mac.as_ref().and_then(|table| table.look_up(&device)),
+            Some("POS")
+        );
+        assert_eq!(table("serial", &[("1", "x")]), None);
+        assert_eq!(
+            mac_address_spellings(device.mac_address),
+            [
+                "00:05:0b:b0:7f:fc",
+                "00-05-0b-b0-7f-fc",
+                "0005.0bb0.7ffc",
+                "00050bb07ffc"
+            ]
+        );
+        assert!(is_address_in_range(device.ip_address, "10.*.*.50-60"));
+        assert!(!is_address_in_range(device.ip_address, "10.48.144.0/24"));
     }
 
     #[test]

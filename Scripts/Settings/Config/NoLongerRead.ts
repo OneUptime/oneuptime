@@ -125,11 +125,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "DATABASE_SERVER_MIN_CALLS",
-      why: "OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "DISABLE_TELEMETRY_FOR_TEST_SERVER",
       why: "The test server sends no telemetry of its own, so there is nothing to turn off.",
       lastShippedIn: "18.7.0",
@@ -531,11 +526,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
       helm: ["billing.watchedTables.volumeThreshold"],
       shipped: ["1000"],
-    },
-    {
-      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440).",
-      lastShippedIn: "18.7.0",
     },
     {
       name: "REDIS_IP_FAMILY",

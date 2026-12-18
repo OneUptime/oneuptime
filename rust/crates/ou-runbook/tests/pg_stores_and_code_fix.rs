@@ -2113,3 +2113,94 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_global_runner_takes_jobs_only_of_projects_that_use_them_and_three_of_each_at_once(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for (name, uses_global_runners) in [("Uses Global Runners", true), ("Turned Them Off", false)] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners") VALUES (1, $1, $2, $3) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("global-claim-{}", Uuid::new_v4().simple()))
+        .bind(uses_global_runners)
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (uses, turned_off) = (projects[0], projects[1]);
+    let global_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, 'Global Runner', $2, 'k-global-claim', TRUE, TRUE)"#,
+    )
+    .bind(global_id)
+    .bind(format!("global-claim-{}", global_id.simple()))
+    .execute(&pool)
+    .await?;
+    let job = |project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let job_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "runsOnGlobalRunner",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, TRUE, 'Runbook', 's1', 'JavaScript', 'Pending', 'return 1;', '{}'::jsonb, 30000, $3)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(job_id)
+        }
+    };
+    let claim = || {
+        store.claim_next_runner_job(
+            global_id,
+            None,
+            true,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::JavaScript],
+            None,
+            Utc::now(),
+        )
+    };
+
+    // A step of a project that turned global Runners off is never handed to one, also when it
+    // was made before.
+    let waiting = job(turned_off).await?;
+    assert!(claim().await?.is_none());
+
+    // A project that uses them has at most three of its steps on global Runners at once.
+    for _ in 0..5 {
+        job(uses).await?;
+    }
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        taken.push(claim().await?.ok_or("a step to take")?.job_id);
+    }
+    assert!(
+        claim().await?.is_none(),
+        "a fourth step of one project waits"
+    );
+    sqlx::query(r#"UPDATE "RunnerJob" SET "status" = 'Completed' WHERE "_id" = $1"#)
+        .bind(taken[0])
+        .execute(&pool)
+        .await?;
+    assert!(claim().await?.is_some(), "a step that ended makes room");
+
+    let (status,): (String,) =
+        sqlx::query_as(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(waiting)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Pending");
+    Ok(())
+}

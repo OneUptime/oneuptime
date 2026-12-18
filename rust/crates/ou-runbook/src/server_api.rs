@@ -18,7 +18,7 @@ use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
 use crate::linked_records::{Linked, LinkedRecords};
 use crate::pg_store::{
-    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
+    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key, sha256_hex,
     AiAgentTable, CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
     DATABASE_SERVER_RESOURCE_TYPE,
 };
@@ -242,7 +242,7 @@ pub struct RegisteredKubernetesAiAgent {
     pub project_id: Uuid,
     /// Cluster name / identifier.
     pub cluster_identifier: String,
-    /// Secret agent key.
+    /// The SHA-256 hex digest of the agent's key (`keyHash`): the key itself is never kept.
     pub key: String,
     /// Connection status.
     pub connection_status: RunnerConnectionStatus,
@@ -280,7 +280,7 @@ pub struct RegisteredResourceAiAgent {
     pub resource_identifier: String,
     /// Human-readable resource name.
     pub resource_name: String,
-    /// Secret agent key.
+    /// The SHA-256 hex digest of the agent's key (`keyHash`): the key itself is never kept.
     pub key: String,
     /// Connection status.
     pub connection_status: RunnerConnectionStatus,
@@ -1088,36 +1088,72 @@ impl RunbookServerState {
         Ok(self.engine.get_execution(id))
     }
 
-    /// Reads a Runner from PostgreSQL (if configured), falling back to memory.
+    /// Reads a Runner from PostgreSQL (if configured), falling back to memory only while
+    /// PostgreSQL cannot be read: a Runner PostgreSQL no longer holds - deleted - is forgotten
+    /// here too, so its key stops working at once on every server process.
     async fn load_runner(&self, runner_id: Uuid) -> Option<RegisteredRunner> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(runner)) = store.get_runner(runner_id).await {
-                self.runners.write().insert(runner.id, runner.clone());
-                return Some(runner);
+            match store.get_runner(runner_id).await {
+                Ok(Some(runner)) => {
+                    self.runners.write().insert(runner.id, runner.clone());
+                    return Some(runner);
+                }
+                Ok(None) => {
+                    self.runners.write().remove(&runner_id);
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "a Runner could not be read: its last read is used");
+                }
             }
         }
         self.runners.read().get(&runner_id).cloned()
     }
 
-    /// Reads a Kubernetes AI agent from PostgreSQL (if configured), falling back to memory.
+    /// Reads a Kubernetes AI agent from PostgreSQL (if configured), falling back to memory only
+    /// while PostgreSQL cannot be read: an agent PostgreSQL no longer holds - deleted - is
+    /// forgotten here too, so its key stops working at once on every server process (Node's
+    /// `KubernetesAiAgentService.invalidateAuthCache`). An edited agent is read as it now is.
     async fn load_k8s_ai_agent(&self, agent_id: Uuid) -> Option<RegisteredKubernetesAiAgent> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(agent)) = store.get_kubernetes_ai_agent(agent_id).await {
-                self.k8s_ai_agents.write().insert(agent.id, agent.clone());
-                return Some(agent);
+            match store.get_kubernetes_ai_agent(agent_id).await {
+                Ok(Some(agent)) => {
+                    self.k8s_ai_agents.write().insert(agent.id, agent.clone());
+                    return Some(agent);
+                }
+                Ok(None) => {
+                    self.k8s_ai_agents.write().remove(&agent_id);
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "a Kubernetes AI agent could not be read: its last read is used");
+                }
             }
         }
         self.k8s_ai_agents.read().get(&agent_id).cloned()
     }
 
-    /// Reads a Resource AI agent from PostgreSQL (if configured), falling back to memory.
+    /// Reads a Resource AI agent from PostgreSQL (if configured), falling back to memory only
+    /// while PostgreSQL cannot be read: an agent PostgreSQL no longer holds - deleted - is
+    /// forgotten here too, so its credentials stop working at once on every server process
+    /// (Node's `ResourceAiAgentService`, which dropped its cached credentials). An edited agent
+    /// is read as it now is.
     async fn load_resource_ai_agent(&self, agent_id: Uuid) -> Option<RegisteredResourceAiAgent> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(agent)) = store.get_resource_ai_agent(agent_id).await {
-                self.resource_ai_agents
-                    .write()
-                    .insert(agent.id, agent.clone());
-                return Some(agent);
+            match store.get_resource_ai_agent(agent_id).await {
+                Ok(Some(agent)) => {
+                    self.resource_ai_agents
+                        .write()
+                        .insert(agent.id, agent.clone());
+                    return Some(agent);
+                }
+                Ok(None) => {
+                    self.resource_ai_agents.write().remove(&agent_id);
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "a Resource AI agent could not be read: its last read is used");
+                }
             }
         }
         self.resource_ai_agents.read().get(&agent_id).cloned()
@@ -4210,7 +4246,7 @@ async fn handle_k8s_ai_register(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        ex.key = agent_key.clone();
+        ex.key = sha256_hex(&agent_key);
         ex.connection_status = RunnerConnectionStatus::Connected;
         ex.last_alive = Some(now);
         if version.is_some() {
@@ -4254,7 +4290,7 @@ async fn handle_k8s_ai_register(
         id: agent_id,
         project_id,
         cluster_identifier: cluster_name.to_string(),
-        key: agent_key.clone(),
+        key: sha256_hex(&agent_key),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         version,
@@ -4779,7 +4815,7 @@ async fn register_resource_ai_agent_inner(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        ex.key = agent_key.clone();
+        ex.key = sha256_hex(&agent_key);
         ex.resource_identifier = resource_identifier.to_string();
         ex.resource_name = resource_name.clone();
         ex.connection_status = RunnerConnectionStatus::Connected;
@@ -4834,7 +4870,7 @@ async fn register_resource_ai_agent_inner(
         resource_type: resource_type.to_string(),
         resource_identifier: resource_identifier.to_string(),
         resource_name: resource_name.clone(),
-        key: agent_key.clone(),
+        key: sha256_hex(&agent_key),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         version,

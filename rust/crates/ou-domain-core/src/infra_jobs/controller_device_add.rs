@@ -2,9 +2,9 @@
 //! organization's devices, added (`NetworkControllerDeviceAddRunner.run`; see
 //! [`crate::network_controller_device_add`]).
 
+use crate::network_controller::meraki::MerakiEndpoint;
 use crate::network_controller_device_add::{
-    DeviceAddOutcome, DeviceAddRunner, MerakiEndpoint, PgPersonProps,
-    NETWORK_CONTROLLER_DEVICE_ADD_JOB,
+    DeviceAddOutcome, DeviceAddRunner, PgPersonProps, NETWORK_CONTROLLER_DEVICE_ADD_JOB,
 };
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
