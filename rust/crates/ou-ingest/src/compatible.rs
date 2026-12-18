@@ -7,8 +7,8 @@
 
 use crate::auth::{
     authenticate_http, check_project_signal_shed_429, check_telemetry_token,
-    ingestion_disabled_ok_response, shed_refusal_with_message, stamp_key_use, IngestSignal,
-    TelemetryIngestSurface, TelemetryState,
+    ingestion_disabled_ok_response, refused_key, shed_refusal_with_message, stamp_key_use,
+    IngestSignal, TelemetryIngestSurface, TelemetryState,
 };
 use crate::compatible_decoders::{
     datadog_tags_to_key_values, decode_datadog_series_proto, decode_datadog_sketches_proto,
@@ -462,7 +462,7 @@ async fn prometheus_remote_write(
         .shedding
         .check_shed_refusal(&policy.project_id, IngestSignal::Metrics)
     {
-        shed.count();
+        shed.count(refused_key(&policy));
         let retry = shed.retry_after_seconds.max(1);
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -629,7 +629,7 @@ async fn loki_push(
         TelemetryIngestSurface::Loki,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let ct = header_str(&headers, "content-type")
         .unwrap_or("application/json")
@@ -1279,7 +1279,7 @@ async fn splunk_hec_events(
             .shedding
             .check_shed_refusal(&policy.project_id, IngestSignal::Metrics),
     ) {
-        logs.count();
+        logs.count(refused_key(&policy));
         return Ok(splunk_shed_response(
             logs.retry_after_seconds.max(metrics.retry_after_seconds),
         ));
@@ -1622,7 +1622,7 @@ async fn splunk_hec_raw(
         .shedding
         .check_shed_refusal(&policy.project_id, IngestSignal::Logs)
     {
-        shed.count();
+        shed.count(refused_key(&policy));
         return Ok(splunk_shed_response(shed.retry_after_seconds));
     }
 
@@ -1764,7 +1764,7 @@ async fn datadog_logs(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let entries = datadog_log_entries(&decoded)?;
@@ -1940,7 +1940,7 @@ async fn datadog_series_v1(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Metrics)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let req = datadog_series_to_otlp(&decoded, DatadogSeriesVersion::V1, false)?;
@@ -1975,7 +1975,7 @@ async fn datadog_series_v2(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Metrics)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let is_proto = header_str(&headers, "content-type")
@@ -2291,7 +2291,7 @@ async fn datadog_sketches(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Metrics)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let now = Utc::now();
@@ -2374,7 +2374,7 @@ async fn datadog_check_run(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Metrics)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded)
@@ -2577,7 +2577,7 @@ async fn handle_datadog_traces(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Traces)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Traces)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let content_type = header_str(&headers, "content-type").unwrap_or("");
@@ -2965,7 +2965,7 @@ async fn sentry_envelope(
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Profiles),
     ) {
-        traces.count();
+        traces.count(refused_key(&policy));
         return Err(shed_refusal_with_message(
             traces.retry_after_seconds,
             traces.message,
@@ -3006,7 +3006,7 @@ async fn sentry_store(
             .shedding
             .check_shed_for(&policy.project_id, IngestSignal::Logs),
     ) {
-        traces.count();
+        traces.count(refused_key(&policy));
         return Err(shed_refusal_with_message(
             traces.retry_after_seconds,
             traces.message,

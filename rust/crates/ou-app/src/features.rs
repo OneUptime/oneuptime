@@ -54,7 +54,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
     attach_permission_hash_headers, permission_snapshot_router, AuthResolver, BaseApiConfig,
-    BaseApiRouter, PgAuthResolver,
+    BaseApiRouter, NotificationMethodAddLimit, PgAuthResolver,
 };
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
@@ -110,7 +110,8 @@ use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
-    RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
+    RequestBodyLimit, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+    WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -937,6 +938,20 @@ async fn drain_handles(
         report.otlp_finished = all_finished;
         if all_finished {
             tracing::info!("graceful shutdown: OTLP telemetry WAL flusher and shedder stopped");
+        }
+    }
+
+    // The refusals of known keys counted since the last write
+    // (`TelemetryIngestRefusalRecorder.flushAll`).
+    if let Some(recorder) = ou_telemetry::key_refusals::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
         }
     }
 
@@ -1874,10 +1889,27 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ))),
         mount_prefix: prefix.to_string(),
     };
+    // Each add of an email address or a number, which sends its first code at once, counted
+    // in Valkey with the codes tried and asked for.
+    let method_adds = NotificationMethodAddLimit::new(
+        Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            VerificationCodeRateLimitConfig::from_env(context.env),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED),
+        not_served::refuse(
+            BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
+            prefix,
+            NOT_SERVED,
+        ),
+    );
+    builder.wired(
+        BASE_API_ROUTER,
+        vec![("limits_notification_method_adds", true)],
     );
     builder.mount(
         feature_set,
@@ -2133,9 +2165,18 @@ fn ai(
         context,
         Arc::clone(&resolver),
     ));
+    // Fix with AI on an exception finding starts the exception's own AI task, as its page
+    // starts it (#15135).
+    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        Arc::clone(&code_fix_readiness),
+    );
     code_state = code_state
         .with_live(live.clone())
-        .with_telemetry(Arc::new(telemetry));
+        .with_telemetry(Arc::new(telemetry))
+        .with_exception_fixes(exception_fixes);
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);

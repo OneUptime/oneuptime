@@ -7,6 +7,10 @@
 //! - [`aws_read`]: an AWS account, from CloudWatch ([`aws_cloudwatch`]), with what it reads
 //!   ([`aws_catalog`]), each series filed by the metrics ingest's own resolver
 //!   (`ou_telemetry::discovery::cloud_monitored`);
+//! - [`azure_read`]: an Azure connection's subscriptions, from Resource Manager and Azure
+//!   Monitor ([`azure_metrics`], [`azure_catalog`]);
+//! - [`gcp_read`]: a Google Cloud connection's projects, from Cloud Monitoring
+//!   ([`gcp_catalog`]);
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
 //! - [`payload`]: the OTLP/JSON the metrics ingest takes;
 //! - [`resource_sync`]: the connection's resources, kept in step.
@@ -17,6 +21,8 @@ pub mod aws_read;
 pub mod azure_catalog;
 pub mod azure_metrics;
 pub mod azure_read;
+pub mod gcp_catalog;
+pub mod gcp_read;
 pub mod payload;
 pub mod resource_sync;
 pub mod windows;

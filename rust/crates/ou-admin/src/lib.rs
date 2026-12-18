@@ -80,10 +80,12 @@ pub mod scheduled_jobs;
 pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
+pub mod stored_answer;
 pub mod text;
 pub mod tls_certificates;
 pub mod twilio_callbacks;
 pub mod update_available;
+pub mod upgrade_report;
 pub mod valkey_health;
 pub mod version_util;
 pub mod workspace_apps;
@@ -186,6 +188,9 @@ pub struct AdminState {
     workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// The live check of OneUptime Health running now, which the Admin
+    /// Dashboard's concurrent asks share (`runLive`).
+    live_answers: stored_answer::LiveAnswers,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -492,6 +497,7 @@ impl AdminState {
             workspace_apps: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
+            live_answers: stored_answer::LiveAnswers::default(),
         }
     }
 
@@ -894,6 +900,12 @@ impl AdminState {
         self.cache.as_ref()
     }
 
+    /// The live check of OneUptime Health running now, if any, which
+    /// concurrent asks share.
+    pub fn live_answers(&self) -> &stored_answer::LiveAnswers {
+        &self.live_answers
+    }
+
     /// Returns the attached [`AuthResolver`], if any.
     pub fn auth_resolver(&self) -> Option<&Arc<dyn AuthResolver>> {
         self.auth_resolver.as_ref()
@@ -1018,7 +1030,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
 
     // Dual-auth paths: GET accepts master admin session or master API key;
     // POST accepts the installation's cluster key (`Doctor.js`, `SupportBundle.js`, `ou-ops`).
-    let doctor_route = get(admin_health::handle_get_health)
+    let doctor_route = get(admin_health::handle_get_doctor)
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_master_admin_or_api_key,

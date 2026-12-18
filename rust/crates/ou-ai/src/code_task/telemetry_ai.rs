@@ -12,11 +12,13 @@
 //!   so they hear only about those they may read; the runs about them are read as OneUptime and
 //!   held to what the reader may read of OneUptime AI's runs.
 //! - `POST /telemetry-ai/fix-suggestion` `{ insightId }` and `/telemetry-ai/fix`
-//!   `{ insightId, repositoryId? }`: Fix with AI on a finding. Node's lanes each planned their
-//!   own fix (`TraceInsightFix`, `ExceptionInsightFix`, `LogInsightFix`, `MetricInsightFix`),
-//!   which are not ported (#15135): the suggestion offers nothing, and a fix asked for is
-//!   refused as not served. The Profiler's findings keep the Profiler's own Fix with AI, as in
-//!   Node.
+//!   `{ insightId, repositoryId? }`: Fix with AI on a finding (`TelemetryAiPersonFix`), read
+//!   under the person's own permissions and handed to its lane's planner: the Traces lane's
+//!   ([`crate::code_fix::trace_insight_fix`]) and the Exceptions lane's
+//!   ([`crate::code_fix::exception_insight_fix`]). The Logs and Metrics lanes' planners
+//!   (`LogInsightFix`, `MetricInsightFix`) are not ported (#15135): their findings' suggestion
+//!   offers nothing, and a fix asked for is refused as not served. The Profiler's findings keep
+//!   the Profiler's own Fix with AI, as in Node.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,6 +43,8 @@ use super::{
     answer, assert_authenticated_project_member, body_of, caller, is_uuid, next_err,
     CodeTaskApiState,
 };
+use crate::code_fix::telemetry_ai_fix::TelemetryAiFixAsked;
+use crate::code_fix::{exception_insight_fix, trace_insight_fix};
 use crate::daily_limits::to_iso_string;
 use crate::telemetry_ai::lanes::{
     fix_task_types, lane_names, TelemetryAiLane, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
@@ -62,7 +66,8 @@ pub const TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE: &str =
     "That finding is not one OneUptime AI can open a pull request for here.";
 
 /// Fix with AI on a finding of a lane whose fix Node planned, which is not ported (#15135).
-pub const TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE: &str = "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.";
+pub const TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE: &str =
+    "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.";
 
 /// A signed-in person and not an API key (`CommonAPI.assertAuthenticatedUser`).
 const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is required.";
@@ -221,8 +226,9 @@ pub(crate) async fn logs(
 }
 
 /// `POST /telemetry-ai/fix-suggestion`: what Fix with AI offers on a finding
-/// (`TelemetryAiPersonFix.getSuggestion`). The finding is read as the person may read it; its
-/// lane's planner would decide the offer, and none is ported (#15135), so nothing is offered.
+/// (`TelemetryAiPersonFix.getSuggestion`). The finding is read as the person may read it, and
+/// its lane's planner decides the offer; a lane whose planner is not ported (#15135), or whose
+/// product has a Fix with AI of its own, offers nothing.
 pub(crate) async fn fix_suggestion(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -235,17 +241,29 @@ pub(crate) async fn fix_suggestion(
     let result = async {
         let insight_id = parse_fix_insight_id(&body)?;
         // Read as Node reads it, so a finding the person may not read answers as Node's did.
-        readable_insight_lane(&state, &props, project_id, insight_id).await?;
-        Ok(no_fix_suggestion())
+        match readable_insight_lane(&state, &props, project_id, insight_id).await? {
+            Some(TelemetryAiLane::Trace) => {
+                trace_insight_fix::suggestion(&state, &props, project_id, insight_id)
+                    .await
+                    .map(|suggestion| suggestion.to_json())
+            }
+            Some(TelemetryAiLane::Exception) => {
+                exception_insight_fix::suggestion(&state, &props, project_id, insight_id)
+                    .await
+                    .map(|suggestion| suggestion.to_json())
+            }
+            _ => Ok(no_fix_suggestion()),
+        }
     }
     .await;
     answer(result, &props)
 }
 
 /// `POST /telemetry-ai/fix`: the pull request a finding asks for
-/// (`TelemetryAiPersonFix.createFixTask`), refused while the server has Code switched off. A
-/// finding the person may not read, or the Profiler's, has nothing here, in Node's words; the
-/// other lanes' planners are not ported (#15135).
+/// (`TelemetryAiPersonFix.createFixTask`), refused while the server has Code switched off, and
+/// answered with the Code task it started. A finding the person may not read, or the
+/// Profiler's, has nothing here, in Node's words; the Logs and Metrics lanes' planners are not
+/// ported (#15135).
 pub(crate) async fn fix(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -257,17 +275,44 @@ pub(crate) async fn fix(
     };
     let result = async {
         let insight_id = parse_fix_insight_id(&body)?;
-        parse_fix_repository_id(&body)?;
+        let repository_id = parse_fix_repository_id(&body)?;
         let lane = readable_insight_lane(&state, &props, project_id, insight_id).await?;
-        Err(match lane {
-            None | Some(TelemetryAiLane::Profile) => {
-                DbError::BadData(TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE.to_string())
+        match lane {
+            None | Some(TelemetryAiLane::Profile) => Err(DbError::BadData(
+                TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE.to_string(),
+            )),
+            Some(lane @ (TelemetryAiLane::Trace | TelemetryAiLane::Exception)) => {
+                let asked = TelemetryAiFixAsked {
+                    project_id,
+                    insight_id,
+                    user_id: person_of(&props)?,
+                    person: &props,
+                    repository_id,
+                };
+                let task_id = match lane {
+                    TelemetryAiLane::Exception => {
+                        exception_insight_fix::create_fix_task(&state, asked).await?
+                    }
+                    _ => trace_insight_fix::create_fix_task(&state, asked).await?,
+                };
+                Ok(json!({ "taskId": task_id.to_string() }))
             }
-            Some(_) => DbError::BadData(TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE.to_string()),
-        })
+            Some(_) => Err(DbError::BadData(
+                TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE.to_string(),
+            )),
+        }
     }
     .await;
     answer(result, &props)
+}
+
+/// The person who asked (`props.userId`): a signed-in person, as [`signed_in_member`] holds.
+fn person_of(props: &InteractionProps) -> Result<Uuid, DbError> {
+    props
+        .user_id
+        .as_deref()
+        .and_then(|user| Uuid::parse_str(user.trim()).ok())
+        .ok_or_else(|| DbError::NotAuthorized(USER_SESSION_REQUIRED_MESSAGE.to_string()))
 }
 
 /// The lane of the insight `insight_id`, read as `props` may read it (`getPlanner`): none when

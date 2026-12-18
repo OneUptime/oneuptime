@@ -2777,18 +2777,53 @@ fn query_operator_includes_family_on_scalar_and_m2m() -> Result<(), Box<dyn std:
         )?;
         assert!(sql.contains("EXISTS"), "{op} -> {sql}");
     }
+    // A label of each group: the groups ANDed, the labels of a group ORed (#15418).
     let mut b = ParamBinder::new();
     let sql = compile_branches_where(
         inc,
         "t0",
         &[branch(json!({
-            "labels": { "_type": "IncludesAnyOfGroups", "value": [[L1], [L2]] }
+            "labels": { "_type": "IncludesAnyOfGroups", "value": [[L1], [L2, L1]] }
         }))],
         &root,
         false,
         &mut b,
     )?;
-    assert!(sql.contains(" OR "));
+    let group = |n: usize| {
+        format!(
+            "EXISTS (SELECT 1 FROM \"IncidentLabel\" m2m{n} WHERE m2m{n}.\"incidentId\" = t0.\"_id\" AND m2m{n}.\"labelId\" = ANY(${n}::uuid[]))"
+        )
+    };
+    assert!(
+        sql.contains(&format!("({} AND {})", group(1), group(2))),
+        "{sql}"
+    );
+    assert!(!sql.contains(" OR "), "{sql}");
+    let l1 = Uuid::parse_str(L1)?;
+    let l2 = Uuid::parse_str(L2)?;
+    assert_eq!(
+        b.into_params()[..2],
+        [
+            ou_db_pg::SqlParam::UuidArray(vec![l1]),
+            ou_db_pg::SqlParam::UuidArray(vec![l2, l1]),
+        ]
+    );
+    // On a column that is no many-to-many relation, refused as Node refused it.
+    let mut b = ParamBinder::new();
+    let refused = compile_branches_where(
+        inc,
+        "t0",
+        &[branch(json!({
+            "title": { "_type": "IncludesAnyOfGroups", "value": [[L1]] }
+        }))],
+        &root,
+        false,
+        &mut b,
+    );
+    assert!(
+        matches!(&refused, Err(DbError::BadData(m)) if m == "IncludesAnyOfGroups requires a many-to-many entity relation."),
+        "{refused:?}"
+    );
     Ok(())
 }
 
