@@ -1273,8 +1273,35 @@ async fn label_owner_and_runbook_rules_execute_with_inheritance_pg() -> TestResu
 // #14419: AlertIncidentRule immediate, grouping, and delayed wait
 // ============================================================================
 
-#[tokio::test]
-async fn alert_to_incident_rules_immediate_grouping_and_wait_pg() -> TestResult {
+/// The stack a test runs on whose creates run hooks inside hooks four deep: an alert an
+/// alert-to-incident rule declares an incident for, whose monitors take its status, each filed
+/// in its feed. An unoptimized build's frames outgrow a test thread's 2 MiB there; a release
+/// build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
+#[test]
+fn alert_to_incident_rules_immediate_grouping_and_wait_pg() -> TestResult {
+    on_a_deep_stack(alert_to_incident_rules_immediate_grouping_and_wait)
+}
+
+async fn alert_to_incident_rules_immediate_grouping_and_wait() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
