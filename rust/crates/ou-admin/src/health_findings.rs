@@ -58,6 +58,7 @@ use crate::extended_channels::{
     extended_sending_channel_findings, ExtendedChannelFacts, ExtendedChannelSource,
     EXTENDED_SENDING_CHANNELS_CHECK, EXTENDED_SENDING_CHANNEL_FAILING,
 };
+use crate::global_probes_disconnected::{is_left_behind, monitors_of_probes};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
     HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
@@ -140,7 +141,6 @@ pub const CHECKS_MADE: &[&str] = &[
     "postgres",
     "clickhouse",
     "valkey",
-    "queue-valkey",
     VALKEY_HEALTH_CHECK,
     POSTGRES_HEALTH_CHECK,
     CLICKHOUSE_HEALTH_CHECK,
@@ -174,6 +174,10 @@ pub const CHECKS_MADE: &[&str] = &[
 /// the ten seconds `npm run doctor` waits for it
 /// (`INSTALLATION_HEALTH_READ_DEADLINE_IN_MS`).
 const READ_DEADLINE: Duration = Duration::from_secs(6);
+
+/// Node's check of the Valkey its queues had of their own. They are in
+/// PostgreSQL now (#14694), so there is none to check, and none to say was not.
+const QUEUE_VALKEY_CHECK: &str = "queue-valkey";
 
 /// The queues whose workers OneUptime Health looks for: on-call paging, the
 /// notifications, and the rest of the background work (`MONITORED_QUEUES`).
@@ -1204,6 +1208,9 @@ impl PgInstallationHealthFindings {
         let mut unchecked_checks = Vec::new();
         for entry in &catalogue().checks {
             let check = entry.check.as_str();
+            if check == QUEUE_VALKEY_CHECK {
+                continue;
+            }
             match not_run.get(check) {
                 Some(reason) => unchecked_checks.push(unchecked(check, reason)),
                 None if CHECKS_MADE.contains(&check) => checked.push(check.to_string()),
@@ -2503,23 +2510,21 @@ impl PgInstallationHealthFindings {
             return fleet;
         }
 
-        let counts = match self.monitors_of_stopped_probes(&stopped).await {
+        let ids: Vec<Uuid> = stopped.iter().map(|(id, _, _)| *id).collect();
+        let counts = match monitors_of_probes(&self.pool, &ids).await {
             Ok(counts) => counts,
             Err(err) => {
                 checks.failed("global-probes", err);
                 return fleet;
             }
         };
-        let left_behind_after = ChronoDuration::milliseconds(
-            i64::try_from(catalogue().limits.global_probe_left_behind_after_ms).unwrap_or(i64::MAX),
-        );
         let now = Utc::now();
         stopped.sort_by_key(|(_, _, at)| *at);
         let catalogue = catalogue();
         for (id, name, last_alive) in stopped {
             let (monitors, unchecked_count) = counts.get(&id).copied().unwrap_or((0, 0));
             let unchecked_count = unchecked_count.min(monitors);
-            if monitors == 0 && now - last_alive > left_behind_after {
+            if is_left_behind(monitors, last_alive, now) {
                 continue;
             }
             let fewer = monitors.saturating_sub(unchecked_count);
@@ -2569,73 +2574,6 @@ impl PgInstallationHealthFindings {
         }
 
         fleet
-    }
-
-    /// How many monitors each stopped global probe checks, and how many of
-    /// them no other connected probe checks (`GLOBAL_PROBES_DISCONNECTED_STATEMENT`).
-    async fn monitors_of_stopped_probes(
-        &self,
-        stopped: &[(Uuid, String, DateTime<Utc>)],
-    ) -> Result<BTreeMap<Uuid, (u64, u64)>, sqlx::Error> {
-        let ids: Vec<Uuid> = stopped.iter().map(|(id, _, _)| *id).collect();
-        let statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let rows = sqlx::query(
-            r#"
-            SELECT
-              "monitorsOfProbe"."probeId" AS "probeId",
-              COUNT(*)::int8 AS "monitors",
-              COUNT(*) FILTER (WHERE "monitorsOfProbe"."isUnchecked")::int8 AS "unchecked"
-            FROM (
-              SELECT DISTINCT
-                mp."probeId",
-                mp."monitorId",
-                NOT EXISTS (
-                  SELECT 1
-                  FROM "MonitorProbe" other_row
-                  INNER JOIN "Probe" other_probe
-                    ON other_probe."_id" = other_row."probeId"
-                  WHERE other_row."monitorId" = mp."monitorId"
-                    AND other_row."probeId" <> mp."probeId"
-                    AND other_row."isEnabled" = true
-                    AND other_row."deletedAt" IS NULL
-                    AND other_probe."deletedAt" IS NULL
-                    AND other_probe."connectionStatus" = 'connected'
-                ) AS "isUnchecked"
-              FROM "MonitorProbe" mp
-              INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
-              INNER JOIN "Project" p ON mp."projectId" = p."_id"
-              WHERE mp."probeId" = ANY($1::uuid[])
-                AND mp."isEnabled" = true
-                AND mp."deletedAt" IS NULL
-                AND m."isArchived" = false
-                AND m."disableActiveMonitoring" = false
-                AND m."disableActiveMonitoringBecauseOfManualIncident" = false
-                AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
-                AND m."deletedAt" IS NULL
-                AND p."deletedAt" IS NULL
-                AND p."isBlocked" = false
-                AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
-                AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))
-            ) AS "monitorsOfProbe"
-            GROUP BY "monitorsOfProbe"."probeId"
-            "#,
-        )
-        .bind(&ids)
-        .bind(&statuses)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut counts = BTreeMap::new();
-        for row in rows {
-            let id: Uuid = row.try_get("probeId")?;
-            let monitors = u64::try_from(row.try_get::<i64, _>("monitors")?.max(0)).unwrap_or(0);
-            let unchecked_count =
-                u64::try_from(row.try_get::<i64, _>("unchecked")?.max(0)).unwrap_or(0);
-            counts.insert(id, (monitors, unchecked_count));
-        }
-        Ok(counts)
     }
 }
 
@@ -3006,10 +2944,6 @@ fn failure_of(row: &serde_json::Value, name: &str) -> PendingMigrationFailure {
             .map(|at| at.with_timezone(&Utc)),
     }
 }
-
-/// The subscription statuses a project's monitors are checked in
-/// (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`).
-const ACTIVE_SUBSCRIPTION_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 
 #[async_trait]
 impl InstallationHealthFindings for PgInstallationHealthFindings {

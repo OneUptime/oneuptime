@@ -2121,6 +2121,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-wire",
  "parking_lot",
@@ -2135,6 +2136,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -2154,6 +2156,7 @@ dependencies = [
  "ou-ai",
  "ou-base-api",
  "ou-cache",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-model-hooks",
@@ -2191,6 +2194,7 @@ dependencies = [
  "ou-billing",
  "ou-blob",
  "ou-cache",
+ "ou-code-host",
  "ou-codegen",
  "ou-config",
  "ou-crypto",
@@ -2419,6 +2423,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-data-classifier"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "hmac 0.12.1",
+ "icu_properties",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
@@ -2428,6 +2445,13 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "ou-databases"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3356,6 +3380,7 @@ dependencies = [
  "ou-network-events",
  "parking_lot",
  "percent-encoding",
+ "regex-automata",
  "reqwest",
  "serde",
  "serde_json",
@@ -3449,9 +3474,12 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-kubernetes",
+ "ou-markdown",
  "ou-model-hooks",
  "ou-network-events",
  "ou-tz",
@@ -3482,8 +3510,10 @@ dependencies = [
  "hmac 0.12.1",
  "ou-cache",
  "ou-config",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",
@@ -3556,6 +3586,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-notifications",
  "ou-realtime",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-tz",

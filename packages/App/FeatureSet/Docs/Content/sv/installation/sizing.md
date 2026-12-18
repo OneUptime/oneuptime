@@ -90,7 +90,7 @@ Med många repliker av app, workers och sonder kan databasanslutningarna ta slut
 
 ## Valkey – cache, köer och sessioner
 
-Cachelagret kör [Valkey](https://valkey.io), den BSD-licensierade forken av Redis 7.2, som cache, arbetskö och sessionslager. Vilken server som helst med Redis-protokollet kan ersätta det, och dimensioneringen nedan gäller i båda fallen. Det är **minnesbundet**, och persistens är **avstängd som standard**: det är ingen auktoritativ datakälla och kan byggas upp igen. Dimensionera det efter ködjup och samtidiga sessioner; 2–8 GB minne räcker för de flesta installationer. Charten ger det en minnesgräns på 4 Gi och begränsar dess data till 75 % av den, 3 GiB (`valkey.maxmemory`), där det avvisar skrivningar. Dess eviction-policy är `noeviction`, så håll ett öga på minnet om köer växer under ihållande last. Med en `scale`-profil på `medium` eller större kör en ny installation också en andra Valkey enbart för köerna (`valkey.queue`), på en volym, så att en omstart behåller arbetet i köerna. Den får samma resurser som cachen om du inte ger den egna, och `valkey.queue.enabled` avgör om den körs.
+Cachelagret kör [Valkey](https://valkey.io), den BSD-licensierade forken av Redis 7.2, som cache, arbetskö och sessionslager. Vilken server som helst med Redis-protokollet kan ersätta det, och dimensioneringen nedan gäller i båda fallen. Det är **minnesbundet**, och persistens är **avstängd som standard**: det är ingen auktoritativ datakälla och kan byggas upp igen. Dimensionera det efter ködjup och samtidiga sessioner; 2–8 GB minne räcker för de flesta installationer. Charten ger det en minnesgräns på 4 Gi och begränsar dess data till 75 % av den, 3 GiB (`valkey.maxmemory`), där det avvisar skrivningar. Dess eviction-policy är `noeviction`, så håll ett öga på minnet om köer växer under ihållande last.
 
 ## Applikationens beräkningskraft
 
@@ -164,18 +164,16 @@ Ta reda på hur mycket telemetri du skickar per dag och hur länge du behåller 
 | --- | --- | --- | --- | --- | --- | --- |
 | Upp till 7 GB | 15 dagar | `small` | 50Gi, profilens | 25Gi, profilens | 2,0 CPU:er, 4,1 GiB | `docker-compose.yml` |
 | Upp till 7 GB | 30 dagar | `small` | 100Gi | 25Gi, profilens | 2,0 CPU:er, 4,1 GiB | `docker-compose.yml` |
-| Upp till 30 GB | 15 dagar | `medium` | 200Gi, profilens | 100Gi, profilens | 10,4 CPU:er, 21,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
-| Upp till 30 GB | 30 dagar | `medium` | 400Gi | 100Gi, profilens | 10,4 CPU:er, 21,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
-| Upp till 30 GB | 90 dagar | `medium` | 1200Gi | 100Gi, profilens | 10,4 CPU:er, 21,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
-| Upp till 100 GB | 30 dagar | `large` | 1Ti på var och en av 2 shards, profilens | 500Gi, profilens | 45,5 CPU:er, 148,0 GiB | Ingen |
-| Upp till 100 GB | 90 dagar | `large` | 2Ti på var och en av 2 shards | 500Gi, profilens | 45,5 CPU:er, 148,0 GiB | Ingen |
-| Upp till 400 GB | 90 dagar | `petabyte` | 4Ti på var och en av 4 shards, profilens | 2Ti, profilens | 121,4 CPU:er, 381,0 GiB | Ingen |
+| Upp till 30 GB | 15 dagar | `medium` | 200Gi, profilens | 100Gi, profilens | 10,2 CPU:er, 20,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
+| Upp till 30 GB | 30 dagar | `medium` | 400Gi | 100Gi, profilens | 10,2 CPU:er, 20,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
+| Upp till 30 GB | 90 dagar | `medium` | 1200Gi | 100Gi, profilens | 10,2 CPU:er, 20,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
+| Upp till 100 GB | 30 dagar | `large` | 1Ti på var och en av 2 shards, profilens | 500Gi, profilens | 44,5 CPU:er, 132,0 GiB | Ingen |
+| Upp till 100 GB | 90 dagar | `large` | 2Ti på var och en av 2 shards | 500Gi, profilens | 44,5 CPU:er, 132,0 GiB | Ingen |
+| Upp till 400 GB | 90 dagar | `petabyte` | 4Ti på var och en av 4 shards, profilens | 2Ti, profilens | 119,4 CPU:er, 349,0 GiB | Ingen |
 
 ClickHouse-volymerna kommer från [lagringsformeln](#lagringsformel), inte från en uppmätt installation: följ din egen disk och justera, som [Mät innan du bestämmer dig](#mät-innan-du-bestämmer-dig) säger. Raderna `large` och `petabyte` kräver `highAvailability: true` på en ny installation: då körs ClickHouse på Altinity-operatorn, med profilens shards och två repliker av var och en. Deras volymer gäller varje replik, satta som `clickhouseOperator.altinity.persistence.size`, och PostgreSQL:s som `postgresOperator.cnpg.persistence.size`.
 
 Begärandena är vad OneUptimes poddar och de inbyggda databaserna begär vid sitt minsta antal poddar, innan autoskalning lägger till några. Med `highAvailability` kör operatorerna databaserna i fler poddar, som var och en begär sitt eget: tre PostgreSQL-instanser, två repliker av varje ClickHouse-shard och tre ClickHouse Keeper-noder. Docker Compose kör allt på en server, så den går upp till `medium`, med filerna som raden anger (se [Docker Compose](/docs/installation/docker-compose)).
-
-Det här är en ny installations begäranden, med kö-Valkeyn (`valkey.queue`) från `medium` och uppåt. `helm upgrade` till en profil lägger inte till någon i en installation som körs utan, om inte `valkey.queue.enabled` säger det, och en sådan installation begär 10,2 CPU:er, 20,3 GiB på `medium`, 44,5 CPU:er, 132,0 GiB på `large` och 119,4 CPU:er, 349,0 GiB på `petabyte`.
 
 En profil dimensionerar bara nya volymer. För en installation som redan har sina volymer sätter du den större storleken och kör `helm upgrade`: charten utökar varje volym på plats, där dess lagringsklass tillåter det.
 
@@ -189,7 +187,7 @@ Chartens inbyggda datalager körs som standard som **enskilda instanser**, under
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` kör det på den medföljande [CloudNativePG](https://cloudnative-pg.io)-operatorn (`postgresOperator.cnpg.enabled`) med **3 instanser** (`postgresOperator.cnpg.instances`): en primär och två hot standbys, med automatisk failover. |
 | **ClickHouse** | `highAvailability: true` kör det på den medföljande [Altinity](https://github.com/Altinity/clickhouse-operator)-operatorn (`clickhouseOperator.altinity.enabled`) med **2 eller fler repliker per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Dess medföljande ClickHouse Keeper körs på **3 noder** för kvorum. Lägg till shards (`shardsCount`) när en nods disk eller minne blir gränsen. |
-| **Valkey** | `highAvailability: true` ger köerna en egen Valkey, på en volym, men charten replikerar inte Valkey: cachen förblir en **enda podd**. För en cache som kan växla över pekar du OneUptime mot en egen Redis eller Valkey med Sentinel (`externalValkey.sentinel`), eller mot en hanterad tjänsts primära endpoint (`externalValkey`), inte en i klusterläge. |
+| **Valkey** | Chartet replikerar inte Valkey: cachen förblir en **enda pod**. För en cache som kan växla över pekar du OneUptime mot en egen Redis eller Valkey med Sentinel (`externalValkey.sentinel`), eller mot en hanterad tjänsts primära endpoint (`externalValkey`), inte en i klusterläge. |
 
 > [!WARNING]
 > `highAvailability: true` flyttar inga data. På en befintlig installation stannar de enskilda instansernas databaser där de är, och installationsanteckningarna skriver ut den uppgradering som flyttar var och en till sin operator, så som chartens guider beskriver – för [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) och för [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Att själv slå på någon av operatorerna skulle starta en ny, tom databas, så charten vägrar det tills data har flyttats.

@@ -14,6 +14,7 @@
 //! - `WorkspaceNotificationRule` (`WorkspaceNotificationRuleService`: default `updatesToPost` for On-Call rules)
 
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::cloud_cost_report::holds_any_of;
 use crate::deps::HookCache;
 use crate::js;
 use crate::monitor_probe::is_probable_monitor;
@@ -2583,6 +2584,53 @@ const DEFAULT_ON_CALL_UPDATES_TO_POST: [&str; 2] = ["OnCallNow", "NobodyOnCall"]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorkspaceNotificationRuleHooks;
 
+/// Why setting up a rule that posts security data takes a Security role
+/// (`SECURITY_RULE_PERMISSION_MESSAGES`): a Security Case rule posts security cases, a Security
+/// Hunt rule what hunts find, to the channels it names. `None` for every other kind of rule.
+fn security_rule_refusal(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "Security Case" => Some(
+            "A Security Case rule posts security cases to Slack and Microsoft Teams, so it takes a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.",
+        ),
+        "Security Hunt" => Some(
+            "A Security Hunt rule posts what hunts find to Slack and Microsoft Teams, so it takes a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.",
+        ),
+        _ => None,
+    }
+}
+
+/// The first rule of `rows` that posts security data, by its kind (`findSecurityRuleEventType`).
+fn first_security_rule_type(rows: &[PgRow]) -> Option<String> {
+    rows.iter()
+        .filter_map(|row| extract_str(row.get("eventType")))
+        .find(|event_type| security_rule_refusal(event_type).is_some())
+}
+
+/// `WorkspaceNotificationRuleService.assertMaySetUpSecurityRules`: a rule that posts security
+/// data is set up only by a role that may create a security playbook in the project, refused
+/// with why; OneUptime itself and a server admin may.
+fn assert_may_set_up_security_rules(
+    props: &InteractionProps,
+    event_type: &str,
+) -> Result<(), DbError> {
+    let Some(refusal) = security_rule_refusal(event_type) else {
+        return Ok(());
+    };
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let playbook_creators =
+        find_table("SecurityPlaybook").map_or(&[][..], |table| table.create_permissions());
+    let may_set_up = props
+        .normalized_tenant_id()
+        .is_some_and(|project| holds_any_of(props, &project, playbook_creators));
+    if may_set_up {
+        Ok(())
+    } else {
+        Err(DbError::NotAuthorized(refusal.to_string()))
+    }
+}
+
 #[async_trait]
 impl ModelHooks for WorkspaceNotificationRuleHooks {
     async fn on_before_create(
@@ -2590,6 +2638,9 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        if let Some(event_type) = extract_str(create_by.data.get("eventType")) {
+            assert_may_set_up_security_rules(&create_by.props, &event_type)?;
+        }
         let is_on_call_rule =
             extract_str(create_by.data.get("eventType")).as_deref() == Some("On-Call Duty Policy");
         if is_on_call_rule {
@@ -2615,8 +2666,13 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
             .get("notificationRule")
             .and_then(Value::as_object)
             .is_some_and(|rule| !rule.contains_key("updatesToPost"));
+        // A rule that posts security data, as sent or as stored, is changed only by those who
+        // may set one up (`assertMaySetUpSecurityRules`).
+        let sent_security_type = extract_str(update_by.data.get("eventType"))
+            .filter(|event_type| security_rule_refusal(event_type).is_some());
+        let reads_stored_type = !update_by.props.is_root && sent_security_type.is_none();
 
-        if omits_updates_to_post {
+        if omits_updates_to_post || reads_stored_type {
             let mut select = Map::new();
             select.insert("_id".to_string(), Value::Bool(true));
             select.insert("eventType".to_string(), Value::Bool(true));
@@ -2625,7 +2681,12 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            if matched.len() == 1 {
+            if reads_stored_type {
+                if let Some(event_type) = first_security_rule_type(&matched) {
+                    assert_may_set_up_security_rules(&update_by.props, &event_type)?;
+                }
+            }
+            if omits_updates_to_post && matched.len() == 1 {
                 if let Some(stored_updates) = matched[0]
                     .get("notificationRule")
                     .and_then(Value::as_object)
@@ -2640,7 +2701,30 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
                 }
             }
         }
+        if let Some(event_type) = sent_security_type.filter(|_| !update_by.props.is_root) {
+            assert_may_set_up_security_rules(&update_by.props, &event_type)?;
+        }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root {
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            select.insert("eventType".to_string(), Value::Bool(true));
+            let matched = ctx
+                .service
+                .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+                .await?;
+            if let Some(event_type) = first_security_rule_type(&matched) {
+                assert_may_set_up_security_rules(&delete_by.props, &event_type)?;
+            }
+        }
+        Ok(OnDelete::new(delete_by))
     }
 
     /// Node clears the two columns in `onUpdateSuccess`, with a write of its own after the
@@ -4588,12 +4672,12 @@ impl PrivateUserHooks {
         ctx: HookContext<'_>,
         user_ids: &[Uuid],
         reason: &str,
-    ) {
+    ) -> Result<(), DbError> {
         if user_ids.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(session_table) = find_table(self.kind.session_table()) else {
-            return;
+            return Ok(());
         };
         let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         for user_id in user_ids {
@@ -4610,11 +4694,15 @@ impl PrivateUserHooks {
                 "revokedReason".to_string(),
                 Value::String(reason.to_string()),
             );
-            let _ = ctx
-                .service
-                .update_by(session_table, UpdateBy::new(q, upd, root_no_hooks()))
-                .await;
+            // With the session table's own hooks: the audit log says how each ended.
+            ctx.service
+                .update_by(
+                    session_table,
+                    UpdateBy::new(q, upd, InteractionProps::root()),
+                )
+                .await?;
         }
+        Ok(())
     }
 }
 
@@ -4930,7 +5018,7 @@ impl ModelHooks for PrivateUserHooks {
             .is_some_and(|c| c.password_changed);
         if password_changed {
             self.revoke_sessions_for_users(ctx, updated_ids, "Password changed")
-                .await;
+                .await?;
         }
         Ok(())
     }
@@ -4942,7 +5030,7 @@ impl ModelHooks for PrivateUserHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         self.revoke_sessions_for_users(ctx, deleted_ids, "User deleted")
-            .await;
+            .await?;
         Ok(())
     }
 }
