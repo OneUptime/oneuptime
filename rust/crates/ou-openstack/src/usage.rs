@@ -318,7 +318,7 @@ fn or0(value: Option<&f64>) -> f64 {
 /// A JSON object read key by key in the order its text lists them, as `JSON.parse` keeps them;
 /// anything else reads as an empty one.
 #[derive(Debug, Default)]
-struct LenientRecord(JsRecord<Value>);
+pub(crate) struct LenientRecord(pub(crate) JsRecord<Value>);
 
 impl<'de> Deserialize<'de> for LenientRecord {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
