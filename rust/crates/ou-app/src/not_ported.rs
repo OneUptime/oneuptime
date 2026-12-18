@@ -223,7 +223,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.",
+        answer: "Fix with AI on a finding of Metrics is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/telemetry-ai/fix",
         ],
@@ -364,6 +364,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/setup/test",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
+        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /identity/vercel/sso",
+        ],
+        issue: 15042,
     },
     NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",

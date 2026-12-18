@@ -6657,6 +6657,10 @@ pub struct CoreDomainState {
     pub cloud_client: Arc<dyn CloudConnectionClient>,
     /// Payment provider (`ou-billing`) for plan changes, trials, invoices, and recharges.
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// What the Enterprise Edition's marketplace billing does when a project's billing changes
+    /// here (Node's `EnterpriseEdition.getProjectBillingHooks`): told of a marketplace-billed
+    /// project's plan change. None on the Community Edition, where nothing is told.
+    pub project_billing_hooks: Option<Arc<dyn crate::billing_projects::ProjectBillingHooks>>,
     /// Configured subscription plans (`SUBSCRIPTION_PLAN_*`).
     pub subscription_plans: SubscriptionPlans,
     /// Shared cache (Valkey or in-process) for auto-recharge cooldowns, certificate
@@ -6795,6 +6799,7 @@ impl CoreDomainState {
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             billing_provider: None,
+            project_billing_hooks: None,
             subscription_plans: default_plans,
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
@@ -6918,6 +6923,7 @@ impl CoreDomainState {
             controller_prober,
             cloud_client,
             billing_provider: None,
+            project_billing_hooks: None,
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
