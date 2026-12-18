@@ -18,7 +18,6 @@
 //! Not here: the audit log's entry of the change and OneUptime AI's second look at a case whose
 //! step it asked about (`SecurityCaseResponseNudge.lookNow`).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -617,7 +616,7 @@ impl PlatformPlaybookApprovalPresses {
             }
         }
         let time = workspace_message_time::to_plain_text(
-            &workspace_message_time::time(decided_at.unwrap_or_else(Utc::now)).to_string(),
+            workspace_message_time::time(decided_at.unwrap_or_else(Utc::now)).as_ref(),
         );
         (person, time)
     }

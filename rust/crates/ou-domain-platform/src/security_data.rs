@@ -2570,13 +2570,12 @@ async fn decide_playbook_run(
         PlatformError::BadData("The step waiting for approval is missing.".to_string())
     })?;
 
-    let mut kept_set: HashSet<String> = HashSet::new();
     let mut kept_ordered: Vec<String> = Vec::new();
 
     if approved {
         // Target narrowing ONLY: approver may leave targets out, NEVER add new ones!
         let proposed: HashSet<String> = step.targets.iter().map(|t| t.value.clone()).collect();
-        kept_set = match body.get("targets") {
+        let kept_set: HashSet<String> = match body.get("targets") {
             None | Some(Value::Null) => proposed.clone(),
             Some(Value::Array(arr)) => {
                 let mut set = HashSet::new();
