@@ -1061,14 +1061,19 @@ async fn accounts_of_callback_token(
 }
 
 /// Whose account a report came in on, for a provider that reports on a webhook or a connection
-/// set up once for its account (`getProviderConfigOfAccount`): the server's own when its token
-/// matched, else the project's own provider's.
-fn config_of_accounts(accounts: &[Option<String>]) -> DeliveryConfig {
-    if accounts.iter().any(Option::is_none) {
-        DeliveryConfig::Server
-    } else {
+/// set up once for its account (`resolveAuthorizedAwsAccount`, `resolveAuthorizedSinchApp`, then
+/// `getProviderConfigOfAccount`): the project's own when its account matched for the message's
+/// project, else the server's own.
+fn config_of_accounts(accounts: &[Option<String>], project: Option<&str>) -> DeliveryConfig {
+    let is_project_s_own = accounts.iter().flatten().any(|owner| {
+        project.is_some_and(|project| project.eq_ignore_ascii_case(owner))
+    });
+    if is_project_s_own {
         DeliveryConfig::Project
+    } else {
+        DeliveryConfig::Server
     }
+}
 }
 
 /// Whether one of `accounts` may report on a message of `project` (`resolveAuthorizedAwsAccount`,
@@ -1312,7 +1317,7 @@ pub async fn handle_aws_sms_status_callback(
                 next_status,
                 None,
                 None,
-                config_of_accounts(&accounts),
+                config_of_accounts(&accounts, log.project_id.as_deref()),
             )
             .await;
         }
@@ -1557,7 +1562,7 @@ pub async fn handle_azure_acs_sms_events(
                                 next_status,
                                 None,
                                 None,
-                                config_of_accounts(&accounts),
+                                config_of_accounts(&accounts, log.project_id.as_deref()),
                             )
                             .await;
                         }
@@ -2100,7 +2105,7 @@ pub async fn handle_sinch_voice_callback(
                     next_status,
                     None,
                     None,
-                    crate::delivery_reports::provider_config_of_query(uri.query()),
+                    config_of_accounts(&signed_by, log.project_id.as_deref()),
                 )
                 .await;
             }

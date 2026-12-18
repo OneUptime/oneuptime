@@ -258,10 +258,13 @@ pub fn count_push_receipt(
         channel: DeliveryChannel::Push,
         config: DeliveryConfig::Server,
         is_on_call_page,
+        // The phone's app is gone (never delivered), or Expo, Apple or Google could not send it.
         status: if is_ok {
             DeliveryStatus::Delivered
-        } else {
+        } else if error_code == Some("DeviceNotRegistered") {
             DeliveryStatus::Undelivered
+        } else {
+            DeliveryStatus::Failed
         },
         failure_reason: if is_ok {
             None
