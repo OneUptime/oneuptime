@@ -336,7 +336,7 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP 요청
 
@@ -571,6 +571,8 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `oneuptime.realtime.before_write.decision.skipped.count` | 카운터 | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | 누구의 읽기 권한도 확인할 필요가 없었던 변경 |
 
 ### 워크플로, 런북, Runner, AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

@@ -3273,7 +3273,7 @@ impl RbacEngine {
                 ));
             }
             if let Some(col) = find_column(table, key) {
-                if is_server_owned_on_update(col) {
+                if is_server_owned_on_update(table, col) {
                     return Err(DbError::BadData(format!(
                         "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
                         col.name, table.singular_name
@@ -3337,7 +3337,7 @@ impl RbacEngine {
                 ));
             }
             if let Some(col) = find_column(table, key) {
-                if is_server_owned_on_update(col) {
+                if is_server_owned_on_update(table, col) {
                     return Err(DbError::BadData(format!(
                         "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
                         col.name, table.singular_name

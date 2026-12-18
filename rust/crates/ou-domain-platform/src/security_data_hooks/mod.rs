@@ -40,8 +40,9 @@
 //! - `SecurityEventDestination`, `SecurityEventConnection`: [`security_event_destination`],
 //!   [`security_event_connection`], the addresses their forms name held to what the server may
 //!   reach ([`egress`]).
-//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`,
-//!   `SecurityHunt`: [`security_record_hooks`].
+//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`:
+//!   [`security_record_hooks`].
+//! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -90,6 +91,7 @@ pub mod security_case_task;
 pub mod security_entity_criticality;
 pub mod security_event_connection;
 pub mod security_event_destination;
+pub mod security_hunt;
 pub mod security_log_source;
 pub mod security_protected_entity;
 pub mod security_record_hooks;
@@ -128,11 +130,11 @@ use security_case_task::SecurityCaseTaskHooks;
 use security_entity_criticality::SecurityEntityCriticalityHooks;
 use security_event_connection::SecurityEventConnectionHooks;
 use security_event_destination::SecurityEventDestinationHooks;
+use security_hunt::SecurityHuntHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
 use security_record_hooks::{
-    SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
-    SecurityUserErasureRequestHooks,
+    SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityUserErasureRequestHooks,
 };
 use security_telemetry_source::SecurityTelemetrySourceHooks;
 use slo_hooks::{

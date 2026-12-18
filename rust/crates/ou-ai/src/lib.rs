@@ -58,6 +58,7 @@ pub mod change_impact;
 pub mod closed_loop;
 pub mod code_connect;
 pub mod code_fix;
+pub mod code_host_commits;
 pub mod code_task;
 pub mod code_webhooks;
 mod command_switches;
@@ -117,6 +118,7 @@ pub(crate) mod tool_frame;
 pub mod toolbox;
 pub mod unified_approval;
 pub mod usage;
+pub(crate) mod viewer;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
