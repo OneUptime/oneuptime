@@ -140,11 +140,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            "CloudStream:ReadDueEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
-            }
-            "CloudStream:ReadEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, true).await?
+            // An Azure connection's event hubs are read over Kafka and their events ingested:
+            // it is `ou_domain_core::cloud_streams`'s, which the server registers over this one.
+            "CloudStream:ReadDueEventHubs" | "CloudStream:ReadEventHubs" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud stream reader (ou_domain_core::cloud_streams), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // Infrastructure (15)
@@ -352,7 +354,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (19): the other six run in `ou-domain-platform`
+            // DataSecurity (17): the other eight run in `ou-domain-platform`
             "DataSecurity:AiEvaluateIssue"
             | "DataSecurity:AssessExposure"
             | "DataSecurity:DecideDataTypes"
@@ -366,9 +368,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "DataSecurity:ProposeTelemetryFixes"
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ReadDueConnections"
-            | "DataSecurity:ScanDueStores"
             | "DataSecurity:ScanProjectTelemetry"
-            | "DataSecurity:ScanStore"
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:SuggestFieldTypes"
             | "DataSecurity:TuneScans" => {

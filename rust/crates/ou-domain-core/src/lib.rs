@@ -30,6 +30,7 @@ pub mod infra_inventory;
 pub mod infra_jobs;
 pub mod kubernetes_views;
 pub mod live_clients;
+pub mod monitor_status_hooks;
 pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_alert_policy_engine;

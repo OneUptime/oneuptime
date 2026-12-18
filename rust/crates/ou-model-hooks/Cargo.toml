@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What the tests of other crates seed and read to see that a resource took its rules
+# (`resource_rules::testing`).
+testing = []
+
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true

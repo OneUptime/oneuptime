@@ -558,6 +558,9 @@ async fn schedule_on_call_policies_for_record_with_clock(
                     error = %err,
                     "Failed to schedule on-call duty policy execution for record"
                 );
+                // A run that never started pages nobody: counted for OneUptime Health >
+                // Delivery and Admin Health (`OnCallPolicyStartFailures.report`).
+                ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
             }
         }
     }

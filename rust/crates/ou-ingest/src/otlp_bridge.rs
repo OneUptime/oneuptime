@@ -611,6 +611,45 @@ pub async fn ingest_otlp_logs_raw(
     Ok(count)
 }
 
+/// Ingests an [`OtlpLogsRequest`] directly to an `IngestBuffer` or `OtlpIngestService`, as
+/// [`ingest_otlp_metrics_raw`] does metrics: logs a background job read itself (an Azure
+/// connection's event hubs), that came to `payload_bytes`. Its sender cannot be told of a
+/// budget, so over one that is used up they are dropped.
+pub async fn ingest_otlp_logs_into(
+    buffer: &dyn IngestBuffer,
+    otlp_service: Option<&OtlpIngestService>,
+    project_id: &str,
+    source_id: &str,
+    service_name_override: Option<&str>,
+    req: &OtlpLogsRequest,
+    payload_bytes: u64,
+) -> Result<usize, WireCodecError> {
+    if let Some(svc) = otlp_service {
+        let Some(counted) = count_unanswered_batch(
+            gate_of(None, otlp_service),
+            project_id,
+            source_id,
+            BudgetSignal::Logs,
+            payload_bytes,
+        )
+        .await
+        else {
+            return Ok(0);
+        };
+        let auth = synthetic_project_authorized(project_id, source_id, None).counted(counted);
+        let stats = svc
+            .ingest_typed_logs(&auth, req, service_name_override)
+            .await
+            .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+        return Ok(stats.accepted_rows);
+    }
+    let rows =
+        materialize_otlp_logs_to_json(project_id, req, None, service_name_override, Utc::now());
+    let count = rows.len();
+    write_ch_rows(buffer, "LogItemV3", &rows).await?;
+    Ok(count)
+}
+
 /// Ingests an [`OtlpTracesRequest`] through the budget gate and full `OtlpIngestService`
 /// (when wired) or canonical ClickHouse V3 buffer materializer (writing both `SpanItemV3`
 /// and extracted `ExceptionItemV3`).

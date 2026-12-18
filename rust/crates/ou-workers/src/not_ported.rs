@@ -141,17 +141,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch; Node also read Azure's and Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
-    ),
-    not_run(
-        "CloudStream:ReadDueEventHubs",
-        14928,
-        "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
-    ),
-    not_run(
-        "CloudStream:ReadEventHubs",
-        14928,
-        "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager; Node also read the Azure resources' metrics, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -288,11 +278,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
-    not_run(
-        "IncomingEmailMonitor:CheckOnlineStatus",
-        14514,
-        "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
-    ),
     partial(
         "InstanceHealth:RecordFindings",
         14998,
@@ -302,21 +287,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "LlmObservability:PullConnection",
         14466,
         "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
-    ),
-    partial(
-        "Monitor:KeepCurrentStateConsistent",
-        14514,
-        "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    partial(
-        "MonitorStatusTimeline:FollowUpStatusChanges",
-        14514,
-        "Bridges network sites and writes the feed item, under a type Node does not have, and posts to no Slack, Teams or Mattermost channel.",
-    ),
-    partial(
-        "MonitorTemplate:SweepTemplateChanges",
-        14514,
-        "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -332,11 +302,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "OpenStack:SendProjectNotices",
         14440,
         "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
-    ),
-    not_run(
-        "Probe:NotifyMajorReleaseBehind",
-        14514,
-        "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
@@ -456,7 +421,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, declare an incident (not yet linked to the hosts, clusters and services the case names), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), data store owners, status page announcements, runbooks, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, runbooks, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
@@ -472,11 +437,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ServerAlerts:TellMasterAdmins",
         14998,
         "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
-    ),
-    partial(
-        "TelemetryEntity:ComputeServiceDependencies",
-        14440,
-        "Builds the service map's edges and finds the database servers and message queues services use; Node keyed and described the edges' database and remote service nodes as ServiceDependencyDiscovery does (db.system.name, db.namespace, peer.service), where the edges here key them their own way.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",

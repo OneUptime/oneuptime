@@ -151,6 +151,7 @@ const RUN_HERE: &[&str] = &[
     "list_code_tasks",
     "list_auto_remediation_suggestions",
     "confirm_or_dismiss_insight",
+    "start_code_task",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -1047,6 +1048,51 @@ fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_to
     assert!(catalog
         .resolve_callable_tool("list_ai_insights", None, read_only)
         .is_ok());
+    Ok(())
+}
+
+#[test]
+fn start_code_task_is_offered_as_a_write_of_the_closed_loop_toolset() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("start_code_task")
+        .ok_or("start_code_task")?;
+    // `writeToolAnnotations({ openWorld: true })`.
+    assert_eq!(tool.access, McpToolAccess::Write);
+    assert!(tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Start Code Task");
+    assert!(!tool.annotations.read_only_hint);
+    assert!(tool.annotations.destructive_hint);
+    assert!(!tool.annotations.idempotent_hint);
+    assert!(tool.annotations.open_world_hint);
+    assert_eq!(catalog.domain_toolsets_of(tool), vec!["closed-loop"]);
+    assert_eq!(
+        tool.input_schema["required"],
+        serde_json::json!(["repositoryId", "message"])
+    );
+    // A read-only server does not offer it, nor the core listing; the closed-loop toolset does.
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "start_code_task")
+    };
+    for toolset in ["closed-loop", "all"] {
+        assert!(
+            listed(Some(&[toolset]), WritePolicy::default()),
+            "{toolset}"
+        );
+    }
+    assert!(!listed(Some(&["sre"]), WritePolicy::default()));
+    assert!(!listed(None, WritePolicy::default()));
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    assert!(!listed(Some(&["closed-loop"]), read_only));
+    assert!(catalog
+        .resolve_callable_tool("start_code_task", None, read_only)
+        .is_err());
     Ok(())
 }
 

@@ -29,6 +29,7 @@ use crate::secondary_decoders::{
     DEFAULT_SECONDARY_RETENTION_DAYS,
 };
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
+use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rate};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
@@ -46,7 +47,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::change_events::{
     build_change_event_db_row, extract_change_event_entries, parse_change_event_entry,
@@ -59,12 +60,16 @@ use ou_monitor::probe_flow_syslog::{
     syslog_severity_label, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
 use ou_monitor::syslog_device_matcher::{find_syslog_device_in_project, SyslogDeviceAttribution};
+use ou_network_events::syslog::message::{
+    parse_syslog_message, syslog_structured_data_attribute_key, ParsedSyslogMessage,
+};
 use ou_network_events::syslog::normalizer::{
     normalize as normalize_syslog, NormalizedSyslogMessage,
 };
 use ou_network_events::syslog::vendor::{SyslogParseInput, SyslogParserId};
-use ou_network_events::text::is_js_whitespace;
 use ou_network_events::{mark_network_event, network_event_name, NetworkEventAttribute};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
@@ -81,14 +86,14 @@ use ou_telemetry::otlp_codec::{
 };
 use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
@@ -242,6 +247,76 @@ async fn key_before_body(
     }
 }
 
+/// What each secondary route's requests are counted under in the telemetry ingestion metrics, as
+/// Node mounted `ingestMetricsMiddleware(signal, surface)` on each: none for OpAMP, the Android
+/// agent's log sessions, MQTT over WebSocket (counted by the broker, message by message) and the
+/// telemetry writer.
+fn secondary_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != Method::POST {
+        return None;
+    }
+    let webhooks = IngestRoute::new("webhooks", S::SyncWebhooks.as_slug());
+    let pyroscope = IngestRoute::new("profiles", S::Pyroscope.as_slug());
+    route_ending(
+        path,
+        &[
+            (
+                "/fluentd/v1/logs",
+                IngestRoute::new("logs", S::Fluent.as_slug()),
+            ),
+            (
+                "/syslog/v1/logs",
+                IngestRoute::new("logs", S::Syslog.as_slug()),
+            ),
+            (
+                "/aws-firehose/v1/metrics",
+                IngestRoute::new("metrics", "aws-firehose"),
+            ),
+            (
+                "/aws-firehose/v1/logs",
+                IngestRoute::new("logs", "aws-firehose"),
+            ),
+            (
+                "/gcp-pubsub/v1/logs",
+                IngestRoute::new("logs", "gcp-pubsub"),
+            ),
+            (
+                "/vercel/v1/logs",
+                IngestRoute::new("logs", S::VercelLogDrain.as_slug()),
+            ),
+            ("/pyroscope/ingest", pyroscope),
+            ("/pyroscope/push.v1.PusherService/Push", pyroscope),
+            (
+                "/change-events/v1/ingest",
+                IngestRoute::new("change-events", S::ChangeEvents.as_slug()),
+            ),
+            (
+                "/security-events/v1/ingest",
+                IngestRoute::new("security-events", S::SecurityEvents.as_slug()),
+            ),
+            (
+                "/openlineage/api/v1/lineage",
+                IngestRoute::new("lineage", S::OpenLineage.as_slug()),
+            ),
+            (
+                "/dbt/v1/artifacts",
+                IngestRoute::new("artifacts", S::DbtArtifacts.as_slug()),
+            ),
+            (
+                "/kubernetes-cost/ingest",
+                IngestRoute::new("kubernetes-cost", S::KubernetesCost.as_slug()),
+            ),
+            ("/fivetran/v1/webhook/{ingestionKeyId}", webhooks),
+            ("/airbyte/v1/webhook/{ingestionKey}", webhooks),
+            (
+                "/dsyms/v1/upload",
+                IngestRoute::new("symbols", S::Dsym.as_slug()),
+            ),
+        ],
+    )
+}
+
 async fn authorize_cluster_key_middleware(
     State(key_store): State<Arc<dyn TelemetryKeyStore>>,
     req: Request,
@@ -327,6 +402,10 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            secondary_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -617,450 +696,6 @@ fn fluent_record_to_otlp_log(record: Value, now_ns: u64) -> (String, String, Otl
 // 2. Syslog (`POST /syslog/v1/logs` + UDP/TCP RFC 3164 & RFC 5424 Listener)
 // ============================================================================
 
-/// Parsed representation of an RFC 5424 or RFC 3164 syslog line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParsedSyslogMessage {
-    /// Original trimmed line.
-    pub raw: String,
-    /// Message text (after header / structured data / BOM stripped).
-    pub message: String,
-    /// Everything after an RFC 3164 header, as the device wrote it: the text after the host
-    /// name, with its tag still on it (Node's `content`). A vendor's own format often starts
-    /// where a tag would be (`login failure for user ...`, `Client [mac] connected ...`), so
-    /// this, not `message`, is what vendor parsers read. `None` when it would be `message`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    /// Raw PRI value (`0..=191`).
-    pub priority: Option<u16>,
-    /// Syslog facility (`priority / 8`).
-    pub facility: Option<u16>,
-    /// Syslog severity (`priority % 8`, 0 = emerg .. 7 = debug).
-    pub severity: Option<u16>,
-    /// RFC 5424 version (present for RFC 5424 messages).
-    pub version: Option<u16>,
-    /// Parsed RFC 5424 or RFC 3164 timestamp.
-    pub timestamp: Option<DateTime<Utc>>,
-    /// Hostname field.
-    pub hostname: Option<String>,
-    /// Application / tag name.
-    pub app_name: Option<String>,
-    /// Process ID.
-    pub proc_id: Option<String>,
-    /// RFC 5424 MSGID.
-    pub msg_id: Option<String>,
-    /// Parsed RFC 5424 structured data (`sd_id -> { param -> value }`).
-    pub structured_data: HashMap<String, HashMap<String, String>>,
-    /// The RFC 5424 structured data as the line wrote it, from its first `[` to the `]` that
-    /// closes its last element (Node's `structuredDataRaw`). `None` without any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured_data_raw: Option<String>,
-}
-
-/// Parses an RFC 5424, RFC 3164, or fallback raw syslog message.
-pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let (priority, facility, severity, rest) = parse_syslog_pri(trimmed);
-
-    if let Some(parsed) = parse_rfc5424(trimmed, rest, priority, facility, severity) {
-        return Some(parsed);
-    }
-
-    if let Some(parsed) = parse_rfc3164(trimmed, rest, priority, facility, severity) {
-        return Some(parsed);
-    }
-
-    Some(ParsedSyslogMessage {
-        raw: trimmed.to_string(),
-        message: strip_bom(rest.trim()).to_string(),
-        content: None,
-        priority,
-        facility,
-        severity,
-        version: None,
-        timestamp: None,
-        hostname: None,
-        app_name: None,
-        proc_id: None,
-        msg_id: None,
-        structured_data: HashMap::new(),
-        structured_data_raw: None,
-    })
-}
-
-/// A message without the byte order mark RFC 5424 allows before it (`stripBom`): the
-/// character, then the letters `BOM` that the RFC's own examples, and the devices that copied
-/// them, write in its place, then the white space after it.
-fn strip_bom(s: &str) -> &str {
-    let without_mark = s.strip_prefix('\u{feff}').unwrap_or(s);
-    without_mark
-        .strip_prefix("BOM")
-        .unwrap_or(without_mark)
-        .trim_start_matches(is_js_whitespace)
-}
-
-/// The priority as Node's PRIORITY (`/^<(\d{1,3})>/`) reads it: one to three
-/// digits and nothing else, so any value up to 999, with the facility
-/// `priority / 8` and the severity `priority % 8`.
-fn parse_syslog_pri(s: &str) -> (Option<u16>, Option<u16>, Option<u16>, &str) {
-    let digits = s.strip_prefix('<').map_or(0, |after| {
-        after.bytes().take_while(u8::is_ascii_digit).count()
-    });
-    let closed = s.as_bytes().get(digits + 1) == Some(&b'>');
-    match s
-        .get(1..=digits)
-        .filter(|_| (1..=3).contains(&digits) && closed)
-    {
-        Some(text) => {
-            let pri = text
-                .bytes()
-                .fold(0_u16, |pri, digit| pri * 10 + u16::from(digit - b'0'));
-            (Some(pri), Some(pri / 8), Some(pri % 8), &s[digits + 2..])
-        }
-        None => (None, None, None, s),
-    }
-}
-
-fn parse_rfc5424(
-    raw: &str,
-    rest: &str,
-    priority: Option<u16>,
-    facility: Option<u16>,
-    severity: Option<u16>,
-) -> Option<ParsedSyslogMessage> {
-    let mut parts = Vec::with_capacity(7);
-    let mut cursor = rest.trim_start();
-    for _ in 0..6 {
-        let ws = cursor.find(char::is_whitespace)?;
-        parts.push(&cursor[..ws]);
-        cursor = cursor[ws..].trim_start();
-    }
-    parts.push(cursor);
-
-    let ver_str = parts[0];
-    if ver_str.is_empty()
-        || ver_str.len() > 3
-        || ver_str.starts_with('0')
-        || !ver_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let version = ver_str.parse::<u16>().ok()?;
-    let ts_tok = parts[1];
-    let timestamp = if ts_tok == "-" || ts_tok.eq_ignore_ascii_case("NILVALUE") {
-        None
-    } else {
-        DateTime::parse_from_rfc3339(ts_tok)
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc))
-    };
-    let opt_nil = |t: &str| {
-        if t.is_empty() || t == "-" {
-            None
-        } else {
-            Some(t.to_string())
-        }
-    };
-
-    let (structured_data, msg) = parse_rfc5424_sd_and_msg(parts[6]);
-    // The structured data as written: what the message leaves of it, but the space between.
-    let written = parts[6].trim_start();
-    let structured_data_raw = written
-        .starts_with('[')
-        .then(|| written.get(..written.len().saturating_sub(msg.len())))
-        .flatten()
-        .map(str::trim_end)
-        .filter(|raw| !raw.is_empty())
-        .map(str::to_string);
-    Some(ParsedSyslogMessage {
-        raw: raw.to_string(),
-        message: strip_bom(msg).to_string(),
-        content: None,
-        priority,
-        facility,
-        severity,
-        version: Some(version),
-        timestamp,
-        hostname: opt_nil(parts[2]),
-        app_name: opt_nil(parts[3]),
-        proc_id: opt_nil(parts[4]),
-        msg_id: opt_nil(parts[5]),
-        structured_data,
-        structured_data_raw,
-    })
-}
-
-/// The structured data and the message after it. Well-formed elements are
-/// read as Node's strict reader reads them (`\"`, `\\` and `\]` escapes,
-/// unquoted values, one element after another).
-/// Malformed ones are not: Node drops an element that is never closed, and
-/// recovers a malformed closed one by bracket depth, keeping only its
-/// `name=value` parameters and dropping it when it has none; this keeps
-/// what it read of either. Node's recovery is not ported.
-fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, String>>, &str) {
-    let trimmed = input.trim_start();
-    if let Some(after_dash) = trimmed.strip_prefix('-') {
-        return (HashMap::new(), after_dash.trim_start());
-    }
-    if !trimmed.starts_with('[') {
-        return (HashMap::new(), trimmed);
-    }
-
-    let mut sd_map: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let bytes = trimmed.as_bytes();
-    // At an element's `[` each time round.
-    let mut i = 0usize;
-
-    loop {
-        i += 1;
-        let id_start = i;
-        while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
-            i += 1;
-        }
-        let sd_id = trimmed[id_start..i].to_string();
-        let mut params = HashMap::new();
-
-        while i < bytes.len() && bytes[i] != b']' {
-            while i < bytes.len() && bytes[i] == b' ' {
-                i += 1;
-            }
-            if i >= bytes.len() || bytes[i] == b']' {
-                break;
-            }
-            let key_start = i;
-            while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b']' && bytes[i] != b' ' {
-                i += 1;
-            }
-            let key = trimmed[key_start..i].to_string();
-            if i < bytes.len() && bytes[i] == b'=' {
-                i += 1;
-                if i < bytes.len() && bytes[i] == b'"' {
-                    i += 1;
-                    let mut val = String::new();
-                    // `i` stays on a character boundary: it moves past whole
-                    // characters, or past a backslash and the ASCII it escapes.
-                    while let Some(ch) = trimmed[i..].chars().next() {
-                        if ch == '\\' {
-                            if let Some(&escaped @ (b'"' | b'\\' | b']')) = bytes.get(i + 1) {
-                                val.push(char::from(escaped));
-                                i += 2;
-                                continue;
-                            }
-                        }
-                        i += ch.len_utf8();
-                        if ch == '"' {
-                            break;
-                        }
-                        val.push(ch);
-                    }
-                    if !key.is_empty() {
-                        params.insert(key, val);
-                    }
-                } else {
-                    let val_start = i;
-                    while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
-                        i += 1;
-                    }
-                    if !key.is_empty() {
-                        params.insert(key, trimmed[val_start..i].to_string());
-                    }
-                }
-            }
-        }
-        if i < bytes.len() && bytes[i] == b']' {
-            i += 1;
-        }
-        if !sd_id.is_empty() {
-            sd_map.insert(sd_id, params);
-        }
-        let next_non_ws = trimmed[i..].trim_start();
-        if !next_non_ws.starts_with('[') {
-            return (sd_map, next_non_ws);
-        }
-        i = trimmed.len() - next_non_ws.len();
-    }
-}
-
-fn parse_rfc3164(
-    raw: &str,
-    rest: &str,
-    priority: Option<u16>,
-    facility: Option<u16>,
-    severity: Option<u16>,
-) -> Option<ParsedSyslogMessage> {
-    let trimmed = rest.trim_start();
-    // Expect "Mon DD HH:MM:SS ..." (min 15 chars)
-    if trimmed.len() < 16 {
-        return None;
-    }
-    // `get`: a line may start with any letters, and its fourth byte be inside one.
-    let month = match trimmed.get(..3)? {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let after_mon = trimmed[3..].trim_start();
-    let day_end = after_mon.find(char::is_whitespace)?;
-    let day = after_mon[..day_end].parse::<u32>().ok()?;
-    let after_day = after_mon[day_end..].trim_start();
-    let time_end = after_day.find(char::is_whitespace)?;
-    let time_tok = &after_day[..time_end];
-    if time_tok.len() != 8 || time_tok.as_bytes()[2] != b':' || time_tok.as_bytes()[5] != b':' {
-        return None;
-    }
-    let year = Utc::now().year();
-    let stamp_str = format!("{year:04}-{month:02}-{day:02} {time_tok}");
-    let timestamp = NaiveDateTime::parse_from_str(&stamp_str, "%Y-%m-%d %H:%M:%S")
-        .ok()
-        .map(|ndt| Utc.from_utc_datetime(&ndt));
-
-    let after_time = after_day[time_end..].trim_start();
-    let (host_or_tag, remainder) = match after_time.find(char::is_whitespace) {
-        Some(idx) => (&after_time[..idx], after_time[idx..].trim_start()),
-        None => (after_time, ""),
-    };
-
-    if host_or_tag.starts_with("CEF:") {
-        return Some(ParsedSyslogMessage {
-            raw: raw.to_string(),
-            message: after_time.to_string(),
-            content: None,
-            priority,
-            facility,
-            severity,
-            version: None,
-            timestamp,
-            hostname: None,
-            app_name: None,
-            proc_id: None,
-            msg_id: None,
-            structured_data: HashMap::new(),
-            structured_data_raw: None,
-        });
-    }
-
-    if let Some(tag_no_colon) = host_or_tag.strip_suffix(':') {
-        let (app_name, proc_id) = split_syslog_tag(tag_no_colon);
-        let message = strip_bom(remainder);
-        return Some(ParsedSyslogMessage {
-            raw: raw.to_string(),
-            message: message.to_string(),
-            // No host name: the tag stands in its place, and the content starts at the tag.
-            content: content_unless_message(after_time.trim(), message),
-            priority,
-            facility,
-            severity,
-            version: None,
-            timestamp,
-            hostname: None,
-            app_name: Some(app_name),
-            proc_id,
-            msg_id: None,
-            structured_data: HashMap::new(),
-            structured_data_raw: None,
-        });
-    }
-
-    let hostname = Some(host_or_tag.to_string());
-    if remainder.starts_with("CEF:") {
-        return Some(ParsedSyslogMessage {
-            raw: raw.to_string(),
-            message: remainder.to_string(),
-            content: None,
-            priority,
-            facility,
-            severity,
-            version: None,
-            timestamp,
-            hostname,
-            app_name: None,
-            proc_id: None,
-            msg_id: None,
-            structured_data: HashMap::new(),
-            structured_data_raw: None,
-        });
-    }
-
-    let (app_name, proc_id, msg) =
-        if let Some((first, after_first)) = remainder.split_once(char::is_whitespace) {
-            if let Some(tag_no_colon) = first.strip_suffix(':') {
-                let (app, pid) = split_syslog_tag(tag_no_colon);
-                (Some(app), pid, after_first.trim_start())
-            } else if !first.contains('=') {
-                if let Some(colon_idx) = first.find(':') {
-                    let (app, pid) = split_syslog_tag(&first[..colon_idx]);
-                    let after_colon = &remainder[colon_idx + 1..];
-                    (Some(app), pid, after_colon.trim_start())
-                } else {
-                    let (app, pid) = split_syslog_tag(first);
-                    (Some(app), pid, after_first.trim_start())
-                }
-            } else {
-                (None, None, remainder)
-            }
-        } else if let Some(tag_no_colon) = remainder.strip_suffix(':') {
-            let (app, pid) = split_syslog_tag(tag_no_colon);
-            (Some(app), pid, "")
-        } else {
-            (None, None, remainder)
-        };
-
-    let message = strip_bom(msg);
-    Some(ParsedSyslogMessage {
-        raw: raw.to_string(),
-        message: message.to_string(),
-        // The text after the host name, its tag still on it.
-        content: content_unless_message(remainder.trim(), message),
-        priority,
-        facility,
-        severity,
-        version: None,
-        timestamp,
-        hostname,
-        app_name,
-        proc_id,
-        msg_id: None,
-        structured_data: HashMap::new(),
-        structured_data_raw: None,
-    })
-}
-
-/// Node's `content`, kept only where it is not the message itself.
-fn content_unless_message(content: &str, message: &str) -> Option<String> {
-    (content != message).then(|| content.to_string())
-}
-
-fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
-    if let Some(open) = tag.find('[') {
-        if let Some(close) = tag[open + 1..].find(']') {
-            let app = tag[..open].trim().to_string();
-            let pid = tag[open + 1..open + 1 + close].trim();
-            return (
-                app,
-                if pid.is_empty() {
-                    None
-                } else {
-                    Some(pid.to_string())
-                },
-            );
-        }
-    }
-    (tag.trim().to_string(), None)
-}
-
 /// What a syslog message says beyond its header (`SyslogEventNormalizer.normalizeParsed`): its
 /// vendor's fields and the network event it is. An RFC 3164 tag is part of many vendors' own
 /// format, so the content read is the tag and the message. `device_vendor` is the maker of the
@@ -1248,22 +883,6 @@ pub fn syslog_message_attributes(
     attributes
 }
 
-/// The attribute a structured-data parameter is kept as (`syslogStructuredDataAttributeKey`):
-/// `syslog.structured.<SD-ID>.<name>`, with each character of either but letters, digits,
-/// `_`, `.` and `-` made `_` (one for each UTF-16 unit, as JavaScript's replace counts them).
-pub fn syslog_structured_data_attribute_key(sd_id: &str, name: &str) -> String {
-    let safe = |text: &str| {
-        text.chars()
-            .flat_map(|c| {
-                let kept = c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
-                let times = if kept { 1 } else { c.len_utf16() };
-                std::iter::repeat_n(if kept { c } else { '_' }, times)
-            })
-            .collect::<String>()
-    };
-    format!("syslog.structured.{}.{}", safe(sd_id), safe(name))
-}
-
 /// The service a syslog line posted to `/syslog/v1/logs` is stored under, as Node's
 /// `resolveServiceName` named it: the `x-oneuptime-service-name` header, else the program that
 /// wrote it, else its host, else `Syslog`.
@@ -1362,7 +981,8 @@ fn syslog_to_otlp_record(
 /// Converts a `ParsedSyslogMessage` to a canonical 26-column ClickHouse `LogItemV3` JSON row
 /// via `ou_monitor::probe_flow_syslog::syslog_message_to_log_item_v3_row` (`#14428`).
 pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
-    let time = msg.timestamp.unwrap_or_else(Utc::now);
+    let now = Utc::now();
+    let time = msg.timestamp.unwrap_or(now);
     let normalized = normalize_parsed_syslog(msg, None);
     let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
     let severity =
@@ -1393,6 +1013,7 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
         severity,
         attrs,
         time,
+        now,
         DEFAULT_SYSLOG_RETENTION_DAYS,
     );
     // Preserve non-UUID synthetic project IDs used in unit tests verbatim.
@@ -2290,6 +1911,29 @@ impl std::fmt::Debug for MqttBroker {
 /// Whether Node's key guard refuses `policy` over MQTT
 /// (`TelemetryIngestionKeyGuard.getRefusal`): a key that is off or expired,
 /// and a browser or mobile key, which MQTT is not a surface of.
+/// A client counted in `oneuptime.telemetry.mqtt.active_connections` from its accepted CONNECT
+/// until its connection ends, as Node counted it (aedes' `clientReady` and `clientDisconnect`).
+#[derive(Debug, Default)]
+struct ReadyClient(bool);
+
+impl ReadyClient {
+    /// The client's CONNECT was accepted, if `auth` says so: counted once.
+    fn note(&mut self, auth: &Option<MqttSessionAuth>) {
+        if auth.is_some() && !self.0 {
+            self.0 = true;
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        }
+    }
+}
+
+impl Drop for ReadyClient {
+    fn drop(&mut self) {
+        if self.0 {
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
+        }
+    }
+}
+
 fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
     !policy.enabled || policy.expired || policy.key_type != KeyType::Server
 }
@@ -2458,6 +2102,17 @@ impl MqttBroker {
         if !self.revalidate_session(auth).await.unwrap_or(false) {
             return false;
         }
+        // Each publish is a request taken in, as Node counted it
+        // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
+        let started = Instant::now();
+        let counted = |outcome: &str| {
+            telemetry_ingest::record_request(
+                IngestRoute::new("metrics", TelemetryIngestSurface::Mqtt.as_slug()),
+                outcome,
+                started.elapsed().as_secs_f64() * 1000.0,
+                payload.len() as u64,
+            );
+        };
 
         let (project_id, source_id, allowed_scope) = match auth {
             MqttSessionAuth::ServerKey {
@@ -2485,6 +2140,7 @@ impl MqttBroker {
                 || parts[2] != device
             {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
+                counted("rejected");
                 return true;
             }
             Some(fleet)
@@ -2494,6 +2150,8 @@ impl MqttBroker {
 
         let otlp_req = mqtt_payload_to_otlp_metrics(topic, payload, stored_fleet, Utc::now());
         if otlp_req.resource_metrics.is_empty() {
+            // Nothing to read in it: dropped, as MQTT has no NACK.
+            counted("rejected");
             return true;
         }
         let taken = ingest_otlp_metrics_raw(
@@ -2508,6 +2166,7 @@ impl MqttBroker {
         )
         .await
         .is_ok();
+        counted(if taken { "accepted" } else { "error" });
         // A publish taken with a key is a use of the key, as Node stamps it
         // (`TelemetryIngestionKeyLastUsed.stamp`), without holding the publish.
         if let (true, MqttSessionAuth::ServerKey { key_id, .. }) = (taken, auth) {
@@ -2676,6 +2335,7 @@ impl MqttBroker {
         let mut suppress_will = false;
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
+        let mut ready = ReadyClient::default();
 
         'session: loop {
             // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
@@ -2710,6 +2370,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             stream.write_all(&out.encode()).await?;
                         }
@@ -2761,6 +2422,7 @@ impl MqttBroker {
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
         let mut buf = Vec::new();
+        let mut ready = ReadyClient::default();
 
         'ws: loop {
             let next_msg = if keep_alive_secs > 0 {
@@ -2794,6 +2456,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             let _ = ws.send(WsMessage::Binary(out.encode().into())).await;
                         }
@@ -3035,7 +2698,7 @@ async fn handle_firehose(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return firehose_response(
             StatusCode::FORBIDDEN,
             &hdr_request_id,
@@ -3591,7 +3254,7 @@ async fn gcp_pubsub_ingest(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
     }
 
@@ -3980,8 +3643,29 @@ impl AzureEventHubsProcessor {
         Ok(self.process_records(project_id, raw_events).await?)
     }
 
-    /// Processes a batch of raw Event Hubs event payloads for `project_id`.
+    /// Processes a batch of raw Event Hubs event payloads for `project_id`, counted as one
+    /// request taken in, as Node counted each delivery (`AzureEventHubsIngestService.deliver`).
     pub async fn process_records(
+        &self,
+        project_id: &str,
+        raw_events: &[&[u8]],
+    ) -> Result<AzureEventHubsBatchSummary, WireCodecError> {
+        let started = Instant::now();
+        let processed = self.process_records_uncounted(project_id, raw_events).await;
+        telemetry_ingest::record_request(
+            IngestRoute::new("logs", "azure-event-hubs"),
+            if processed.is_ok() {
+                "accepted"
+            } else {
+                "error"
+            },
+            started.elapsed().as_secs_f64() * 1000.0,
+            raw_events.iter().map(|event| event.len() as u64).sum(),
+        );
+        processed
+    }
+
+    async fn process_records_uncounted(
         &self,
         project_id: &str,
         raw_events: &[&[u8]],
@@ -5560,119 +5244,8 @@ async fn android_agent_log_sessions(
 }
 
 // ============================================================================
-// 7. Internal Telemetry Writer & Metrics Endpoints
+// 7. Internal Metrics Endpoints
 // ============================================================================
-
-/// Node's answer to rows for a table this server does not write
-/// (`handleParsedWriterInsert`): 503, for a worker that runs a newer image
-/// than this writer asks again.
-fn known_writer_table(table: &str) -> Result<(), Response> {
-    if ou_db_ch::schema::is_analytics_table(table) {
-        return Ok(());
-    }
-    let shown: String = table.chars().take(100).collect();
-    Err(json_error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        format!("Unknown analytics table: {shown}. If this writer pod is mid-rolling-upgrade, retries will succeed once it runs the newer image."),
-    ))
-}
-
-async fn telemetry_writer_insert(
-    State(state): State<TelemetryState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    if state.shedding.is_writer_forwarding_enabled() {
-        return Err(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "This pod forwards telemetry inserts and does not accept /telemetry-writer/insert.",
-        ));
-    }
-
-    let estimated_bytes = body.len() as u64;
-    let Some(_guard) = state.shedding.try_acquire_writer(estimated_bytes) else {
-        return Err(json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Telemetry writer is at its inflight capacity; retry with backoff.",
-        ));
-    };
-
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-
-    let ct = header_str(&headers, "content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ct.contains("ndjson") {
-        let text = String::from_utf8_lossy(&decoded);
-        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-        let Some(meta_line) = lines.next() else {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "Empty NDJSON telemetry writer body.",
-            ));
-        };
-        let meta: Value = serde_json::from_str(meta_line)
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid NDJSON metadata line."))?;
-        let table = meta
-            .get("tableName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if table.is_empty() {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "tableName is required in NDJSON header.",
-            ));
-        }
-        known_writer_table(table)?;
-        let mut rows = Vec::new();
-        for line in lines {
-            let v: Value = serde_json::from_str(line)
-                .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Malformed NDJSON row."))?;
-            rows.push(v);
-        }
-        write_rows_http(state.ingest_buffer.as_ref(), table, &rows).await?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({ "tableName": table, "insertedRows": rows.len() })),
-        )
-            .into_response());
-    }
-
-    let payload: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON writer insert body."))?;
-    let table = payload
-        .get("tableName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let Some(rows) = payload.get("rows").and_then(Value::as_array) else {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "rows array is required.",
-        ));
-    };
-    if table.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "tableName is required.",
-        ));
-    }
-    known_writer_table(table)?;
-
-    write_rows_http(state.ingest_buffer.as_ref(), table, rows).await?;
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "tableName": table, "insertedRows": rows.len() })),
-    )
-        .into_response())
-}
-
-async fn telemetry_writer_shed_rate(State(state): State<TelemetryState>) -> Response {
-    let shed_count = state.shedding.writer_shed_count();
-    (StatusCode::OK, Json(json!({ "shedCount": shed_count }))).into_response()
-}
 
 async fn metrics_queue_size(State(state): State<TelemetryState>) -> Response {
     match state.job_enqueuer.backlog_size().await {
@@ -5895,6 +5468,9 @@ mod tests {
         assert_eq!(syslog_facility_label(23), "local7");
         assert_eq!(syslog_facility_label(24), "unknown");
         assert_eq!(syslog_severity_label(8), "unknown");
+        // Past 7 a severity names nothing, and is stored as no log severity (`mapSyslogSeverity`).
+        assert_eq!(map_syslog_severity(8), ("unknown", "Unspecified", 0));
+        assert_eq!(map_syslog_severity(u8::MAX), ("unknown", "Unspecified", 0));
         assert_eq!(
             syslog_structured_data_attribute_key("origin@32473", "software version"),
             "syslog.structured.origin_32473.software_version"

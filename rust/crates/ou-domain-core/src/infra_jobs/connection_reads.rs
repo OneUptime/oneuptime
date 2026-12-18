@@ -16,9 +16,12 @@ use crate::cloud_parity::normalize_cloud_provider;
 use crate::cloud_reads::aws_read::{
     read_account, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
+use crate::cloud_reads::azure_read::{load_known, read_subscriptions, AzureReadAsk};
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
+use crate::cloud_streams::event_hubs::TlsKafkaConnector;
+use crate::cloud_streams::reader::{read_azure, StreamAdmission, StreamReadDeps};
 use crate::device_management::check_ins::{record_connection_reads, ReadConnection, ReadWent};
 use crate::device_management::device::Provider;
 use crate::device_management::runner::{FleetOutcome, FleetReader};
@@ -398,9 +401,10 @@ pub async fn read_single_cloud_connection(
     let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 10);
 
     // An AWS account's resources and metrics are read from CloudWatch, and handed to the
-    // metrics ingest, as Node's read did (#14927).
+    // metrics ingest, and an Azure connection's resources from Resource Manager, as Node's read
+    // did (#14927).
     if let Some(reading) = costs {
-        if let (Some("aws"), Ok(clouds), Some(importer)) = (
+        if let (Some("aws" | "azure"), Ok(clouds), Some(importer)) = (
             normalize_cloud_provider(&provider),
             &reading.clouds,
             reading.deps.telemetry_importer.as_ref(),
@@ -415,7 +419,8 @@ pub async fn read_single_cloud_connection(
                 interval_min,
                 encryption_secret,
             };
-            read_aws_connection(pool, reading, clouds, importer.as_ref(), connection, now).await?;
+            read_resources_connection(pool, reading, clouds, importer.as_ref(), connection, now)
+                .await?;
             return Ok(true);
         }
     }
@@ -707,16 +712,33 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    let read = read_account(AwsReadAsk {
-        clouds,
-        settings,
-        state: &state,
-        service_name: &service_name,
-        connection_id: &connection_key,
-        now,
-        budget: &budget,
-    })
-    .await?;
+    let read = if normalize_cloud_provider(connection.provider) == Some("azure") {
+        let known = load_known(pool, connection.project_id, connection.connection_id)
+            .await
+            .map_err(|error| {
+                store_failure("The connection's resources could not be read", error)
+            })?;
+        read_subscriptions(AzureReadAsk {
+            clouds,
+            settings,
+            state: &state,
+            known: &known,
+            now,
+            budget: &budget,
+        })
+        .await?
+    } else {
+        read_account(AwsReadAsk {
+            clouds,
+            settings,
+            state: &state,
+            service_name: &service_name,
+            connection_id: &connection_key,
+            now,
+            budget: &budget,
+        })
+        .await?
+    };
     // The resources first, so their metrics land on rows with the cloud's names.
     let synced = resource_sync::sync(
         pool,
@@ -738,11 +760,11 @@ async fn run_aws_read(
     Ok(AwsRead { read, synced })
 }
 
-/// Reads one AWS connection (Node's `CloudConnectionPullRunner.run`): the account's resources
-/// and key metrics from CloudWatch, kept and handed to the metrics ingest, then its costs,
-/// and records the outcome - when it read, what it found, the error, where it got to and when
-/// it reads next.
-async fn read_aws_connection(
+/// Reads one AWS or Azure connection (Node's `CloudConnectionPullRunner.run`): an AWS account's
+/// resources and key metrics from CloudWatch, kept and handed to the metrics ingest, or an
+/// Azure connection's resources from Resource Manager; then its costs; and records the outcome
+/// - when it read, what it found, the error, where it got to and when it reads next.
+async fn read_resources_connection(
     pool: &PgPool,
     reading: &CloudReading,
     clouds: &Clouds,
@@ -887,18 +909,19 @@ async fn keep_read_accounts(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let provider = normalize_cloud_provider(connection.provider).unwrap_or("aws");
     let finder = Finder {
         project_id: connection.project_id,
         connection_id: connection.connection_id,
         connection_name: &name,
-        provider: "aws",
+        provider,
         base_url: &reading.base_url,
     };
     let kept = keep_accounts(pool, &finder, &read.accounts, &BTreeMap::new(), now).await;
     if synced.new_resources == 0 && synced.archived_resources == 0 {
         return;
     }
-    let rows = match load_account_rows(pool, connection.project_id, "aws").await {
+    let rows = match load_account_rows(pool, connection.project_id, provider).await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::error!(
@@ -912,9 +935,14 @@ async fn keep_read_accounts(
         let Some(row) = rows.get(&account_id.to_lowercase()) else {
             continue;
         };
-        if let Err(error) =
-            refresh_account_summary(pool, connection.project_id, "aws", row.id, &row.account_id)
-                .await
+        if let Err(error) = refresh_account_summary(
+            pool,
+            connection.project_id,
+            provider,
+            row.id,
+            &row.account_id,
+        )
+        .await
         {
             tracing::error!(
                 "Cloud connection {}: account {account_id}'s resources could not be counted: {error}",
@@ -1113,45 +1141,23 @@ pub async fn enqueue_due_azure_event_hubs(
     Ok(queued)
 }
 
-/// Records an honest status on `streamSummary` when an Azure Event Hubs read runs
-/// (never falsely touching `lastPulledAt` / `lastSuccessfulPullAt`).
-pub async fn record_event_hubs_read_attempt(
-    pool: &PgPool,
-    connection_id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let exists: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "CloudConnection"
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND LOWER("provider") = 'azure'"#,
-    )
-    .bind(connection_id)
-    .fetch_optional(pool)
-    .await?;
+/// What a read of an Azure connection's event hubs holds a project to (`isAdmitted`): a plan
+/// with telemetry, then the ingest's own admission - not blocked, and taken by pay-as-you-go
+/// billing.
+struct EventHubsAdmission<'a> {
+    pool: &'a PgPool,
+    deps: &'a ExecutorDeps,
+    importer: &'a dyn ou_workers::TelemetryImporter,
+}
 
-    if exists.is_none() {
-        return Ok(false);
+#[async_trait]
+impl StreamAdmission for EventHubsAdmission<'_> {
+    async fn is_admitted(&self, project_id: Uuid) -> Result<bool, String> {
+        if !telemetry_allowed(self.pool, self.deps, project_id).await {
+            return Ok(false);
+        }
+        self.importer.admit(project_id).await
     }
-
-    let summary = json!({
-        "status": "failed",
-        "lastAttemptAt": iso(now),
-        "lastError": "Azure Event Hubs AMQP streaming reader is not enabled on this worker build yet.",
-    });
-    sqlx::query(
-        r#"UPDATE "CloudConnection"
-           SET "streamSummary" = COALESCE("streamSummary", '{}'::jsonb) || $2::jsonb,
-               "updatedAt" = $3
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(connection_id)
-    .bind(summary)
-    .bind(now)
-    .execute(pool)
-    .await?;
-    Ok(true)
 }
 
 fn payload_connection_id(payload: &Value, alt_key: &str) -> Option<Uuid> {
@@ -1338,12 +1344,55 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                             .to_string(),
                     });
                 };
-                let ran = record_event_hubs_read_attempt(&self.deps.pool, cid, now)
-                    .await
-                    .map_err(failed)?;
+                let Some(importer) = self.deps.telemetry_importer.as_deref() else {
+                    return Err(HandlerError::Failed(format!(
+                        "{EVENT_HUBS_READ_ONE_JOB} hands what it reads to the telemetry ingest, which this process did not give the workers."
+                    )));
+                };
+                let clouds = self
+                    .costs
+                    .clouds
+                    .as_ref()
+                    .map_err(|error| HandlerError::Failed(error.clone()))?;
+                // `shouldBlockPrivateAddresses`: always on OneUptime Cloud.
+                let connector = TlsKafkaConnector {
+                    block_private: self.deps.billing_enabled
+                        || self.deps.env.parse_switch(
+                            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+                            false,
+                            false,
+                            &mut Vec::new(),
+                        ),
+                };
+                let admission = EventHubsAdmission {
+                    pool: &self.deps.pool,
+                    deps: &self.deps,
+                    importer,
+                };
+                let previous_secret = self.deps.env.previous_encryption_secret();
+                let reading = StreamReadDeps {
+                    pool: &self.deps.pool,
+                    clouds,
+                    connector: &connector,
+                    importer,
+                    admission: &admission,
+                    cache: self
+                        .deps
+                        .valkey
+                        .as_deref()
+                        .map(|valkey| valkey as &dyn ou_cache::CacheBackend),
+                    encryption_secret: enc_secret,
+                    previous_encryption_secret: previous_secret.as_deref(),
+                };
+                let outcome = read_azure(&reading, cid, now).await;
+                // What it read is on the connection; the summary names no cloud data.
                 Ok(JobExecutionResult {
-                    records_processed: u64::from(ran),
-                    summary: format!("Processed CloudStream:ReadEventHubs for {cid}."),
+                    records_processed: u64::try_from(outcome.events).unwrap_or(u64::MAX),
+                    summary: format!(
+                        "{EVENT_HUBS_READ_ONE_JOB} {cid}: {}, {} events",
+                        outcome.status.as_str(),
+                        outcome.events
+                    ),
                 })
             }
             other => Ok(JobExecutionResult {
