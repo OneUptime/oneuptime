@@ -310,8 +310,8 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
 
     let seen = run(&deps, &ch, project, now, &SETTINGS).await;
     assert_eq!(
-        seen, 5,
-        "orders, billing, reports, inventory and the mongo cluster"
+        seen, 6,
+        "shop, orders, billing, reports, inventory and the mongo cluster"
     );
 
     let rows = sqlx::query(

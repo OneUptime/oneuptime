@@ -586,12 +586,20 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     assert_eq!(keys.len(), 1);
     assert!(!sc.service_entity_key.is_empty());
 
-    // 2. DatabaseCallEntityKeys: memcached default port, db.server.address fallback,
-    //    memo cache hit, metric dedup, non-resolvable span/metric
+    // 2. DatabaseCallEntityKeys: memcached default port, memo cache hit, metric dedup,
+    //    non-resolvable span/metric. `db.server.address` is none of the addresses Node's
+    //    resolver reads (`DATABASE_ADDRESS_ATTRIBUTES`), so it alone names no database.
     let mut db = DatabaseCallEntityKeys::new("proj-1");
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("db.system", "memcached"),
+            ("db.server.address", "mc-01.internal"),
+        ])),
+        None
+    );
     let mc_attrs = attrs(&[
         ("db.system", "memcached"),
-        ("db.server.address", "mc-01.internal"),
+        ("server.address", "mc-01.internal"),
     ]);
     let k1 = db.resolve_key(&mc_attrs).ok_or("expected memcached key")?;
     let k2 = db.resolve_key(&mc_attrs).ok_or("expected memo hit")?;

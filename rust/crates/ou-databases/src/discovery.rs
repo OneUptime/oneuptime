@@ -508,22 +508,28 @@ mod tests {
 
     #[test]
     fn of_two_forks_the_busier_wins_then_the_name() {
+        // An address without a port is on each engine's own: MySQL's forks share 3306, and
+        // TiDB's 4000 is a database of its own, as Node's grouping by endpoint made it.
         let rows = [
             with_calls(row("mysql", "x.example.com"), 500),
             with_calls(row("tidb", "x.example.com"), 7),
             with_calls(row("mariadb", "x.example.com"), 9),
         ];
-        assert_eq!(systems_of(&rows), vec!["mariadb"]);
+        assert_eq!(systems_of(&rows), vec!["mariadb", "tidb"]);
+        assert_eq!(
+            formatted(&resolve_endpoint_rows(&rows)),
+            vec!["x.example.com:3306", "x.example.com:4000"]
+        );
         let reversed: Vec<EndpointRow> = rows.iter().rev().cloned().collect();
-        assert_eq!(systems_of(&reversed), vec!["mariadb"]);
+        assert_eq!(systems_of(&reversed), vec!["mariadb", "tidb"]);
 
         let tied = [
             with_calls(row("tidb", "x.example.com"), 9),
             with_calls(row("mariadb", "x.example.com"), 9),
         ];
-        assert_eq!(systems_of(&tied), vec!["mariadb"]);
+        assert_eq!(systems_of(&tied), vec!["mariadb", "tidb"]);
         let reversed = [tied[1].clone(), tied[0].clone()];
-        assert_eq!(systems_of(&reversed), vec!["mariadb"]);
+        assert_eq!(systems_of(&reversed), vec!["mariadb", "tidb"]);
     }
 
     #[test]

@@ -161,15 +161,14 @@ fn an_address_is_the_endpoint_node_made_of_it_for_each_caller_and_purpose() -> T
         let made = canonicalize(&address, &caller_at(&callers, &case[1])?, purpose).map_or(
             Value::Null,
             |endpoint| {
-                json!({
-                    "host": endpoint.host,
-                    "port": endpoint.port,
-                    "formatted": endpoint.format(),
-                    "scope": scope_word(endpoint.scope()),
-                    "clientSocket": endpoint.is_client_socket(system),
-                    "identifier": identifier(system, &endpoint),
-                    "displayName": server_display_name(system, Named::Endpoint(&endpoint)),
-                })
+                let mut made = endpoint_json(&endpoint);
+                made["formatted"] = json!(endpoint.format());
+                made["scope"] = json!(scope_word(endpoint.scope()));
+                made["clientSocket"] = json!(endpoint.is_client_socket(system));
+                made["identifier"] = json!(identifier(system, &endpoint));
+                made["displayName"] =
+                    json!(server_display_name(system, Named::Endpoint(&endpoint)));
+                made
             },
         );
         assert_eq!(made, case[4], "{case}");
