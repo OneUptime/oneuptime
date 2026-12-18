@@ -1,15 +1,15 @@
 //! The Dashboard's workspace routes this server serves, on PostgreSQL: the
 //! links behind a record's "Open in ..." buttons, the project's number
 //! prefixes for the rule form, who is in a record's channels when it has
-//! none, how far asking the members to connect their accounts got, and "Send
-//! Test Now" of a workspace summary.
+//! none, how far asking the members to connect their accounts got, "Send
+//! Test Now" of a workspace summary and "Test Rule" of a notification rule.
 
 mod common;
 
 use axum::body::Bytes;
 use axum::extract::Path;
 use axum::http::{Method, StatusCode};
-use axum::routing::post;
+use axum::routing::{any, post};
 use axum::{Json, Router};
 use common::{
     api_key_headers, member_headers, outsider_headers, send, send_json, user_headers, HttpResponse,
@@ -1084,5 +1084,423 @@ async fn asking_members_to_connect_shows_who_has_and_how_the_last_ask_went() -> 
             .1,
         thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_AUTHORIZED_FOR_PROJECT)
     );
+    Ok(())
+}
+
+/// A rule of `project`, as the rule form writes it.
+async fn insert_rule(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    workspace_type: &str,
+    event_type: &str,
+    rule: Value,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
+               "workspaceType", "eventType", "notificationRule", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(name)
+    .bind(workspace_type)
+    .bind(event_type)
+    .bind(rule)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A user of `project`'s team, their Slack account connected when `slack_account` names one.
+async fn insert_member(
+    pool: &PgPool,
+    project: Uuid,
+    team: Uuid,
+    slack_account: Option<&str>,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified",
+               "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Ada Lovelace', $3, true, NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(format!("{}@example.com", id.simple()))
+    .bind(format!("u-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, TRUE, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if let Some(account) = slack_account {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+                   "authToken", "workspaceUserId", "workspaceType", "miscData", "createdAt",
+                   "updatedAt") VALUES ($1, 1, $2, $3, 'token', $4, 'Slack', '{}', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(id)
+        .bind(account)
+        .execute(pool)
+        .await?;
+    }
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_test_of_a_rule_opens_its_channel_invites_the_tester_and_posts_where_it_posts(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let slack = format!("http://{}/api", listener.local_addr()?);
+    let calls = Arc::new(parking_lot::Mutex::new(Vec::<(String, Value)>::new()));
+    let seen = Arc::clone(&calls);
+    let fake = Router::new().route(
+        "/api/{method}",
+        any(move |Path(method): Path<String>, body: Bytes| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let sent: Value = serde_json::from_slice(&body)
+                    .unwrap_or_else(|_| json!(String::from_utf8_lossy(&body)));
+                seen.lock().push((method.clone(), sent.clone()));
+                let name = sent["name"].as_str().unwrap_or_default().to_string();
+                Json(match method.as_str() {
+                    // The first name is somebody's already: the next one is free.
+                    "conversations.create" if !name.ends_with("-2") => {
+                        json!({ "ok": false, "error": "name_taken" })
+                    }
+                    "conversations.create" => {
+                        json!({ "ok": true, "channel": { "id": "C_TEST", "name": name } })
+                    }
+                    "conversations.invite" => json!({ "ok": true }),
+                    "conversations.info" => {
+                        json!({ "ok": true, "channel": { "id": "C_TEST", "name": "test-channel" } })
+                    }
+                    "conversations.list" => json!({
+                        "ok": true,
+                        "channels": [{ "id": "C_OPS", "name": "ops" }, { "id": "C_OLD", "name": "old" }]
+                    }),
+                    "conversations.members" => json!({ "ok": true, "members": ["U_BOT"] }),
+                    "chat.postMessage" if sent["channel"] == json!("C_OLD") => {
+                        json!({ "ok": false, "error": "is_archived" })
+                    }
+                    "chat.postMessage" => {
+                        json!({ "ok": true, "ts": "1.1", "channel": sent["channel"] })
+                    }
+                    _ => json!({ "ok": false, "error": "unknown_method" }),
+                })
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, fake).await;
+    });
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            PlatformConfig::default(),
+            Arc::new(PgPlatformStore::new(
+                pool.clone(),
+                &PlatformConfig::default(),
+            )),
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+        )
+        .with_hooked_service(Arc::clone(&service))
+        .with_workspace_bot_posts(
+            WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service))
+                .with_slack_client(SlackClient::new(slack, false)),
+        ),
+    );
+    let router = common::router(state);
+    let (project, other) = (Uuid::new_v4(), Uuid::new_v4());
+    ensure_project(&pool, project).await?;
+    ensure_project(&pool, other).await?;
+    let mut connection = Map::new();
+    connection.insert("projectId".into(), json!(project.to_string()));
+    connection.insert("workspaceType".into(), json!("Slack"));
+    connection.insert("workspaceProjectId".into(), json!("T1"));
+    connection.insert("authToken".into(), json!("xoxb-1"));
+    connection.insert("miscData".into(), json!({ "botUserId": "U_BOT" }));
+    service
+        .create(
+            find_table("WorkspaceProjectAuthToken").ok_or("the schema has the table")?,
+            connection,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt",
+               "updatedAt") VALUES ($1, 1, $2, 'Team', $3, NOW(), NOW())"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("t-{}", team.simple()))
+    .execute(&pool)
+    .await?;
+    let tester = insert_member(&pool, project, team, Some("U_TESTER")).await?;
+    let unconnected = insert_member(&pool, project, team, None).await?;
+    let test = |rule: Uuid, user: Uuid| {
+        let router = router.clone();
+        async move {
+            let headers = user_headers(leak(user.to_string()), leak(project.to_string()));
+            let response = send(
+                &router,
+                Method::POST,
+                &format!("/api/workspace-notification-rule/test/{rule}"),
+                &headers,
+                None,
+            )
+            .await?;
+            answer(&response)
+        }
+    };
+    let posted = |calls: &[(String, Value)]| -> Vec<Value> {
+        calls
+            .iter()
+            .filter(|(method, _)| method == "chat.postMessage")
+            .map(|(_, sent)| sent["channel"].clone())
+            .collect()
+    };
+
+    // A rule that opens a channel per incident and posts to #ops: the test opens one under the
+    // first free name, invites the person testing, and posts in both.
+    let rule = insert_rule(
+        &pool,
+        project,
+        "Critical *incidents*",
+        "Slack",
+        "Incident",
+        json!({
+            "shouldCreateNewChannel": true,
+            "shouldPostToExistingChannel": true,
+            "existingChannelNames": "ops",
+            "filters": []
+        }),
+    )
+    .await?;
+    assert_eq!(test(rule, tester).await?, (StatusCode::OK, json!({})));
+    let sent = calls.lock().clone();
+    let names: Vec<&str> = sent
+        .iter()
+        .filter(|(method, _)| method == "conversations.create")
+        .filter_map(|(_, sent)| sent["name"].as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let letters = names[0]
+        .strip_prefix("test-")
+        .ok_or("a test channel's name")?;
+    assert_eq!(letters.len(), 5);
+    assert!(letters.chars().all(|c| c.is_ascii_lowercase()), "{letters}");
+    assert_eq!(names[1], format!("{}-2", names[0]));
+    let invites: Vec<&Value> = sent
+        .iter()
+        .filter(|(method, _)| method == "conversations.invite")
+        .map(|(_, sent)| sent)
+        .collect();
+    assert_eq!(
+        invites,
+        vec![&json!({ "channel": "C_TEST", "users": "U_TESTER" })]
+    );
+    assert_eq!(posted(&sent), vec![json!("C_TEST"), json!("C_OPS")]);
+    let message = sent
+        .iter()
+        .find(|(method, _)| method == "chat.postMessage")
+        .map(|(_, sent)| sent.to_string())
+        .unwrap_or_default();
+    assert!(
+        message.contains("This is a test message for rule"),
+        "{message}"
+    );
+
+    let logs: Vec<(
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<Uuid>,
+        Option<Uuid>,
+    )> = sqlx::query_as(
+        r#"SELECT "actionType", "status", "statusMessage", "channelId", "userId", "incidentId"
+               FROM "WorkspaceNotificationLog" WHERE "projectId" = $1
+               ORDER BY "createdAt", "actionType""#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    let without_order = |mut rows: Vec<(
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<Uuid>,
+        Option<Uuid>,
+    )>| {
+        rows.sort();
+        rows
+    };
+    let row = |action: &str, message: &str, channel: &str, user: Option<Uuid>| {
+        (
+            action.to_string(),
+            "Success".to_string(),
+            message.to_string(),
+            Some(channel.to_string()),
+            user,
+            None,
+        )
+    };
+    assert_eq!(
+        without_order(logs),
+        without_order(vec![
+            row(
+                "CreateChannel",
+                "Channel created successfully",
+                "C_TEST",
+                None
+            ),
+            row(
+                "InviteUser",
+                "User invited to channel successfully",
+                "C_TEST",
+                Some(tester)
+            ),
+            row(
+                "SendMessage",
+                "Test message posted to workspace channel",
+                "C_TEST",
+                Some(tester)
+            ),
+            row(
+                "SendMessage",
+                "Test message posted to workspace channel",
+                "C_OPS",
+                Some(tester)
+            ),
+        ])
+    );
+
+    // An existing channel that is not there is said before anything is posted.
+    calls.lock().clear();
+    let missing = insert_rule(
+        &pool,
+        project,
+        "Missing",
+        "Slack",
+        "Incident",
+        json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops, missing" }),
+    )
+    .await?;
+    assert_eq!(
+        test(missing, tester).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "The Slack channel #missing was not found. If it is a private channel, invite OneUptime's bot to it in Slack."
+        )
+    );
+    assert!(posted(&calls.lock()).is_empty());
+
+    // A channel that does not take the message is said, and written in Notification Logs.
+    let archived = insert_rule(
+        &pool,
+        project,
+        "Archived",
+        "Slack",
+        "Incident",
+        json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "old" }),
+    )
+    .await?;
+    let (status, body) = test(archived, tester).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let said = body["error"].as_str().unwrap_or_default();
+    assert!(
+        said.starts_with(
+            "Cannot post message to channel. Failed to send test message to some channels: Channel old: "
+        ),
+        "{said}"
+    );
+    let failed: Vec<(String, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "status", "channelName", "userId" FROM "WorkspaceNotificationLog"
+           WHERE "projectId" = $1 AND "status" = 'Error'"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        failed,
+        vec![("Error".to_string(), "old".to_string(), Some(tester))]
+    );
+
+    // Whoever has not connected their own account is told to.
+    assert_eq!(
+        test(rule, unconnected).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "This account is not connected to Slack. Please go to User Settings and connect the account."
+        )
+    );
+
+    // A workspace the project is not connected to is said, in Node's words.
+    let teams = insert_rule(
+        &pool,
+        project,
+        "Teams",
+        "MicrosoftTeams",
+        "Incident",
+        json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops" }),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+               "authToken", "workspaceUserId", "workspaceType", "miscData", "createdAt",
+               "updatedAt") VALUES ($1, 1, $2, $3, 'token', 'teams-user', 'MicrosoftTeams', '{}', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(tester)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        test(teams, tester).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "This project is not connected to MicrosoftTeams. Please go to Project Settings and connect the account."
+        )
+    );
+
+    // Another project's rule, and one that does not exist, are nobody's to test.
+    let theirs = insert_rule(
+        &pool,
+        other,
+        "Theirs",
+        "Slack",
+        "Incident",
+        json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops" }),
+    )
+    .await?;
+    for not_theirs in [theirs, Uuid::new_v4()] {
+        assert_eq!(
+            test(not_theirs, tester).await?,
+            thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_AUTHORIZED_FOR_PROJECT)
+        );
+    }
+    assert!(posted(&calls.lock())
+        .iter()
+        .all(|channel| channel == "C_OLD"));
     Ok(())
 }
