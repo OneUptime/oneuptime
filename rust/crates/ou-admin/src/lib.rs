@@ -44,6 +44,7 @@ pub mod custom_channels;
 pub mod custom_domain_allowed;
 pub mod datastore_failure;
 mod datastore_ping;
+pub mod datastore_versions;
 pub mod delivery_ledger;
 pub mod enterprise_license;
 pub mod extended_channels;

@@ -1227,6 +1227,7 @@
     "clickhouseRefusesTelemetry": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry",
     "clickhouseRetention": "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
     "datastorePasswords": "/docs/self-hosted/secrets#datastore-passwords",
+    "datastoreSupportedVersions": "/docs/installation/upgrading#supported-versions",
     "datastoreVersions": "/docs/installation/upgrading#datastore-versions",
     "encryptionSecretMismatch": "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
     "globalRunners": "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
@@ -1280,6 +1281,8 @@
     "datastoreError.too-many-connections": "{{datastore}} turned OneUptime away because it has all the clients it allows ({{error}}).",
     "datastoreError.unknown": "{{datastore}} did not answer: {{error}}.",
     "datastoreError.unreachable": "OneUptime cannot reach {{datastore}} ({{error}}).",
+    "datastoreVersion.endOfLifeAfter": "{{datastore}} {{version}} reached end of life on {{date}}, and gets no fixes, security fixes included. {{recommended}} is the version to move to.",
+    "datastoreVersion.unsupportedFix": "Back up, then move {{datastore}} as the upgrade guide describes.",
     "enterpriseLicense.expiring": "The OneUptime Enterprise license expires in {{expiresIn}}.",
     "enterpriseLicense.grace": "The OneUptime Enterprise license is in its grace period and expires in {{expiresIn}}.",
     "globalProbeDisconnected.fewer": "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
@@ -1820,6 +1823,10 @@
     }
   },
   "plurals": {
+    "auditLogEntries": {
+      "one": "{{count}} audit log entry",
+      "other": "{{count}} audit log entries"
+    },
     "breakingChanges": {
       "one": "{{count}} breaking change",
       "other": "{{count}} breaking changes"
@@ -1994,7 +2001,59 @@
     "incident-response": "Incident response",
     "monitoring-and-status-pages": "Monitoring and status pages"
   },
+  "datastoreVersions": [
+    {
+      "datastore": "PostgreSQL",
+      "precision": 1,
+      "minimum": "15",
+      "newestTested": "17",
+      "recommended": "17",
+      "endOfLife": [
+        {
+          "version": "13",
+          "date": "2025-11-13"
+        },
+        {
+          "version": "14",
+          "date": "2026-11-12"
+        },
+        {
+          "version": "15",
+          "date": "2027-11-11"
+        },
+        {
+          "version": "16",
+          "date": "2028-11-09"
+        },
+        {
+          "version": "17",
+          "date": "2029-11-08"
+        },
+        {
+          "version": "18",
+          "date": "2030-11-14"
+        }
+      ]
+    },
+    {
+      "datastore": "ClickHouse",
+      "precision": 2,
+      "minimum": "26.7",
+      "newestTested": "26.7",
+      "recommended": "26.7",
+      "endOfLife": []
+    },
+    {
+      "datastore": "Valkey",
+      "precision": 2,
+      "minimum": "7.2",
+      "newestTested": "9.1",
+      "recommended": "9.1",
+      "endOfLife": []
+    }
+  ],
   "limits": {
+    "endOfLifeWarningMonths": 6,
     "queueBacklog": 1000,
     "clickhouseDiskWarnFreePercent": 20,
     "clickhouseDiskFixFreePercent": 10,

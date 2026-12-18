@@ -372,6 +372,14 @@ impl Endpoints {
         }
     }
 
+    /// Cloud Asset Inventory's API (v1), where a project's resources are listed.
+    pub fn gcp_asset(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-asset"),
+            None => "https://cloudasset.googleapis.com/v1".to_string(),
+        }
+    }
+
     /// Resource Manager's API (v3), where an organization's projects are searched.
     pub fn gcp_resource_manager(&self) -> String {
         match &self.local_base {
