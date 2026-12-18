@@ -21,6 +21,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, Method, StatusCode};
 use moka::future::Cache as MokaCache;
 use ou_cache::CacheBackend;
+use ou_db_pg::UserPermission;
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
 use ou_security::{
     count_client_request, seconds_until_window_end, sign_mcp_delegation_token,
@@ -1559,8 +1560,9 @@ pub struct LiveUserAccess {
     pub has_authorize_mcp_permission: bool,
     /// True if project SSO freshness requirement is satisfied.
     pub sso_fresh: bool,
-    /// User's project permissions for downstream RBAC checks.
-    pub permissions: Vec<String>,
+    /// What the user's teams give them in the project, each row with its labels, its scope and
+    /// whether it is a block.
+    pub permissions: Vec<UserPermission>,
 }
 
 impl LiveUserAccess {
@@ -1642,8 +1644,8 @@ pub struct AuthenticatedOAuthPrincipal {
     pub scopes: Vec<McpOAuthScope>,
     /// True iff `mcp:write` is granted.
     pub can_write: bool,
-    /// Live permissions held by the user in `project_id`.
-    pub permissions: Vec<String>,
+    /// What the user holds in `project_id` now ([`LiveUserAccess::permissions`]).
+    pub permissions: Vec<UserPermission>,
     /// Fresh 60-second HS256-signed delegation token (never the raw `oumcp_at_` access token!).
     pub delegation_token: String,
 }
