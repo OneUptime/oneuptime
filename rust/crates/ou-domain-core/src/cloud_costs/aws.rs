@@ -22,7 +22,7 @@ use super::accounts::TaggedResource;
 use super::aws_resources::{self, Places, ResourceCostAsk};
 use super::records::{
     AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
-    BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY,
+    BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY, CLOUD_MAX_ORGANIZATION_ACCOUNTS,
 };
 use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::aws::{caller_identity, error_code, error_message, sign_in, AwsKeys};
@@ -42,7 +42,7 @@ pub const AWS_COST_MAX_PAGES: usize = 10;
 /// Pages of an organization's accounts at most.
 const ORGANIZATION_MAX_PAGES: usize = 50;
 /// The most accounts of an organization one connection reads (`AWS_MAX_ORGANIZATION_ACCOUNTS`).
-pub const AWS_MAX_ORGANIZATION_ACCOUNTS: usize = 50;
+pub const AWS_MAX_ORGANIZATION_ACCOUNTS: usize = CLOUD_MAX_ORGANIZATION_ACCOUNTS;
 
 /// Cost Explorer's metric of each basis.
 pub const AWS_BILLED_METRIC: &str = "UnblendedCost";
@@ -637,9 +637,19 @@ pub fn cost_accounts(settings: &ConnectionSettings, state: &Map<String, Value>) 
     accounts
 }
 
+/// Whether the organization's accounts are listed again: none are known, or they were listed
+/// a day ago or more (`getOrganizationAccounts`).
+pub(crate) fn organization_listing_due(state: &Map<String, Value>, now: DateTime<Utc>) -> bool {
+    let listed_at = state_text(state, "organizationListedAt")
+        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+        .map(|at| at.with_timezone(&Utc));
+    let fresh = listed_at.is_some_and(|at| now - at < ChronoDuration::days(1));
+    organization_accounts(state).is_empty() || !fresh
+}
+
 /// `getOrganizationAccounts`: the organization's accounts, listed from its management account
 /// once a day (or when none are known), and kept in the read state between.
-async fn refresh_organization_accounts(
+pub(crate) async fn refresh_organization_accounts(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     keys: &AwsKeys,
@@ -647,12 +657,7 @@ async fn refresh_organization_accounts(
     now: DateTime<Utc>,
     budget: &ReadBudget,
 ) -> Result<(), ReadError> {
-    let known = organization_accounts(state);
-    let listed_at = state_text(state, "organizationListedAt")
-        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
-        .map(|at| at.with_timezone(&Utc));
-    let fresh = listed_at.is_some_and(|at| now - at < ChronoDuration::days(1));
-    if !known.is_empty() && fresh {
+    if !organization_listing_due(state, now) {
         return Ok(());
     }
     let listed =

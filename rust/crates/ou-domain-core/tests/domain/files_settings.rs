@@ -3894,6 +3894,196 @@ fn setup_check(checklist: &Value, id: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("no {id} check in {checklist}"))
 }
 
+/// The setup checklist's row of `id`, as a master admin reads it.
+async fn checklist_row(fx: &Fixture, id: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(setup_check(&reply.json, id)?)
+}
+
+/// `ago` before the fixture's clock, as the server dates a backup run.
+fn before_now(fx: &Fixture, ago: chrono::Duration) -> String {
+    let now = chrono::DateTime::from_timestamp_millis(fx.now_ms()).unwrap_or_default();
+    (now - ago).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The server setup checklist's Backups step says where the server's backups
+/// stand (#12788, Node's `evaluateBackups`): not set up until something backs
+/// it up or an admin says so; done, out of date or failing by the last run
+/// `npm run backup` told the server of, in OneUptime's words; with how the
+/// server was installed and whether scheduled backups can be set up here,
+/// so "How to back up" opens steps it can run.
+#[tokio::test]
+async fn the_setup_checklist_says_how_the_servers_backups_stand() -> TestResult {
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            install_kind: ou_config::setup::InstallKind::DockerCompose,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["tier"], "recommended");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], "confirmed");
+    assert_eq!(row["choice"], Value::Null);
+    assert_eq!(row["hasScheduledBackups"], false);
+    assert_eq!(row["installKind"], "docker-compose");
+    assert!(row.get("backupMadeBy").is_none());
+
+    // npm run backup told the server it ran an hour ago, and copied it off the server.
+    let an_hour_ago = before_now(&fx, chrono::Duration::hours(1));
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "offsite": "ok",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["time"], json!(an_hour_ago));
+    assert_eq!(row["reason"], Value::Null);
+    assert_eq!(row["backupMadeBy"], "script");
+    assert_eq!(row["backupOffsite"], "ok");
+    assert_eq!(row["canChoose"], Value::Null);
+
+    // The last run was refused for lack of room: failing, in OneUptime's words.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": false,
+            "refused": "no-room",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["backupRefused"], "no-room");
+    assert!(row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.starts_with("There was not enough free disk space")));
+    assert_eq!(row["canChoose"], "confirmed");
+
+    // A Kubernetes install's own backups reported a failure: where to look is the cluster.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": false,
+            "source": "kubernetes",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["backupMadeBy"], "kubernetes");
+    assert!(row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("kubectl get backups.postgresql.cnpg.io")));
+
+    // Ten days old: out of date.
+    let ten_days_ago = before_now(&fx, chrono::Duration::days(10));
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": ten_days_ago, "succeeded": true }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "stale", "{row}");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], "confirmed");
+    Ok(())
+}
+
+/// What restoring the backups proved is said over the step (#12907, Node's
+/// `withRestoreChecks`): when a check last passed and how long its restore
+/// took, and a backup done on time is out of date once weekly checks have
+/// passed none in 30 days, with no "This server is backed up" offered for
+/// it. A master admin's word, given after a run, says more than the run;
+/// the next run says more than the word.
+#[tokio::test]
+async fn the_backups_step_says_what_restoring_them_proved_and_what_an_admin_said() -> TestResult {
+    let fx = Fixture::new()?;
+    let an_hour_ago = before_now(&fx, chrono::Duration::hours(1));
+    let checked = |passed_days_ago: i64| {
+        json!({
+            "at": an_hour_ago,
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "restoreChecks": {
+                "isScheduled": true,
+                "firstAt": before_now(&fx, chrono::Duration::days(60)),
+                "passed": {
+                    "at": before_now(&fx, chrono::Duration::days(passed_days_ago)),
+                    "restoreSeconds": 95,
+                },
+                "notPassed": null,
+            },
+        })
+    };
+    let proved = checked(3);
+    configure(&fx, |cfg| cfg.backup_script_last_run = Some(proved)).await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(
+        row["restoreChecks"],
+        json!({
+            "passedAt": before_now(&fx, chrono::Duration::days(3)),
+            "restoreSeconds": 95,
+        })
+    );
+    assert!(row.get("isRestoreUnproven").is_none());
+
+    let unproven = checked(35);
+    configure(&fx, |cfg| cfg.backup_script_last_run = Some(unproven)).await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "stale", "{row}");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["isRestoreUnproven"], true);
+    assert_eq!(row["canChoose"], Value::Null);
+
+    // The last run failed; a master admin says the server is backed up some other way.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": an_hour_ago, "succeeded": false }));
+    })
+    .await?;
+    let reply = fx
+        .post("/api/global-config/setup-checklist/choice")
+        .by_master()
+        .json(json!({ "check": "backups", "choice": "confirmed" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let row = setup_check(&reply.json, "backups")?;
+    assert_eq!(row["status"], "confirmed", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["choice"]["kind"], "confirmed");
+    // Offered still, to undo it.
+    assert_eq!(row["canChoose"], "confirmed");
+    assert!(row.get("backupMadeBy").is_none());
+    assert_eq!(row["hasScheduledBackups"], false);
+
+    // The next run says more than the word.
+    fx.advance_ms(60_000);
+    let now = before_now(&fx, chrono::Duration::zero());
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": now, "succeeded": true }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["choice"], Value::Null);
+    assert_eq!(row["backupMadeBy"], "script");
+    Ok(())
+}
+
 /// The setup checklist's Slack and Microsoft Teams row, as a master admin reads it.
 async fn apps_row(fx: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
     let reply = fx

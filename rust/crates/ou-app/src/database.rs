@@ -55,7 +55,7 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
-use ou_model_hooks::{DashboardUrl, ModelHookDeps};
+use ou_model_hooks::{DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay};
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1458,6 +1458,9 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
+    /// What counts and sends a new private user's invitation: filled once the identity routes,
+    /// whose mail and counts it uses, are built.
+    private_user_invitations: PrivateUserInvitationsRelay,
     relays: HookRelays,
     /// The key a playbook step's approval buttons are signed under, once the installation's token
     /// signing key is loaded.
@@ -1501,8 +1504,10 @@ impl AppDatabase {
         // The hooks post to the workspaces through the relay the engine fills once the service
         // it reads is built, below.
         let workspace_messaging = WorkspaceMessagingRelay::new();
-        let deps =
-            model_hook_deps(env, datastores).with_workspace_messaging(workspace_messaging.clone());
+        let private_user_invitations = PrivateUserInvitationsRelay::new();
+        let deps = model_hook_deps(env, datastores)
+            .with_workspace_messaging(workspace_messaging.clone())
+            .with_private_user_invitations(private_user_invitations.clone());
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -1660,6 +1665,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
+            private_user_invitations,
             relays,
             approval_signing_key,
             trial_gate,
@@ -1785,5 +1791,11 @@ impl AppDatabase {
     /// backed by PostgreSQL and the shared [`PgService`] (`#14450`).
     pub fn workspace_messaging(&self) -> WorkspaceMessagingRelay {
         self.workspace_messaging.clone()
+    }
+
+    /// Where the private users' hooks find what counts and sends their invitations, for the
+    /// identity routes to fill.
+    pub fn private_user_invitations(&self) -> PrivateUserInvitationsRelay {
+        self.private_user_invitations.clone()
     }
 }
