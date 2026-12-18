@@ -88,6 +88,9 @@ pub struct ProductionOtlpConfig {
     /// Where the dashboard is (`HTTP_PROTOCOL`, `HOST`): the links of the feed line a
     /// resource telemetry adds gets.
     pub dashboard_url: DashboardUrl,
+    /// The databases discovery may create for a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500).
+    pub database_server_auto_create_budget: u64,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -130,6 +133,8 @@ impl ProductionOtlpConfig {
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
             dashboard_url: DashboardUrl::default(),
+            database_server_auto_create_budget:
+                crate::auto_create_budget::DEFAULT_DATABASE_SERVER_AUTO_CREATE_BUDGET,
         }
     }
 
@@ -151,6 +156,8 @@ impl ProductionOtlpConfig {
             false,
             &mut warnings,
         );
+        self.database_server_auto_create_budget =
+            crate::auto_create_budget::database_server_auto_create_budget(env, &mut warnings);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -287,7 +294,8 @@ pub fn build_production_otlp_router(
         Arc::new(
             PgTelemetryServiceStore::new(config.pool)
                 .with_valkey(config.valkey.clone())
-                .with_dashboard_url(config.dashboard_url.clone()),
+                .with_dashboard_url(config.dashboard_url.clone())
+                .with_database_server_budget(config.database_server_auto_create_budget),
         ),
         service_cache,
     ));

@@ -275,8 +275,8 @@ services:
 
   # PgBouncer transaction connection pooler (opt-in: --profile pgbouncer).
   # Mirrors HelmChart/Public/oneuptime/templates/pgbouncer.yaml (pinned to the
-  # same edoburu/pgbouncer image, query_wait_timeout < DATABASE_QUERY_TIMEOUT_MS,
-  # and ignore_startup_parameters for node-postgres). Internal network only.
+  # same edoburu/pgbouncer image, the same query_wait_timeout, and
+  # ignore_startup_parameters for the app's `options`). Internal network only.
   pgbouncer:
     profiles:
       - pgbouncer

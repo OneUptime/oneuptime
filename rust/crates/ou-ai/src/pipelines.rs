@@ -110,6 +110,9 @@ use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::trial_features::{
+    assert_may_use, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
+};
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::PinnedDnsResolver;
 use ou_telemetry::exception::sha256_hex;
@@ -693,6 +696,9 @@ pub struct AiState {
     /// What the fix pull request of an investigation is read and queued with: Code's gate,
     /// repositories and runs. Without it, the card's fix routes say they are not wired here.
     suggested_fixes: Option<SuggestedFixes>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`): testing a
+    /// provider the project added. Nothing where no server composed it.
+    trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -827,7 +833,15 @@ impl AiState {
             external_mcp_store: None,
             external_mcp_settings: ExternalMcpSettings::default(),
             suggested_fixes: None,
+            trial_gate: Arc::new(NothingHeldBack),
         }
+    }
+
+    /// Holds a trial without a card back from testing a provider the project added, as
+    /// `gate` says (`ou_db_pg::trial_features`).
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
     }
 
     /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
@@ -6284,6 +6298,17 @@ async fn llm_provider_test(
         ));
     };
     let provider = provider_to_test(store.as_ref(), caller.as_ref(), &body).await?;
+    // A provider the project added is called at the host its members chose: held back from a
+    // trial without a card (`ou_db_pg::trial_features`). OneUptime's own provider is not.
+    if let (Some(props), Some(owner)) = (caller.as_ref(), provider.project_id) {
+        assert_may_use(
+            state.trial_gate.as_ref(),
+            Some(&owner.to_string()),
+            TrialHeldBackFeature::LlmProviders,
+            props,
+        )
+        .await?;
+    }
     // The address is checked before anything is sent (as since #14325): a project's provider
     // may not reach a private, loopback or metadata address, and the model client checks it
     // again on the pinned connection.

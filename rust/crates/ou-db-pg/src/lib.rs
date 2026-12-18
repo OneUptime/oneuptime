@@ -38,10 +38,12 @@ pub mod relation_id;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
+pub mod session;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod trial_features;
 pub mod unique_constraints;
 mod update_scope;
 pub mod workspace_messaging;
@@ -74,7 +76,7 @@ pub use project_references::{
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,
-    SchemaMigrationReport, SendFuture, SqlMigration,
+    SchemaMigrationReport, SendFuture, SqlMigration, StatementLockPolicy,
 };
 pub use sql_script::split_statements;
 

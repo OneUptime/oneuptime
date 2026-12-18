@@ -458,11 +458,86 @@ struct DiscoveredDbWorkload {
     member_keys: HashSet<String>,
 }
 
+/// The live, unarchived databases of a project that discovery made (every
+/// row but those added by hand), as ou-telemetry counts them against
+/// `DATABASE_SERVER_AUTO_CREATE_BUDGET`.
+const COUNT_AUTO_CREATED_DATABASE_SERVERS_SQL: &str = r#"SELECT COUNT(*)::bigint FROM "DatabaseServer" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = false AND COALESCE("discoverySource", '') <> 'manual'"#;
+
+/// How many databases one run of the discovery may still create for each
+/// project (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500, 0 none, as
+/// Node's `DiscoverContainerDatabases` held it): each project counted once a
+/// run, and every row the run creates added.
+#[derive(Debug)]
+struct DatabaseCreateBudget {
+    budget: u64,
+    counts: HashMap<Uuid, u64>,
+    said: HashSet<Uuid>,
+}
+
+impl DatabaseCreateBudget {
+    fn from_env(deps: &ExecutorDeps) -> Self {
+        let mut warnings = Vec::new();
+        let budget = deps.env.parse_int(
+            "DATABASE_SERVER_AUTO_CREATE_BUDGET",
+            500,
+            Some(0),
+            None,
+            &mut warnings,
+        );
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        Self {
+            budget: u64::try_from(budget).unwrap_or(500),
+            counts: HashMap::new(),
+            said: HashSet::new(),
+        }
+    }
+
+    /// Whether the run may create another database for `project_id`; says,
+    /// once a run a project, when it may not.
+    async fn allows(&mut self, pool: &PgPool, project_id: Uuid) -> Result<bool, HandlerError> {
+        if self.budget == 0 {
+            return Ok(false);
+        }
+        let count = match self.counts.get(&project_id) {
+            Some(count) => *count,
+            None => {
+                let count: i64 = sqlx::query_scalar(COUNT_AUTO_CREATED_DATABASE_SERVERS_SQL)
+                    .bind(project_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(failed)?;
+                let count = u64::try_from(count).unwrap_or(0);
+                self.counts.insert(project_id, count);
+                count
+            }
+        };
+        let allows = count < self.budget;
+        if !allows && self.said.insert(project_id) {
+            tracing::warn!(
+                %project_id,
+                "Project {project_id} reached its auto-create budget (DATABASE_SERVER_AUTO_CREATE_BUDGET={}); the databases found in its containers are not added. Raise the budget, or archive databases it no longer needs.",
+                self.budget
+            );
+        }
+        Ok(allows)
+    }
+
+    /// The run created a database for `project_id`.
+    fn created(&mut self, project_id: Uuid) {
+        if let Some(count) = self.counts.get_mut(&project_id) {
+            *count = count.saturating_add(1);
+        }
+    }
+}
+
 async fn upsert_discovered_database_workload(
     pool: &PgPool,
     project_id: Uuid,
     w: &DiscoveredDbWorkload,
     now: DateTime<Utc>,
+    budget: &mut DatabaseCreateBudget,
 ) -> Result<u64, HandlerError> {
     let mut keys: Vec<String> = w.member_keys.iter().cloned().collect();
     keys.sort();
@@ -509,6 +584,9 @@ async fn upsert_discovered_database_workload(
 
     // Only create brand-new DatabaseServer rows when there is at least 1 running member.
     if w.instance_count <= 0 {
+        return Ok(0);
+    }
+    if !budget.allows(pool, project_id).await? {
         return Ok(0);
     }
 
@@ -573,6 +651,7 @@ async fn upsert_discovered_database_workload(
     .map_err(failed)?;
 
     if written == Some(id) {
+        budget.created(project_id);
         // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered.
         write_discovered_line_in(pool, "DatabaseServer", &id.to_string()).await;
     }
@@ -594,6 +673,7 @@ pub async fn discover_container_databases(
     }
     let now = Utc::now();
     let mut touched = 0u64;
+    let mut budget = DatabaseCreateBudget::from_env(deps);
 
     // ------------------------------------------------------------------
     // 1. Connected Kubernetes clusters
@@ -708,7 +788,8 @@ pub async fn discover_container_databases(
         let seen_wk_ids: Vec<String> = workloads.keys().cloned().collect();
         for w in workloads.values() {
             touched = touched.saturating_add(
-                upsert_discovered_database_workload(&deps.pool, project_id, w, now).await?,
+                upsert_discovered_database_workload(&deps.pool, project_id, w, now, &mut budget)
+                    .await?,
             );
         }
 
@@ -860,7 +941,14 @@ pub async fn discover_container_databases(
             let seen_wk_ids: Vec<String> = workloads.keys().cloned().collect();
             for w in workloads.values() {
                 touched = touched.saturating_add(
-                    upsert_discovered_database_workload(&deps.pool, project_id, w, now).await?,
+                    upsert_discovered_database_workload(
+                        &deps.pool,
+                        project_id,
+                        w,
+                        now,
+                        &mut budget,
+                    )
+                    .await?,
                 );
             }
 

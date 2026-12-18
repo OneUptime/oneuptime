@@ -49,6 +49,19 @@ use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService}
 use crate::features::{Context, WiredParts};
 use crate::keys;
 
+/// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with: the
+/// projects' Twilio configs and the server's own (`GLOBAL_TWILIO_`, else the saved one), their
+/// auth tokens read with the installation's encryption secret. The on-call keypad and the SMS
+/// and call status callbacks are checked against them.
+pub(crate) fn twilio_accounts(context: &Context<'_>) -> Arc<PgTwilioAccounts> {
+    Arc::new(PgTwilioAccounts::new(
+        context.datastores.postgres.clone(),
+        keys::encryption_secret(context.env),
+        context.env.previous_encryption_secret(),
+        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names)),
+    ))
+}
+
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
@@ -66,14 +79,7 @@ pub fn router(
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.previous_encryption_secret();
-    let server_twilio =
-        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names));
-    let twilio_accounts = Arc::new(PgTwilioAccounts::new(
-        pool.clone(),
-        secret.clone(),
-        previous.clone(),
-        server_twilio,
-    ));
+    let twilio_accounts = twilio_accounts(context);
     let mail = Arc::new(crate::mail::mail_service(
         context.config,
         context.env,
@@ -126,6 +132,13 @@ pub fn router(
             Some(token),
         ));
     }
+    let transcripts_of_calls = crate::call_transcripts::call_transcripts(
+        &pool,
+        &context.database.service(),
+        context.env,
+        Arc::clone(&ai_service),
+        Arc::new(context.database.workspace_messaging()),
+    );
     // What the pages these routes send tell beyond their own rows: the record's feed, each
     // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
     let run_messages = RunMessageConfig {
@@ -192,6 +205,7 @@ pub fn router(
     state.set_server_products(server_products);
     // What a record's page offers is asked of the checks the app's own writes run.
     state.set_record_service(context.database.service());
+    state.set_call_transcripts(transcripts_of_calls);
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(context.env),
         issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(context.env),

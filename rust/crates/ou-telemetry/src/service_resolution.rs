@@ -19,6 +19,7 @@
 //!    project as `Unknown`.
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use crate::auto_create_budget::AutoCreateBudget;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
 use async_trait::async_trait;
@@ -677,6 +678,9 @@ pub struct PgTelemetryServiceStore {
     /// Where the dashboard is, for the links of a new resource's feed line; read from the
     /// server's settings when the first one is written, where none was given.
     dashboard_url: Option<DashboardUrl>,
+    /// The databases discovery may create for a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`).
+    database_server_budget: Arc<AutoCreateBudget>,
 }
 
 impl std::fmt::Debug for PgTelemetryServiceStore {
@@ -699,6 +703,7 @@ impl PgTelemetryServiceStore {
             pg_service,
             valkey: None,
             dashboard_url: None,
+            database_server_budget: Arc::new(AutoCreateBudget::default()),
         }
     }
 
@@ -725,6 +730,39 @@ impl PgTelemetryServiceStore {
     pub fn with_valkey(mut self, valkey: Option<Arc<ValkeyCacheBackend>>) -> Self {
         self.valkey = valkey;
         self
+    }
+
+    /// Lets discovery create at most `budget` databases a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`; 0 none).
+    pub fn with_database_server_budget(mut self, budget: u64) -> Self {
+        self.database_server_budget = Arc::new(AutoCreateBudget::new(budget));
+        self
+    }
+
+    /// Whether a database may be created for `project_id`'s collector
+    /// endpoint `endpoint`: not past the project's budget, saying so when it is,
+    /// and not when its count cannot be read.
+    async fn allows_database_server(&self, project_id: &str, endpoint: &str) -> bool {
+        match self
+            .database_server_budget
+            .allows(&self.pool, project_id)
+            .await
+        {
+            Ok(true) => true,
+            Ok(false) => {
+                self.database_server_budget
+                    .say_reached(project_id, endpoint);
+                false
+            }
+            Err(err) => {
+                tracing::error!(
+                    project_id,
+                    error = %err,
+                    "The auto-create budget of project {project_id} could not be read; not creating a database for collector endpoint {endpoint}."
+                );
+                false
+            }
+        }
     }
 
     async fn ensure_label_ids(&self, project_id: &str, labels: &[String]) -> Vec<String> {
@@ -1067,6 +1105,9 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                     // fabricated into a bogus row keyed by UUID.
                     return Ok(None);
                 }
+                if !self.allows_database_server(project_id, &identifier).await {
+                    return Ok(None);
+                }
                 let db_system = clamp100(spec.host_type).unwrap_or_else(|| "other".to_string());
                 sqlx::query_as(CREATE_DATABASE_SERVER_SQL)
                     .bind(project_id)
@@ -1080,6 +1121,9 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             }
         };
 
+        if created.is_ok() && spec.kind == NonServiceResourceKind::DatabaseServer {
+            self.database_server_budget.created(project_id);
+        }
         match created {
             Ok(row) => {
                 self.tell_feed(spec.kind.table(), &row.0).await;

@@ -44,6 +44,7 @@ use ou_analytics_api::AnalyticsApiError;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_wire::ExceptionCode;
@@ -3821,11 +3822,27 @@ async fn accessible_data_source(
     if !is_readable {
         return Err(bad_data(DATA_SOURCE_NOT_FOUND));
     }
-    state
+    let source = state
         .store
         .get_data_source(project_id, &id.to_string())
         .await?
-        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))
+        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))?;
+    // Testing or querying a data source connects to its host: held back from
+    // a trial without a card (`ou_db_pg::trial_features`), for sources saved
+    // before that was asked too. The project's own metrics, answered without
+    // connecting anywhere, never come here.
+    assert_may_use(
+        state.trial_gate.as_ref(),
+        Some(project_id),
+        TrialHeldBackFeature::DataSources,
+        headers.props()?,
+    )
+    .await
+    .map_err(|refused| PlatformError::Thrown {
+        code: refused.exception_code(),
+        message: refused.to_string(),
+    })?;
+    Ok(source)
 }
 
 /// The services of the project's metrics the caller may read, of those the request names.

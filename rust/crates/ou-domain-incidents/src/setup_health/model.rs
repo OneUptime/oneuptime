@@ -7,12 +7,10 @@
 //! of them.
 //!
 //! The checks of what a monitor's incidents and alerts would page (Node's `chains`, from
-//! `WhoIsToldService.resolveProject`) and of the people on-call policies page (Node's
-//! `responders`, from `OnCallReadinessService`) need what this server does not work out yet
-//! (#14672). [`super::facts`] says when a project has either, and the service refuses the
-//! answers they would change ([`super::NOT_SERVED_CHAINS`], [`super::NOT_SERVED_RESPONDERS`])
-//! instead of leaving them out: an answer without them would say that nothing stops people
-//! from being told when something might.
+//! `WhoIsToldService.resolveProject`) need what this server does not work out yet (#14672).
+//! [`super::facts`] says when a project has such a monitor, and the service refuses the answers
+//! they would change ([`super::NOT_SERVED_CHAINS`]) instead of leaving them out: an answer
+//! without them would say that nothing stops people from being told when something might.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::ser::{SerializeMap, Serializer};
@@ -1454,7 +1452,7 @@ pub struct Facts {
     /// Whether some page goes out by a channel paid from the balance (Node reads it off its
     /// chains): never here, where a project with chains is not answered.
     pub uses_paid_messages: bool,
-    /// The people Readiness answers for: none here, where a project with any is not answered.
+    /// The people the project's on-call policies page, as Readiness answers for them.
     pub responders: Vec<ResponderFact>,
     /// The schedules a policy pages.
     pub schedules: Vec<ScheduleFact>,
