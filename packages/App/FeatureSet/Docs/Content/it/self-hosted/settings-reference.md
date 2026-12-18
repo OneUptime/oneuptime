@@ -525,6 +525,8 @@ Su Kubernetes, un'impostazione impostata in modo diverso per parti diverse di On
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `600` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `1800` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | The invitations to private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now. | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | The invitations to its private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
@@ -1140,8 +1142,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689). |  | 18.7.0 |
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
