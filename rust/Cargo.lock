@@ -2290,6 +2290,7 @@ dependencies = [
  "ou-telemetry",
  "ou-testkit",
  "ou-wire",
+ "ou-workflow",
  "parking_lot",
  "rand 0.8.8",
  "regex-automata",
