@@ -257,6 +257,17 @@ fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // A global Runner's JavaScript step, in a process of its own: it reads none of the Runner's
+    // settings, and answers on its standard output alone.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            ou_runbook::js_step_process::RUN_JAVASCRIPT_STEP_FLAG,
+        ))
+    {
+        let code = ou_runbook::js_step_process::run_step_process().await;
+        return ExitCode::from(u8::try_from(code).unwrap_or(2));
+    }
     let (env, rx) = match start() {
         Ok(started) => started,
         Err(err) => {

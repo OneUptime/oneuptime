@@ -42,6 +42,11 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+# Kills a command's whole process group at its timeout, and reads the agent's own uid to check
+# the private job directories' parent (spawn_sandbox).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
 http-body-util.workspace = true
 rustls.workspace = true

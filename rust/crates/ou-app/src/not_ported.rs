@@ -98,12 +98,13 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        // The SLOs' list widget is served.
-        answer: "A list widget of a public dashboard is not served by this OneUptime server yet.",
+        // Every list widget whose records PostgreSQL keeps is served; the trace and log
+        // lists read the telemetry store.
+        answer: "A public dashboard's trace and log lists are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/dashboard/resource-list/:dashboardId/:resourceType",
         ],
-        issue: 14394,
+        issue: 15351,
     },
     NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
@@ -385,13 +386,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Testing a destination is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-destination/test",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -517,10 +511,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
+        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
     },
     NotPortedHook {
         table: "VMwareVCenter",

@@ -11,7 +11,7 @@ pub mod setup;
 
 pub use connection_shares::ConnectionShares;
 pub use datastores::{
-    postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig,
+    postgres_pool_size, ClickHouseReadEndpoint, ClickHouseSettings, ClickHouseTls, DatastoreConfig,
     PostgresSessionSettings, PostgresSettings, PostgresTls,
 };
 pub use limits::{FreePlanLimits, SourceMapLimits};

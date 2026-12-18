@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::AdminState;
 
@@ -404,7 +403,11 @@ const STALE_AFTER_MS: i64 = 30_000;
 /// The views of the hash at `key` written in the last 30 seconds, and the fields that
 /// held anything else, which are taken out (`readSnapshots`). `None` when the hash cannot
 /// be read. A cache that is not Valkey keeps the hash as a JSON object under `key`.
-async fn read_views(cache: &Arc<dyn CacheBackend>, key: &str, now_ms: i64) -> Option<Vec<Value>> {
+pub(crate) async fn read_views(
+    cache: &dyn CacheBackend,
+    key: &str,
+    now_ms: i64,
+) -> Option<Vec<Value>> {
     let entries: HashMap<String, String> = match cache.as_valkey() {
         Some(valkey) => valkey.hash_entries(key).await.ok()?,
         None => match cache.get(key).await.ok()? {
@@ -447,7 +450,7 @@ async fn read_views(cache: &Arc<dyn CacheBackend>, key: &str, now_ms: i64) -> Op
 pub async fn collect_probe_scheduling_metrics(state: &AdminState) -> ProbeSchedulingFleetView {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let read = match state.cache_backend() {
-        Some(cache) => read_views(cache, state.probe_scheduling_cache_key(), now_ms).await,
+        Some(cache) => read_views(cache.as_ref(), state.probe_scheduling_cache_key(), now_ms).await,
         None => None,
     };
     let (views, fleet_wide) = match read {
