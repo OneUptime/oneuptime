@@ -23,7 +23,6 @@ use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -705,55 +704,6 @@ impl BotFrameworkTokenVerifier {
 // ============================================================================
 // 4. Adaptive Card v1.5 Builder + Token Exchange + Proactive & Incoming Webhook Client
 // ============================================================================
-
-/// The Microsoft Teams app's own credentials, which the bot signs in to the Bot Framework with
-/// to post as itself (`MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET`,
-/// `MICROSOFT_TEAMS_APP_TENANT_ID`; Node's `getBotAuthenticationOptions`).
-#[derive(Clone, PartialEq, Eq)]
-pub struct TeamsAppCredentials {
-    /// The app's client id.
-    pub client_id: String,
-    /// The client secret's value.
-    pub client_secret: String,
-    /// The tenant a single-tenant app is registered in, when the server names one.
-    pub tenant_id: Option<String>,
-}
-
-impl TeamsAppCredentials {
-    /// The credentials a server's settings give, when they give both the id and the secret.
-    pub fn from_settings(
-        client_id: Option<String>,
-        client_secret: Option<String>,
-        tenant_id: Option<String>,
-    ) -> Option<Self> {
-        let non_empty = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
-        Some(Self {
-            client_id: non_empty(client_id)?,
-            client_secret: non_empty(client_secret)?,
-            tenant_id: non_empty(tenant_id),
-        })
-    }
-
-    /// The tenant the bot signs in at: the app's own, else the one the activity came from, else
-    /// the Bot Framework's (a multi-tenant app).
-    pub fn tenant_for<'a>(&'a self, activity_tenant: &'a str) -> &'a str {
-        match self.tenant_id.as_deref() {
-            Some(tenant) => tenant,
-            None if !activity_tenant.trim().is_empty() => activity_tenant,
-            None => "botframework.com",
-        }
-    }
-}
-
-impl fmt::Debug for TeamsAppCredentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TeamsAppCredentials")
-            .field("client_id", &self.client_id)
-            .field("client_secret", &"<redacted>")
-            .field("tenant_id", &self.tenant_id)
-            .finish()
-    }
-}
 
 /// Action button inside a Teams Adaptive Card v1.5.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

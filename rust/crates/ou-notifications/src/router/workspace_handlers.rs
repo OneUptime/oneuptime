@@ -1558,20 +1558,16 @@ async fn answer_teams_press(
     teams_text_card(&format!("Unsupported action `{action_id}`."))
 }
 
-/// The token the bot posts with: one from the Bot Framework for the app's own credentials,
+/// The token the bot posts with: the one the Bot Framework gives the server's Teams app, signed
+/// in at the app's own tenant as Node's single-tenant bot was (`getBotAuthenticationOptions`),
 /// else the server's.
 async fn teams_reply_token(
     state: &NotificationRouterState,
     teams: &MicrosoftTeamsClient,
-    tenant_id: &str,
 ) -> Option<String> {
-    if let Some(credentials) = &state.teams_app_credentials {
+    if let Some((client_id, client_secret)) = state.teams_app.client() {
         match teams
-            .get_bot_access_token(
-                credentials.tenant_for(tenant_id),
-                &credentials.client_id,
-                &credentials.client_secret,
-            )
+            .get_bot_access_token(state.teams_app.bot_tenant(), client_id, client_secret)
             .await
         {
             Ok(token) => return Some(token),
@@ -1593,7 +1589,6 @@ async fn reply_in_teams(
     state: &NotificationRouterState,
     service_url: Option<&str>,
     conversation_id: &str,
-    tenant_id: &str,
     card: &Value,
 ) {
     let Some(teams) = state.teams_client.as_deref() else {
@@ -1602,7 +1597,7 @@ async fn reply_in_teams(
     if conversation_id.is_empty() {
         return;
     }
-    let Some(token) = teams_reply_token(state, teams, tenant_id).await else {
+    let Some(token) = teams_reply_token(state, teams).await else {
         tracing::warn!("No Microsoft Teams bot token to answer a press of a card's button with.");
         return;
     };
@@ -1760,7 +1755,7 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 let card =
                     answer_teams_press(&state, pool, service, workspace, teams_user_id, press)
                         .await;
-                reply_in_teams(&state, service_url, conversation_id, tenant_id, &card).await;
+                reply_in_teams(&state, service_url, conversation_id, &card).await;
             }
         }
         "message" => {
