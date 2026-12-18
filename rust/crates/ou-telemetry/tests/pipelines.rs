@@ -1263,8 +1263,9 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         || 0.0
     ));
 
-    // 3. Scrubbing edge cases: empty/invalid custom regex skipped, empty NamedKeys skipped,
-    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email
+    // 3. Scrubbing edge cases: empty custom regex skipped, empty NamedKeys skipped,
+    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email.
+    //    (A custom regex no matcher runs hides values whole: its own test below.)
     let edge_scrub = compile_scrub_rules(vec![
         ScrubRule {
             id: "empty-custom".into(),
@@ -1276,17 +1277,6 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             service_id: None,
             attribute_keys: vec![],
             sort_order: 1,
-        },
-        ScrubRule {
-            id: "invalid-custom".into(),
-            name: "does not compile".into(),
-            pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("(".into()),
-            scrub_action: ScrubActionType::Redact,
-            fields_to_scrub: ScrubFieldsTarget::Both,
-            service_id: None,
-            attribute_keys: vec![],
-            sort_order: 2,
         },
         ScrubRule {
             id: "empty-named".into(),
