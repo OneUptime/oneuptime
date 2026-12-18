@@ -695,10 +695,12 @@ async fn service_activity(
          toFloat64(sum(sampleCount)) AS totalSampleCount FROM ProfileItemV3 WHERE projectId = ",
     );
     statement.push_param(ChParamType::String, ctx.project_id.to_string());
+    // `startTime` is a DateTime64(9), and the window is written to the nanosecond: a DateTime
+    // parameter refuses the fraction, and the read with it.
     statement.push_sql(" AND startTime >= ");
-    statement.push_param(ChParamType::DateTime, clickhouse_time(window.start));
+    statement.push_param(ChParamType::DateTime64, clickhouse_time(window.start));
     statement.push_sql(" AND startTime <= ");
-    statement.push_param(ChParamType::DateTime, clickhouse_time(window.end));
+    statement.push_param(ChParamType::DateTime64, clickhouse_time(window.end));
     statement.push_sql(" AND retentionDate >= now()");
     if !excluded.is_empty() {
         let mut ids: Vec<String> = excluded.iter().cloned().collect();

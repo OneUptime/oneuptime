@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -1110,5 +1111,240 @@ async fn the_traces_lane_files_slow_failing_and_untraced_operations() -> TestRes
     let again = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(again.created, 0, "{again:?}");
     assert_eq!(again.refreshed, 0, "{again:?}");
+    Ok(())
+}
+
+/// The Profiler's reads, as the Profiles lane asks them: a checkout service whose own
+/// `parseOrder` takes 30% of the hour, 5% the day before. It keeps the services it was asked
+/// about.
+#[derive(Debug, Default)]
+struct Profiler {
+    asked: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl TelemetryReads for Profiler {
+    async fn trace_spans(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _trace_id: &str,
+        _limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn log_lines(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn profile_types(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        for id in body["serviceIds"].as_array().into_iter().flatten() {
+            self.asked
+                .lock()
+                .push(id.as_str().unwrap_or_default().to_string());
+        }
+        Ok(json!({ "profileTypes": [
+            { "profileType": "cpu", "unit": "nanoseconds", "sampleCount": "4000", "profileCount": 40 }
+        ] }))
+    }
+
+    async fn function_list(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        // The hour is read with 50 functions, the day before with 200.
+        Ok(if body["limit"] == json!(50) {
+            json!({ "functions": [
+                { "functionName": "parseOrder", "fileName": "src/orders.ts", "frameType": "", "ownValue": 30_000_000, "sampleCount": 300 },
+                { "functionName": "JSON.parse", "fileName": "node:internal/json", "frameType": "", "ownValue": 20_000_000, "sampleCount": 200 }
+            ], "windowTotal": 100_000_000, "windowSampleCount": 1000 })
+        } else {
+            json!({ "functions": [
+                { "functionName": "parseOrder", "fileName": "src/orders.ts", "frameType": "", "ownValue": 5_000_000, "sampleCount": 50 }
+            ], "windowTotal": 100_000_000, "windowSampleCount": 1000 })
+        })
+    }
+
+    async fn function_focus(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        // The day before's window ends an hour before the hour's starts.
+        let recent = body["endTime"]
+            .as_str()
+            .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
+            .is_some_and(|end| end.with_timezone(&Utc) > Utc::now() - Duration::hours(2));
+        let (self_value, total, samples) = if recent {
+            (10_000_000, 30_000_000, 300)
+        } else {
+            (5_000_000, 5_000_000, 50)
+        };
+        Ok(json!({
+            "functionName": "parseOrder", "fileName": "src/orders.ts", "lineNumber": 42,
+            "selfValue": self_value, "totalValue": total, "sampleCount": samples,
+            "windowTotal": 100_000_000, "windowSampleCount": 1000, "truncated": false,
+            "callees": { "functionName": "parseOrder", "fileName": "src/orders.ts", "selfValue": self_value, "totalValue": total, "children": [] },
+            "callers": { "children": [
+                { "functionName": "handleOrder", "fileName": "src/routes.ts", "selfValue": 0, "totalValue": total, "children": [] }
+            ] }
+        }))
+    }
+}
+
+fn profile_row(
+    project_id: Uuid,
+    entity_id: Uuid,
+    entity_type: &str,
+    start: DateTime<Utc>,
+    samples: i32,
+) -> Value {
+    let end = start + Duration::seconds(10);
+    let nanos = |at: DateTime<Utc>| at.timestamp_nanos_opt().unwrap_or(0);
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project_id.to_string(),
+        "primaryEntityId": entity_id.to_string(),
+        "primaryEntityType": entity_type,
+        "profileId": Uuid::new_v4().to_string(),
+        "startTime": ch_time(start),
+        "endTime": ch_time(end),
+        "startTimeUnixNano": nanos(start),
+        "endTimeUnixNano": nanos(end),
+        "durationNano": 10_000_000_000_i64,
+        "profileType": "cpu",
+        "unit": "nanoseconds",
+        "attributes": {},
+        "entityKeys": [],
+        "sampleCount": samples,
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": start.format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// The Profiles lane reads which services were profiled in ClickHouse and the services and the
+/// company AI tools' connections in Postgres, and files slow code for the busiest service only
+/// (#14466 finding 6): never a host's profiles, never a company AI tool's private service.
+#[tokio::test]
+async fn the_profiles_lane_reads_the_profiled_services_and_files_slow_code() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_lane_project(&pool, false, true).await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let assistant = seed_service(&pool, project_id, "assistant").await?;
+    let quiet = seed_service(&pool, project_id, "quiet").await?;
+    let host = Uuid::new_v4();
+    // The company AI tool's conversations are read by admins only: its service is private.
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets,
+               "serviceId", "conversationReaders")
+           VALUES (1, $1, 'Claude', 'claude-enterprise', '{}', $2, 'admins')"#,
+    )
+    .bind(project_id)
+    .bind(assistant)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let rows = vec![
+        profile_row(
+            project_id,
+            checkout,
+            "OpenTelemetry",
+            now - Duration::minutes(30),
+            400,
+        ),
+        profile_row(project_id, checkout, "", now - Duration::minutes(20), 400),
+        profile_row(
+            project_id,
+            assistant,
+            "OpenTelemetry",
+            now - Duration::minutes(25),
+            9000,
+        ),
+        profile_row(project_id, host, "Host", now - Duration::minutes(25), 9000),
+        // Under the hour's floor of samples.
+        profile_row(
+            project_id,
+            quiet,
+            "OpenTelemetry",
+            now - Duration::minutes(25),
+            300,
+        ),
+        // Before the hour.
+        profile_row(
+            project_id,
+            quiet,
+            "OpenTelemetry",
+            now - Duration::minutes(90),
+            9000,
+        ),
+    ];
+    clickhouse
+        .insert_json_each_row_bytes("ProfileItemV3", ndjson(&rows).as_bytes())
+        .await?;
+
+    let profiler = Arc::new(Profiler::default());
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_telemetry_reads(Arc::clone(&profiler) as Arc<dyn TelemetryReads>)
+    .with_look_claims(Arc::new(ou_cache::LocalCacheBackend::new(1000)));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1, "{summary:?}");
+
+    // Only the busiest service of the project's own, profiled enough, was read closely.
+    let asked = profiler.asked.lock().clone();
+    assert!(!asked.is_empty());
+    assert!(
+        asked.iter().all(|id| *id == checkout.to_string()),
+        "{asked:?}"
+    );
+
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows.len(), 1);
+    let insight = &rows[0];
+    assert_eq!(
+        insight.try_get::<String, _>("insightType")?,
+        "ProfileHotspot"
+    );
+    assert_eq!(insight.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        insight.try_get::<String, _>("title")?,
+        "parseOrder grew to 30% of the CPU time in checkout, from 5.0%"
+    );
+    assert_eq!(
+        insight.try_get::<String, _>("fingerprint")?,
+        format!("profile-hotspot:{checkout}:cpu:parseOrder:src/orders.ts")
+    );
+    assert_eq!(
+        insight.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = insight.try_get("evidence")?;
+    assert_eq!(evidence["profile"]["reason"], "Grew");
+    assert_eq!(evidence["profile"]["serviceId"], checkout.to_string());
+
+    // The hour's look is claimed: a second scan in the hour reads no profile again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    assert_eq!(profiler.asked.lock().len(), asked.len());
     Ok(())
 }
