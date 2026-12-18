@@ -9,10 +9,8 @@
 use crate::data_observability::collection::{
     claim_and_queue_due_stores, collect_store, CollectionContext, EgressDatabaseHostGuard,
 };
-use crate::data_observability::data_type_catalog::{DataTypeInfo, DATA_TYPE_CATALOG};
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricCatalog};
 use crate::data_observability::table_health_ingest::NoWatchedTableLimit;
-use crate::security_data_hooks::data_security_jobs::queue_data_security_evaluation;
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
