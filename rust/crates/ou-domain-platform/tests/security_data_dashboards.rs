@@ -3197,3 +3197,103 @@ async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_th
     );
     Ok(())
 }
+
+/// A firewall fetches one feed at most 60 times a minute from its address, and one address
+/// fetches at most 600 times a minute across feeds, as Node's SecurityBlocklistFeedRateLimit
+/// counted: past either, the fetch is refused with 429, Retry-After and Node's words before the
+/// feed is read, while another address is still served.
+#[tokio::test]
+async fn a_blocklist_feed_is_fetched_only_so_often_from_one_address() -> TestResult {
+    let (state, _) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let secret = "rate-limited-firewall-feed-secret-value";
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id,
+            name: "Edge".to_string(),
+            secret_hash: Some(hash_blocklist_secret(
+                secret,
+                &state.config.encryption_secret,
+            )),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: vec![BlocklistFeedEntry {
+                address: "203.0.113.7".to_string(),
+                is_ipv6: false,
+                comment: None,
+                active: true,
+            }],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+    let router = common::router(Arc::clone(&state));
+    let feed = format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt");
+    let words = "This feed was fetched too often from your address. Fetch it at most once a minute; the firewall keeps the list it has until then.";
+
+    for _ in 0..60 {
+        let served = send(
+            &router,
+            Method::GET,
+            &feed,
+            &[("x-forwarded-for", "192.0.2.10")],
+            None,
+        )
+        .await?;
+        assert_eq!(served.status, StatusCode::OK);
+    }
+    let refused = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(refused
+        .header("retry-after")
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .is_some_and(|seconds| (1..=60).contains(&seconds)));
+    assert_eq!(refused.json()?["message"], json!(words));
+    let other_address = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("x-forwarded-for", "192.0.2.11")],
+        None,
+    )
+    .await?;
+    assert_eq!(other_address.status, StatusCode::OK);
+
+    // Stepping through feed ids buys an address no fresh allowance: 600 fetches a minute in all.
+    for _ in 0..600 {
+        let unknown = format!("/api/blocklist-feed/{}/blocklist.txt", Uuid::new_v4());
+        let answered = send(
+            &router,
+            Method::GET,
+            &unknown,
+            &[("x-forwarded-for", "192.0.2.12")],
+            None,
+        )
+        .await?;
+        assert_ne!(answered.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let stepped = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("x-forwarded-for", "192.0.2.12")],
+        None,
+    )
+    .await?;
+    assert_eq!(stepped.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(stepped.json()?["message"], json!(words));
+    Ok(())
+}

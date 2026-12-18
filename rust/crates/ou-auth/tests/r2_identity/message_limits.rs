@@ -281,6 +281,8 @@ impl Route {
         let data = json!({ "email": email });
         Ok(match self {
             Self::ForgotPassword | Self::MagicLink => {
+                // A server that can send email: one that cannot refuses every link.
+                sends_email(app);
                 app.store.upsert_user(user(email, &password())?).await?;
                 let name = match self {
                     Self::ForgotPassword => "forgot-password",
@@ -289,14 +291,7 @@ impl Route {
                 (format!("/api/identity/{name}"), json!({ "data": data }))
             }
             Self::SsoSignInLinks => {
-                app.store.set_server_email_config(Some(ServerEmailConfig {
-                    email_server_type: Some("Custom SMTP".to_string()),
-                    smtp_host: Some("smtp.example.com".to_string()),
-                    smtp_port: Some(587),
-                    smtp_from_email: Some("noreply@example.com".to_string()),
-                    smtp_from_name: Some("OneUptime".to_string()),
-                    ..Default::default()
-                }));
+                sends_email(app);
                 (
                     "/api/identity/send-sso-sign-in-links".to_string(),
                     json!({ "data": data }),
@@ -853,3 +848,15 @@ ou_auth::twin_tests!(
     a_sign_up_that_makes_no_account_gives_the_address_its_count_back,
     a_sign_up_refused_at_its_create_gives_the_address_its_count_back,
 );
+
+/// A server whose email is set up, so the links it is asked for go out.
+fn sends_email(app: &App) {
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
+}
