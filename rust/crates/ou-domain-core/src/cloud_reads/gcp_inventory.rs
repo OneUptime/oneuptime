@@ -93,6 +93,8 @@ pub struct GcpContext {
 }
 
 type Labels = fn(&GcpAsset, &GcpContext) -> Option<Vec<(&'static str, String)>>;
+/// Properties worked out of an asset's data.
+type Derived = fn(&GcpAsset) -> Map<String, Value>;
 
 /// One type the inventory keeps (`GcpInventoryType`).
 struct GcpType {
@@ -107,7 +109,7 @@ struct GcpType {
     properties: &'static [&'static str],
     /// Where its labels are, when not under `labels`.
     labels_field: Option<&'static str>,
-    derived: Option<fn(&GcpAsset) -> Map<String, Value>>,
+    derived: Option<Derived>,
     relationships: Option<fn(&GcpAsset) -> Vec<Relationship>>,
     endpoints: Option<fn(&GcpAsset) -> Vec<Value>>,
 }
@@ -1561,10 +1563,9 @@ pub async fn read_inventory(
         }
         let name = match names.get(&project_id).filter(|name| !name.is_empty()) {
             Some(name) => name.clone(),
-            None => match project_name(clouds, &token, &project_id, budget).await {
-                Ok(name) => name,
-                Err(_) => String::new(),
-            },
+            None => project_name(clouds, &token, &project_id, budget)
+                .await
+                .unwrap_or_default(),
         };
         result.accounts.push(InventoryAccount {
             account_id: project_id,
