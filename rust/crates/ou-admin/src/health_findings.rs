@@ -106,6 +106,11 @@ use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
     InstallationHealthLevel, StatusHealth,
 };
+use crate::telemetry_refusals::{
+    read_telemetry_ingest_refusals, telemetry_refused_findings, TelemetryIngestRefusals,
+    TelemetryIngestRefusalsFleet, TelemetryQueueValkeyMemory, TelemetryRefusalsKeys,
+    TELEMETRY_REFUSALS_CHECK, TELEMETRY_REFUSALS_FINDINGS,
+};
 use crate::tls_certificates::{
     check_served_certificate, read_primary_host_tls_certificate_issues,
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
@@ -176,6 +181,7 @@ pub const CHECKS_MADE: &[&str] = &[
     TWILIO_CALLBACKS_CHECK,
     HOST_CHECKS_CHECK,
     WORKSPACE_APPS_CHECK,
+    TELEMETRY_REFUSALS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -278,6 +284,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if PROBE_FLEET_FINDINGS.contains(&kind) {
         return Some(PROBE_FLEET_CHECK);
+    }
+    if TELEMETRY_REFUSALS_FINDINGS.contains(&kind) {
+        return Some(TELEMETRY_REFUSALS_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -673,6 +682,7 @@ pub struct PgInstallationHealthFindings {
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
+    telemetry_refusals_keys: TelemetryRefusalsKeys,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -722,7 +732,15 @@ impl PgInstallationHealthFindings {
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
+            telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
         }
+    }
+
+    /// Where the processes that take telemetry write what they refuse: the
+    /// Node release's keys, or a test's own.
+    pub fn with_telemetry_refusals_keys(mut self, keys: TelemetryRefusalsKeys) -> Self {
+        self.telemetry_refusals_keys = keys;
+        self
     }
 
     /// `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: the share of Valkey's
@@ -1028,6 +1046,7 @@ impl PgInstallationHealthFindings {
             twilio_callbacks,
             host_checks,
             processes,
+            telemetry_refusals,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1170,9 +1189,41 @@ impl PgInstallationHealthFindings {
                 );
                 Some(within_deadline(read).await)
             }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let fleet = TelemetryIngestRefusalsFleet::new(Arc::new(backend.clone()))
+                    .with_keys(self.telemetry_refusals_keys.clone());
+                let read = async {
+                    read_telemetry_ingest_refusals(
+                        &fleet,
+                        postgres.reachable.then_some(&self.pool),
+                        self.telemetry_refused_from_percent,
+                    )
+                    .await
+                    .map_err(|err| err.to_string())
+                };
+                Some(within_deadline(read).await)
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // Health's own reading of Valkey's memory, which the telemetry refusals read too.
+        let own_valkey_memory = match &valkey_health {
+            Some(Ok(Ok((info, _)))) => Some(TelemetryQueueValkeyMemory {
+                used_memory_in_bytes: info.used_memory,
+                max_memory_in_bytes: info.max_memory,
+            }),
+            _ => None,
+        };
+        self.judge_telemetry_refusals(
+            &mut checks,
+            telemetry_refusals,
+            own_valkey_memory,
+            valkey.reachable,
+        );
         let unreachable: Vec<&str> = [
             (clickhouse.reachable, "ClickHouse"),
             (valkey.reachable, "Valkey"),
@@ -1986,6 +2037,56 @@ impl PgInstallationHealthFindings {
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
             ),
+        }
+    }
+
+    /// The telemetry OneUptime refuses now (`telemetry-refusals`, the Node
+    /// release's `telemetryRefusedFindings`): every project's, or one
+    /// project's signal, as the processes that take telemetry wrote it, and
+    /// every project's as Health's own reading of Valkey's memory shows. What
+    /// the processes wrote that could not be read is said. Not made where the
+    /// server has no Valkey.
+    fn judge_telemetry_refusals(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<Result<TelemetryIngestRefusals, String>, UncheckedReason>>,
+        own: Option<TelemetryQueueValkeyMemory>,
+        is_valkey_reachable: bool,
+    ) {
+        let refusals = match read {
+            Some(Ok(Ok(refusals))) => refusals,
+            Some(Ok(Err(err))) => {
+                let unread = TelemetryIngestRefusals::unread(self.telemetry_refused_from_percent);
+                for found in telemetry_refused_findings(
+                    Some(&unread),
+                    own,
+                    is_valkey_reachable,
+                    self.install_kind,
+                ) {
+                    checks.push(found);
+                }
+                checks.not_run(
+                    TELEMETRY_REFUSALS_CHECK,
+                    UncheckedReason::NotMade(first_line(&err)),
+                );
+                return;
+            }
+            Some(Err(reason)) => {
+                checks.not_run(TELEMETRY_REFUSALS_CHECK, reason);
+                return;
+            }
+            None => {
+                checks.not_made(
+                    TELEMETRY_REFUSALS_CHECK,
+                    "Valkey is not set up on this server",
+                );
+                return;
+            }
+        };
+        for found in
+            telemetry_refused_findings(Some(&refusals), own, is_valkey_reachable, self.install_kind)
+        {
+            checks.push(found);
         }
     }
 

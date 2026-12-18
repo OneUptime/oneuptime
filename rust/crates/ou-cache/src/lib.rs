@@ -1145,6 +1145,57 @@ impl ValkeyCacheBackend {
             .await?)
     }
 
+    /// Adds `member` to the set at `key`, and the set to expire `ttl` after
+    /// (`SADD` then `EXPIRE`, at once).
+    pub async fn set_add_with_expiry(
+        &self,
+        key: &str,
+        member: &str,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                SADD_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![member.to_string(), ttl.as_secs().max(1).to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Takes `members` out of the set at `key` (`SREM`); nothing to take is
+    /// no command.
+    pub async fn set_remove(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let _: i64 = self
+            .client
+            .eval(SREM_LUA, vec![key.to_string()], members.to_vec())
+            .await?;
+        Ok(())
+    }
+
+    /// Every member of the set at `key` (`SMEMBERS`); none when no set is
+    /// there. Read with a script, which answers a flat list whatever
+    /// protocol the connection speaks.
+    pub async fn set_members(&self, key: &str) -> Result<Vec<String>, CacheError> {
+        Ok(self
+            .client
+            .eval(SMEMBERS_LUA, vec![key.to_string()], Vec::<String>::new())
+            .await?)
+    }
+
+    /// The value at each of `keys`, in their order (`MGET`): none where no
+    /// value is.
+    pub async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self.client.mget(keys.to_vec()).await?)
+    }
+
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
@@ -1211,6 +1262,17 @@ const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])
 
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
+
+/// `SADD KEYS[1] ARGV[1]`, then `EXPIRE KEYS[1] ARGV[2]`.
+const SADD_EXPIRE_LUA: &str = "redis.call('SADD', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1";
+
+/// `SREM KEYS[1]` of every member in `ARGV`.
+const SREM_LUA: &str = "return redis.call('SREM', KEYS[1], unpack(ARGV))";
+
+/// `SMEMBERS KEYS[1]`.
+const SMEMBERS_LUA: &str = "return redis.call('SMEMBERS', KEYS[1])";
 
 /// A builder of a client of `config` whose connections take at most
 /// `connect`, and its commands `command` (none: no limit).
