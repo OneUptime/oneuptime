@@ -46,8 +46,9 @@ struct Settings {
     session_token: String,
 }
 
-/// Whether `text` is a Region's code (`us-east-1`, `us-gov-west-1`): it goes into an address.
-fn is_region(text: &str) -> bool {
+/// Whether `text` is a Region's code (`us-east-1`, `us-gov-west-1`): it goes into an address
+/// (`AwsSecurityHubClient.validateRegion`, which the Amazon Bedrock connection checks with too).
+pub fn is_region(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
     let is_word = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase());
     match parts.as_slice() {

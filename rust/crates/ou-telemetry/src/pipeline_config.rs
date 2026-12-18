@@ -958,7 +958,7 @@ async fn read_metric_rules(
 /// The project's model prices, each that can price a span: a price that is
 /// no number, or below nothing, or a prefix of nothing, is left out
 /// (`loadModelPricesFromDatabase`).
-async fn read_llm_prices(
+pub async fn read_llm_prices(
     pool: PgPool,
     project: Uuid,
 ) -> Result<Vec<LlmModelPrice>, ConfigReadError> {

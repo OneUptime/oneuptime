@@ -13,6 +13,7 @@ pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod default_notification_settings;
 pub mod first_admin;
+pub mod identity_provider_sign_out;
 pub mod invitation_email_window;
 pub mod invitation_sso_sign_in;
 pub mod leave_cleanup;

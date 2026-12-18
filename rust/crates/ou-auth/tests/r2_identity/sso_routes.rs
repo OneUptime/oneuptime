@@ -307,6 +307,7 @@ impl Start {
                 default_team_ids: vec![],
                 disable_sign_up_with_sso: false,
                 global_attachments: vec![],
+                sign_out_of_identity_provider: false,
             });
         }
     }

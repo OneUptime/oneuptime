@@ -1,8 +1,6 @@
 //! The code agent's loop detector against Node's (`packages/Common/Types/AI/AgentLoopDetector.ts`).
 
-use ou_runbook::{
-    compact_messages, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict, LlmMessage,
-};
+use ou_runbook::{agent_loop_result_key, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict};
 use serde_json::{json, Value};
 
 fn call(name: &str, arguments: Value, output: &str, is_error: bool) -> AgentLoopToolCall {
@@ -122,35 +120,72 @@ fn arguments_written_differently_are_one_call() {
 }
 
 #[test]
-fn compaction_shortens_only_long_tool_answers_before_the_last_three_messages() {
-    let message = |role: &str, content: String| LlmMessage {
-        role: role.to_string(),
-        content,
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-    };
-    let long = "x".repeat(300);
-    let mut messages = vec![
-        message("system", long.clone()),
-        message("user", long.clone()),
-        message("tool", long.clone()),
-        message("tool", "short".to_string()),
-        message("assistant", long.clone()),
-        message("tool", long.clone()),
-        message("user", long.clone()),
-        message("tool", long.clone()),
-    ];
-    assert!(compact_messages(&mut messages, 1_000));
-    // Only the long tool answer among the third to the fourth-last message.
-    let compacted: Vec<bool> = messages
-        .iter()
-        .map(|m| {
-            m.content
-                .starts_with("[compacted tool output (300 chars): xxx")
-        })
-        .collect();
+fn a_result_the_conversation_left_out_is_forgotten_so_reading_it_again_is_progress() {
+    let read = call(
+        "read_file",
+        json!({ "path": "src/a.ts" }),
+        "contents",
+        false,
+    );
+    let mut detector = AgentLoopDetector::new();
     assert_eq!(
-        compacted,
-        [false, false, true, false, false, false, false, false]
+        detector.record_round(std::slice::from_ref(&read)),
+        AgentLoopVerdict::Continue
+    );
+    // Seen: reading it again shows nothing new.
+    for _ in 0..2 {
+        detector.record_round(std::slice::from_ref(&read));
+    }
+    // The compaction left it out: the model no longer has it, so getting it back is progress,
+    // and the streak of rounds without any starts over.
+    let key = agent_loop_result_key("read_file", &json!({ "path": "src/a.ts" }), "contents");
+    detector.forget_results(&[key]);
+    assert_eq!(
+        detector.record_round(std::slice::from_ref(&read)),
+        AgentLoopVerdict::Continue
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            detector.record_round(std::slice::from_ref(&read)),
+            AgentLoopVerdict::Continue
+        );
+    }
+    assert_eq!(
+        detector.record_round(std::slice::from_ref(&read)),
+        AgentLoopVerdict::Nudge
+    );
+}
+
+#[test]
+fn only_the_results_left_out_are_forgotten_and_failures_stay_counted() {
+    let failing = call(
+        "run_command",
+        json!({ "command": "make" }),
+        "Error: no",
+        true,
+    );
+    let mut detector = AgentLoopDetector::new();
+    detector.record_round(std::slice::from_ref(&failing));
+    detector.record_round(std::slice::from_ref(&failing));
+    // Forgetting another result, or this one, does not forget that it failed twice.
+    detector.forget_results(&[
+        agent_loop_result_key("read_file", &json!({ "path": "x" }), "y"),
+        agent_loop_result_key("run_command", &json!({ "command": "make" }), "Error: no"),
+    ]);
+    assert_eq!(
+        detector.record_round(std::slice::from_ref(&failing)),
+        AgentLoopVerdict::Stop
+    );
+}
+
+#[test]
+fn a_result_is_known_by_its_call_however_the_model_ordered_or_spaced_its_arguments() {
+    assert_eq!(
+        agent_loop_result_key("read_file", &json!({ "b": 1, "a": 2 }), "out"),
+        agent_loop_result_key("read_file", &json!("{ \"a\": 2, \"b\": 1 }"), "out")
+    );
+    assert_ne!(
+        agent_loop_result_key("read_file", &json!({ "a": 2 }), "out"),
+        agent_loop_result_key("read_file", &json!({ "a": 2 }), "other")
     );
 }

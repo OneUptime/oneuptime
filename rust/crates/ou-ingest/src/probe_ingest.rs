@@ -19,9 +19,7 @@ use crate::probe_work::{
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
 };
-use crate::secondary::{
-    parse_syslog_message, syslog_to_log_row, ParsedSyslogMessage, LARGE_BODY_LIMIT,
-};
+use crate::secondary::{syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
     capture_request_id, ct_eq_bytes, current_request_id, decode_http_body, header_str, json_error,
@@ -57,6 +55,7 @@ use ou_monitor::probe_store::{
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
+use ou_network_events::syslog::message::{parse_syslog_message, ParsedSyslogMessage};
 use ou_security::ClientIpResolver;
 use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
@@ -2562,12 +2561,14 @@ pub const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: &str =
 /// (getUnreadableProbeReport for "syslog messages").
 pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messages this OneUptime server cannot read (syslogMessages is missing or empty). Update the probe to the release this OneUptime server runs, then restart it.";
 
-/// Writes a probe's syslog batch as log rows. Node's probe sends each
-/// message already read (ProbeSyslogIngestService's SyslogMessage:
-/// sourceIpAddress, facility, severity, message) and matches it to a
-/// network device; that is not ported. This reads each item as a raw
-/// syslog line (the item itself, or its `raw` or `message` text) and skips
-/// one that holds none, as Node skips a malformed message.
+/// Writes a probe's syslog batch as log rows (`ProbeSyslogIngestService`). A
+/// probe posts each message with what it read of it (`sourceIpAddress`,
+/// `facility`, `severity`, `message`) and the line it heard (`raw`): each is
+/// read again from that line and stored for every network device it is from
+/// (`build_probe_syslog_log_item_v3_rows`). Without the database, and for an
+/// item with none of those fields, each item is read as a raw syslog line
+/// (the item itself, or its `raw` or `message` text) for the probe's project,
+/// and one that holds none is skipped.
 async fn probe_syslog(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,

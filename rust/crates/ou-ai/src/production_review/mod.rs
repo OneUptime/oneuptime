@@ -3,9 +3,13 @@
 //! request and on its page in Code.
 //!
 //! Ported so far, ahead of the reviews themselves: what a pull request changes, in the terms
-//! production can be asked about ([`diff`]), and how much a review reads ([`limits`]). This
-//! server does not review a pull request yet: `review-pull-request`, `review-again` and the
-//! `AIAgent:*PullRequestsInProduction` jobs say so (#14464).
+//! production can be asked about ([`diff`]); how much a review reads ([`limits`]); and what of
+//! production a review may read - the services its repository serves, the ones a change
+//! touches, and the RUM applications the repository is the front end of ([`scope`]). This
+//! server does not review a pull request yet: `review-pull-request` and `review-again` answer
+//! that it does not, and the `AIAgent:*PullRequestsInProduction` jobs are not run (#14464).
 
+pub mod ask;
 pub mod diff;
 pub mod limits;
+pub mod scope;

@@ -1159,14 +1159,17 @@ impl RunbookServerState {
         self.resource_ai_agents.read().get(&agent_id).cloned()
     }
 
-    /// Consumes 1 webhook budget slot from the shared `RateLimitStore` when configured,
-    /// falling back to the local `SlidingMinuteLimiter`.
+    /// Consumes 1 webhook budget slot from the shared `RateLimitStore` when configured, else
+    /// from this process's `SlidingMinuteLimiter`. While the shared counter is configured but
+    /// cannot be reached, the call is refused rather than counted by this process alone, which
+    /// would let a caller past the limit once per replica (Node's
+    /// `RunbookWebhookRateLimitOutcome.CounterUnavailable`).
     async fn consume_webhook_budget(
         &self,
         bucket: &str,
         limit: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), u64> {
+    ) -> Result<(), WebhookBudgetRefusal> {
         if let Some(ref store) = self.rate_limit_store {
             let now_ms = store.now_ms();
             let window = window_index_for(now_ms, 60);
@@ -1175,16 +1178,20 @@ impl RunbookServerState {
             match store.increment_by(&key, 1, ttl).await {
                 Ok(count) => {
                     if count > u64::try_from(limit).unwrap_or(u64::MAX) {
-                        return Err(seconds_until_window_end(now_ms, 60).max(1));
+                        let retry_after = seconds_until_window_end(now_ms, 60).max(1);
+                        return Err(WebhookBudgetRefusal::RateLimited(retry_after));
                     }
                     return Ok(());
                 }
                 Err(err) => {
-                    tracing::warn!("Runbook webhook rate-limit store unavailable, falling back to local limiter: {err}");
+                    tracing::warn!("The runbook webhook rate-limit store is unavailable: the call is refused: {err}");
+                    return Err(WebhookBudgetRefusal::CounterUnavailable);
                 }
             }
         }
-        self.webhook_limiter.try_consume(bucket, limit, now)
+        self.webhook_limiter
+            .try_consume(bucket, limit, now)
+            .map_err(WebhookBudgetRefusal::RateLimited)
     }
 
     /// Counts one request of the ingestion key `key_id` to a registration route this minute
@@ -1718,6 +1725,38 @@ fn normalize_ip_candidate(candidate: &str) -> Option<String> {
     value.parse::<IpAddr>().ok().map(|_| value.to_string())
 }
 
+/// What a runbook webhook call is told while the shared counter cannot be reached (Node's
+/// `RunbookWebhookMessages.counterUnavailable`).
+pub const RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE: &str =
+    "Runbook webhooks cannot start runs right now. Try again in a minute.";
+
+/// Why a runbook webhook call was not counted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebhookBudgetRefusal {
+    /// Past the limit: the seconds left in the minute.
+    RateLimited(u64),
+    /// The shared counter is configured but could not be reached.
+    CounterUnavailable,
+}
+
+impl WebhookBudgetRefusal {
+    /// `429` with `rate_limited` and `Retry-After`, or `503` while the counter is away (Node's
+    /// `throwRateLimited`).
+    fn into_response(self, rate_limited: &str) -> Response {
+        match self {
+            Self::RateLimited(retry_after) => json_error_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "message": rate_limited }),
+                retry_after,
+            ),
+            Self::CounterUnavailable => json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
+            ),
+        }
+    }
+}
+
 fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
 }
@@ -2248,7 +2287,7 @@ async fn handle_webhook_post(
     let now = Utc::now();
 
     // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
-    if let Err(retry_after) = state
+    if let Err(refusal) = state
         .consume_webhook_budget(
             &format!("ip:{}", client.key()),
             state.security.webhook_ip_per_minute,
@@ -2256,10 +2295,8 @@ async fn handle_webhook_post(
         )
         .await
     {
-        return json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "message": "Too many calls to runbook webhooks from your network. Try again in a minute." }),
-            retry_after,
+        return refusal.into_response(
+            "Too many calls to runbook webhooks from your network. Try again in a minute.",
         );
     }
 
@@ -2317,7 +2354,7 @@ async fn handle_webhook_post(
     }
 
     // Step 6: Per-runbook rate-limit.
-    if let Err(retry_after) = state
+    if let Err(refusal) = state
         .consume_webhook_budget(
             &format!("rb:{}", runbook.id),
             state.security.webhook_runbook_per_minute,
@@ -2325,10 +2362,8 @@ async fn handle_webhook_post(
         )
         .await
     {
-        return json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "message": "This runbook's webhook rate limit was exceeded. Try again in a minute." }),
-            retry_after,
+        return refusal.into_response(
+            "This runbook's webhook rate limit was exceeded. Try again in a minute.",
         );
     }
 

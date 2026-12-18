@@ -157,55 +157,60 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "TELEMETRY_WRITER_URL",
-      type: SettingType.String,
+      type: SettingType.Url,
       template: {
         value: "",
         isNewBlock: true,
         comment: [
           "Dedicated telemetry-writer tier (advanced; normally left empty in compose —",
           "the Helm chart wires this via telemetryWriter.enabled). When set on a",
-          "container that processes telemetry ingest, its fan-in writer ships batched",
-          "ClickHouse inserts to this URL (cluster-key authenticated) instead of",
-          "inserting directly, so ingestion containers scale without adding ClickHouse",
-          "insert concurrency. The container SERVING that URL must NOT have this set.",
+          "container that takes telemetry in, its batched ClickHouse inserts are sent to",
+          "this URL (cluster-key authenticated) instead of being inserted directly, so",
+          "ingestion containers scale without adding ClickHouse insert concurrency. The",
+          "container SERVING that URL must NOT have this set.",
           "Example: TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
         ],
       },
     },
     {
       name: "TELEMETRY_WRITER_REQUEST_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      defaultValue: "90000",
+      min: 1,
       helm: null,
       template: {
         value: "90000",
         comment: [
-          "How long a shipped insert may take end-to-end (writer batching + retries).",
-          "Keep 6 x this + backoff under the 10-minute telemetry job lock.",
+          "How long a shipped insert may take end-to-end. One that takes longer is kept",
+          "on this container's disk and sent again.",
         ],
       },
     },
     {
       name: "TELEMETRY_WRITER_MAX_BODY_BYTES",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      defaultValue: "30000000",
+      min: 1,
       helm: null,
       template: {
         value: "30000000",
         comment: [
-          "Split shipped batches whose JSON body would exceed this many bytes (stay",
-          "under the 50 MB internal request-body limit; oversized posts are dropped).",
+          "Split shipped batches of more than this many bytes of rows (stay under the",
+          "50 MB a writer reads at once).",
         ],
       },
     },
     {
       name: "TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS",
       type: SettingType.Integer,
+      defaultValue: "100",
+      min: 1,
       helm: "telemetryWriter.maxInflightRequests",
       template: {
         value: "100",
         comment: [
-          "Writer-side admission cap: concurrently-served insert requests per",
-          "container before shedding with 429 (callers retry with the same",
-          "idempotent dedup token).",
+          "Writer-side admission cap: insert requests a container holds at once before",
+          "it refuses more with 429 (callers keep the rows and send them again).",
         ],
       },
     },
@@ -672,15 +677,25 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "TELEMETRY_WRITER_COMPRESS",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      description:
+        "Whether the batches sent to TELEMETRY_WRITER_URL are gzipped.",
+      defaultValue: "true",
     },
     {
       name: "TELEMETRY_WRITER_MAX_INFLIGHT_BYTES",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The bytes of insert requests a telemetry writer holds at once, as their headers tell them, before it refuses more with 429.",
+      defaultValue: "268435456",
+      min: 1,
     },
     {
       name: "TELEMETRY_WRITER_NDJSON",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      description:
+        "Whether the rows sent to TELEMETRY_WRITER_URL go as NDJSON, which the writer hands on as it came, or (false) in one JSON object, as releases before 18.4.0 read them.",
+      defaultValue: "true",
     },
     {
       name: "TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT",
