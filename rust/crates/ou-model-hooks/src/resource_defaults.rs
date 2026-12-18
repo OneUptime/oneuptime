@@ -5140,7 +5140,7 @@ impl ModelHooks for PrivateUserHooks {
         let mut require_sso = false;
         if let Some(parent_table) = find_table(self.kind.parent_table()) {
             let mut pq = Map::new();
-            pq.insert("_id".to_string(), Value::String(parent_id));
+            pq.insert("_id".to_string(), Value::String(parent_id.clone()));
             let mut psel = Map::new();
             psel.insert("requireSsoForLogin".to_string(), Value::Bool(true));
             if let Some(parent_row) = ctx
