@@ -139,7 +139,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "ThreatIntelFeed",
     "SecurityWatchlist",
     "SecurityWatchlistItem",
     "AutoRemediationRule",
@@ -225,7 +224,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional("ThreatIntelFeed", Arc::new(ThreatIntelFeedHooks))?;
     registry.register_additional(
         "SecurityWatchlist",
         Arc::new(SecurityWatchlistDeleteGuardHooks {
@@ -1539,55 +1537,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct ThreatIntelFeedHooks;
-
-fn validate_threat_intel_feed(data: &PgRow) -> Result<(), DbError> {
-    if let Some(conf) = data
-        .get("defaultConfidence")
-        .or_else(|| data.get("confidence"))
-        .and_then(Value::as_i64)
-    {
-        if !(0..=100).contains(&conf) {
-            return Err(DbError::BadData(
-                "Confidence must be between 0 and 100.".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ThreatIntelFeedHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_threat_intel_feed(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_threat_intel_feed(&update_by.data)?;
-        if (update_by.data.contains_key("feedUrl")
-            || update_by.data.contains_key("taxiiUrl")
-            || update_by.data.contains_key("collectionId"))
-            && ou_db_pg::find_column(ctx.table, "lastSyncedCursor").is_some()
-            && !update_by.data.contains_key("lastSyncedCursor")
-        {
-            update_by
-                .data
-                .insert("lastSyncedCursor".to_string(), Value::Null);
-        }
         Ok(OnUpdate::new(update_by))
     }
 }
