@@ -2767,7 +2767,9 @@ mod tests {
     #[test]
     fn the_rules_credited_are_those_that_added_an_owner() {
         let ada = row(json!({ "name": "Ada", "ownerUsers": [{ "_id": "AAA" }] }));
-        let also_ada = row(json!({ "name": "Also Ada", "ownerUsers": [{ "_id": "aaa" }], "ownerTeams": [{ "_id": "t-2" }] }));
+        let also_ada = row(
+            json!({ "name": "Also Ada", "ownerUsers": [{ "_id": "aaa" }], "ownerTeams": [{ "_id": "t-2" }] }),
+        );
         let team = row(json!({ "name": "Team", "ownerTeams": [{ "_id": "t-1" }] }));
         let skipped = row(json!({ "name": "Bob", "ownerUsers": [{ "_id": "bbb" }] }));
         let outcome = OwnersAdded {

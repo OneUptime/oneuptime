@@ -19,7 +19,6 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
-use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_db_pg::{
     testing::fresh_pool, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -42,6 +41,7 @@ use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
 use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_testkit::or_skip;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};

@@ -11,6 +11,7 @@
 
 use crate::common::{deps, run_job, write_unchecked, TestResult};
 use chrono::{DateTime, Duration, Utc};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::entity_jobs::{
     compute_entity_key, entity_key_for_inventory_row, COMPUTE_SERVICE_DEPENDENCIES_JOB,
     PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
@@ -20,7 +21,6 @@ use ou_telemetry_jobs::liveness_sweeps::{
     CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
     MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
-use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
