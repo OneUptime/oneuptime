@@ -142,7 +142,8 @@ describe("the Rust database baseline", () => {
     expect(run.stderr).toContain("frozen");
     expect(run.stderr).toContain("ou_schema_migrations");
 
-    // The registry lives in ou-db-pg, so the test databases apply it too (#15169).
+    // The registry lives in ou-db-pg, so the test databases apply it too (#15169), and a
+    // restored backup is brought up to this release by the same list.
     expect(read("rust/crates/ou-db-pg/src/release.rs")).toContain(
       "pub fn rust_schema_migrations()",
     );

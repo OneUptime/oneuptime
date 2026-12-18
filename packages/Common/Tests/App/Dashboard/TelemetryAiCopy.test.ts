@@ -689,10 +689,8 @@ describe("Exceptions' AI section", () => {
     expect(find!.title).toBe("Find new and rising exceptions");
     expect(find!.description).toContain("no stack trace");
     expect(find!.description).toContain("Changes no code.");
-    // New and rising exceptions are looked for; missing stack traces not yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look for exceptions with no stack trace yet.",
-    );
+    // New and rising exceptions and missing stack traces are all looked for.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticExceptionRemediation");
     expect(fix!.title).toBe("Fix new and rising exceptions with pull requests");

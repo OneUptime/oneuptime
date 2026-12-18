@@ -45,6 +45,7 @@ impl CodeAgentServer for Server {
             .pop_front()
             .unwrap_or(LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Done.".to_string(),
                 tool_calls: Vec::new(),
             }))
@@ -70,6 +71,7 @@ impl CodeAgentServer for Server {
 fn reply(content: &str, calls: Vec<(&str, Value)>, limits: Option<Value>) -> LlmCompletionResponse {
     LlmCompletionResponse {
         limits,
+        context_window_tokens: None,
         content: content.to_string(),
         tool_calls: calls
             .into_iter()

@@ -1,0 +1,1056 @@
+//! The few Kafka protocol messages a partition reader needs (Node's
+//! `CloudConnection/Kafka/KafkaProtocol.ts`, #14928).
+//!
+//! Azure Event Hubs takes Kafka clients on its namespace's own host, port 9093 (Standard tier
+//! and up), and OneUptime reads a connection's event hubs that way - one partition at a time,
+//! from the offset it read to last, with no consumer group to join. That is six requests of
+//! the Apache Kafka protocol, each in one version every Kafka 1.0 broker and Event Hubs takes:
+//!
+//! ```text
+//! ApiVersions (18) v0        what the broker takes
+//! SaslHandshake (17) v1      the SASL mechanism: OAUTHBEARER
+//! SaslAuthenticate (36) v0   the Entra token
+//! Metadata (3) v1            the event hub's partitions and their leader
+//! ListOffsets (2) v1         a partition's earliest and latest offsets
+//! Fetch (1) v4               a partition's record batches from an offset
+//! ```
+//!
+//! Every request is framed as its size, then a v1 header (api key, version, correlation id,
+//! client id) and its body; every response as its size, the correlation id, and its body. A
+//! fetch answers record batches in the v2 format (magic 2: varints, CRC-32C over the batch) -
+//! older message sets (magic 0 and 1) are read too - and the last batch may be cut off by the
+//! fetch's byte limit: it is left for the next fetch.
+//!
+//! Nothing here opens a socket; every read is bounded by the bytes it is given, and malformed
+//! bytes are a [`KafkaProtocolError`].
+
+use flate2::read::GzDecoder;
+use std::io::Read;
+
+/// Bytes that are not a message this reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaProtocolError(pub String);
+
+impl std::fmt::Display for KafkaProtocolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KafkaProtocolError {}
+
+fn error(message: impl Into<String>) -> KafkaProtocolError {
+    KafkaProtocolError(message.into())
+}
+
+/// Fetch.
+pub const API_KEY_FETCH: i16 = 1;
+/// ListOffsets.
+pub const API_KEY_LIST_OFFSETS: i16 = 2;
+/// Metadata.
+pub const API_KEY_METADATA: i16 = 3;
+/// SaslHandshake.
+pub const API_KEY_SASL_HANDSHAKE: i16 = 17;
+/// ApiVersions.
+pub const API_KEY_API_VERSIONS: i16 = 18;
+/// SaslAuthenticate.
+pub const API_KEY_SASL_AUTHENTICATE: i16 = 36;
+
+/// The version of each request OneUptime sends (`KAFKA_REQUEST_VERSIONS`).
+pub fn request_version(api_key: i16) -> i16 {
+    match api_key {
+        API_KEY_FETCH => 4,
+        API_KEY_LIST_OFFSETS | API_KEY_METADATA | API_KEY_SASL_HANDSHAKE => 1,
+        _ => 0,
+    }
+}
+
+/// ListOffsets' timestamp for a partition's first offset.
+pub const EARLIEST_OFFSET: i64 = -2;
+/// And for its next one.
+pub const LATEST_OFFSET: i64 = -1;
+
+/// No error.
+pub const KAFKA_ERROR_NONE: i16 = 0;
+/// The offset asked is no longer, or not yet, the partition's.
+pub const KAFKA_ERROR_OFFSET_OUT_OF_RANGE: i16 = 1;
+/// No such event hub or partition.
+pub const KAFKA_ERROR_UNKNOWN_TOPIC_OR_PARTITION: i16 = 3;
+/// The token may not read the event hub.
+pub const KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED: i16 = 29;
+/// The token was refused.
+pub const KAFKA_ERROR_SASL_AUTHENTICATION_FAILED: i16 = 58;
+
+// ---- Writing ------------------------------------------------------------------------------
+
+/// Writes a message's fields, big-endian, as the protocol carries them (`KafkaWriter`).
+#[derive(Debug, Default)]
+pub struct KafkaWriter {
+    bytes: Vec<u8>,
+}
+
+impl KafkaWriter {
+    /// An empty message.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A signed byte.
+    pub fn int8(&mut self, value: i8) -> &mut Self {
+        self.bytes.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    /// A signed 16-bit integer.
+    pub fn int16(&mut self, value: i16) -> &mut Self {
+        self.bytes.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    /// A signed 32-bit integer.
+    pub fn int32(&mut self, value: i32) -> &mut Self {
+        self.bytes.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    /// A signed 64-bit integer.
+    pub fn int64(&mut self, value: i64) -> &mut Self {
+        self.bytes.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    /// A string: its length as a 16-bit integer and its UTF-8, or -1 for none.
+    pub fn string(&mut self, value: Option<&str>) -> Result<&mut Self, KafkaProtocolError> {
+        let Some(value) = value else {
+            return Ok(self.int16(-1));
+        };
+        let length =
+            i16::try_from(value.len()).map_err(|_| error("A string too long to write."))?;
+        self.int16(length);
+        self.bytes.extend_from_slice(value.as_bytes());
+        Ok(self)
+    }
+
+    /// Bytes: their length as a 32-bit integer and the bytes, or -1 for none.
+    pub fn bytes(&mut self, value: Option<&[u8]>) -> Result<&mut Self, KafkaProtocolError> {
+        let Some(value) = value else {
+            return Ok(self.int32(-1));
+        };
+        let length = i32::try_from(value.len()).map_err(|_| error("Bytes too long to write."))?;
+        self.int32(length);
+        self.bytes.extend_from_slice(value);
+        Ok(self)
+    }
+
+    /// An array's count, before its items are written.
+    pub fn array_count(&mut self, count: usize) -> Result<&mut Self, KafkaProtocolError> {
+        let count = i32::try_from(count).map_err(|_| error("An array too long to write."))?;
+        Ok(self.int32(count))
+    }
+
+    /// Bytes as they are.
+    pub fn raw(&mut self, value: &[u8]) -> &mut Self {
+        self.bytes.extend_from_slice(value);
+        self
+    }
+
+    /// What was written.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+// ---- Reading ------------------------------------------------------------------------------
+
+/// Reads a message's fields, each bounded by the bytes it is given (`KafkaReader`).
+#[derive(Debug, Clone)]
+pub struct KafkaReader<'a> {
+    buffer: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> KafkaReader<'a> {
+    /// Reads `buffer` from `offset`.
+    pub fn new(buffer: &'a [u8], offset: usize) -> Self {
+        Self { buffer, offset }
+    }
+
+    /// Where it is.
+    pub fn position(&self) -> usize {
+        self.offset
+    }
+
+    /// What is left.
+    pub fn remaining(&self) -> usize {
+        self.buffer.len().saturating_sub(self.offset)
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8], KafkaProtocolError> {
+        let end = self
+            .offset
+            .checked_add(length)
+            .filter(|end| *end <= self.buffer.len())
+            .ok_or_else(|| error("The message ends before what it says it holds."))?;
+        let taken = self
+            .buffer
+            .get(self.offset..end)
+            .ok_or_else(|| error("The message ends before what it says it holds."))?;
+        self.offset = end;
+        Ok(taken)
+    }
+
+    fn array_of<const N: usize>(&mut self) -> Result<[u8; N], KafkaProtocolError> {
+        let taken = self.take(N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(taken);
+        Ok(out)
+    }
+
+    /// A signed byte.
+    pub fn int8(&mut self) -> Result<i8, KafkaProtocolError> {
+        Ok(i8::from_be_bytes(self.array_of::<1>()?))
+    }
+
+    /// A signed 16-bit integer.
+    pub fn int16(&mut self) -> Result<i16, KafkaProtocolError> {
+        Ok(i16::from_be_bytes(self.array_of::<2>()?))
+    }
+
+    /// A signed 32-bit integer.
+    pub fn int32(&mut self) -> Result<i32, KafkaProtocolError> {
+        Ok(i32::from_be_bytes(self.array_of::<4>()?))
+    }
+
+    /// An unsigned 32-bit integer.
+    pub fn uint32(&mut self) -> Result<u32, KafkaProtocolError> {
+        Ok(u32::from_be_bytes(self.array_of::<4>()?))
+    }
+
+    /// A signed 64-bit integer.
+    pub fn int64(&mut self) -> Result<i64, KafkaProtocolError> {
+        Ok(i64::from_be_bytes(self.array_of::<8>()?))
+    }
+
+    /// A string, or none for -1.
+    pub fn string(&mut self) -> Result<Option<String>, KafkaProtocolError> {
+        let length = self.int16()?;
+        if length == -1 {
+            return Ok(None);
+        }
+        let length =
+            usize::try_from(length).map_err(|_| error("A string of a negative length."))?;
+        let bytes = self.take(length)?;
+        Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
+    }
+
+    /// Bytes, or none for -1.
+    pub fn bytes(&mut self) -> Result<Option<&'a [u8]>, KafkaProtocolError> {
+        let length = self.int32()?;
+        if length == -1 {
+            return Ok(None);
+        }
+        let length = usize::try_from(length).map_err(|_| error("Bytes of a negative length."))?;
+        Ok(Some(self.take(length)?))
+    }
+
+    /// An array's count, at most `limit`: a count past it is no message this reads; none for
+    /// -1.
+    pub fn array_count(&mut self, limit: usize) -> Result<Option<usize>, KafkaProtocolError> {
+        let count = self.int32()?;
+        if count == -1 {
+            return Ok(None);
+        }
+        match usize::try_from(count) {
+            Ok(count) if count <= limit => Ok(Some(count)),
+            _ => Err(error(format!(
+                "An array of {count} items is past what this reads."
+            ))),
+        }
+    }
+
+    /// A zigzag varint of up to 64 bits: records' lengths and deltas.
+    pub fn varint(&mut self) -> Result<i64, KafkaProtocolError> {
+        let mut result: u64 = 0;
+        for index in 0..10u32 {
+            let [byte] = self.array_of::<1>()?;
+            result |= u64::from(byte & 0x7f) << (7 * index);
+            if byte & 0x80 == 0 {
+                // Zigzag: 0, -1, 1, -2, 2 ...
+                let magnitude = i64::try_from(result >> 1)
+                    .map_err(|_| error("A varint past what this reads."))?;
+                return Ok(if result & 1 == 1 {
+                    -magnitude - 1
+                } else {
+                    magnitude
+                });
+            }
+        }
+        Err(error("A varint longer than ten bytes."))
+    }
+
+    /// The next `length` bytes.
+    pub fn slice(&mut self, length: usize) -> Result<&'a [u8], KafkaProtocolError> {
+        self.take(length)
+    }
+
+    /// Skips `length` bytes.
+    pub fn skip(&mut self, length: usize) -> Result<(), KafkaProtocolError> {
+        self.take(length).map(|_| ())
+    }
+}
+
+// ---- CRC-32C, the checksum of a v2 record batch ---------------------------------------------
+
+const fn crc32c_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut value = index as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            value = if value & 1 == 1 {
+                (value >> 1) ^ 0x82f6_3b78
+            } else {
+                value >> 1
+            };
+            bit += 1;
+        }
+        table[index] = value;
+        index += 1;
+    }
+    table
+}
+
+const CRC32C_TABLE: [u32; 256] = crc32c_table();
+
+/// CRC-32C (Castagnoli) of `data` (`crc32c`).
+pub fn crc32c(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for byte in data {
+        let index = ((crc ^ u32::from(*byte)) & 0xff) as usize;
+        crc = CRC32C_TABLE[index] ^ (crc >> 8);
+    }
+    crc ^ 0xffff_ffff
+}
+
+// ---- Requests -----------------------------------------------------------------------------
+
+/// One request as it goes on the wire: its size, its header and its body (`frameRequest`).
+pub fn frame_request(
+    api_key: i16,
+    api_version: i16,
+    correlation_id: i32,
+    client_id: &str,
+    body: &[u8],
+) -> Result<Vec<u8>, KafkaProtocolError> {
+    let mut message = KafkaWriter::new();
+    message
+        .int16(api_key)
+        .int16(api_version)
+        .int32(correlation_id)
+        .string(Some(client_id))?
+        .raw(body);
+    let message = message.into_bytes();
+    let length = i32::try_from(message.len()).map_err(|_| error("A request too long to send."))?;
+    let mut framed = KafkaWriter::new();
+    framed.int32(length).raw(&message);
+    Ok(framed.into_bytes())
+}
+
+/// A SaslHandshake's body: the mechanism.
+pub fn encode_sasl_handshake(mechanism: &str) -> Result<Vec<u8>, KafkaProtocolError> {
+    let mut writer = KafkaWriter::new();
+    writer.string(Some(mechanism))?;
+    Ok(writer.into_bytes())
+}
+
+/// A SaslAuthenticate's body: the mechanism's bytes.
+pub fn encode_sasl_authenticate(auth_bytes: &[u8]) -> Result<Vec<u8>, KafkaProtocolError> {
+    let mut writer = KafkaWriter::new();
+    writer.bytes(Some(auth_bytes))?;
+    Ok(writer.into_bytes())
+}
+
+/// The OAUTHBEARER mechanism's one message (RFC 7628): the token, as a GS2 header and a bearer
+/// field.
+pub fn oauth_bearer_initial_response(token: &str) -> Vec<u8> {
+    format!("n,,\u{1}auth=Bearer {token}\u{1}\u{1}").into_bytes()
+}
+
+/// A Metadata request's body: the topics asked about.
+pub fn encode_metadata(topics: &[&str]) -> Result<Vec<u8>, KafkaProtocolError> {
+    let mut writer = KafkaWriter::new();
+    writer.array_count(topics.len())?;
+    for topic in topics {
+        writer.string(Some(topic))?;
+    }
+    Ok(writer.into_bytes())
+}
+
+/// A ListOffsets request's body: each partition of `topic` at `timestamp`
+/// ([`EARLIEST_OFFSET`], [`LATEST_OFFSET`]).
+pub fn encode_list_offsets(
+    topic: &str,
+    partitions: &[i32],
+    timestamp: i64,
+) -> Result<Vec<u8>, KafkaProtocolError> {
+    let mut writer = KafkaWriter::new();
+    writer.int32(-1).array_count(1)?.string(Some(topic))?;
+    writer.array_count(partitions.len())?;
+    for partition in partitions {
+        writer.int32(*partition).int64(timestamp);
+    }
+    Ok(writer.into_bytes())
+}
+
+/// One partition a fetch asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchPartitionRequest {
+    /// The partition.
+    pub partition: i32,
+    /// The offset to read from.
+    pub offset: i64,
+    /// The most bytes of it.
+    pub max_bytes: i32,
+}
+
+/// A Fetch request's body: partitions of `topic`, from their offsets.
+pub fn encode_fetch(
+    topic: &str,
+    partitions: &[FetchPartitionRequest],
+    max_wait_ms: i32,
+    min_bytes: i32,
+    max_bytes: i32,
+) -> Result<Vec<u8>, KafkaProtocolError> {
+    let mut writer = KafkaWriter::new();
+    writer
+        .int32(-1)
+        .int32(max_wait_ms)
+        .int32(min_bytes)
+        .int32(max_bytes)
+        // Read uncommitted: Event Hubs has no transactions.
+        .int8(0)
+        .array_count(1)?
+        .string(Some(topic))?;
+    writer.array_count(partitions.len())?;
+    for partition in partitions {
+        writer
+            .int32(partition.partition)
+            .int64(partition.offset)
+            .int32(partition.max_bytes);
+    }
+    Ok(writer.into_bytes())
+}
+
+// ---- Responses ----------------------------------------------------------------------------
+
+/// What versions of one request a broker takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApiVersionRange {
+    /// The request.
+    pub api_key: i16,
+    /// Its oldest version taken.
+    pub min_version: i16,
+    /// Its newest.
+    pub max_version: i16,
+}
+
+/// An ApiVersions answer: its error, and what the broker takes.
+pub fn decode_api_versions(body: &[u8]) -> Result<(i16, Vec<ApiVersionRange>), KafkaProtocolError> {
+    let mut reader = KafkaReader::new(body, 0);
+    let error_code = reader.int16()?;
+    let mut versions = Vec::new();
+    for _ in 0..reader.array_count(1000)?.unwrap_or(0) {
+        versions.push(ApiVersionRange {
+            api_key: reader.int16()?,
+            min_version: reader.int16()?,
+            max_version: reader.int16()?,
+        });
+    }
+    Ok((error_code, versions))
+}
+
+/// A SaslHandshake answer: its error, and the mechanisms the broker takes.
+pub fn decode_sasl_handshake(body: &[u8]) -> Result<(i16, Vec<String>), KafkaProtocolError> {
+    let mut reader = KafkaReader::new(body, 0);
+    let error_code = reader.int16()?;
+    let mut mechanisms = Vec::new();
+    for _ in 0..reader.array_count(100)?.unwrap_or(0) {
+        if let Some(mechanism) = reader.string()?.filter(|mechanism| !mechanism.is_empty()) {
+            mechanisms.push(mechanism);
+        }
+    }
+    Ok((error_code, mechanisms))
+}
+
+/// A SaslAuthenticate answer: its error, and what it says.
+pub fn decode_sasl_authenticate(body: &[u8]) -> Result<(i16, String), KafkaProtocolError> {
+    let mut reader = KafkaReader::new(body, 0);
+    let error_code = reader.int16()?;
+    let message = reader.string()?.unwrap_or_default();
+    Ok((error_code, message))
+}
+
+/// A broker of a Metadata answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaBroker {
+    /// Its id.
+    pub node_id: i32,
+    /// Its host.
+    pub host: String,
+    /// Its port.
+    pub port: i32,
+}
+
+/// A partition of a Metadata answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KafkaPartitionMetadata {
+    /// Its error.
+    pub error_code: i16,
+    /// The partition.
+    pub partition: i32,
+    /// The broker that leads it.
+    pub leader: i32,
+}
+
+/// A topic of a Metadata answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaTopicMetadata {
+    /// Its error.
+    pub error_code: i16,
+    /// The topic (the event hub).
+    pub topic: String,
+    /// Its partitions.
+    pub partitions: Vec<KafkaPartitionMetadata>,
+}
+
+/// A Metadata v1 answer: the brokers, and the topics asked about.
+pub fn decode_metadata(
+    body: &[u8],
+) -> Result<(Vec<KafkaBroker>, Vec<KafkaTopicMetadata>), KafkaProtocolError> {
+    let mut reader = KafkaReader::new(body, 0);
+    let mut brokers = Vec::new();
+    for _ in 0..reader.array_count(1000)?.unwrap_or(0) {
+        let node_id = reader.int32()?;
+        let host = reader.string()?.unwrap_or_default();
+        let port = reader.int32()?;
+        reader.string()?; // rack
+        brokers.push(KafkaBroker {
+            node_id,
+            host,
+            port,
+        });
+    }
+    reader.int32()?; // controller id
+    let mut topics = Vec::new();
+    for _ in 0..reader.array_count(1000)?.unwrap_or(0) {
+        let error_code = reader.int16()?;
+        let topic = reader.string()?.unwrap_or_default();
+        reader.int8()?; // is internal
+        let mut partitions = Vec::new();
+        for _ in 0..reader.array_count(1024)?.unwrap_or(0) {
+            let partition = KafkaPartitionMetadata {
+                error_code: reader.int16()?,
+                partition: reader.int32()?,
+                leader: reader.int32()?,
+            };
+            for _ in 0..reader.array_count(1000)?.unwrap_or(0) {
+                reader.int32()?; // replicas
+            }
+            for _ in 0..reader.array_count(1000)?.unwrap_or(0) {
+                reader.int32()?; // in sync
+            }
+            partitions.push(partition);
+        }
+        topics.push(KafkaTopicMetadata {
+            error_code,
+            topic,
+            partitions,
+        });
+    }
+    Ok((brokers, topics))
+}
+
+/// A partition's offset, of a ListOffsets answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KafkaPartitionOffset {
+    /// The partition.
+    pub partition: i32,
+    /// Its error.
+    pub error_code: i16,
+    /// The offset.
+    pub offset: i64,
+}
+
+/// A ListOffsets v1 answer: each partition's offset.
+pub fn decode_list_offsets(body: &[u8]) -> Result<Vec<KafkaPartitionOffset>, KafkaProtocolError> {
+    let mut reader = KafkaReader::new(body, 0);
+    let mut offsets = Vec::new();
+    for _ in 0..reader.array_count(100)?.unwrap_or(0) {
+        reader.string()?; // topic
+        for _ in 0..reader.array_count(1024)?.unwrap_or(0) {
+            let partition = reader.int32()?;
+            let error_code = reader.int16()?;
+            reader.int64()?; // timestamp
+            let offset = reader.int64()?;
+            offsets.push(KafkaPartitionOffset {
+                partition,
+                error_code,
+                offset,
+            });
+        }
+    }
+    Ok(offsets)
+}
+
+/// One record of a fetch: its offset, its time, and its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaRecord {
+    /// Its offset.
+    pub offset: i64,
+    /// When it was written, in epoch milliseconds.
+    pub timestamp_ms: i64,
+    /// Its value; none for a null value.
+    pub value: Option<Vec<u8>>,
+}
+
+/// One partition of a fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaFetchedPartition {
+    /// The partition.
+    pub partition: i32,
+    /// Its error.
+    pub error_code: i16,
+    /// The offset of its next record yet to be written.
+    pub high_watermark: i64,
+    /// The records read.
+    pub records: Vec<KafkaRecord>,
+    /// The offset to fetch from next: past the last whole batch read - which may be past the
+    /// last record, when a batch held only control records or records compacted away.
+    pub next_offset: Option<i64>,
+    /// Batches left out: a compression this does not read, or a broken checksum.
+    pub skipped_batches: u32,
+}
+
+/// What a record set held.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordSet {
+    /// The records.
+    pub records: Vec<KafkaRecord>,
+    /// The offset to fetch from next.
+    pub next_offset: Option<i64>,
+    /// The batches left out.
+    pub skipped_batches: u32,
+}
+
+/// A Fetch v4 answer: how long the broker asks the reader to wait, and each partition.
+pub fn decode_fetch(body: &[u8]) -> Result<(i32, Vec<KafkaFetchedPartition>), KafkaProtocolError> {
+    let mut reader = KafkaReader::new(body, 0);
+    let throttle_time_ms = reader.int32()?;
+    let mut partitions = Vec::new();
+    for _ in 0..reader.array_count(100)?.unwrap_or(0) {
+        reader.string()?; // topic
+        for _ in 0..reader.array_count(1024)?.unwrap_or(0) {
+            let partition = reader.int32()?;
+            let error_code = reader.int16()?;
+            let high_watermark = reader.int64()?;
+            reader.int64()?; // last stable offset
+            for _ in 0..reader.array_count(100_000)?.unwrap_or(0) {
+                reader.int64()?; // aborted transactions
+                reader.int64()?;
+            }
+            let set = match reader.bytes()? {
+                Some(records) => decode_record_set(records)?,
+                None => RecordSet::default(),
+            };
+            partitions.push(KafkaFetchedPartition {
+                partition,
+                error_code,
+                high_watermark,
+                records: set.records,
+                next_offset: set.next_offset,
+                skipped_batches: set.skipped_batches,
+            });
+        }
+    }
+    Ok((throttle_time_ms, partitions))
+}
+
+const COMPRESSION_NONE: i16 = 0;
+const COMPRESSION_GZIP: i16 = 1;
+const CONTROL_BATCH: i16 = 0x20;
+/// A batch's records, once decompressed, are at most this many bytes.
+pub const MAX_DECOMPRESSED_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The records of a fetch's record set, every whole batch of it: v2 batches, and v0 and v1
+/// message sets. A batch the set cuts off at its end is left for the next fetch
+/// (`decodeRecordSet`).
+pub fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
+    let mut set = RecordSet::default();
+    let mut position = 0usize;
+    // A batch's header up to its magic byte: base offset, length, epoch.
+    while data.len().saturating_sub(position) >= 17 {
+        let mut header = KafkaReader::new(data, position);
+        let base_offset = header.int64()?;
+        let length = header.int32()?;
+        let length = usize::try_from(length).map_err(|_| error("A batch of a negative length."))?;
+        // Cut off by the fetch's limit: left for the next fetch.
+        if data.len() - position - 12 < length {
+            break;
+        }
+        let batch = data
+            .get(position + 12..position + 12 + length)
+            .ok_or_else(|| error("The message ends before what it says it holds."))?;
+        let magic = batch.get(4).map_or(-1, |byte| i8::from_be_bytes([*byte]));
+        match magic {
+            2 => {
+                let (records, last_offset, is_skipped) = decode_batch_v2(base_offset, batch)?;
+                set.records.extend(records);
+                set.next_offset = Some(last_offset + 1);
+                if is_skipped {
+                    set.skipped_batches += 1;
+                }
+            }
+            0 | 1 => {
+                match decode_message_v0_v1(base_offset, batch, magic)? {
+                    Some(record) => set.records.push(record),
+                    None => set.skipped_batches += 1,
+                }
+                set.next_offset = Some(base_offset + 1);
+            }
+            other => return Err(error(format!("A batch of magic {other}."))),
+        }
+        position += 12 + length;
+    }
+    Ok(set)
+}
+
+fn gunzip(body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let read = GzDecoder::new(body)
+        .take(MAX_DECOMPRESSED_BATCH_BYTES + 1)
+        .read_to_end(&mut out)
+        .ok()?;
+    (u64::try_from(read).unwrap_or(u64::MAX) <= MAX_DECOMPRESSED_BATCH_BYTES).then_some(out)
+}
+
+/// A v2 batch's records, the offset of its last one, and whether it was left out.
+fn decode_batch_v2(
+    base_offset: i64,
+    batch: &[u8],
+) -> Result<(Vec<KafkaRecord>, i64, bool), KafkaProtocolError> {
+    let mut reader = KafkaReader::new(batch, 0);
+    reader.int32()?; // partition leader epoch
+    reader.int8()?; // magic
+    let crc = reader.uint32()?;
+    let checked = batch
+        .get(reader.position()..)
+        .ok_or_else(|| error("The message ends before what it says it holds."))?;
+    let attributes = reader.int16()?;
+    let last_offset_delta = reader.int32()?;
+    let base_timestamp = reader.int64()?;
+    reader.int64()?; // max timestamp
+    reader.int64()?; // producer id
+    reader.int16()?; // producer epoch
+    reader.int32()?; // base sequence
+    let count = reader.int32()?;
+    let last_offset = base_offset + i64::from(last_offset_delta);
+    if crc32c(checked) != crc {
+        return Ok((Vec::new(), last_offset, true));
+    }
+    // Transaction markers hold no event.
+    if attributes & CONTROL_BATCH != 0 {
+        return Ok((Vec::new(), last_offset, false));
+    }
+    let compression = attributes & 0x07;
+    let rest = batch
+        .get(reader.position()..)
+        .ok_or_else(|| error("The message ends before what it says it holds."))?;
+    let body: Vec<u8> = if compression == COMPRESSION_GZIP {
+        match gunzip(rest) {
+            Some(body) => body,
+            None => return Ok((Vec::new(), last_offset, true)),
+        }
+    } else if compression == COMPRESSION_NONE {
+        rest.to_vec()
+    } else {
+        return Ok((Vec::new(), last_offset, true));
+    };
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= 1_000_000)
+        .ok_or_else(|| error(format!("A batch of {count} records.")))?;
+    let mut records = Vec::with_capacity(count.min(10_000));
+    let mut record_reader = KafkaReader::new(&body, 0);
+    for _ in 0..count {
+        let length = record_reader.varint()?;
+        let length =
+            usize::try_from(length).map_err(|_| error("A record of a negative length."))?;
+        let mut record = KafkaReader::new(record_reader.slice(length)?, 0);
+        record.int8()?; // attributes
+        let timestamp_delta = record.varint()?;
+        let offset_delta = record.varint()?;
+        let key_length = record.varint()?;
+        if key_length > 0 {
+            record.skip(usize::try_from(key_length).unwrap_or(usize::MAX))?;
+        }
+        let value_length = record.varint()?;
+        let value = if value_length >= 0 {
+            Some(
+                record
+                    .slice(usize::try_from(value_length).unwrap_or(usize::MAX))?
+                    .to_vec(),
+            )
+        } else {
+            None
+        };
+        records.push(KafkaRecord {
+            offset: base_offset + offset_delta,
+            timestamp_ms: base_timestamp + timestamp_delta,
+            value,
+        });
+    }
+    Ok((records, last_offset, false))
+}
+
+/// A v0 or v1 message: its record, or none when it wraps a compressed set this does not read.
+fn decode_message_v0_v1(
+    offset: i64,
+    message: &[u8],
+    magic: i8,
+) -> Result<Option<KafkaRecord>, KafkaProtocolError> {
+    let mut reader = KafkaReader::new(message, 0);
+    reader.uint32()?; // crc
+    reader.int8()?; // magic
+    let attributes = reader.int8()?;
+    let timestamp_ms = if magic == 1 { reader.int64()? } else { 0 };
+    reader.bytes()?; // key
+    let value = reader.bytes()?.map(<[u8]>::to_vec);
+    if i16::from(attributes) & 0x07 != COMPRESSION_NONE {
+        return Ok(None);
+    }
+    Ok(Some(KafkaRecord {
+        offset,
+        timestamp_ms,
+        value,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), KafkaProtocolError>;
+
+    #[test]
+    fn crc32c_is_castagnolis() {
+        // RFC 3720's check value.
+        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+        assert_eq!(crc32c(b""), 0);
+    }
+
+    #[test]
+    fn a_request_is_framed_with_its_size_and_header() -> TestResult {
+        let framed = frame_request(
+            API_KEY_METADATA,
+            request_version(API_KEY_METADATA),
+            7,
+            "oneuptime",
+            &encode_metadata(&["logs"])?,
+        )?;
+        let mut reader = KafkaReader::new(&framed, 0);
+        assert_eq!(
+            reader.int32()?,
+            i32::try_from(framed.len() - 4).unwrap_or(0)
+        );
+        assert_eq!(reader.int16()?, API_KEY_METADATA);
+        assert_eq!(reader.int16()?, 1);
+        assert_eq!(reader.int32()?, 7);
+        assert_eq!(reader.string()?, Some("oneuptime".to_string()));
+        assert_eq!(reader.array_count(10)?, Some(1));
+        assert_eq!(reader.string()?, Some("logs".to_string()));
+        assert_eq!(reader.remaining(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn varints_are_zigzag() -> TestResult {
+        for (bytes, value) in [
+            (vec![0x00], 0),
+            (vec![0x01], -1),
+            (vec![0x02], 1),
+            (vec![0x03], -2),
+            (vec![0xac, 0x02], 150),
+        ] {
+            assert_eq!(KafkaReader::new(&bytes, 0).varint()?, value, "{bytes:?}");
+        }
+        assert!(KafkaReader::new(&[0x80; 11], 0).varint().is_err());
+        Ok(())
+    }
+
+    fn varint(value: i64) -> Vec<u8> {
+        let mut zigzag = ((value << 1) ^ (value >> 63)) as u64;
+        let mut out = Vec::new();
+        loop {
+            let byte = (zigzag & 0x7f) as u8;
+            zigzag >>= 7;
+            if zigzag == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    /// A v2 batch of `values`, from `base_offset`, as Event Hubs writes one.
+    fn batch_v2(base_offset: i64, values: &[&str], break_crc: bool) -> Vec<u8> {
+        let mut records = Vec::new();
+        for (index, value) in values.iter().enumerate() {
+            let mut record = vec![0u8]; // attributes
+            record.extend(varint(i64::try_from(index).unwrap_or(0) * 10)); // timestamp delta
+            record.extend(varint(i64::try_from(index).unwrap_or(0))); // offset delta
+            record.extend(varint(-1)); // no key
+            record.extend(varint(i64::try_from(value.len()).unwrap_or(0)));
+            record.extend(value.as_bytes());
+            record.extend(varint(0)); // no headers
+            records.extend(varint(i64::try_from(record.len()).unwrap_or(0)));
+            records.extend(record);
+        }
+        let mut checked = KafkaWriter::new();
+        checked
+            .int16(0) // attributes
+            .int32(i32::try_from(values.len()).unwrap_or(1) - 1)
+            .int64(1_766_000_000_000)
+            .int64(1_766_000_000_000)
+            .int64(-1)
+            .int16(-1)
+            .int32(-1)
+            .int32(i32::try_from(values.len()).unwrap_or(0))
+            .raw(&records);
+        let checked = checked.into_bytes();
+        let crc = crc32c(&checked) ^ u32::from(break_crc);
+        let mut batch = KafkaWriter::new();
+        batch.int32(0).int8(2).raw(&crc.to_be_bytes()).raw(&checked);
+        let batch = batch.into_bytes();
+        let mut framed = KafkaWriter::new();
+        framed
+            .int64(base_offset)
+            .int32(i32::try_from(batch.len()).unwrap_or(0))
+            .raw(&batch);
+        framed.into_bytes()
+    }
+
+    #[test]
+    fn a_record_set_reads_whole_batches_and_leaves_a_cut_one() -> TestResult {
+        let mut data = batch_v2(40, &["a", "bc"], false);
+        data.extend(batch_v2(42, &["broken"], true));
+        let cut = batch_v2(43, &["later"], false);
+        data.extend(&cut[..cut.len() - 3]);
+        let set = decode_record_set(&data)?;
+        assert_eq!(
+            set.records,
+            vec![
+                KafkaRecord {
+                    offset: 40,
+                    timestamp_ms: 1_766_000_000_000,
+                    value: Some(b"a".to_vec()),
+                },
+                KafkaRecord {
+                    offset: 41,
+                    timestamp_ms: 1_766_000_000_010,
+                    value: Some(b"bc".to_vec()),
+                },
+            ]
+        );
+        // Past the broken batch, which is counted; the cut one is fetched again.
+        assert_eq!(set.next_offset, Some(43));
+        assert_eq!(set.skipped_batches, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_fetch_answer_carries_each_partitions_records() -> TestResult {
+        let records = batch_v2(7, &["{\"records\":[]}"], false);
+        let mut body = KafkaWriter::new();
+        body.int32(0)
+            .array_count(1)?
+            .string(Some("logs"))?
+            .array_count(1)?
+            .int32(0)
+            .int16(KAFKA_ERROR_NONE)
+            .int64(8)
+            .int64(8)
+            .array_count(0)?
+            .bytes(Some(&records))?;
+        let (throttle, partitions) = decode_fetch(&body.into_bytes())?;
+        assert_eq!(throttle, 0);
+        assert_eq!(partitions.len(), 1);
+        let partition = &partitions[0];
+        assert_eq!(
+            (
+                partition.partition,
+                partition.high_watermark,
+                partition.next_offset
+            ),
+            (0, 8, Some(8))
+        );
+        assert_eq!(
+            partition
+                .records
+                .first()
+                .and_then(|record| record.value.clone()),
+            Some(b"{\"records\":[]}".to_vec())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_and_offsets_are_read_as_event_hubs_answers_them() -> TestResult {
+        let mut body = KafkaWriter::new();
+        body.array_count(1)?
+            .int32(0)
+            .string(Some("ns.servicebus.windows.net"))?
+            .int32(9093)
+            .string(None)?
+            .int32(0)
+            .array_count(1)?
+            .int16(KAFKA_ERROR_NONE)
+            .string(Some("logs"))?
+            .int8(0)
+            .array_count(2)?;
+        for partition in 0..2 {
+            body.int16(KAFKA_ERROR_NONE)
+                .int32(partition)
+                .int32(0)
+                .array_count(1)?
+                .int32(0)
+                .array_count(1)?
+                .int32(0);
+        }
+        let (brokers, topics) = decode_metadata(&body.into_bytes())?;
+        assert_eq!(brokers[0].host, "ns.servicebus.windows.net");
+        assert_eq!(topics[0].partitions.len(), 2);
+
+        let mut body = KafkaWriter::new();
+        body.array_count(1)?
+            .string(Some("logs"))?
+            .array_count(1)?
+            .int32(1)
+            .int16(KAFKA_ERROR_NONE)
+            .int64(-1)
+            .int64(42);
+        assert_eq!(
+            decode_list_offsets(&body.into_bytes())?,
+            vec![KafkaPartitionOffset {
+                partition: 1,
+                error_code: KAFKA_ERROR_NONE,
+                offset: 42,
+            }]
+        );
+        assert_eq!(
+            oauth_bearer_initial_response("t0k3n"),
+            b"n,,\x01auth=Bearer t0k3n\x01\x01".to_vec()
+        );
+        Ok(())
+    }
+}

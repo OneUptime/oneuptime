@@ -130,7 +130,9 @@ where
         context.database.service(),
         env,
     ))
-    .with_security_connections(SecurityConnections::new(stores));
+    .with_security_connections(SecurityConnections::new(stores))
+    // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {
