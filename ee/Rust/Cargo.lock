@@ -3071,6 +3071,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-security",
  "ou-setup",
  "ou-tz",
