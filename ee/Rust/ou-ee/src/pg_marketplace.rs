@@ -649,15 +649,14 @@ impl PgMarketplaceStore {
         Ok(row.get("_id"))
     }
 
-    /// Unlinks a deleted project's marketplace subscription so the purchase is closed/unlinked
-    /// cleanly (`#14480` Finding 5, Node `EnterpriseServerModule.afterProjectsDelete`).
+    /// A deleted project's purchases stop being billed against it
+    /// (`MarketplacePurchases.unlinkProject`): they stay on record, as the marketplace still
+    /// has them, so the buyer can link the same purchase to another project from the
+    /// marketplace's link, or cancel it there. How many were unlinked.
     pub async fn unlink_project_subscription(&self, project_id: Uuid) -> Result<u64, String> {
         let res = sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
-               SET "projectId" = NULL,
-                   "status" = 'Cancelled',
-                   "externalState" = 'project-deleted',
-                   "updatedAt" = NOW()
+               SET "projectId" = NULL, "updatedAt" = NOW()
                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)

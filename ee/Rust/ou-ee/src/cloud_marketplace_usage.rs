@@ -17,7 +17,7 @@ use crate::cloud_marketplace_adapters::{
     CloudMarketplaceAdapters, MarketplaceAdapter, MarketplacePurchase, MarketplacePurchaseFacts,
     MarketplaceUsageRecord, MarketplaceUsageResult, PurchaseStatus, UsageOutcome,
 };
-use crate::marketplace::marketplace_usage_hour;
+use crate::marketplace::{marketplace_usage_hour, CloudMarketplaceKind};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc};
 use ou_billing::SubscriptionPlans;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
@@ -536,6 +536,95 @@ impl CloudMarketplaceBilling<'_> {
         }
     }
 
+    /// The project is about to be deleted (`ProjectService.onBeforeDelete`): what it used since
+    /// its last hourly report, and the balance top-ups bought since, are written down in one
+    /// final report while it is still there to be priced - the report reads its plan, its
+    /// seats and its monitors (`reportFinalUsageOfProject`). Once it is gone its purchase is
+    /// unlinked, and no report would ever bill that time. The report is written before this
+    /// returns and sent after ([`Self::send_waiting_reports`]), so the delete never waits on a
+    /// marketplace: one the marketplace does not take now stays Pending, and the hourly job
+    /// sends it again. Best effort: a delete never fails because of a report. The purchase to
+    /// send it for, when one was written.
+    pub(crate) async fn write_final_report_of_project(
+        &self,
+        project_id: Uuid,
+    ) -> Option<MarketplacePurchase> {
+        self.final_report_of_project(project_id)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::error!("Final marketplace usage report failed for project {project_id}, which is being deleted: {err}");
+                None
+            })
+    }
+
+    async fn final_report_of_project(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<MarketplacePurchase>, String> {
+        // A purchase that bills the project now, as the hourly job reads it.
+        let is_billing = |purchase: &MarketplacePurchase| {
+            purchase.project_id == Some(project_id)
+                && purchase.status == Some(PurchaseStatus::Active)
+        };
+        let row = sqlx::query(select_purchases!(
+            r#""projectId" = $1 AND LOWER("status") = 'active' LIMIT 1"#
+        ))
+        .bind(project_id)
+        .fetch_optional(self.pool)
+        .await
+        .map_err(said)?;
+        let Some(purchase) = row.as_ref().and_then(purchase_of).filter(is_billing) else {
+            return Ok(None);
+        };
+        if self.adapters.get(purchase.marketplace).is_none() {
+            return Ok(None);
+        }
+        let not_billed = format!(
+            "Marketplace usage of project {project_id} since its last report was NOT billed"
+        );
+        let locked = match self.lock_purchase(&purchase).await {
+            Ok(locked) => locked,
+            Err(err) => {
+                tracing::error!("{not_billed}: when the project was deleted, {err}");
+                return Ok(None);
+            }
+        };
+        let Some((lock, current, adapter)) = locked else {
+            tracing::error!(
+                "{not_billed}: another report of purchase {} ({}) was running when the project was deleted.",
+                purchase.id,
+                purchase.marketplace.as_db_str()
+            );
+            return Ok(None);
+        };
+        // Read again under the lock: a webhook may have just ended it.
+        let written = if is_billing(&current) {
+            let charges_only = !current.is_usage_metered;
+            self.write_next_report(&current, project_id, adapter, true, charges_only)
+                .await
+        } else {
+            Ok(None)
+        };
+        self.release(lock).await;
+        Ok(written?.map(|_| current))
+    }
+
+    /// Sends the purchase's reports still waiting, as the hourly job would
+    /// (`sendWaitingReports`): the final report of a project being deleted, after the delete
+    /// has moved on. What the marketplace does not take now, the hourly job sends again.
+    pub(crate) async fn send_waiting_reports(&self, purchase: &MarketplacePurchase) {
+        let sent = async {
+            let Some((lock, current, adapter)) = self.lock_purchase(purchase).await? else {
+                return Ok(());
+            };
+            let sent = self.resend_pending_reports(&current, adapter).await;
+            self.release(lock).await;
+            sent
+        }
+        .await;
+        report_unsent(purchase.id, purchase.marketplace, sent.err());
+    }
+
     /// The purchase as it stands now, read again under its report lock, and its
     /// adapter (`underLock`): `None` when this server is not set up for the
     /// marketplace, another report of the purchase holds the lock, or the purchase
@@ -586,6 +675,16 @@ impl CloudMarketplaceBilling<'_> {
 
     pub(crate) async fn release(&self, lock: ou_cache::redis_semaphore::HeldLock) {
         report_unreleased(self.semaphore.release(&lock).await.err());
+    }
+}
+
+/// Says that a purchase's waiting reports could not be sent now: the hourly job sends them.
+fn report_unsent(purchase_id: Uuid, marketplace: CloudMarketplaceKind, err: Option<String>) {
+    if let Some(err) = err {
+        tracing::error!(
+            "Marketplace usage reports of purchase {purchase_id} ({}) could not be sent now; the hourly report sends them: {err}",
+            marketplace.as_db_str()
+        );
     }
 }
 
@@ -1308,6 +1407,12 @@ mod tests {
         ou_testkit::trace_everything();
         report_unreleased(Some("Valkey is gone"));
         report_unreleased(None::<&str>);
+        report_unsent(
+            Uuid::new_v4(),
+            CloudMarketplaceKind::Aws,
+            Some("Valkey is gone".to_string()),
+        );
+        report_unsent(Uuid::new_v4(), CloudMarketplaceKind::Aws, None);
     }
 
     fn at(text: &str) -> DateTime<Utc> {

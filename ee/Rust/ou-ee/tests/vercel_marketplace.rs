@@ -23,10 +23,18 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use ou_ee::billing_hooks::{
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, VercelHookAccess,
+};
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
 use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
@@ -1908,6 +1916,175 @@ async fn vercel_not_reached_fails_the_run_and_says_so_on_the_team() -> TestResul
     assert!(
         error.starts_with("Vercel could not be reached: "),
         "{error}"
+    );
+    Ok(())
+}
+
+/// OneUptime Cloud's records' service with its billing hooks, calling Vercel at `vercel_at`.
+fn deleting_service(cloud: &Cloud, vercel_at: &str) -> Fallible<PgService> {
+    let env = EnvSource::from_pairs(settings());
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(cloud.pool.clone()),
+        provider: None,
+        cache: None,
+        semaphore: Arc::clone(&cloud.semaphore),
+        plans: subscription_plans_from_env(&env),
+        marketplace_adapters: Arc::default(),
+        vercel: Some(Arc::new(VercelHookAccess {
+            api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT))
+                .with_base_url(vercel_at),
+            encryption_secret: SECRET.to_string(),
+            previous_encryption_secret: None,
+        })),
+    }));
+    let mut hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut hooks, runtime)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(cloud.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// Deletes the project `purchase` pays for, as the Dashboard's delete reaches the service.
+async fn delete_project_of(service: &PgService, purchase: &Value) -> TestResult {
+    let table = find_table("Project").ok_or("the Project table")?;
+    let mut query = serde_json::Map::new();
+    query.insert("_id".to_string(), purchase["projectId"].clone());
+    service
+        .delete_by(table, DeleteBy::new(query, InteractionProps::root()))
+        .await?;
+    Ok(())
+}
+
+/// A resource's project deleted in OneUptime: the resource is deleted on Vercel with the
+/// installation's token - which takes its environment variables out of the connected
+/// projects - its purchase is Cancelled and its connected projects forgotten
+/// (`VercelMarketplaceResources.onProjectDeleted`). One Vercel will not delete is left to the
+/// team's dashboard, and one ended already is not sent again.
+#[tokio::test]
+async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-deleted").await?;
+    let purchase = cloud.purchase(&resource).await?;
+    sqlx::query(
+        r#"INSERT INTO "VercelMarketplaceConnection" (_id, version, "marketplaceSubscriptionId",
+               "projectId", "vercelProjectId")
+           VALUES ($1, 1, $2::uuid, $3::uuid, 'prj_web')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(purchase["_id"].as_str())
+    .bind(purchase["projectId"].as_str())
+    .execute(&pool)
+    .await?;
+    let service = deleting_service(&cloud, &cloud.vercel.serve().await?)?;
+    // Installing and adding a resource ask Vercel nothing: what it is asked from here on is
+    // the delete's.
+    assert!(cloud.asked().is_empty());
+    cloud.vercel.answer(204, "");
+
+    delete_project_of(&service, &purchase).await?;
+
+    let asked = cloud.asked();
+    let resource_id = resource["id"].as_str().ok_or("a resource ID")?;
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].method, "DELETE");
+    assert_eq!(
+        asked[0].uri,
+        format!("/v1/installations/{INSTALLATION}/resources/{resource_id}")
+    );
+    assert_eq!(
+        asked[0].header("authorization"),
+        format!("Bearer {ACCESS_TOKEN}")
+    );
+    let ended = cloud.purchase(&resource).await?;
+    assert_eq!(
+        (
+            &ended["status"],
+            &ended["externalState"],
+            &ended["projectId"]
+        ),
+        (&json!("Cancelled"), &json!("project-deleted"), &Value::Null)
+    );
+    let connections: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "VercelMarketplaceConnection" WHERE "marketplaceSubscriptionId" = $1::uuid"#,
+    )
+    .bind(purchase["_id"].as_str())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(connections, 0);
+
+    // Vercel refuses: the project is deleted all the same, and the team deletes it there.
+    let refused = cloud.add("Staging", "key-refused").await?;
+    let refused_purchase = cloud.purchase(&refused).await?;
+    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    cloud
+        .vercel
+        .answer_json(500, json!({ "error": { "code": "internal" } }));
+    delete_project_of(&service, &refused_purchase).await?;
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(
+        cloud.purchase(&refused).await?["status"],
+        json!("Cancelled")
+    );
+
+    // Ended by Vercel already: nothing is sent.
+    let ended_by_vercel = cloud.add("Preview", "key-ended").await?;
+    let ended_purchase = cloud.purchase(&ended_by_vercel).await?;
+    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled' WHERE _id = $1::uuid"#,
+    )
+    .bind(ended_purchase["_id"].as_str())
+    .execute(&pool)
+    .await?;
+    delete_project_of(&service, &ended_purchase).await?;
+    assert!(cloud.asked().is_empty());
+
+    // Its connected projects cannot be forgotten: said, and the project is deleted all the
+    // same.
+    let unforgotten = cloud.add("Edge", "key-unforgotten").await?;
+    let unforgotten_purchase = cloud.purchase(&unforgotten).await?;
+    sqlx::query(
+        r#"INSERT INTO "VercelMarketplaceConnection" (_id, version, "marketplaceSubscriptionId",
+               "projectId", "vercelProjectId")
+           VALUES ($1, 1, $2::uuid, $3::uuid, 'prj_edge')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(unforgotten_purchase["_id"].as_str())
+    .bind(unforgotten_purchase["projectId"].as_str())
+    .execute(&pool)
+    .await?;
+    refuse(&cloud, "DELETE", "VercelMarketplaceConnection").await?;
+    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    delete_project_of(&service, &unforgotten_purchase).await?;
+    assert!(cloud.asked().is_empty());
+    let deleted: bool =
+        sqlx::query_scalar(r#"SELECT "deletedAt" IS NOT NULL FROM "Project" WHERE _id = $1::uuid"#)
+            .bind(unforgotten_purchase["projectId"].as_str())
+            .fetch_one(&pool)
+            .await?;
+    assert!(deleted);
+
+    // An installation without a token it can be called with: nothing is sent.
+    let tokenless = cloud.add("Docs", "key-tokenless").await?;
+    let tokenless_purchase = cloud.purchase(&tokenless).await?;
+    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = NULL"#)
+        .await?;
+    delete_project_of(&service, &tokenless_purchase).await?;
+    assert!(cloud.asked().is_empty());
+    assert_eq!(
+        cloud.purchase(&tokenless).await?["status"],
+        json!("Cancelled")
     );
     Ok(())
 }
