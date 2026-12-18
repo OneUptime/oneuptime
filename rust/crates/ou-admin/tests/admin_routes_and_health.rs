@@ -4014,3 +4014,104 @@ async fn the_capacity_page_reads_each_limit_with_its_trend_and_when_it_runs_out(
     assert_eq!(held["results"][5]["state"], "near-limit", "{held}");
     Ok(())
 }
+
+/// OneUptime Health > Capacity plan (#14868): `GET /api/admin/health/capacity/plan`
+/// reads the telemetry the metering job counted in `TelemetryUsageBilling`,
+/// the monitors and probes and the capacity checks, and answers the plan in
+/// the keys the page parses (`CapacityPlanUtil.parse`).
+#[tokio::test]
+async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_that_fits(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Plan Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("plan-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    // Five complete days of 20 GB each, kept 15 days; today's is not counted yet.
+    let today = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|midnight| midnight.and_utc())
+        .ok_or("today's midnight")?;
+    for days_ago in 0..=5_i64 {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling" ("_id", "createdAt", "updatedAt", "version", "projectId", "day", "productType", "retainTelemetryDataForDays", "dataIngestedInGB", "totalCostInUSD", "primaryEntityId")
+               VALUES ($1, $2, NOW(), 1, $3, $4, 'Logs', 15, 20, 0, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(today - ChronoDuration::days(days_ago))
+        .bind(project_id)
+        .bind((today - ChronoDuration::days(days_ago)).format("%Y-%m-%d").to_string())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'plan-k1', 'Probe-EU', 'probe-eu', '18.7.0', true, 'connected', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new("plan-jwt-secret"));
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
+    let router = build_admin_router(state);
+    let (_, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let (status, text, plan) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let telemetry = &plan["measured"]["telemetry"];
+    assert_eq!(telemetry["days"], 5, "{plan}");
+    assert_eq!(telemetry["totalGb"], 100.0, "{plan}");
+    assert_eq!(telemetry["perDayGb"], 20.0, "{plan}");
+    assert_eq!(telemetry["busiestDayGb"], 20.0, "{plan}");
+    assert_eq!(telemetry["retentionDays"], 15.0, "{plan}");
+    assert_eq!(plan["measured"]["monitors"], 0, "{plan}");
+    assert_eq!(
+        plan["measured"]["probes"],
+        json!({"total": 1, "connected": 1})
+    );
+    // How this server was installed could not be told: the profile that fits,
+    // and the change for each install.
+    assert_eq!(plan["install"]["kind"], "unknown");
+    assert_eq!(plan["isCurrentKnown"], false);
+    assert_eq!(plan["telemetryProfile"], "medium");
+    assert_eq!(plan["recommended"], "medium");
+    assert_eq!(plan["reason"], "current-unknown");
+    assert_eq!(
+        plan["fits"][0],
+        json!({"resource": "telemetry", "fit": "ok"})
+    );
+    assert_eq!(plan["fits"][1]["resource"], "clickhouse-disk");
+    assert_eq!(plan["disk"]["basis"], "formula");
+    let kinds: Vec<Value> = plan["changes"]
+        .as_array()
+        .ok_or("changes")?
+        .iter()
+        .map(|change| change["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![json!("helm-upgrade"), json!("config-env")],
+        "{plan}"
+    );
+    assert_eq!(plan["changes"][0]["isForEitherInstall"], true);
+    assert!(plan["changes"][0]["code"]
+        .as_str()
+        .is_some_and(|code| code.contains("--set scale=medium")));
+    Ok(())
+}
