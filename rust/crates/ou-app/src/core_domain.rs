@@ -119,6 +119,40 @@ pub fn state_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
+    Arc::new(core_state(
+        app,
+        env,
+        datastores,
+        database,
+        edition,
+        auth,
+        cache,
+        billing_provider,
+        ai_service,
+        events,
+        token_signing_key,
+    ))
+}
+
+/// [`state_with_providers`]'s state before it is shared, for a caller that wires one more
+/// part into it first.
+#[allow(clippy::too_many_arguments)]
+fn core_state<C>(
+    app: &AppConfig,
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+    edition: &Edition,
+    auth: Arc<dyn AuthResolver>,
+    cache: Arc<C>,
+    billing_provider: Option<Arc<dyn BillingProvider>>,
+    ai_service: Option<Arc<AiService>>,
+    events: Option<Arc<dyn ClosedLoopEventPublisher>>,
+    token_signing_key: Option<&str>,
+) -> CoreDomainState
+where
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
+{
     let encryption_secret = keys::encryption_secret(env);
     let previous = env.previous_encryption_secret();
     let mut store = PgCoreStore::new(datastores.postgres.clone())
@@ -191,7 +225,7 @@ where
     if let Some(ai) = ai_service {
         core.ai_converter = Arc::new(LiveImportQueryConverter::new(ai));
     }
-    Arc::new(core)
+    core
 }
 
 /// The Outage Notifications card's tests, sent as the Workers' outage
@@ -245,7 +279,7 @@ pub fn router_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    let mut state = state_with_providers(
+    let mut state = core_state(
         context.config,
         context.env,
         context.datastores,
@@ -264,6 +298,7 @@ where
         Arc::new(crate::savings_code_tasks::SavingsCode(code))
             as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>
     });
+    let state = Arc::new(state);
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)
 }
