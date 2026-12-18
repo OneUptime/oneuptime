@@ -1860,8 +1860,22 @@ impl ResourceAiIngestClient {
         job_id: &str,
         result: &ResourceCommandExecutionResult,
     ) -> Result<(), AgentError> {
+        self.submit_job_result_with_output(
+            job_id,
+            result,
+            crate::openstack_ai::format_resource_output(result),
+        )
+        .await
+    }
+
+    /// The job's result with `output` as the text OneUptime stores and the model reads.
+    pub async fn submit_job_result_with_output(
+        &self,
+        job_id: &str,
+        result: &ResourceCommandExecutionResult,
+        formatted_output: String,
+    ) -> Result<(), AgentError> {
         let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
-        let formatted_output = crate::openstack_ai::format_resource_output(result);
         let mut wire = json!({
             "success": result.success,
             "exitCode": if result.exit_code >= 0 {
@@ -3146,18 +3160,13 @@ pub async fn execute_resource_guarded_command(
             )
             .await
         }
-        // Never a free-form aws, az or gcloud command: one operation of the catalog, which
-        // `executor_refusal` already refused before anything was sent.
+        // Never a free-form aws, az or gcloud command: one operation of the catalog, carried
+        // out as the API calls it maps to.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: crate::cloud_ai::prepare_refusal(guarded),
-        },
+        | AiResourceType::GoogleCloudProject => {
+            crate::cloud_ai::execute(config, env, guarded).await
+        }
     }
 }
 
@@ -3280,7 +3289,15 @@ pub async fn handle_resource_command_job_with_env(
     };
 
     if !was_stopped {
-        client.submit_job_result(&job.job_id, &outcome).await?;
+        // A cloud command's output is its own lines, the first of which the server reads (the
+        // write path, the value a change replaced), never a program's labelled streams.
+        if config.resource_type.is_some_and(AiResourceType::is_cloud) {
+            client
+                .submit_job_result_with_output(&job.job_id, &outcome, outcome.stdout.clone())
+                .await?;
+        } else {
+            client.submit_job_result(&job.job_id, &outcome).await?;
+        }
     }
     Ok(outcome)
 }
