@@ -102,7 +102,7 @@ enum CredentialsAsk {
         bot_token: String,
     },
     /// The server's email settings, as a send reads them.
-    Email(ServerEmailSettingsRead),
+    Email(Box<ServerEmailSettingsRead>),
 }
 
 impl CredentialsAsk {
@@ -215,7 +215,7 @@ async fn server_credentials_plans(
             Ok(read) => plans.push(CredentialsCheckPlan {
                 provider: "Email",
                 channels: vec![HealthChannel::Email],
-                ask: CredentialsAsk::Email(read),
+                ask: CredentialsAsk::Email(Box::new(read)),
             }),
             Err(err) => tracing::warn!("Could not read this server's email settings: {err}"),
         }
