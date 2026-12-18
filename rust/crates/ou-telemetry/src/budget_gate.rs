@@ -833,7 +833,6 @@ struct BudgetSettingsCaches {
     keys: TtlCache<Option<StoredSignalLimits>>,
 }
 
-/// PostgreSQL + Valkey implementation of [`IngestionBudgetGate`].
 /// How many times a project's ingestion budgets were saved in this process. Node kept one cache
 /// of the projects' budgets for the process, which a save cleared at once
 /// (`TelemetryIngestionBudgetSettings.clearProjectCache`); here each gate keeps its own, and
@@ -846,6 +845,7 @@ pub fn forget_project_budgets() {
     PROJECT_BUDGETS_SAVED.fetch_add(1, Ordering::SeqCst);
 }
 
+/// PostgreSQL + Valkey implementation of [`IngestionBudgetGate`].
 pub struct PgValkeyBudgetGate {
     pool: PgPool,
     valkey: Option<Client>,
