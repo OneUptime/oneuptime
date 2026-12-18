@@ -304,20 +304,16 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         json!("[REDACTED]")
     );
 
-    // 6. POST /workflow/run-records/{workflowId} excludes private incidents!
+    // 6. POST /workflow/run-records/{workflowId} reads the records with the caller's own
+    //    permissions (`RunRecordSearch`, on PostgreSQL in workflow_run_records.rs): a member a
+    //    test signs in by token holds none, so finds none - not even the public incident the
+    //    workflow's own role would read.
     models.seed_record(
         "Incident",
         "proj-1",
         "inc-pub",
         Map::from_iter([("title".to_string(), json!("Public Outage"))]),
         false,
-    );
-    models.seed_record(
-        "Incident",
-        "proj-1",
-        "inc-priv",
-        Map::from_iter([("title".to_string(), json!("Private Outage"))]),
-        true,
     );
     let records_resp = app
         .clone()
@@ -332,12 +328,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         )
         .await?;
     assert_eq!(records_resp.status(), StatusCode::OK);
-    let records_json = read_json(records_resp).await?;
-    let recs = records_json["records"]
-        .as_array()
-        .ok_or("missing records")?;
-    assert_eq!(recs.len(), 1);
-    assert_eq!(recs[0]["_id"], json!("inc-pub"));
+    assert_eq!(read_json(records_resp).await?, json!({ "records": [] }));
 
     // 7. GET /workflow/model-schema/{tableName} served straight from ou-schema-ir!
     let schema_resp = app
