@@ -78,6 +78,7 @@ pub mod twilio_callbacks;
 pub mod update_available;
 pub mod valkey_health;
 pub mod version_util;
+pub mod workspace_apps;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -156,6 +157,7 @@ pub struct AdminState {
     updates: Option<Arc<dyn update_available::UpdateSource>>,
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
+    workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
 }
 
@@ -446,6 +448,7 @@ impl AdminState {
             updates: None,
             license: None,
             extended_channels: None,
+            workspace_apps: None,
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
@@ -547,6 +550,16 @@ impl AdminState {
         channels: Arc<dyn extended_channels::ExtendedChannelSource>,
     ) -> Self {
         self.extended_channels = Some(channels);
+        self
+    }
+
+    /// Where the server's Slack and Microsoft Teams apps stand: OneUptime
+    /// Health says each problem of either. Without one, the check is not made.
+    pub fn with_workspace_app_source(
+        mut self,
+        apps: Arc<dyn workspace_apps::WorkspaceAppSource>,
+    ) -> Self {
+        self.workspace_apps = Some(apps);
         self
     }
 
@@ -788,6 +801,7 @@ impl AdminState {
             .with_update_source(self.updates.clone())
             .with_license_source(self.license.clone())
             .with_extended_channel_source(self.extended_channels.clone())
+            .with_workspace_app_source(self.workspace_apps.clone())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));

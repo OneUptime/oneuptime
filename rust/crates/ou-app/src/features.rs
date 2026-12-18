@@ -1457,6 +1457,13 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
         ),
     ));
+    // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
+    let state = state.with_workspace_app_source(Arc::new(
+        ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+            context.datastores.postgres.clone(),
+            |name| context.env.get(name).map(str::to_string),
+        ),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

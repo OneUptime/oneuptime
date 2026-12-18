@@ -875,6 +875,12 @@ export enum InstallationHealthCheck {
   CustomChannels = "custom-channels",
   // How every project's on-call pages went in the last hour (#12948): listed only when read.
   NotificationDelivery = "notification-delivery",
+  /*
+   * The Slack and Microsoft Teams apps the server runs with (#12944): each
+   * one's problems. A server that keeps no server setup checklist of its
+   * own reads them on their own; this one reads them with the checklist.
+   */
+  WorkspaceApps = "workspace-apps",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -940,6 +946,7 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   [InstallationHealthCheck.NotificationDelivery]: translationKey(
     "Notification delivery",
   ),
+  [InstallationHealthCheck.WorkspaceApps]: WORKSPACE_APPS_TITLE,
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };

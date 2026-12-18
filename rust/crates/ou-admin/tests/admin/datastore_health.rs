@@ -1054,6 +1054,101 @@ async fn the_server_s_whatsapp_failing_is_found_from_where_it_stands() -> TestRe
     Ok(())
 }
 
+/// The server's Microsoft Teams app with an expired client secret is found
+/// from where its reader says the apps stand (#14707, the Node release's
+/// `workspaceAppFindings`): worth a look, in the problem's words, under a
+/// check of their own. Without a reader the check is not made, and a reader
+/// that fails says so.
+#[tokio::test]
+async fn the_server_s_teams_app_with_an_expired_secret_is_found_from_where_it_stands() -> TestResult
+{
+    use ou_admin::workspace_apps::{
+        WorkspaceAppFailureFact, WorkspaceAppSource, WORKSPACE_APPS_CHECK,
+    };
+
+    #[derive(Debug)]
+    struct TeamsSecretExpired;
+
+    #[async_trait::async_trait]
+    impl WorkspaceAppSource for TeamsSecretExpired {
+        async fn failures(&self) -> Result<Vec<WorkspaceAppFailureFact>, String> {
+            Ok(vec![WorkspaceAppFailureFact {
+                app: "microsoft-teams".to_string(),
+                problem: "secret-expired".to_string(),
+                since: DateTime::parse_from_rfc3339("2026-12-17T09:00:00Z")
+                    .ok()
+                    .map(|at| at.with_timezone(&Utc)),
+                code: Some("AADSTS7000222".to_string()),
+                error: Some(
+                    "AADSTS7000222: The provided client secret keys are expired.".to_string(),
+                ),
+                setting: None,
+                app_id: None,
+            }])
+        }
+    }
+
+    #[derive(Debug)]
+    struct Unreadable;
+
+    #[async_trait::async_trait]
+    impl WorkspaceAppSource for Unreadable {
+        async fn failures(&self) -> Result<Vec<WorkspaceAppFailureFact>, String> {
+            Err("relation \"GlobalConfig\" is gone".to_string())
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!without
+        .checked
+        .iter()
+        .any(|checked| checked == WORKSPACE_APPS_CHECK));
+
+    let report = PgInstallationHealthFindings::new(pool.clone())
+        .with_workspace_app_source(Some(Arc::new(TeamsSecretExpired)))
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == WORKSPACE_APPS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let teams = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "workspace-app-failing-microsoft-teams-secret-expired")
+        .ok_or_else(|| format!("the findings: {:?}", ids(&report)))?;
+    assert_eq!(teams.level, InstallationHealthLevel::Warn);
+    assert_eq!(teams.title, "Microsoft Teams");
+    assert_eq!(
+        teams.sentence,
+        "The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since 2026-12-17 09:00 UTC (AADSTS7000222), so OneUptime cannot post to Microsoft Teams in any project."
+    );
+
+    let failed = PgInstallationHealthFindings::new(pool)
+        .with_workspace_app_source(Some(Arc::new(Unreadable)))
+        .evaluate_detailed()
+        .await;
+    assert!(!failed
+        .checked
+        .iter()
+        .any(|checked| checked == WORKSPACE_APPS_CHECK));
+    assert!(
+        ids(&failed).contains(&"unchecked-workspace-apps"),
+        "{:?}",
+        ids(&failed)
+    );
+    Ok(())
+}
+
 /// Twilio's callbacks refused are found from what the App servers counted
 /// in the cache, and callbacks not arriving from the SMS still waiting for
 /// theirs (#14998, the Node release's `twilioCallbackFindings`): a keypad

@@ -7,7 +7,8 @@
 //! (`own_work`); the global probes; when OneUptime itself was not receiving
 //! (`receiving_history`); the clocks (`clock_skew`); the heartbeat to whoever
 //! watches this server from outside; this server's own settings and the TLS
-//! certificates of HOST (`tls_certificates`). Each finding has the id and the
+//! certificates of HOST (`tls_certificates`); the Slack and Microsoft Teams
+//! apps it runs with (`workspace_apps`). Each finding has the id and the
 //! words of OneUptime Health's catalogue (`health_catalogue`), as the Admin
 //! Dashboard and `npm run doctor` read them (#14399); each check this release
 //! does not make is said as one that did not run, and why. The checks that
@@ -114,6 +115,10 @@ use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
 };
+use crate::workspace_apps::{
+    workspace_app_findings, WorkspaceAppFailureFact, WorkspaceAppSource, WORKSPACE_APPS_CHECK,
+    WORKSPACE_APP_FAILING,
+};
 
 /// Alive window for global probes before considered disconnected (5 minutes).
 pub const GLOBAL_PROBE_ALIVE_WINDOW_SECS: i64 = 300;
@@ -165,6 +170,7 @@ pub const CHECKS_MADE: &[&str] = &[
     EXTENDED_SENDING_CHANNELS_CHECK,
     TWILIO_CALLBACKS_CHECK,
     HOST_CHECKS_CHECK,
+    WORKSPACE_APPS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -217,6 +223,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (CLUSTER_CHECK, HOST_CHECKS_CHECK),
     (HOST_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
     (CLUSTER_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
+    (WORKSPACE_APP_FAILING, WORKSPACE_APPS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -651,6 +658,7 @@ pub struct PgInstallationHealthFindings {
     process_registry_keys: ProcessRegistryKeys,
     license: Option<Arc<dyn LicenseSource>>,
     extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
+    workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
     delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
@@ -696,6 +704,7 @@ impl PgInstallationHealthFindings {
             process_registry_keys: ProcessRegistryKeys::default(),
             license: None,
             extended_channels: None,
+            workspace_apps: None,
             delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -740,6 +749,12 @@ impl PgInstallationHealthFindings {
         channels: Option<Arc<dyn ExtendedChannelSource>>,
     ) -> Self {
         self.extended_channels = channels;
+        self
+    }
+
+    /// Where the server's Slack and Microsoft Teams apps stand (`workspace-apps`).
+    pub fn with_workspace_app_source(mut self, apps: Option<Arc<dyn WorkspaceAppSource>>) -> Self {
+        self.workspace_apps = apps;
         self
     }
 
@@ -965,6 +980,7 @@ impl PgInstallationHealthFindings {
             shared_addresses,
             custom_channels,
             extended_channels,
+            workspace_apps,
             twilio_callbacks,
             host_checks,
             processes,
@@ -1067,6 +1083,13 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(source.channels()).await)
             }),
             Box::pin(async {
+                let source = self.workspace_apps.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.failures()).await)
+            }),
+            Box::pin(async {
                 let cache = self.cache.as_deref()?;
                 if !postgres.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("postgres")));
@@ -1135,6 +1158,7 @@ impl PgInstallationHealthFindings {
         self.judge_shared_addresses(&mut checks, shared_addresses);
         self.judge_custom_channels(&mut checks, custom_channels);
         self.judge_extended_channels(&mut checks, extended_channels);
+        self.judge_workspace_apps(&mut checks, workspace_apps);
         self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
         let host_checks = self.judge_host_checks(&mut checks, host_checks);
         match own_checks {
@@ -1985,6 +2009,28 @@ impl PgInstallationHealthFindings {
             None => checks.not_made(
                 EXTENDED_SENDING_CHANNELS_CHECK,
                 "this process reads no state of the server's WhatsApp and Telegram",
+            ),
+        }
+    }
+
+    /// The server's Slack and Microsoft Teams apps (`workspace-apps`, the Node
+    /// release's `workspaceAppFindings`): each problem of each that fails.
+    fn judge_workspace_apps(
+        &self,
+        checks: &mut Checks,
+        apps: Option<Result<Result<Vec<WorkspaceAppFailureFact>, String>, UncheckedReason>>,
+    ) {
+        match apps {
+            Some(Ok(Ok(failures))) => {
+                for found in workspace_app_findings(&failures, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(WORKSPACE_APPS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(WORKSPACE_APPS_CHECK, reason),
+            None => checks.not_made(
+                WORKSPACE_APPS_CHECK,
+                "this process reads no state of the server's Slack and Microsoft Teams apps",
             ),
         }
     }
