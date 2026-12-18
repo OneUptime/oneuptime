@@ -521,6 +521,19 @@ impl Harness {
         count: i64,
         errors: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        self.spans_lasting(name, at, count, errors, 20).await
+    }
+
+    /// `count` spans of the checkout service named `name`, a second apart from `at`, the first
+    /// `errors` of them failed, each lasting `milliseconds`.
+    async fn spans_lasting(
+        &self,
+        name: &str,
+        at: DateTime<Utc>,
+        count: i64,
+        errors: i64,
+        milliseconds: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let lines: String = (0..count)
             .map(|index| {
                 let start = at + Duration::seconds(index);
@@ -533,10 +546,10 @@ impl Harness {
                         "primaryEntityId": self.service_id.to_string(),
                         "primaryEntityType": "OpenTelemetry",
                         "startTime": precise(start),
-                        "endTime": precise(start + Duration::milliseconds(20)),
+                        "endTime": precise(start + Duration::milliseconds(milliseconds)),
                         "startTimeUnixNano": nanos,
-                        "endTimeUnixNano": nanos + 20_000_000,
-                        "durationUnixNano": 20_000_000,
+                        "endTimeUnixNano": nanos + milliseconds * 1_000_000,
+                        "durationUnixNano": milliseconds * 1_000_000,
                         "traceId": Uuid::new_v4().simple().to_string(),
                         "spanId": format!("{index:016x}"),
                         "statusCode": if index < errors { 2 } else { 1 },
@@ -1322,6 +1335,128 @@ async fn a_regressed_fix_teaches_its_repository_a_lesson_and_one_of_a_private_in
     assert_eq!(
         lessons.list(&project, &repository, Utc::now()).await.len(),
         1
+    );
+    Ok(())
+}
+
+/// A slow operation's fix, checked by its p99 (`PerformanceFixWatch`): the week before the merge
+/// is kept as its baseline, and once the deployed fix has run a day on enough spans, a p99 at
+/// least a fifth lower is verified and resolves the latency insight that asked for it, while
+/// one no lower is regressed - here a slow trace's fix, measured by the operation its finding
+/// slows in the service the trace came from.
+#[tokio::test]
+async fn a_slow_operations_fix_is_verified_when_its_p99_falls_by_a_fifth_and_regressed_when_not(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let insight_id = h
+        .insight(
+            "TraceLatencyRegression",
+            json!({ "latency": { "operationName": "GET /orders" } }),
+        )
+        .await?;
+    let faster = h
+        .merged_fix(
+            Some(h.run("FixPerformance", None, Some(insight_id)).await?),
+            merged_ago,
+            Some("Performance"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let trace_run = h.run("FixPerformance", None, None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1"#)
+        .bind(trace_run)
+        .bind(json!({
+            "serviceName": "checkout",
+            "performanceFindings": [{
+                "findingType": "NPlusOneQuery",
+                "parentSpanName": "POST /checkout",
+                "implicatedSpans": [{ "spanId": "s1", "name": "SELECT carts", "durationMs": 30 }],
+            }],
+        }))
+        .execute(&h.pool)
+        .await?;
+    let slower = h
+        .merged_fix(
+            Some(trace_run),
+            merged_ago,
+            Some("Performance"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    // The week before the merge: 150 spans of each operation. A deploy with the fix an hour
+    // after the merge, and 150 more of each a day later.
+    h.spans_lasting("GET /orders", merged_at - Duration::days(2), 150, 0, 2400)
+        .await?;
+    h.spans_lasting("POST /checkout", merged_at - Duration::days(2), 150, 0, 500)
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.spans_lasting("GET /orders", deployed_at + Duration::days(1), 150, 0, 300)
+        .await?;
+    h.spans_lasting(
+        "POST /checkout",
+        deployed_at + Duration::days(1),
+        150,
+        0,
+        600,
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(faster).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("The p99 of \"GET /orders\" fell from 2.4 s to 300 ms in the ")
+            && summary.ends_with(" since version 2.3.2 shipped the fix (150 spans)."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(
+        baseline["performance"]["serviceId"],
+        json!(h.service_id.to_string())
+    );
+    assert_eq!(baseline["performance"]["spanName"], json!("GET /orders"));
+    assert_eq!(
+        baseline["performance"]["insightId"],
+        json!(insight_id.to_string())
+    );
+    assert_eq!(baseline["performance"]["spanCount"], json!(150));
+    assert_eq!(baseline["performance"]["p99Ms"], json!(2400.0));
+    assert_eq!(h.insight_status(insight_id).await?, "Resolved");
+
+    let row = h.fix_row(slower).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("The p99 of \"POST /checkout\" is 600 ms in the ")
+            && summary.ends_with(
+                "(150 spans), against 500 ms in the 7 days before it merged, so the fix did not make it faster."
+            ),
+        "{summary}"
+    );
+    assert_eq!(
+        row.baseline.unwrap_or_default()["performance"]["spanName"],
+        json!("POST /checkout")
     );
     Ok(())
 }
