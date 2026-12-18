@@ -535,13 +535,17 @@ impl DomainJobExecutor for NoRustExecutor {
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, add a Meraki organization's devices, import and age out
 /// what discovery found and provision alert policies' monitors through the services' hooks,
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
+/// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
+/// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
-/// to, `ou_telemetry_jobs` meters telemetry usage and publishes it as metrics, erases the
-/// session recordings people ask to have erased, publishes the session replay budgets and works
-/// out the values of the measurements projects define, and `ou_monitor` judges Probe Status
-/// monitors and keeps how far behind each probe is. The domain's executor here refuses them,
-/// and a registry without the domain crate's executors neither schedules nor takes them.
+/// to, `ou_domain_security` takes a security playbook run's steps on its case and queues again
+/// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
+/// publishes it as metrics, erases the session recordings people ask to have erased, publishes
+/// the session replay budgets and works out the values of the measurements projects define, and
+/// `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
+/// domain's executor here refuses them, and a registry without the domain crate's executors
+/// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AI:EvaluateAdaptiveAutonomy",
     "AIAgent:ReportGitHubRunOutcomes",
@@ -593,6 +597,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
+    "SecurityPlaybooks:RecoverRuns",
+    "SecurityPlaybooks:RunPlaybook",
     "Slo:EvaluateSlos",
     "StatusPageCerts:CheckOrderStatus",
     "StatusPageCerts:CheckSslProvisioningStatus",
@@ -602,6 +608,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryUsage:MeterTelemetryUsage",
     "TelemetryUsage:PublishTelemetryUsageMetrics",
+    "VideoCall:DeleteTranscriptsOfRemovedSignIns",
+    "VideoCall:GetIncidentCallTranscripts",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].

@@ -120,5 +120,5 @@ pub fn with_header(mut response: HttpResponse, name: &str, value: &str) -> HttpR
 
 /// An answer that never came: the request ran out of time.
 pub fn timed_out() -> TransportError {
-    TransportError("Could not reach data source: Timeout Error.".to_owned())
+    TransportError::new("Could not reach data source: Timeout Error.")
 }

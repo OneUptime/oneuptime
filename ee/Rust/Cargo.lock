@@ -2160,6 +2160,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -2199,6 +2200,7 @@ dependencies = [
  "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
+ "ou-domain-security",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-ingest",
@@ -2418,6 +2420,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-data-classifier"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "hmac 0.12.1",
+ "icu_properties",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
@@ -2473,6 +2488,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "hex",
+ "log",
  "ou-cache",
  "ou-config",
  "ou-crypto",
@@ -2650,6 +2666,24 @@ dependencies = [
  "url",
  "uuid",
  "yaml-rust2",
+]
+
+[[package]]
+name = "ou-domain-security"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-db-pg",
+ "ou-domain-platform",
+ "ou-markdown",
+ "ou-model-hooks",
+ "ou-workers",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2856,6 +2890,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-model-hooks",
  "ou-monitor",
  "ou-network-events",
  "ou-runtime",
@@ -2875,6 +2910,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "yaml-rust2",
@@ -2988,6 +3024,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-kubectl-policy",
  "ou-markdown",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3074,6 +3111,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-security",
  "ou-setup",
  "ou-tz",
@@ -3240,6 +3278,7 @@ dependencies = [
  "ou-jobs",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -3361,6 +3400,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-security",
  "parking_lot",
+ "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -3427,10 +3467,12 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-kubernetes",
+ "ou-markdown",
  "ou-model-hooks",
  "ou-network-events",
  "ou-tz",

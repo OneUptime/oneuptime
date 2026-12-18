@@ -501,7 +501,8 @@ fn source_map_v3_plain_and_indexed_sections_resolve_with_snippet() -> TestResult
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Plain Source Map v3: "UAEIA" -> genCol=10, src=0, origLine=2 (1-based: 3), origCol=4, name=0
+    // Plain Source Map v3: "UAEIA" -> genCol=10 (0-based; a stack frame says 11), src=0,
+    // origLine=2 (1-based: 3), origCol=4 (1-based: 5), name=0
     let plain_json = json!({
         "version": 3,
         "sourceRoot": "src/",
@@ -541,14 +542,14 @@ fn source_map_v3_plain_and_indexed_sections_resolve_with_snippet() -> TestResult
             function_name: "t".to_string(),
             file_name: "https://cdn.example.com/static/js/app.min.js".to_string(),
             line_number: 1,
-            column_number: Some(10),
+            column_number: Some(11),
             in_app: true,
         },
         MinifiedStackFrame {
             function_name: "w".to_string(),
             file_name: "webpack:///static/js/worker.min.js".to_string(),
             line_number: 11,
-            column_number: Some(10),
+            column_number: Some(11),
             in_app: true,
         },
     ];
@@ -562,7 +563,7 @@ fn source_map_v3_plain_and_indexed_sections_resolve_with_snippet() -> TestResult
         Some("src/checkout.ts")
     );
     assert_eq!(resolved[0].original_line_number, Some(3));
-    assert_eq!(resolved[0].original_column_number, Some(4));
+    assert_eq!(resolved[0].original_column_number, Some(5));
     assert_eq!(
         resolved[0].original_function_name.as_deref(),
         Some("submitOrder")
@@ -573,7 +574,7 @@ fn source_map_v3_plain_and_indexed_sections_resolve_with_snippet() -> TestResult
         .ok_or("expected source snippet")?;
     assert_eq!(snippet.start_line, 1);
     assert_eq!(snippet.highlight_line, 3);
-    assert_eq!(snippet.lines.len(), 8); // lines 1..=8 (3-5 clamped to 1, 3+5=8)
+    assert_eq!(snippet.lines.len(), 6); // lines 1..=6 (3-3 is 0, so 1; 3+3=6)
 
     assert!(resolved[1].resolved);
     assert_eq!(
@@ -2076,7 +2077,7 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
                     "functionName": "a",
                     "fileName": "https://cdn.example.com/static/js/app.min.js",
                     "lineNumber": 1,
-                    "columnNumber": 10,
+                    "columnNumber": 11,
                     "inApp": true
                 }
             ]
@@ -2091,7 +2092,7 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
     assert_eq!(sym["frames"][0]["resolved"], true);
     assert_eq!(sym["frames"][0]["originalFileName"], "src/checkout.ts");
     assert_eq!(sym["frames"][0]["originalLineNumber"], 3);
-    assert_eq!(sym["frames"][0]["originalColumnNumber"], 4);
+    assert_eq!(sym["frames"][0]["originalColumnNumber"], 5);
     assert_eq!(sym["frames"][0]["originalFunctionName"], "chargeCard");
     assert_eq!(sym["frames"][0]["sourceCodeSnippet"]["highlightLine"], 3);
 
@@ -2117,13 +2118,13 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
                     "functionName": "a",
                     "fileName": "static/js/app.min.js",
                     "lineNumber": 1,
-                    "columnNumber": 10
+                    "columnNumber": 11
                 },
                 {
                     "functionName": "b",
                     "fileName": "static/js/extra.min.js",
                     "lineNumber": 1,
-                    "columnNumber": 10
+                    "columnNumber": 11
                 }
             ]
         })),
@@ -2163,7 +2164,7 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
                     "functionName": "a",
                     "fileName": "static/js/app.min.js",
                     "lineNumber": 1,
-                    "columnNumber": 10
+                    "columnNumber": 11
                 }
             ]
         })),

@@ -15,11 +15,15 @@ use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_notifications::router::{
+    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
+};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 /// The header Twilio signs a request in (`TWILIO_SIGNATURE_HEADER`).
@@ -430,6 +434,18 @@ pub async fn find_twilio_account_that_signed(
     request: &TwilioWebhookRequest<'_>,
     project_id: Option<&str>,
 ) -> Result<TwilioSignatureCheck, DomainError> {
+    find_twilio_account_that_signed_leaving_out(source, request, project_id, &[]).await
+}
+
+/// [`find_twilio_account_that_signed`] for a request whose URL carries secrets
+/// (`urlSecrets`): a status callback's path holds its log's token, which the reason leaves
+/// out.
+pub async fn find_twilio_account_that_signed_leaving_out(
+    source: &dyn TwilioAccountSource,
+    request: &TwilioWebhookRequest<'_>,
+    project_id: Option<&str>,
+    url_secrets: &[&str],
+) -> Result<TwilioSignatureCheck, DomainError> {
     let signature = twilio_signature(request.headers);
     if signature.is_empty() {
         return Ok(TwilioSignatureCheck::Refused(
@@ -488,7 +504,7 @@ pub async fn find_twilio_account_that_signed(
     }
     let described_urls: Vec<String> = urls
         .iter()
-        .map(|url| describe_twilio_webhook_url(url, &[]))
+        .map(|url| describe_twilio_webhook_url(url, url_secrets))
         .collect();
     Ok(TwilioSignatureCheck::Refused(format!(
         "Its X-Twilio-Signature does not match the one {described_sid} makes for {}: the request is not Twilio's, or a proxy on the way changed its host, protocol, path, query or body.",
@@ -879,5 +895,127 @@ impl TwilioCallbackHealth {
             );
         }
         readings
+    }
+}
+
+// ============================================================================
+// Twilio's status and answering machine callbacks (`API/SMS.ts`, `API/Call.ts`)
+// ============================================================================
+
+/// Twilio's SMS status, call status and answering machine callbacks, checked for
+/// `ou-notifications`' routes as Node's `API/SMS.ts` and `API/Call.ts` checked them: signed by
+/// an account the message or call can have gone out on
+/// ([`find_twilio_account_that_signed_leaving_out`], the log's token left out of the reason),
+/// each refusal logged ([`TwilioCallbackRefusalLog`]) and counted for OneUptime Health, and
+/// each acceptance counted ([`TwilioCallbackHealth`]), in the cache every App server shares.
+pub struct TwilioStatusCallbackSignatures {
+    accounts: Arc<dyn TwilioAccountSource>,
+    public_base_url: Option<String>,
+    refusals: TwilioCallbackRefusalLog,
+    health: TwilioCallbackHealth,
+    cache: Option<Arc<dyn CacheBackend>>,
+    atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+}
+
+/// The accounts' auth tokens are not printed.
+impl fmt::Debug for TwilioStatusCallbackSignatures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TwilioStatusCallbackSignatures")
+            .field("accounts", &self.accounts)
+            .field("public_base_url", &self.public_base_url)
+            .field("is_counted_in_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TwilioStatusCallbackSignatures {
+    /// Checks against `accounts`, at the URLs a request names and at `public_base_url` - where
+    /// this server is reached (`HTTP_PROTOCOL` and `HOST`), when it is set. Refusals and
+    /// acceptances are kept in this process until [`Self::with_cache`] is given the cache.
+    pub fn new(accounts: Arc<dyn TwilioAccountSource>, public_base_url: Option<String>) -> Self {
+        Self {
+            accounts,
+            public_base_url: public_base_url.filter(|url| !url.is_empty()),
+            refusals: TwilioCallbackRefusalLog::default(),
+            health: TwilioCallbackHealth::new(),
+            cache: None,
+            atomic_cache: None,
+        }
+    }
+
+    /// Counts refusals and acceptances in the cache every App server shares, where OneUptime
+    /// Health reads them.
+    pub fn with_cache(
+        mut self,
+        cache: Arc<dyn CacheBackend>,
+        atomic_cache: Arc<dyn AtomicCacheBackend>,
+    ) -> Self {
+        self.cache = Some(cache);
+        self.atomic_cache = Some(atomic_cache);
+        self
+    }
+
+    /// The key a callback's refusals and acceptances are counted under (`TwilioCallbackKind`).
+    pub const fn key_of(callback: TwilioStatusCallback) -> TwilioCallbackKey {
+        match callback {
+            TwilioStatusCallback::SmsStatus => TwilioCallbackKey::SmsStatus,
+            TwilioStatusCallback::CallStatus => TwilioCallbackKey::CallStatus,
+            TwilioStatusCallback::CallAnsweringMachine => TwilioCallbackKey::CallAnsweringMachine,
+        }
+    }
+
+    /// The refusals of `callback` logged at debug since its last warning: for tests.
+    pub fn unlogged_refusals(&self, callback: TwilioStatusCallback) -> u64 {
+        self.refusals.unlogged_count(callback.kind())
+    }
+}
+
+#[async_trait]
+impl TwilioStatusCallbackChecks for TwilioStatusCallbackSignatures {
+    async fn is_signed(&self, request: TwilioStatusCallbackRequest<'_>) -> Result<bool, String> {
+        let webhook = TwilioWebhookRequest {
+            headers: request.headers,
+            original_url: request.original_url,
+            params: request.params,
+            public_base_url: self.public_base_url.as_deref(),
+        };
+        let signed = find_twilio_account_that_signed_leaving_out(
+            self.accounts.as_ref(),
+            &webhook,
+            request.project_id,
+            request.url_secrets,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        let now = Utc::now();
+        let key = Self::key_of(request.callback);
+        match signed {
+            TwilioSignatureCheck::Signed(_) => {
+                // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+                self.health
+                    .record_accepted(key, now, self.cache.as_deref())
+                    .await;
+                Ok(true)
+            }
+            TwilioSignatureCheck::Refused(reason) => {
+                let kind = request.callback.kind();
+                self.refusals.record(
+                    kind,
+                    &format!("the {kind} for log {}", request.log_id),
+                    &reason,
+                    now,
+                );
+                self.health
+                    .record_refusal(
+                        key,
+                        &reason,
+                        now,
+                        self.cache.as_deref(),
+                        self.atomic_cache.as_deref(),
+                    )
+                    .await;
+                Ok(false)
+            }
+        }
     }
 }

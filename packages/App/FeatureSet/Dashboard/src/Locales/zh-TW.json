@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "此伺服器尚不尋找沒有堆疊追蹤的例外。",
   "This server does not look for metrics to improve or missing metrics yet.": "此伺服器尚不尋找需要改進的指標或缺少的指標。",
   "This server does not look through profiles for slow code yet.": "此伺服器尚不在效能剖析中尋找慢速程式碼。",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "此伺服器尚不在追蹤中尋找慢速操作、失敗的操作或缺少的追蹤檢測。"
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "此伺服器尚不在追蹤中尋找慢速操作、失敗的操作或缺少的追蹤檢測。",
+  "Blocked Email Domains": "已封鎖的電子郵件網域"
 }

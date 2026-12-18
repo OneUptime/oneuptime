@@ -147,6 +147,9 @@ const RUN_HERE: &[&str] = &[
     "get_public_status_page_scheduled_maintenance",
     "get_public_status_page_announcements",
     "record_deployment",
+    "list_ai_insights",
+    "list_auto_remediation_suggestions",
+    "confirm_or_dismiss_insight",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -994,5 +997,128 @@ async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_
         .as_array()
         .is_some_and(|tables| tables.iter().any(|t| t["name"] == "LogItemV3"
             && t["tools"] == json!({ "list": "list_logs", "count": "count_logs" }))));
+    Ok(())
+}
+
+#[test]
+fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_toolsets(
+) -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("list_ai_insights")
+        .ok_or("list_ai_insights")?;
+    // `readOnlyToolAnnotations({ idempotent: true })`.
+    assert_eq!(tool.access, McpToolAccess::Read);
+    assert!(!tool.is_mutating());
+    assert_eq!(tool.annotations.title, "List AI Insights");
+    assert!(tool.annotations.read_only_hint);
+    assert!(!tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["closed-loop", "sre", "telemetry"]);
+    // A read-only server keeps it; it is not in the core listing, and is callable by name.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "list_ai_insights")
+    };
+    // `ai` names `closed-loop` where a request names its toolsets.
+    assert_eq!(
+        ou_mcp::catalog::normalize_toolset_name("ai"),
+        Some("closed-loop")
+    );
+    for toolset in ["closed-loop", "sre", "telemetry", "all"] {
+        assert!(listed(Some(&[toolset]), read_only), "{toolset}");
+    }
+    assert!(!listed(None, WritePolicy::default()));
+    assert!(catalog
+        .resolve_callable_tool("list_ai_insights", None, read_only)
+        .is_ok());
+    Ok(())
+}
+
+#[test]
+fn list_auto_remediation_suggestions_is_offered_read_only_in_nodes_toolsets() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("list_auto_remediation_suggestions")
+        .ok_or("list_auto_remediation_suggestions")?;
+    // `readOnlyToolAnnotations({ idempotent: true })`.
+    assert_eq!(tool.access, McpToolAccess::Read);
+    assert!(!tool.is_mutating());
+    assert_eq!(tool.annotations.title, "List Auto-Remediation Suggestions");
+    assert!(tool.annotations.read_only_hint);
+    assert!(!tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["alerts", "closed-loop", "incidents", "sre"]);
+    // A read-only server keeps it; it is not in the core listing, and is callable by name.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "list_auto_remediation_suggestions")
+    };
+    for toolset in ["closed-loop", "sre", "incidents", "alerts", "all"] {
+        assert!(listed(Some(&[toolset]), read_only), "{toolset}");
+    }
+    assert!(!listed(None, WritePolicy::default()));
+    assert!(catalog
+        .resolve_callable_tool("list_auto_remediation_suggestions", None, read_only)
+        .is_ok());
+    // The name this server used before Node's came back stays refused.
+    assert!(catalog
+        .resolve_callable_tool("list_auto_remediations", None, read_only)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn confirm_or_dismiss_insight_is_offered_as_a_write_of_the_closed_loop_toolset() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("confirm_or_dismiss_insight")
+        .ok_or("confirm_or_dismiss_insight")?;
+    // `writeToolAnnotations({ idempotent: true, openWorld: false })`.
+    assert_eq!(tool.access, McpToolAccess::Write);
+    assert!(tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Confirm or Dismiss AI Insight");
+    assert!(!tool.annotations.read_only_hint);
+    assert!(tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    assert_eq!(catalog.domain_toolsets_of(tool), vec!["closed-loop"]);
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "confirm_or_dismiss_insight")
+    };
+    for toolset in ["closed-loop", "all"] {
+        assert!(
+            listed(Some(&[toolset]), WritePolicy::default()),
+            "{toolset}"
+        );
+    }
+    // A read-only server does not offer it; it is not in the core listing.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    assert!(!listed(Some(&["closed-loop"]), read_only));
+    assert!(!listed(None, WritePolicy::default()));
     Ok(())
 }

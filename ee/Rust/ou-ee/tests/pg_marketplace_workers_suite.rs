@@ -341,6 +341,7 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(det["externalId"], "sub-ext-1");
 
+    // The purchase links the project its owner names, not the one the request is sent for.
     let (st, _, comp) = send(
         &api_app,
         "POST",
@@ -348,6 +349,22 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         &[buyer, tenant(p_str), cookie_hdr],
         None,
         None,
+    )
+    .await?;
+    assert_eq!(
+        (st, comp),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Choose a project for this purchase, or name a new one." })
+        )
+    );
+    let (st, _, comp) = send(
+        &api_app,
+        "POST",
+        "/marketplace/purchase/complete",
+        &[buyer, tenant(p_str), cookie_hdr],
+        Some(serde_json::to_vec(&json!({ "projectId": p_str }))?),
+        Some("application/json"),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);

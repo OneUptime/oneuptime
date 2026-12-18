@@ -9,7 +9,8 @@
 //!   OneUptime Cloud always);
 //! - goes to the very addresses that were checked, whatever the name resolves to a moment later,
 //!   through the outbound proxy the operator configured where there is one;
-//! - follows no redirect, reads at most 20 MB, takes at most its time, and says it is OneUptime.
+//! - follows no redirect, reads at most 20 MB unless it says otherwise, takes at most its time,
+//!   and says it is OneUptime.
 //!
 //! An answer comes back whatever its status: the clients read what a refusal says.
 
@@ -17,8 +18,11 @@ use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::{
-    AllowlistEntry, CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
-    TlsOptions, Unanswered,
+    AllowlistEntry, CertificateCheck, NameMismatch, PinnedRequest, PinnedRequestError, RetryConfig,
+    SsrfPolicy, TlsOptions, Unanswered,
+};
+use ou_security::log_parsers::client_address_trust::{
+    get_security_address_scope, SecurityAddressScope,
 };
 use ou_security::log_parsers::js::js_prefix;
 use ou_security::log_parsers::json::{self, JsObject, JsValue};
@@ -68,6 +72,11 @@ pub struct HttpRequest {
     pub body: Option<HttpBody>,
     /// How long it may take.
     pub timeout: Duration,
+    /// Its TLS: the CA its server's certificate is checked against in place of the usual ones,
+    /// and the certificate and key it signs in with. Never printed.
+    pub tls: TlsOptions,
+    /// The most of its answer that is read, where it is not [`MAX_RESPONSE_BYTES`].
+    pub max_response_bytes: Option<usize>,
 }
 
 impl HttpRequest {
@@ -79,7 +88,24 @@ impl HttpRequest {
             headers: Vec::new(),
             body: None,
             timeout,
+            tls: TlsOptions::default(),
+            max_response_bytes: None,
         }
+    }
+
+    /// The same, reading at most `bytes` of its answer: for a product whose answers are larger
+    /// than the usual 20 MB by design.
+    #[must_use]
+    pub fn reading_up_to(mut self, bytes: usize) -> Self {
+        self.max_response_bytes = Some(bytes);
+        self
+    }
+
+    /// The same, with its own TLS.
+    #[must_use]
+    pub fn with_tls(mut self, tls: TlsOptions) -> Self {
+        self.tls = tls;
+        self
     }
 
     /// The same, with a header.
@@ -187,8 +213,74 @@ impl fmt::Debug for HttpResponse {
 /// Why no answer came back, in Node's words: `Could not reach data source: Timeout Error.`, or the
 /// egress guard's refusal.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct TransportError(pub String);
+#[error("{message}")]
+pub struct TransportError {
+    /// What happened.
+    pub message: String,
+    /// Node's code for a TLS handshake that failed (`DEPTH_ZERO_SELF_SIGNED_CERT`,
+    /// `ERR_TLS_CERT_ALTNAME_INVALID`, `ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED`), when it did.
+    pub code: Option<&'static str>,
+}
+
+impl TransportError {
+    /// No answer, for `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: None,
+        }
+    }
+
+    /// Node's code for the TLS handshake that failed, when one did.
+    pub fn code(&self) -> Option<&'static str> {
+        self.code
+    }
+}
+
+/// The TLS alerts a server sends a client it refuses, with Node's (OpenSSL's) code for each: how
+/// rustls names one it received, then the code.
+const ALERTS: [(&str, &str); 9] = [
+    (
+        "CertificateRequired",
+        "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+    ),
+    ("UnknownCA", "ERR_SSL_TLSV1_ALERT_UNKNOWN_CA"),
+    (
+        "CertificateExpired",
+        "ERR_SSL_SSLV3_ALERT_CERTIFICATE_EXPIRED",
+    ),
+    (
+        "CertificateRevoked",
+        "ERR_SSL_SSLV3_ALERT_CERTIFICATE_REVOKED",
+    ),
+    (
+        "CertificateUnknown",
+        "ERR_SSL_SSLV3_ALERT_CERTIFICATE_UNKNOWN",
+    ),
+    ("BadCertificate", "ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE"),
+    ("AccessDenied", "ERR_SSL_TLSV1_ALERT_ACCESS_DENIED"),
+    ("DecryptError", "ERR_SSL_TLSV1_ALERT_DECRYPT_ERROR"),
+    ("HandshakeFailure", "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE"),
+];
+
+/// Node's code for a request whose TLS handshake failed: the server's certificate refused, or the
+/// server refusing this client's.
+fn tls_code(error: &PinnedRequestError) -> Option<&'static str> {
+    let PinnedRequestError::Unanswered { reason, detail } = error else {
+        return None;
+    };
+    match reason {
+        Unanswered::Certificate(problem) => Some(problem.code()),
+        Unanswered::NameMismatch(_) => Some(NameMismatch::CODE),
+        reason => {
+            let said = format!("{reason} {detail}");
+            ALERTS
+                .iter()
+                .find(|(alert, _)| said.contains(&format!("received fatal alert: {alert}")))
+                .map(|(_, code)| *code)
+        }
+    }
+}
 
 /// How a connector asks a product (`ConnectorTransport`): [`GuardedTransport`] on a server, a fake
 /// product in tests.
@@ -314,7 +406,7 @@ impl GuardedTransport {
                 HeaderValue::from_str(value),
             ) else {
                 // The value may be a credential: its name is enough.
-                return Err(TransportError(format!(
+                return Err(TransportError::new(format!(
                     "Could not reach data source: the {name} header holds characters a header cannot."
                 )));
             };
@@ -359,7 +451,7 @@ async fn look_up(host: &str) -> Result<Vec<IpAddr>, String> {
 }
 
 fn unreached(why: &str) -> TransportError {
-    TransportError(format!("Could not reach data source: {why}"))
+    TransportError::new(format!("Could not reach data source: {why}"))
 }
 
 /// Why a request got no answer, in the words people are given (`API.getFriendlyErrorMessage`).
@@ -396,7 +488,10 @@ fn friendly(error: &PinnedRequestError) -> String {
 #[async_trait]
 impl ConnectorTransport for GuardedTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
-        let (url, addresses) = self.allowed(&request.url).await.map_err(TransportError)?;
+        let (url, addresses) = self
+            .allowed(&request.url)
+            .await
+            .map_err(TransportError::new)?;
         let headers = self.headers_of(&request)?;
         let body = request.body.map(|body| match body {
             HttpBody::Text(text) => text,
@@ -413,7 +508,7 @@ impl ConnectorTransport for GuardedTransport {
         let retry = RetryConfig {
             max_attempts: 1,
             request_timeout: request.timeout,
-            max_response_bytes: MAX_RESPONSE_BYTES,
+            max_response_bytes: request.max_response_bytes.unwrap_or(MAX_RESPONSE_BYTES),
             ..RetryConfig::default()
         };
         let pinned = PinnedRequest {
@@ -423,13 +518,16 @@ impl ConnectorTransport for GuardedTransport {
             headers,
             body: body.map(Into::into),
             certificate_check: CertificateCheck::Required,
-            tls_options: TlsOptions::default(),
+            tls_options: request.tls,
         };
         // The whole request is held to its time, however many addresses it tries.
         let answer = tokio::time::timeout(request.timeout, pinned.send(&policy, &retry))
             .await
             .map_err(|_| unreached("Timeout Error."))?
-            .map_err(|error| unreached(&friendly(&error)))?;
+            .map_err(|error| TransportError {
+                code: tls_code(&error),
+                ..unreached(&friendly(&error))
+            })?;
         let mut answered: BTreeMap<String, String> = BTreeMap::new();
         for name in answer.headers.keys() {
             let values: Vec<&str> = answer
@@ -448,8 +546,36 @@ impl ConnectorTransport for GuardedTransport {
     }
 
     async fn assert_url_allowed(&self, url: &str) -> Result<(), TransportError> {
-        self.allowed(url).await.map(|_| ()).map_err(TransportError)
+        self.allowed(url)
+            .await
+            .map(|_| ())
+            .map_err(TransportError::new)
     }
+}
+
+/// Whether `url` is reached over http across a network, where whoever is between reads what it
+/// carries: not a loopback or private address, which is a network of the operator's own
+/// (`isLapiReachedInTheClear`, `isControllerReachedInTheClear`).
+pub fn is_reached_in_the_clear(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return false;
+    }
+    !matches!(
+        get_security_address_scope(&host),
+        Some(SecurityAddressScope::Private | SecurityAddressScope::Local)
+    )
 }
 
 /// What a message quotes of a refusal's body.

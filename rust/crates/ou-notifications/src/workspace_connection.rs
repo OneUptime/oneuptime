@@ -55,6 +55,14 @@ impl ProjectAuth {
     pub fn matrix_credentials(&self) -> Option<(String, String)> {
         matrix_credentials(&self.auth_token, &self.misc_data)
     }
+
+    /// Whether the rooms OneUptime opens on this Matrix homeserver are public: only when the
+    /// connection says so (`defaultRoomVisibility`).
+    pub fn opens_public_matrix_rooms(&self) -> bool {
+        let token = serde_json::from_str::<Value>(&self.auth_token).ok();
+        credential(token.as_ref(), &self.misc_data, "defaultRoomVisibility").as_deref()
+            == Some("public")
+    }
 }
 
 /// The project's connection to `workspace_type`, its token decrypted by `service` - the
