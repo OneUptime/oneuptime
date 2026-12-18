@@ -34,9 +34,11 @@ use ou_domain_incidents::pg::{
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
+use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
-    DomainError, IncidentsDomainState, IncidentsSharedParts, SystemClock,
+    DomainError, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, OnCallStore,
+    SystemClock,
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
@@ -78,9 +80,9 @@ pub fn router(
         context.database,
         Some(context.datastores.cache_backend()),
     ));
-    // How a save of a schedule's layers tells its people at once, through their
-    // notification settings, as the workers' hand-off does.
-    let schedule_change_teller = ScheduleChangeTeller::new(
+    // How a save of a schedule's layers and a write of a user override tell the people they
+    // put on call at once, through their notification settings, as the workers' hand-off does.
+    let schedule_change_teller = Arc::new(ScheduleChangeTeller::new(
         pool.clone(),
         UserNotificationService::new(
             ChannelDispatcher::new(
@@ -98,7 +100,10 @@ pub fn router(
             workspaces: Arc::new(context.database.workspace_messaging()),
             dashboard_url: DashboardUrl::from_env(context.env),
         },
-    );
+    ));
+    context
+        .database
+        .set_schedule_change_teller(Arc::clone(&schedule_change_teller));
     let mut dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail),
@@ -119,17 +124,33 @@ pub fn router(
     }
     // What the pages these routes send tell beyond their own rows: the record's feed, each
     // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
+    let run_messages = RunMessageConfig {
+        encryption_secret: secret.clone(),
+        previous_encryption_secret: previous.clone(),
+        ..RunMessageConfig::default()
+    };
     let paging_feed = PagingFeed::new(
         pool.clone(),
         context.database.service(),
         DashboardUrl::from_env(context.env),
     )
-    .with_run_messages(RunMessageConfig {
-        encryption_secret: secret.clone(),
-        previous_encryption_secret: previous.clone(),
-        ..RunMessageConfig::default()
-    });
-    let dispatcher = dispatcher.with_paging_feed(paging_feed.clone());
+    .with_run_messages(run_messages.clone());
+    let dispatcher = Arc::new(dispatcher.with_paging_feed(paging_feed.clone()));
+    let oncall_store = Arc::new(
+        PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
+            .with_paging_feed(paging_feed),
+    );
+    // A provider's report of a page it could not deliver may leave an on-call level nobody
+    // can be reached at: its run moves on at once.
+    context
+        .database
+        .set_undelivered_levels(Arc::new(UndeliveredLevels::new(
+            pool.clone(),
+            context.datastores.cache_backend(),
+            Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
+            Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+            run_messages,
+        )));
     let ai_drafts = Arc::new(
         LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
             .with_encryption_secret(secret.clone()),
@@ -141,11 +162,11 @@ pub fn router(
     ));
     let state = IncidentsDomainState::new(
         auth,
-        Arc::new(PgIncidentsStore::new(pool.clone())),
-        Arc::new(PgOnCallStore::new(pool, secret.clone(), previous).with_paging_feed(paging_feed)),
+        Arc::new(PgIncidentsStore::new(pool)),
+        oncall_store,
         ai_drafts,
         transcripts,
-        Arc::new(dispatcher),
+        dispatcher,
         secret,
         Arc::new(SystemClock),
         IncidentsSharedParts {

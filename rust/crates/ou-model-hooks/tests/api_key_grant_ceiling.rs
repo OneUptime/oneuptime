@@ -4,7 +4,9 @@
 //! with who is who read by `PgAuthResolver` from rows written as Node writes them. The cases
 //! are Node's (`ApiKeyPermissionSecurity`, `ApiKeyPermissionService`,
 //! `ApiKeyPermissionRoleCopies` and `ApiKeyCustomRoleService` tests): someone hands a key only
-//! what they hold themselves, and the key holds what it was given at once.
+//! what they hold themselves, and the key holds what it was given at once. Whoever hands a key
+//! something here reads the project's keys too: a write names a key only for someone who may read
+//! them, as it names any setting that holds credentials (Node's `RelationListPermission`).
 
 use axum::body::Body;
 use axum::Router;
@@ -414,6 +416,7 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
         world,
         &[
             allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
             allow("ReadProjectIncident"),
         ],
     )
@@ -438,6 +441,7 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
         world,
         &[
             allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
             allow("ReadAlert"),
             block("ReadAlert"),
         ],
@@ -471,6 +475,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
         world,
         &[
             allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
             on_labels("MonitorViewer", &[l1]),
         ],
     )
@@ -498,6 +503,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
         world,
         &[
             allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
             allow("ReadProjectIncident"),
             Row {
                 labels: vec![l2.clone()],
@@ -526,7 +532,11 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
     // What its holder owns is never a key's: a key owns nothing.
     let owner_of_some = person(
         world,
-        &[allow("EditProjectApiKeyPermissions"), owned("ReadAlert")],
+        &[
+            allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
+            owned("ReadAlert"),
+        ],
     )
     .await?;
     let refused = give(
@@ -837,7 +847,14 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
     };
 
     // Someone who may change what a key can do, but not see the project's roles, gives none.
-    let unseeing = person(world, &[allow("EditProjectApiKeyPermissions")]).await?;
+    let unseeing = person(
+        world,
+        &[
+            allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
+        ],
+    )
+    .await?;
     let refused = give_role(unseeing).await?;
     assert_refused(
         &refused,
@@ -849,6 +866,7 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
         world,
         &[
             allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
             allow("ReadProjectTeam"),
         ],
     )
@@ -865,6 +883,7 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
         world,
         &[
             allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
             allow("ReadProjectTeam"),
             on_labels("ReadProjectIncident", &[l1]),
         ],

@@ -1053,6 +1053,32 @@ impl IdentityStore for TwinStore {
         self.ready().await?.user_projects(user_id).await
     }
 
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.ready().await?.has_any_membership(user_id).await
+    }
+
+    async fn has_any_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        self.ready()
+            .await?
+            .has_any_project_membership(project_id, user_id)
+            .await
+    }
+
+    async fn accept_pending_project_invitations(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        self.ready()
+            .await?
+            .accept_pending_project_invitations(project_id, user_id)
+            .await
+    }
+
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {
         self.ready().await?.find_reseller(reseller_id).await
     }
