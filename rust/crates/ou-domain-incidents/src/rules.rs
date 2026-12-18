@@ -26,6 +26,7 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{CreateBy, InteractionProps, PgService};
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -2586,7 +2587,7 @@ pub async fn apply_runbook_rules(
             },
         });
         let idempotency_key = format!("runbook-exec:{exec_id}");
-        if let Err(err) = sqlx::query(
+        let queued = sqlx::query(
             r#"INSERT INTO "ou_jobs"
                ("queue", "payload", "status", "max_attempts", "idempotency_key", "available_at")
                VALUES ($1, $2, 'queued', 1, $3, NOW())
@@ -2596,8 +2597,12 @@ pub async fn apply_runbook_rules(
         .bind(payload)
         .bind(&idempotency_key)
         .execute(pool)
-        .await
-        {
+        .await;
+        count_enqueue(
+            QueueName::Runbook.as_str(),
+            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+        );
+        if let Err(err) = queued {
             tracing::warn!(
                 runbook_execution_id = %exec_id,
                 error = %err,

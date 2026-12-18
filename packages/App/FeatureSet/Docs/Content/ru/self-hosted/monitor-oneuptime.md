@@ -354,7 +354,7 @@ This release records the tables of HTTP requests, background jobs and queues, sc
 
 ### Фоновые задания и очереди
 
-Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
