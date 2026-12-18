@@ -2328,12 +2328,10 @@ impl RbacEngine {
         Ok(())
     }
 
-    /// Node's `QueryPermission.checkRelationFilterPermission`: validates filter keys inside a
-    /// nested relation predicate (`{ rel: { innerKey: ... } }`) using `RelationReadersUtil`.
-    /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the owner tables
-    /// - the people's when it names people (by id or as `me`), the teams' when it names teams (by
+    /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the owner tables:
+    /// the people's when it names people (by id or as `me`), the teams' when it names teams (by
     /// id or as `myTeams`, even for somebody in no team), and both when it asks whether a record
-    /// has owners at all - so it is held to what listing those tables by the same owners would be
+    /// has owners at all. So it is held to what listing those tables by the same owners would be
     /// held to: the table's read, no block on it, and the read of the two columns it compares, the
     /// record's key and `userId` or `teamId`. The query compiler keeps it under `owners`, and to
     /// kinds with owners.
@@ -2394,6 +2392,8 @@ impl RbacEngine {
         Ok(())
     }
 
+    /// Node's `QueryPermission.checkRelationFilterPermission`: validates filter keys inside a
+    /// nested relation predicate (`{ rel: { innerKey: ... } }`) using `RelationReadersUtil`.
     fn check_relation_filter_columns(
         &self,
         _outer: &PgTableDescriptor,
