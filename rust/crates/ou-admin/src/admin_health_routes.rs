@@ -879,52 +879,16 @@ pub(crate) async fn handle_get_capacity(State(state): State<AdminState>) -> Resp
     )
 }
 
+/// The capacity plan (`getCapacityPlan`, #14868): which scale profile fits
+/// what this server measures, each resource's fit and the changes to make,
+/// in the keys the Capacity plan page parses.
 pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let install_kind = install_kind_from_state(&state);
-    let summary = build_admin_health_summary(&state).await;
-
-    let monitors: Option<i64> = match state.postgres_pool() {
-        Some(pool) if pg_table_exists(pool, "Monitor").await => {
-            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Monitor" WHERE "deletedAt" IS NULL"#)
-                .fetch_one(pool)
-                .await
-                .ok()
-        }
-        _ => None,
-    };
-
-    let ch_cap = collect_clickhouse_capacity(&state).await;
-    let total_bytes = ch_cap["totalBytes"].as_u64();
-    let used_bytes = ch_cap["usedBytes"].as_u64().unwrap_or(0);
-
-    let recommended_profile = match monitors.unwrap_or(0) {
-        0..=50 => "small",
-        51..=250 => "medium",
-        _ => "large",
-    };
-
-    json_ok(json!({
-        "checkedAt": now,
-        "installKind": install_kind,
-        "measured": {
-            "telemetry": Value::Null,
-            "monitors": monitors,
-            "probes": {
-                "total": summary.probes.global_total + summary.probes.project_total,
-                "connected": summary.probes.global_connected + summary.probes.project_connected,
-            },
-        },
-        "disk": {
-            "steadyStateBytes": used_bytes,
-            "basis": "observed",
-            "totalBytes": total_bytes,
-            "neededBytes": used_bytes.saturating_mul(2),
-        },
-        "currentProfile": recommended_profile,
-        "recommendedProfile": recommended_profile,
-        "recommendations": [],
-    }))
+    let plan = crate::capacity_plan::read_capacity_plan(
+        &crate::instance_capacity_read::CapacitySources::of(&state),
+        &state.health_settings().plan_install,
+    )
+    .await;
+    json_ok(serde_json::to_value(plan).unwrap_or_else(|_| json!({})))
 }
 
 // ---------------------------------------------------------------------------
