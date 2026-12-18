@@ -30,11 +30,23 @@ pub enum WhatsAppStatusStoreError {
     Database(#[from] sqlx::Error),
 }
 
+/// What a status that moved a message's log moved it from, and whose message it
+/// is: what OneUptime Health > Delivery counts its final status by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WhatsAppStatusMoved {
+    /// The status it had before; `None` for one no webhook writes (`Queued`, `Success`).
+    pub from: Option<WhatsAppDeliveryStatus>,
+    /// The project it was sent for.
+    pub project_id: Option<Uuid>,
+    /// Whether it was a notification of an on-call page.
+    pub is_on_call_page: bool,
+}
+
 /// Outcome of attempting to transition a WhatsApp message's delivery status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhatsAppStatusTransition {
     /// The message record was found and atomically advanced to the new status.
-    Updated,
+    Updated(WhatsAppStatusMoved),
     /// The message record was found, but the transition was stale or already at/past this state.
     Stale,
     /// No record exists for the given Meta WhatsApp message ID.
@@ -283,7 +295,10 @@ impl WhatsAppStatusStore for InMemoryWhatsAppStatusStore {
         };
         if can_transition_whatsapp_status(Some(current), next) {
             guard.insert(message_id.to_owned(), next);
-            Ok(WhatsAppStatusTransition::Updated)
+            Ok(WhatsAppStatusTransition::Updated(WhatsAppStatusMoved {
+                from: Some(current),
+                ..WhatsAppStatusMoved::default()
+            }))
         } else {
             Ok(WhatsAppStatusTransition::Stale)
         }
@@ -427,9 +442,9 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
         let truncated_message = status_message.map(truncate_status_message);
 
         for _ in 0..MAX_WHATSAPP_STATUS_WRITE_ATTEMPTS {
-            let row: Option<(Uuid, String)> = sqlx::query_as(
+            let row: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
                 r#"
-                SELECT _id, status
+                SELECT _id, status, "projectId", "userOnCallLogTimelineId"
                 FROM "WhatsAppLog"
                 WHERE "whatsAppMessageId" = $1
                   AND "deletedAt" IS NULL
@@ -441,7 +456,7 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .fetch_optional(&self.pool)
             .await?;
 
-            let Some((log_id, current_raw)) = row else {
+            let Some((log_id, current_raw, project_id, timeline_id)) = row else {
                 return Ok(WhatsAppStatusTransition::NotFound);
             };
 
@@ -469,7 +484,11 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .await?;
 
             if updated.rows_affected() > 0 {
-                return Ok(WhatsAppStatusTransition::Updated);
+                return Ok(WhatsAppStatusTransition::Updated(WhatsAppStatusMoved {
+                    from: current_parsed,
+                    project_id,
+                    is_on_call_page: timeline_id.is_some(),
+                }));
             }
         }
 

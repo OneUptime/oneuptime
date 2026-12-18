@@ -7,10 +7,11 @@
 //! mutating action (a protected or default branch is never written directly; CI workflows,
 //! Terraform, secrets and keys need two people; protected namespaces and environments need one
 //! or two); the change freezes in force - an ongoing scheduled maintenance event, an open
-//! critical incident, an SLO error budget a caller says is exhausted - which a reliability fix is
-//! exempt from; the project's "Require two approvals for riskier fixes"; and any rules a caller
-//! brings. Anything malformed, and any state that cannot be read, is a refusal: it fails closed.
-//! Every decision is kept in a tamper-evident chain per project and logged.
+//! critical incident, the SLO error budget of the services or repository the change is to,
+//! frozen or burning fast ([`crate::slo_budget`]) - which a reliability fix is exempt from; the
+//! project's "Require two approvals for riskier fixes"; and any rules a caller brings. Anything
+//! malformed, and any state that cannot be read, is a refusal: it fails closed. Every decision
+//! is kept in a tamper-evident chain per project and logged.
 //!
 //! Asked before a fix a person starts outside Code is offered or queued
 //! ([`crate::code_fix::start_gate`]), as Node's `CodeFixStartGate` asked it.
