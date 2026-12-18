@@ -5,15 +5,12 @@
 
 use crate::auth::BudgetSignal;
 use crate::budget_gate::{format_budget_gb, gb_to_bytes, PgValkeyBudgetGate};
-use crate::ingest_attribution::settings::forget_attribution_settings;
 use async_trait::async_trait;
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow,
-    UpdateBy,
+    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 /// A budget for a team and a label, or for neither (`TEAM_LABEL_BUDGET_NEEDS_ONE_TARGET`).
 pub const NEEDS_ONE_TARGET: &str =
@@ -208,46 +205,6 @@ impl ModelHooks for TeamLabelBudgetHooks {
             self.refuse_above_project(&project_id, &budgets).await?;
         }
         Ok(OnUpdate::new(update_by))
-    }
-
-    /// A budget saved: the batches of this server count against it from the next one
-    /// (`forgetProject`).
-    async fn on_create_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        forget_attribution_settings();
-        Ok(created)
-    }
-
-    /// A budget changed: the batches of this server count against what it holds now from the
-    /// next one (`forgetProject`).
-    async fn on_update_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if !updated_ids.is_empty() {
-            forget_attribution_settings();
-        }
-        Ok(())
-    }
-
-    /// A budget deleted: the batches of this server no longer count against it from the next
-    /// one (`forgetProject`).
-    async fn on_delete_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if !deleted_ids.is_empty() {
-            forget_attribution_settings();
-        }
-        Ok(())
     }
 }
 

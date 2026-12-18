@@ -54,7 +54,6 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
-use ou_telemetry::project_budgets::ProjectIngestHooks;
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
@@ -1190,8 +1189,6 @@ pub fn register_telemetry_validation_hooks(
         "TelemetryIngestionTeamLabelBudget",
         Arc::new(TeamLabelBudgetHooks::new(pool)),
     )?;
-    // A project's changed ingestion budgets apply to the next batch of this server.
-    registry.register_additional("Project", Arc::new(ProjectIngestHooks))?;
     registry.register_additional(
         "LogScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),

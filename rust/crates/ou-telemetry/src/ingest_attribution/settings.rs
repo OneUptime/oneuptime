@@ -23,7 +23,6 @@ use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -206,20 +205,6 @@ impl<T: Default + Send + Sync + 'static> SharedRead<T> {
     }
 }
 
-/// How many times what attributes a project's batches was saved in this process. Node kept one
-/// `TelemetryIngestAttributionSettings` for the process, which a save told at once
-/// (`forgetProject`); here each budget gate keeps its own, and reads everything again when this
-/// moved since it last looked.
-static BUDGETS_SAVED: AtomicU64 = AtomicU64::new(0);
-
-/// A team's or a label's budget, a project's own budget or whether it publishes its usage as
-/// metrics was saved in this process: what the batches of this process read of how projects are
-/// attributed is read again by the next batch, rather than after up to
-/// [`ATTRIBUTION_SETTINGS_TTL`] (`forgetProject`).
-pub fn forget_attribution_settings() {
-    BUDGETS_SAVED.fetch_add(1, Ordering::SeqCst);
-}
-
 /// Which projects' batches are attributed, and how
 /// (`TelemetryIngestAttributionSettings`).
 pub struct AttributionSettings {
@@ -228,8 +213,6 @@ pub struct AttributionSettings {
     usage_projects: Arc<SharedRead<HashSet<Uuid>>>,
     budget_projects: Arc<SharedRead<HashSet<Uuid>>>,
     projects: Mutex<TtlCache<Arc<SharedRead<ProjectTeamLabelBudgets>>>>,
-    /// The [`BUDGETS_SAVED`] it last read everything at.
-    budgets_saved_seen: AtomicU64,
 }
 
 impl std::fmt::Debug for AttributionSettings {
@@ -248,16 +231,6 @@ impl AttributionSettings {
             usage_projects: Arc::default(),
             budget_projects: Arc::default(),
             projects: Mutex::new(TtlCache::new(PROJECT_CACHE_MAX_ENTRIES)),
-            budgets_saved_seen: AtomicU64::new(BUDGETS_SAVED.load(Ordering::SeqCst)),
-        }
-    }
-
-    /// Forgets everything read when a budget was saved in this process since it last looked
-    /// ([`forget_attribution_settings`]).
-    fn forget_what_a_save_changed(&self) {
-        let saved = BUDGETS_SAVED.load(Ordering::SeqCst);
-        if self.budgets_saved_seen.swap(saved, Ordering::SeqCst) != saved {
-            self.forget();
         }
     }
 
@@ -306,7 +279,6 @@ impl AttributionSettings {
     /// How a project's batches are attributed, or none when nothing of it
     /// asks for it (`getProjectConfig`).
     pub async fn project_config(&self, project_id: Uuid) -> Option<AttributionConfig> {
-        self.forget_what_a_save_changed();
         let (usage_projects, budget_projects) = tokio::join!(
             self.usage_metric_projects(),
             self.team_label_budget_projects(),
