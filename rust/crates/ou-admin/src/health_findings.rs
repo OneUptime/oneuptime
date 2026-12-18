@@ -38,6 +38,7 @@ use sqlx::{PgPool, Row as _};
 use url::Url;
 use uuid::Uuid;
 
+use crate::address_check::{AddressCheckProxy, AddressCheckStore};
 use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
@@ -87,7 +88,7 @@ use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PRO
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::read_replica::{read_replica_finding, POSTGRES_READ_REPLICA};
 use crate::realtime_connections::{
-    read_realtime_connections, realtime_connection_findings, RealtimeConnections,
+    read_realtime_connections, realtime_connection_findings_behind, RealtimeConnections,
     RealtimeConnectionsKeys, REALTIME_CONNECTIONS_CHECK, REALTIME_CONNECTIONS_FINDINGS,
 };
 use crate::receiving_history::{
@@ -692,6 +693,7 @@ pub struct PgInstallationHealthFindings {
     valkey_readings_key: String,
     telemetry_refusals_keys: TelemetryRefusalsKeys,
     realtime_connections_keys: RealtimeConnectionsKeys,
+    address_check: Option<AddressCheckStore>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -743,7 +745,16 @@ impl PgInstallationHealthFindings {
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
             realtime_connections_keys: RealtimeConnectionsKeys::default(),
+            address_check: None,
         }
+    }
+
+    /// Where the last address check is kept (`AddressCheckStore`): the proxy it
+    /// named is the one whose fix the live updates finding says. Without one, the
+    /// fix for any proxy.
+    pub fn with_address_check_store(mut self, store: AddressCheckStore) -> Self {
+        self.address_check = Some(store);
+        self
     }
 
     /// Where the App servers count the live updates connections: the Node
@@ -1065,6 +1076,7 @@ impl PgInstallationHealthFindings {
             processes,
             telemetry_refusals,
             realtime_connections,
+            last_address_check,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1237,6 +1249,12 @@ impl PgInstallationHealthFindings {
                 };
                 Some(within_deadline(read).await)
             }),
+            Box::pin(async {
+                // What the last address check found, while it is fresh: a fact, none when it
+                // cannot be read in time (`addressCheckRead`).
+                let store = self.address_check.as_ref()?;
+                within_deadline(store.read(Utc::now())).await.ok().flatten()
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
@@ -1254,7 +1272,11 @@ impl PgInstallationHealthFindings {
             own_valkey_memory,
             valkey.reachable,
         );
-        self.judge_realtime_connections(&mut checks, realtime_connections);
+        self.judge_realtime_connections(
+            &mut checks,
+            realtime_connections,
+            last_address_check.and_then(|result| result.proxy),
+        );
         let unreachable: Vec<&str> = [
             (clickhouse.reachable, "ClickHouse"),
             (valkey.reachable, "Valkey"),
@@ -2130,10 +2152,13 @@ impl PgInstallationHealthFindings {
         &self,
         checks: &mut Checks,
         read: Option<Result<Result<RealtimeConnections, String>, UncheckedReason>>,
+        proxy: Option<AddressCheckProxy>,
     ) {
         match read {
             Some(Ok(Ok(connections))) => {
-                for found in realtime_connection_findings(&connections, self.install_kind) {
+                for found in
+                    realtime_connection_findings_behind(&connections, self.install_kind, proxy)
+                {
                     checks.push(found);
                 }
             }

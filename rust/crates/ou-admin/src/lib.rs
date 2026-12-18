@@ -371,7 +371,12 @@ pub fn server_health_evaluator(
         evaluator = evaluator.with_clickhouse(clickhouse);
     }
     if let Some(cache) = cache {
-        evaluator = evaluator.with_cache(cache);
+        // The last address check an App server kept, whose proxy the live updates finding names.
+        evaluator = evaluator
+            .with_address_check_store(address_check::AddressCheckStore::new(Some(Arc::clone(
+                &cache,
+            ))))
+            .with_cache(cache);
     }
     evaluator
 }
@@ -959,7 +964,8 @@ impl AdminState {
             .with_workspace_app_source(self.workspace_apps.clone())
             .with_probe_scheduling_key(self.probe_scheduling_cache_key())
             .with_process_registry_keys(self.process_registry_keys.clone())
-            .with_read_replica(self.read_replica.clone());
+            .with_read_replica(self.read_replica.clone())
+            .with_address_check_store(self.address_check.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
