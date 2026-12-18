@@ -50,7 +50,7 @@ async fn mint_oauth_token(
         .map_err(|refusal| format!("{refusal:?}"))?;
     let code = state
         .oauth
-        .grant_consent(&req, user_id, project_id, req.scopes.clone(), now)
+        .grant_consent(&req, user_id, project_id, req.scopes.clone(), None, now)
         .await?;
     let tokens = state
         .oauth
