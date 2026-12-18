@@ -44,7 +44,9 @@ async fn start_slack() -> Result<(String, Posts), std::io::Error> {
                             }))
                         }
                         // The bot is in every channel.
-                        "conversations.members" => Json(json!({ "ok": true, "members": ["U_BOT"] })),
+                        "conversations.members" => {
+                            Json(json!({ "ok": true, "members": ["U_BOT"] }))
+                        }
                         _ => Json(json!({ "ok": true })),
                     }
                 },
