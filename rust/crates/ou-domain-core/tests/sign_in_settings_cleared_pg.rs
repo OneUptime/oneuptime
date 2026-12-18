@@ -17,7 +17,8 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    AuditEmitter, AuditEvent, PgService, PgServiceConfig, SignInSettingsClearedAudit,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
 use ou_i18n::dates::{Clock, DateShape};
@@ -123,12 +124,28 @@ impl MailTransports for Transports {
     }
 }
 
+/// An audit log that keeps the clears it is told of.
+#[derive(Debug, Default)]
+struct AuditLog {
+    cleared: Mutex<Vec<SignInSettingsClearedAudit>>,
+}
+
+#[async_trait]
+impl AuditEmitter for AuditLog {
+    async fn emit_audit(&self, _event: AuditEvent) {}
+
+    async fn record_sign_in_settings_cleared(&self, events: &[SignInSettingsClearedAudit]) {
+        self.cleared.lock().extend_from_slice(events);
+    }
+}
+
 struct Harness {
     app: Router,
     owner: String,
     master: String,
     worker: ExecutorDeps,
     mailbox: Arc<Mailbox>,
+    audit: Arc<AuditLog>,
 }
 
 async fn seed(pool: &PgPool) -> TestResult {
@@ -327,7 +344,12 @@ async fn harness(pool: &PgPool) -> Res<Harness> {
     };
     let owner = sign(OWNER, false)?;
     let master = sign(MASTER, true)?;
-    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET));
+    let audit = Arc::new(AuditLog::default());
+    let store = Arc::new(
+        PgCoreStore::new(pool.clone())
+            .with_encryption_secret(ENCRYPTION_SECRET)
+            .with_audit_emitter(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
+    );
     let config = CoreDomainConfig {
         encryption_secret: ENCRYPTION_SECRET.to_string(),
         ..CoreDomainConfig::default()
@@ -368,6 +390,7 @@ async fn harness(pool: &PgPool) -> Res<Harness> {
         master,
         worker,
         mailbox,
+        audit,
     })
 }
 
@@ -622,6 +645,33 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
         })
     );
 
+    // Each is in the audit log as the owner's, with what was removed and never a secret of it.
+    let recorded = h.audit.cleared.lock().clone();
+    let entry = |person: &str, changes: Value| -> Res<SignInSettingsClearedAudit> {
+        Ok(SignInSettingsClearedAudit {
+            user_id: id(person)?,
+            cleared_by_user_id: id(OWNER)?,
+            changes: changes.as_array().cloned().unwrap_or_default(),
+        })
+    };
+    let password = json!({ "field": "password", "oldValue": "[REDACTED]", "newValue": null });
+    assert_eq!(
+        recorded,
+        vec![
+            entry(
+                MEMBER,
+                json!([
+                    password,
+                    { "field": "enableTwoFactorAuth", "oldValue": true, "newValue": false },
+                    { "field": "authenticatorApps", "oldValue": 1, "newValue": 0 },
+                    { "field": "passkeysAndSecurityKeys", "oldValue": 2, "newValue": 0 },
+                    { "field": "backupCodes", "oldValue": 3, "newValue": 0 },
+                ])
+            )?,
+            entry(SHARED, json!([password]))?,
+        ]
+    );
+
     // A worker sends each once: the member's in German, its date on their clock and in their
     // zone ("4. Dez. 2026, 15:45 IST").
     for (payload, ..) in &jobs {
@@ -759,5 +809,57 @@ async fn a_master_admin_s_clears_email_the_people_cleared_and_retry_a_refused_se
         0
     );
     assert_eq!(h.mailbox.sent.lock().len(), before);
+    Ok(())
+}
+
+/// Two clears of one person at the same moment (#10776) - a master admin's, the same dialog
+/// sent twice, and an owner's - record and email the removal once, as the clear that removed
+/// it.
+#[tokio::test]
+async fn clears_of_one_person_at_once_record_and_email_the_removal_once() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = harness(&pool).await?;
+    confirm(&h.app, &h.master).await?;
+    confirm(&h.app, &h.owner).await?;
+    let by_master = format!("/api/user/{MEMBER}/clear-local-sign-in");
+    let by_owner = format!("/api/project/{PROJECT_A}/saved-sign-in-settings/people/{MEMBER}/clear");
+    let master = || {
+        send(
+            &h.app,
+            Method::POST,
+            &by_master,
+            &h.master,
+            None,
+            Some(json!({})),
+        )
+    };
+    let (first, second, owner) = tokio::join!(
+        master(),
+        master(),
+        send(
+            &h.app,
+            Method::POST,
+            &by_owner,
+            &h.owner,
+            Some(PROJECT_A),
+            None
+        )
+    );
+    let mut removals = 0;
+    for (status, body) in [first?, second?] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        removals += usize::from(body["cleared"]["hasPassword"] == true);
+    }
+    // The owner's clear removed it, found it gone under the lock, or was refused: nothing was
+    // saved any more when it read whom it may clear.
+    let (status, body) = owner?;
+    match status {
+        StatusCode::OK => removals += usize::from(body["peopleCleared"] == 1),
+        _ => assert_eq!(status, StatusCode::BAD_REQUEST, "{body}"),
+    }
+    assert_eq!(removals, 1);
+    assert_eq!(h.audit.cleared.lock().len(), 1);
+    assert_eq!(queued_emails(&pool).await?.len(), 1);
+    assert_eq!(password_of(&pool, MEMBER).await?, None);
     Ok(())
 }

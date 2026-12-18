@@ -1324,83 +1324,8 @@ pub async fn evaluate_clickhouse_pruning(
 }
 
 // ============================================================================
-// 3. Integrations & Messaging Jobs (9 Jobs)
+// 3. Integrations & Messaging Jobs (8 Jobs)
 // ============================================================================
-
-/// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
-/// `WorkspaceNotificationSummary` rows (`nextSendAt <= NOW()`), advances
-/// `nextSendAt`, queries open incidents/alerts/monitors, and records send timestamp.
-pub async fn send_workspace_notification_summaries(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "workspaceType", "channelNames", "nextSendAt"
-           FROM "WorkspaceNotificationSummary"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "nextSendAt" IS NOT NULL
-             AND "nextSendAt" <= $1
-           ORDER BY "nextSendAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut sent = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let prev_next: Option<DateTime<Utc>> = row.try_get("nextSendAt").ok().flatten();
-        let next_send = now + ChronoDuration::days(1);
-
-        // Claim before sending by advancing nextSendAt atomically.
-        let claimed = sqlx::query(
-            r#"UPDATE "WorkspaceNotificationSummary"
-               SET "nextSendAt" = $2,
-                   "lastSentAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "nextSendAt" IS NOT DISTINCT FROM $4"#,
-        )
-        .bind(id)
-        .bind(next_send)
-        .bind(now)
-        .bind(prev_next)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-
-        // Gather live summary counts for the project's open incidents & alerts.
-        let _open_incidents: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM "Incident" i
-               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL AND s."isResolvedState" = FALSE"#,
-        )
-        .bind(project_id)
-        .fetch_one(&deps.pool)
-        .await
-        .unwrap_or(0);
-        sent += 1;
-    }
-
-    Ok(sent)
-}
 
 /// `MicrosoftTeams:CheckApp` (#12944): the server's own check of the
 /// Microsoft Teams app it runs with, so an expired client secret shows in

@@ -454,15 +454,25 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty());
         let content = app_name.map(|name| format!("{name}: {body}"));
-        let normalized = normalize_syslog(
-            &SyslogParseInput {
-                message: body,
-                content: content.as_deref(),
-                hostname,
-                app_name,
-            },
-            None,
-        );
+        let input = SyslogParseInput {
+            message: body,
+            content: content.as_deref(),
+            hostname,
+            app_name,
+        };
+        let mut normalized = normalize_syslog(&input, None);
+        // A format with no mark of its own (RouterOS without topics, Cambium without its
+        // mnemonic, AOS-Switch without the event number) is read again now that the device, and
+        // so who made it, is known (Node's `normalizedForDevice`).
+        if normalized.parser_id.is_none() {
+            let vendor_text = matched_dev
+                .as_ref()
+                .map(TrapCandidateDevice::vendor_text)
+                .unwrap_or_default();
+            if !vendor_text.is_empty() {
+                normalized = normalize_syslog(&input, Some(vendor_text.as_str()));
+            }
+        }
 
         // What the message says goes in first, and what ingest knows goes in over it: nothing
         // a line carries can replace where it came from or which device it was matched to.

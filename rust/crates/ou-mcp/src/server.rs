@@ -42,6 +42,7 @@ use flate2::read::ZlibDecoder;
 use futures::{stream, StreamExt as _};
 use ou_base_api::AuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{holds_project_wide, UserPermission};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_security::{
     is_json_body_content_type, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
@@ -54,7 +55,7 @@ use ou_wire::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
@@ -474,8 +475,9 @@ pub struct ApiKeyIdentity {
     pub project_id: Option<String>,
     /// Key display name for audit logs.
     pub key_name: String,
-    /// Effective permissions.
-    pub permissions: BTreeSet<String>,
+    /// What the key was given in its project, each row with its labels, its scope and whether it
+    /// is a block: what a tool may do with the key is what the key may do on the API.
+    pub permissions: Vec<UserPermission>,
     /// True if key permits mutations.
     pub can_write: bool,
     /// True for Master API Key.
@@ -587,7 +589,7 @@ impl McpCredential {
                 delegation_token: Some(p.delegation_token.clone()),
                 mcp_client_id: Some(p.client_id.clone()),
                 mcp_client_name: Some(p.client_name.clone()),
-                permissions: p.permissions.iter().cloned().collect(),
+                permissions: p.permissions.clone(),
                 can_write: p.can_write,
                 is_master_admin: false,
                 api_key: None,
@@ -2424,10 +2426,6 @@ fn events_write_policy_refusal(policy: WritePolicy) -> &'static str {
     }
 }
 
-fn has_any_permission(held: &BTreeSet<String>, required: &[&str]) -> bool {
-    required.iter().any(|perm| held.contains(*perm))
-}
-
 struct AuthenticatedEventContext {
     project_id: String,
 }
@@ -2488,8 +2486,7 @@ async fn authenticate_mcp_event_request(
                     ));
                 }
             }
-            let held: BTreeSet<String> = principal.permissions.iter().cloned().collect();
-            if !has_any_permission(&held, required_permissions) {
+            if !holds_project_wide(&principal.permissions, required_permissions) {
                 return Err(no_store_json(
                     StatusCode::FORBIDDEN,
                     json!({
@@ -2558,7 +2555,8 @@ async fn authenticate_mcp_event_request(
                     }),
                 ));
             }
-            if !id.is_master_admin && !has_any_permission(&id.permissions, required_permissions) {
+            // Events are the whole project's, so a key limited to some of its labels reads none.
+            if !id.is_master_admin && !holds_project_wide(&id.permissions, required_permissions) {
                 return Err(no_store_json(
                     StatusCode::FORBIDDEN,
                     json!({
@@ -3332,7 +3330,7 @@ mod tests {
             ApiKeyIdentity {
                 project_id: None,
                 key_name: "k".into(),
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
                 can_write: false,
                 is_master_admin: false,
             },

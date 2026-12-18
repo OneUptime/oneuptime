@@ -500,7 +500,14 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_same, StatusCode::BAD_REQUEST);
 
-    // Distinct 2nd approver approves, and the plan waits for a worker to run it.
+    // Distinct 2nd approver approves, on a cluster whose AI fixes are on, and the plan waits for a
+    // worker to run it.
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'RequireApproval' WHERE "_id" = $1"#,
+    )
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
     let (st_second, body_second) = post_json(
         &app,
         "/auto-remediation/approve",

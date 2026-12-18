@@ -10,6 +10,7 @@ mod baseline;
 mod changes;
 mod gates;
 mod harness;
+mod insights;
 mod profiles;
 mod records;
 mod resources;

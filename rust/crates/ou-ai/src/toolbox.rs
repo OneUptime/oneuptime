@@ -5,6 +5,7 @@
 
 use crate::agent_command::{self, AgentKind};
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::command_switches;
 use crate::llm::LLMToolDefinition;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -1231,14 +1232,17 @@ async fn assert_project_ai_enabled_and_quota(
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"KubernetesAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, kubectl read/write policy, and
-/// 2-minute `claimDeadlineAt` (`#14463` Finding 3).
+/// enforcing the project AI kill switch, per-run quota, kubectl read/write policy, the
+/// cluster's own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463`
+/// Finding 3).
 pub async fn enqueue_kubectl_job(
     pool: &PgPool,
     req: EnqueueKubectlJobRequest,
 ) -> Result<EnqueuedAgentJob, String> {
     assert_project_ai_enabled_and_quota(pool, req.project_id, req.ai_run_id).await?;
     let (program, args) = validate_kubectl_command(&req.command, req.allow_writes)?;
+    let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
+    command_switches::check_cluster(pool, req.project_id, req.cluster_id, switch).await?;
     let now = Utc::now();
     let alive_cutoff = now - ChronoDuration::minutes(5);
 
@@ -1333,8 +1337,8 @@ pub async fn enqueue_kubectl_job(
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, command token policy, and
-/// 2-minute `claimDeadlineAt` (`#14463` Finding 3).
+/// enforcing the project AI kill switch, per-run quota, command token policy, the resource's
+/// own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463` Finding 3).
 pub async fn enqueue_resource_command_job(
     pool: &PgPool,
     req: EnqueueResourceCommandJobRequest,
@@ -1380,6 +1384,15 @@ pub async fn enqueue_resource_command_job(
     let resource_identifier: Option<String> = agent_row
         .try_get("resourceIdentifier")
         .map_err(|e| format!("failed to read resourceIdentifier: {e}"))?;
+    let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
+    command_switches::check_resource(
+        pool,
+        req.project_id,
+        &resolved_type,
+        req.resource_id,
+        switch,
+    )
+    .await?;
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
