@@ -2313,6 +2313,7 @@ dependencies = [
  "ou-ai",
  "ou-base-api",
  "ou-cache",
+ "ou-config",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
