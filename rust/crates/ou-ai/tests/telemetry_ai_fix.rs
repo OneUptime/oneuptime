@@ -5,8 +5,8 @@
 //! repository, its request and the context it carries, and by the finding that links it - and
 //! every refusal on the way: a fix linked or on its way, a closed finding, a finding with no
 //! evidence, a repository to pick or one the person may not use, Code's gate, AI off. The
-//! Traces lane's findings become Code requests; the Exceptions lane's become the exception's own
-//! AI task, or a Code request for a service's missing stack traces.
+//! Traces, Logs and Metrics lanes' findings become Code requests; the Exceptions lane's become
+//! the exception's own AI task, or a Code request for a service's missing stack traces.
 
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ use ou_ai::code_fix::exception_insight_fix::{
     EXCEPTION_FIX_EXCEPTION_CLOSED_MESSAGE, EXCEPTION_FIX_INSIGHT_NOT_FOUND_MESSAGE,
 };
 use ou_ai::code_fix::log_insight_fix::LOG_FIX_INSIGHT_NOT_FOUND_MESSAGE;
+use ou_ai::code_fix::metric_insight_fix::METRIC_FIX_INSIGHT_NOT_FOUND_MESSAGE;
 use ou_ai::code_fix::telemetry_ai_fix::TELEMETRY_AI_FIX_CONNECT_REPOSITORY_MESSAGE;
 use ou_ai::code_fix::trace_insight_fix::{
     TRACE_FIX_ALREADY_RUNNING_MESSAGE, TRACE_FIX_INSIGHT_CLOSED_MESSAGE,
@@ -29,9 +30,7 @@ use ou_ai::code_fix::trace_insight_fix::{
 };
 use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
-use ou_ai::code_task::telemetry_ai::{
-    TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE, TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE,
-};
+use ou_ai::code_task::telemetry_ai::TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE;
 use ou_ai::code_task::{build_code_task_router, CodeTaskApiState, CODE_FIX_NO_LLM_PROVIDER_DETAIL};
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::governance::AI_DISABLED_MESSAGE;
@@ -69,6 +68,7 @@ const HOTSPOT: &str = "7f1e0000-0000-4000-8000-0000000000e5";
 const LOGS: &str = "7f1e0000-0000-4000-8000-0000000000e6";
 const METRICS: &str = "7f1e0000-0000-4000-8000-0000000000e9";
 const ERROR_LOG: &str = "7f1e0000-0000-4000-8000-0000000000ea";
+const HIGH_CARDINALITY: &str = "7f1e0000-0000-4000-8000-0000000000eb";
 const RISING: &str = "7f1e0000-0000-4000-8000-0000000000e7";
 const NO_STACK_TRACES: &str = "7f1e0000-0000-4000-8000-0000000000e8";
 const EXCEPTION_NEW: &str = "7f1e0000-0000-4000-8000-0000000000f1";
@@ -220,6 +220,18 @@ async fn seed(pool: &PgPool) -> TestResult {
                 "patternCount": 340, "severities": ["Error"], "searchText": "failed for order",
                 "traceCount": 12, "sampleTraceIds": [TRACE_ID],
                 "codeLocations": [{ "filePath": "src/pay.ts", "functionName": "charge", "lineNumber": 42 }],
+            } }),
+        ),
+        (
+            HIGH_CARDINALITY,
+            "MetricHighCardinality",
+            "checkout",
+            json!({ "metric": {
+                "serviceId": SERVICE, "kind": "HighCardinality", "shape": "Attribute",
+                "windowStartTime": "2026-12-18T08:00:00.000Z", "windowEndTime": "2026-12-18T09:00:00.000Z",
+                "metricName": "http.client.duration", "unit": "ms", "dataPointCount": 50000,
+                "attributeKey": "user.id", "attributeValueCount": 12000, "valueShape": "Number",
+                "otherAttributes": [{ "key": "order.id", "valueCount": 4000 }],
             } }),
         ),
         (RISING, "ExceptionSpike", "checkout", json!({})),
@@ -718,11 +730,11 @@ async fn a_finding_with_nothing_to_fix_by_offers_nothing_and_a_viewer_reads_no_f
             TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE
         );
     }
-    // A lane whose planner is not ported: nothing offered, refused as not served.
+    // A metric finding filed with no evidence to fix by offers nothing.
     assert_eq!(h.suggestion(METRICS).await?, none);
     assert_eq!(
         h.refused(METRICS, json!({})).await?,
-        TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE
+        METRIC_FIX_INSIGHT_NOT_FOUND_MESSAGE
     );
     // A log finding filed with no evidence to fix by offers nothing.
     assert_eq!(h.suggestion(LOGS).await?, none);
@@ -1005,5 +1017,65 @@ async fn an_error_log_finding_becomes_a_code_request_with_its_pattern_never_a_li
     );
     assert!(note.ends_with("Code: src/pay.ts:42 (charge)"), "{note}");
     assert_eq!(h.finding(ERROR_LOG).await?.0, "FixOpened".to_string());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_high_cardinality_metric_finding_becomes_a_code_request_in_the_service_s_repository(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    // A metric names no code: the repository named like the service holds it.
+    assert_eq!(
+        h.suggestion(HIGH_CARDINALITY).await?,
+        json!({
+            "offer": "Act", "blocker": null,
+            "repository": { "id": REPO_CHECKOUT, "name": "checkout" },
+            "repositories": [], "taskId": null,
+        })
+    );
+    let (status, started) = h.fix(HIGH_CARDINALITY, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let tasks = h.tasks().await?;
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(
+        task.try_get::<Option<String>, _>("title")?.as_deref(),
+        Some("Stop recording user.id on http.client.duration in checkout")
+    );
+    assert_eq!(
+        task.try_get::<Option<Uuid>, _>("codeRepositoryId")?
+            .map(|id| id.to_string()),
+        Some(REPO_CHECKOUT.to_string())
+    );
+    assert_eq!(
+        task.try_get::<Option<Uuid>, _>("triggeredByAiInsightId")?
+            .map(|id| id.to_string()),
+        Some(HIGH_CARDINALITY.to_string())
+    );
+    let context: Value = task.try_get("taskContext")?;
+    let message = context["request"]["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message,
+        "Stop recording user.id on http.client.duration in checkout\n\nOver the last hour its attribute user.id took 12,000 different values, which look like numbers, such as IDs. Every value makes a series of its own, so the metric costs more to store and its charts and monitors slow down.\n\nFind where the code records this metric and stop putting user.id on it: drop it, or record a value with a few possible values in its place (a tier, a type or a region rather than an ID). If the value helps when debugging, put it on the span or the log line instead, where one value per request costs nothing. Keep the metric's name and its other attributes as they are, and update the tests that check its attributes."
+    );
+    // What OneUptime found, as a note: no trace to attach, no attribute's value.
+    let items = context["request"]["context"]
+        .as_array()
+        .ok_or("no context")?;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["type"], json!("Note"));
+    assert_eq!(
+        items[0]["text"],
+        json!("Metric: http.client.duration\nUnit: ms\nWindow: 2026-12-18T08:00:00.000Z to 2026-12-18T09:00:00.000Z\nData points in the window: 50,000\nAttribute: user.id, 12,000 different values, which look like numbers, such as IDs\nAlso many values: order.id (4,000)")
+    );
+    assert_eq!(
+        h.finding(HIGH_CARDINALITY).await?.0,
+        "FixOpened".to_string()
+    );
+    // Asked for again: the finding has its fix.
+    assert!(h
+        .refused(HIGH_CARDINALITY, json!({}))
+        .await?
+        .contains("already"));
     Ok(())
 }

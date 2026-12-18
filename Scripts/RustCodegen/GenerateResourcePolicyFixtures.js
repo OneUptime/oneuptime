@@ -111,6 +111,9 @@ const TOOLS = [
   {
     name: "database",
     types: ["DatabaseServer"],
+    more: () => {
+      return databaseCases();
+    },
     tests: [
       "DatabaseCommandPolicy.test.ts",
       "DatabaseDiagnosticCatalog.test.ts",
@@ -597,6 +600,214 @@ function cloudCases(provider) {
         : `//storage.googleapis.com/projects/my-project/buckets/${"b".repeat(1700)}`;
   argvs.push(["cloud", "describe", tooLong]);
 
+  return { commands, argvs };
+}
+
+/*
+ * The db grammar, tried on every operation of the catalog with each of its
+ * flags and arguments at and past their bounds, every spelling a model
+ * reaches for instead, connection flags, and words that are not words.
+ */
+function databaseCases() {
+  const commands = [];
+  const argvs = [];
+  const db = (...words) => {
+    return ["db", ...words];
+  };
+  const operations = [
+    "ping",
+    "version",
+    "sessions",
+    "current-ops",
+    "long-queries",
+    "blocking",
+    "locks",
+    "replication",
+    "connections",
+    "database-sizes",
+    "table-sizes",
+    "top-statements",
+    "settings",
+    "slowlog",
+    "info",
+    "innodb-status",
+    "memory",
+    "keyspace",
+    "cancel-query",
+    "terminate-session",
+  ];
+  const values = [
+    "0",
+    "1",
+    "5",
+    "20",
+    "50",
+    "200",
+    "201",
+    "86400",
+    "86401",
+    "999999999",
+    "1000000000",
+    "01",
+    "-1",
+    "1.5",
+    "abc",
+    "active",
+    "idle",
+    "idle-in-transaction",
+    "Active",
+    "IDLE",
+    "postgres",
+    "my_db.$1",
+    "-x",
+    "a b",
+    "",
+    "x".repeat(128),
+    "x".repeat(129),
+    "session:42",
+    "42",
+    "123456789012345",
+    "1234567890123456",
+    "0042",
+    "work_mem",
+    "requirepass",
+    "masterauth",
+    "primaryauth",
+    "db_password",
+    "ssl_key_file",
+    "api-key",
+    "private.key",
+    "oauth",
+    "AUTH",
+    "server",
+    "memory",
+    "wiredTiger",
+    "connections",
+    "everything",
+    "Server",
+    "max_connections",
+    "*",
+    "work_mem%",
+    ".hidden",
+    "é",
+  ];
+  for (const operation of operations) {
+    argvs.push(db(operation));
+    for (const value of values) {
+      argvs.push(db(operation, value));
+    }
+    // Each flag's values on the operations that take it; one value where it does not.
+    const takes = {
+      limit: [
+        "sessions",
+        "current-ops",
+        "long-queries",
+        "blocking",
+        "locks",
+        "table-sizes",
+        "top-statements",
+        "slowlog",
+      ],
+      state: ["sessions"],
+      user: ["sessions"],
+      database: ["sessions", "table-sizes"],
+      "min-seconds": ["long-queries"],
+    };
+    for (const [flag, operationsTakingIt] of Object.entries(takes)) {
+      const tried = operationsTakingIt.includes(operation) ? values : ["5"];
+      for (const value of tried) {
+        argvs.push(db(operation, `--${flag}`, value));
+        argvs.push(db(operation, `--${flag}=${value}`));
+      }
+      argvs.push(db(operation, `--${flag}`));
+      argvs.push(db(operation, `--${flag}=`));
+      argvs.push(db(operation, `--${flag}`, "--limit", "5"));
+      argvs.push(db(operation, `--${flag}`, "1", `--${flag}`, "2"));
+    }
+    for (const words of [
+      ["42", "43"],
+      ["--", "42"],
+      ["--", "--limit"],
+      ["-", "x"],
+      ["-l", "5"],
+      ["--Limit", "5"],
+      ["--min_seconds", "5"],
+      ["--LIMIT=5"],
+      ["--host", "x"],
+      ["--password=x"],
+      ["--uri", "x"],
+      ["--unknown", "x"],
+      ["--a--b", "1"],
+      ["--=x"],
+      ["--limit", "5", "extra"],
+      ["42", "--limit", "5"],
+      ["--limit", "5", "42"],
+      [
+        "--state",
+        "idle",
+        "--limit",
+        "10",
+        "--user",
+        "app",
+        "--database",
+        "shop",
+      ],
+    ]) {
+      argvs.push(db(operation, ...words));
+    }
+  }
+  for (const word of [
+    "Ping",
+    "long_queries",
+    "LONG-QUERIES",
+    "kill",
+    "cancel",
+    "terminate_backend",
+    "kill-op",
+    "sql",
+    "select",
+    "eval",
+    "redis-cli",
+    "find",
+    "config",
+    "flushall",
+    "vacuum",
+    "ANALYZE",
+    "client",
+    "explain",
+    "unknown",
+    "status",
+    "slow_queries",
+    "-limit",
+    "--limit",
+    "",
+    "x".repeat(70),
+    "\u{1F600}".repeat(40),
+    "__proto__",
+    "constructor",
+    "toString",
+  ]) {
+    argvs.push(db(word));
+  }
+  for (const program of ["", "DB", "psql", "mysql", "redis-cli", "mongosh"]) {
+    argvs.push([program, "ping"]);
+  }
+  argvs.push([]);
+  argvs.push(["db"]);
+  for (const command of [
+    "db sessions --limit 20 --state active",
+    "db settings work_mem",
+    "db info memory",
+    "db cancel-query 4242",
+    "db terminate-session 4242",
+    "db long-queries --min-seconds=30",
+    "db 'select 1'",
+    "db sessions; rm -rf /",
+    "db sessions | head",
+    "db sessions $(id)",
+  ]) {
+    commands.push(command);
+  }
   return { commands, argvs };
 }
 
