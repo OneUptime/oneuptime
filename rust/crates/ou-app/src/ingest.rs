@@ -12,15 +12,16 @@
 //!   and ClickHouse.
 //! - Secondary telemetry protocols (`ou_ingest::secondary`): Fluentd, syslog,
 //!   Firehose, Pub/Sub, Vercel, Pyroscope, change and security events,
-//!   OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte,
-//!   OpAMP, dSYMs, Android log sessions, and MQTT over WebSocket backed by
-//!   `PgDsymStore`, `ValkeyDedupStore` (or in-process dedup ledgers in single-node
-//!   mode), `PgAnalyticsAppStore`, and `PgSecondaryFeedStore` (keeping
-//!   `/metrics/queue-size` strictly under `/telemetry` so it never collides with
-//!   the App's root `/metrics/queue-size`).
+//!   OpenLineage, dbt, Kubernetes cost, Fivetran, Airbyte, OpAMP, dSYMs,
+//!   Android log sessions, and MQTT over WebSocket backed by `PgDsymStore`,
+//!   `ValkeyDedupStore` (or in-process dedup ledgers in single-node mode), and
+//!   `PgSecondaryFeedStore` (keeping `/metrics/queue-size` strictly under
+//!   `/telemetry` so it never collides with the App's root
+//!   `/metrics/queue-size`).
 //! - Source Maps (`ou_ingest::source_maps`): `/source-maps/v1/upload` and
 //!   `/telemetry/source-maps/v1/upload` backed by `PgSourceMapsStore` and `ou-blob`.
-//! - Session Replay (`ou_ingest::session_replay`): `/session-replay/*` and
+//! - Session Replay and Product Analytics (`ou_ingest::session_replay`,
+//!   `ou_ingest::product_analytics`): `/session-replay/*` and
 //!   `/telemetry/session-replay/*` backed by PostgreSQL `RumApplication`
 //!   policies, Valkey or single-node `AppCache` byte counters & kill switches,
 //!   `ou-blob` large chunk offload, ClickHouse metadata inserts, and the image's
@@ -58,9 +59,10 @@ use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyError, ValkeyReplay};
+use ou_ingest::rum_metrics::{IngestRumMetricStore, RumMetrics};
 use ou_ingest::secondary;
 pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
-use ou_ingest::secondary_stores::{self, DataPipelineFirstSeen};
+use ou_ingest::secondary_stores::DataPipelineFirstSeen;
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
@@ -124,6 +126,30 @@ impl ReplayValkey for CacheReplayValkey {
     /// to mark them in: without one, none is erased.
     async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
         Ok(false)
+    }
+
+    async fn increment(&self, key: &str, by: i64, seconds: u64) -> Result<i64, ValkeyError> {
+        let by = u64::try_from(by).map_err(|err| ValkeyError(err.to_string()))?;
+        self.0
+            .increment_by_with_expiry(key, by, Duration::from_secs(seconds))
+            .await
+            .map(|total| i64::try_from(total).unwrap_or(i64::MAX))
+            .map_err(|err| ValkeyError(err.to_string()))
+    }
+
+    /// The cache keeps no sets: each member is a key of its own.
+    async fn add_members(
+        &self,
+        key: &str,
+        members: &[String],
+        seconds: u64,
+    ) -> Result<Vec<bool>, ValkeyError> {
+        let mut is_new = Vec::with_capacity(members.len());
+        for member in members {
+            let member = format!("{key}:{member}");
+            is_new.push(self.set_if_absent(&member, "1", seconds).await?);
+        }
+        Ok(is_new)
     }
 }
 
@@ -906,21 +932,17 @@ pub fn compatible_router(context: &Context<'_>) -> Router {
 }
 
 /// The secondary telemetry routes on PostgreSQL (`PgDsymStore`,
-/// `PgAnalyticsAppStore`, `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey
-/// (`ValkeyDedupStore`) or single-node dedup ledgers, and ClickHouse. Keeps
+/// `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey (`ValkeyDedupStore`) or
+/// single-node dedup ledgers, and ClickHouse. Keeps
 /// `/metrics/queue-size` strictly under `/telemetry` so it never collides with
 /// the App's root queue-size route. A dSYM upload carries at most
-/// `SOURCE_MAP_MAX_FILES_PER_REQUEST` files, and a Product Analytics batch id
-/// is remembered `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` (#14400).
+/// `SOURCE_MAP_MAX_FILES_PER_REQUEST` files (#14400). Product analytics
+/// batches are session replay's (`session_replay_router`), which remembers a
+/// batch id `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`.
 pub fn secondary_router(context: &Context<'_>) -> Router {
-    let mut warnings = Vec::new();
-    let batch_claim_ttl =
-        secondary_stores::product_analytics_batch_claim_ttl(context.env, &mut warnings);
-    log_setting_warnings(&warnings);
     // The source map routes say what is wrong with these settings.
     let upload_limits = ou_config::SourceMapLimits::from_env(context.env, &mut Vec::new());
     let state = production_telemetry_state(context)
-        .with_product_analytics_batch_claim_ttl(batch_claim_ttl)
         .with_upload_max_files_per_request(upload_limits.max_files_per_request);
     secondary::router(state)
 }
@@ -1015,7 +1037,21 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
         artifacts,
         settings,
     );
-    session_replay::router(state)
+    session_replay::router(match context.rum_metrics {
+        Some(metrics) => state.with_rum_metrics(Arc::clone(metrics)),
+        None => state,
+    })
+}
+
+/// What the recorders' ingest writes to the metric store of RUM applications:
+/// inserted as it comes, kept as long as `runtime`'s ingest keeps metrics, and
+/// named in its catalog.
+pub fn rum_metrics(datastores: &Datastores, runtime: &ProductionOtlpRuntime) -> RumMetrics {
+    let inserts = ClickHouseInserts::new(datastores.clickhouse.clone());
+    RumMetrics::new(Arc::new(IngestRumMetricStore::new(
+        Arc::new(inserts),
+        Some(Arc::clone(&runtime.service)),
+    )))
 }
 
 /// The `ServerMonitorIngest` and `IncomingRequestIngest` routes backed by
