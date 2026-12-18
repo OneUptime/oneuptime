@@ -470,7 +470,7 @@ pub async fn start_with_auth(
             .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
             // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
             // once an hour for each project, claimed in the cache.
-            .with_telemetry_reads(insight_scan_reads)
+            .with_telemetry_reads(Arc::clone(&insight_scan_reads))
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -505,7 +505,11 @@ pub async fn start_with_auth(
     executors.register_job(
         VERIFY_FIXES_IN_PRODUCTION_JOB_NAME,
         Arc::new(VerifyFixesInProductionExecutor {
-            verifier: fix_production_verifier(composition, code_hosts.clone()),
+            verifier: fix_production_verifier(
+                composition,
+                code_hosts.clone(),
+                Arc::clone(&insight_scan_reads),
+            ),
         }),
     );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
@@ -1407,11 +1411,13 @@ fn pull_request_sync(
 }
 
 /// The production checks of merged AI fixes, comparing commits on GitHub as the OneUptime
-/// GitHub App and on the other hosts through `code_hosts`, keeping a regressed fix's lesson in
-/// the shared cache, and announcing a decided fix where MCP is served.
+/// GitHub App and on the other hosts through `code_hosts`, measuring a profile fix's function
+/// with `profiles` (the Profiler's reads, as OneUptime), keeping a regressed fix's lesson in the
+/// shared cache, and announcing a decided fix where MCP is served.
 fn fix_production_verifier(
     composition: &Composition,
     code_hosts: CodeHosts,
+    profiles: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
 ) -> FixProductionVerifier {
     let mut verifier = FixProductionVerifier::new(
         composition.datastores.postgres.clone(),
@@ -1419,6 +1425,7 @@ fn fix_production_verifier(
         composition.datastores.clickhouse.clone(),
     )
     .with_code_hosts(code_hosts)
+    .with_profiles(profiles)
     .with_lessons(ou_ai::code_fix::lessons::capture::LessonCapture::new(
         ou_ai::code_fix::lessons::store::LessonStore::new(composition.datastores.cache_backend()),
         composition.datastores.postgres.clone(),
