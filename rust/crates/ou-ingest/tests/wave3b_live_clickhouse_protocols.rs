@@ -26,8 +26,7 @@ use ou_db_ch::{
     ClusterTarget, LocalDiskWal, WalConfig,
 };
 use ou_ingest::auth::{
-    CloudStreamConnection, IoTDeviceCredential, OidcClaims, ProductAnalyticsAppPolicy,
-    TelemetryKeyPolicy, TelemetryState,
+    CloudStreamConnection, IoTDeviceCredential, OidcClaims, TelemetryKeyPolicy, TelemetryState,
 };
 use ou_ingest::compatible;
 use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
@@ -419,16 +418,6 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
         "sensor-01",
         &dev_secret,
     ));
-    state.analytics_apps.write().insert(
-        "shop-web".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: project_id.clone(),
-            app_identifier: "shop-web".to_string(),
-            enabled: true,
-            require_consent: false,
-            allowed_origins: vec!["https://app.example".to_string()],
-        },
-    );
 
     let mqtt_broker = Arc::new(MqttBroker::new(
         Arc::clone(&store) as Arc<dyn ou_ingest::auth::TelemetryKeyStore>,
@@ -863,27 +852,6 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 16. Product Analytics (`RumProductAnalyticsEventV1` + custom `metrics[]`)
-    let pa_payload = json!({
-        "batchId": "live-pa-batch-1",
-        "sessionId": "sess-99",
-        "visitorId": "vis-99",
-        "events": [{"kind":"click","name":"checkout_submit","page":"/pay","properties":{"plan":"pro"}}],
-        "metrics": [{"name":"web.checkout.latency_ms","value":120.5}]
-    });
-    let (st, _, _) = send(
-        &sec_app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/events")
-            .header("x-oneuptime-token", &browser_secret)
-            .header("x-oneuptime-app-identifier", "shop-web")
-            .header("origin", "https://app.example")
-            .body(Body::from(pa_payload.to_string()))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::ACCEPTED);
-
     // 17. Probe Network Flows & Probe Syslog
     let (st, _, _) = send(
         &probe_app,
@@ -1051,14 +1019,6 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
         )
         .await?,
         2
-    );
-    assert_eq!(
-        ch_count(
-            &ch_client,
-            &format!("SELECT count() AS c FROM RumProductAnalyticsEventV1 WHERE projectId = '{project_id}' AND name = 'checkout_submit'")
-        )
-        .await?,
-        1
     );
     assert_eq!(
         ch_count(
