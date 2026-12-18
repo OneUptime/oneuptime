@@ -23,11 +23,10 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
-use ou_http_kit::{trusting_process_roots, SsrfPolicy};
+use ou_http_kit::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
 use parking_lot::Mutex;
-use reqwest::Client;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
