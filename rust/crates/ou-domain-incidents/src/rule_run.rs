@@ -158,7 +158,10 @@ pub async fn run_sync_pass(
     let by = run.props.on_behalf_of();
     let table = run.sync.table();
     let failed = |error: ou_db_pg::DbError| {
-        DomainError::Internal(format!("{table} {} could not be synced: {error}", run.rule_id))
+        DomainError::Internal(format!(
+            "{table} {} could not be synced: {error}",
+            run.rule_id
+        ))
     };
     let mut result = RuleRunPassResult::default();
     match run.sync {
@@ -276,8 +279,9 @@ async fn load_rule(pool: &PgPool, pass: &RuleRunPass) -> Result<Option<(Value, i
             let teams = count(spec.owner_team_rule_join, spec.rule_fk);
             (spec.rule_table, format!("{users} + {teams}"))
         }
-        // A privacy rule names nothing it adds: it makes what it matches private.
-        RuleAction::MarkPrivate => (privacy_rule_table(kind), "1".to_string()),
+        // A privacy rule names nothing it adds: it makes what it matches private. A bigint, as
+        // the counts are.
+        RuleAction::MarkPrivate => (privacy_rule_table(kind), "1::bigint".to_string()),
     };
     let sql = format!(
         r#"SELECT to_jsonb(r), {names}
@@ -529,7 +533,10 @@ mod tests {
             let rule = rule_of(&rule_type);
             assert_eq!(rule.map(|(of, _)| record_table(of)), Some(kind));
             assert_eq!(rule.map(|(_, does)| does), Some(RuleAction::MarkPrivate));
-            assert_eq!(rule.map(|(of, _)| privacy_rule_table(of)), Some(rule_type.as_str()));
+            assert_eq!(
+                rule.map(|(of, _)| privacy_rule_table(of)),
+                Some(rule_type.as_str())
+            );
             assert!(find_table(&rule_type).is_some(), "{rule_type}");
         }
         for other in [
@@ -549,7 +556,10 @@ mod tests {
             "StatusPageMonitorGroupRule",
             "ServiceLevelObjectiveMonitorRule",
         ] {
-            assert_eq!(sync_rule_of(rule_type).map(SyncRule::table), Some(rule_type));
+            assert_eq!(
+                sync_rule_of(rule_type).map(SyncRule::table),
+                Some(rule_type)
+            );
             assert!(rule_of(rule_type).is_none(), "{rule_type}");
             assert!(find_table(rule_type).is_some(), "{rule_type}");
         }

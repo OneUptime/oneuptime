@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use common::{member_headers, send_json, user_headers, TestResult};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::rule_run::{
     rule_of, run_pass, run_sync_pass, sync_rule_of, RuleRunPass, SyncRuleRun, RECORDS_PER_PASS,
 };
@@ -21,6 +21,7 @@ use ou_domain_platform::state::{
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -86,9 +87,17 @@ impl Project {
         let config = PlatformConfig::default();
         let store = TwinStore::over(pool.clone(), &config);
         let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        // The records' hooks, as the server's service has them: a status page resource's
+        // order is the hook's to give.
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &ModelHookDeps::default())?;
+        let service_config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
         let engines = Engines {
             pool: pool.clone(),
-            service: PgService::new(executor, PgServiceConfig::default()),
+            service: PgService::new(executor, service_config),
             slos: SloMonitors::new(Some(pool.clone()), Default::default()),
         };
         let state = PlatformDomainState::with_components(
@@ -139,7 +148,8 @@ impl Project {
             .await?;
         let mut monitors = Vec::new();
         for name in names {
-            let row = json!({ "name": name, "monitorType": "Manual", "currentMonitorStatusId": status });
+            let row =
+                json!({ "name": name, "monitorType": "Manual", "currentMonitorStatusId": status });
             monitors.push(self.seed("Monitor", row).await?);
         }
         Ok(monitors)
@@ -413,7 +423,9 @@ async fn a_privacy_rule_makes_the_incidents_it_matches_private() -> TestResult {
         })
     };
     let body = json!({ "notifyOwners": false });
-    let answer = project.run("IncidentPrivacyRule", &rule, body.clone()).await?;
+    let answer = project
+        .run("IncidentPrivacyRule", &rule, body.clone())
+        .await?;
     assert_eq!(answer, (StatusCode::OK, did(1)));
     let private: Vec<(String, bool)> = sqlx::query_as(
         r#"SELECT "_id"::text, COALESCE("isPrivate", FALSE) FROM "Incident" ORDER BY "title""#,
@@ -454,7 +466,9 @@ async fn a_privacy_rule_makes_the_incidents_it_matches_private() -> TestResult {
 async fn a_status_page_monitor_rule_syncs_its_page() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = Project::over(pool).await?;
-    let page = project.seed("StatusPage", json!({ "name": "Public" })).await?;
+    let page = project
+        .seed("StatusPage", json!({ "name": "Public" }))
+        .await?;
     let monitors = project.monitors(&["Checkout API", "Search"]).await?;
     let checkout = monitors.first().cloned().ok_or("a monitor")?;
     let rule = project
@@ -465,7 +479,11 @@ async fn a_status_page_monitor_rule_syncs_its_page() -> TestResult {
         .await?;
 
     let (status, answer) = project
-        .run("StatusPageMonitorRule", &rule, json!({ "notifyOwners": false }))
+        .run(
+            "StatusPageMonitorRule",
+            &rule,
+            json!({ "notifyOwners": false }),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
@@ -485,7 +503,9 @@ async fn a_status_page_monitor_rule_syncs_its_page() -> TestResult {
     .await?;
     assert_eq!(shown, vec![(checkout, Some(rule.clone()))]);
     // Run again: the page is as the rule wants it.
-    let (_, again) = project.run("StatusPageMonitorRule", &rule, json!({})).await?;
+    let (_, again) = project
+        .run("StatusPageMonitorRule", &rule, json!({}))
+        .await?;
     assert_eq!(again["itemsAdded"], json!(0));
 
     // Turned off, it is not run.
@@ -493,7 +513,9 @@ async fn a_status_page_monitor_rule_syncs_its_page() -> TestResult {
         .bind(&rule)
         .execute(&project.pool)
         .await?;
-    let answer = project.run("StatusPageMonitorRule", &rule, json!({})).await?;
+    let answer = project
+        .run("StatusPageMonitorRule", &rule, json!({}))
+        .await?;
     assert_eq!(
         answer,
         refused("This rule is disabled. Enable it before running it.")
@@ -522,11 +544,19 @@ async fn an_slo_monitor_rule_syncs_its_slos_monitors() -> TestResult {
         .await?;
 
     let (status, answer) = project
-        .run("ServiceLevelObjectiveMonitorRule", &rule, json!({ "notifyOwners": false }))
+        .run(
+            "ServiceLevelObjectiveMonitorRule",
+            &rule,
+            json!({ "notifyOwners": false }),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
-        (&answer["itemsAdded"], &answer["itemsRemoved"], &answer["nextCursor"]),
+        (
+            &answer["itemsAdded"],
+            &answer["itemsRemoved"],
+            &answer["nextCursor"]
+        ),
         (&json!(1), &json!(0), &Value::Null)
     );
     let monitors: Vec<String> = sqlx::query_scalar(
