@@ -25,6 +25,7 @@ use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::state::NotificationDispatcher;
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -1248,5 +1249,45 @@ async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> 
         ),
         "{posts:?}"
     );
+    Ok(())
+}
+
+/// A new on-call policy takes its project's label and owner rules before its "On-Call Policy
+/// Created" entry is written, which names the label a rule gave it, as
+/// `OnCallDutyPolicyService.onCreateSuccess` applied them before announcing the policy (#14664).
+#[tokio::test]
+async fn an_on_call_policys_rules_are_applied_before_it_is_announced() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let project = world.project.to_string();
+    let rules = rules_for_every_new(&world.pool, &project, "OnCallDutyPolicy").await?;
+    let label = rules.label.clone().ok_or("no label")?;
+    let label_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1::uuid"#)
+            .bind(&label)
+            .fetch_one(&world.pool)
+            .await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary" }),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        ruled(&world.pool, "OnCallDutyPolicy", &policy).await?,
+        took(&rules)
+    );
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+           WHERE "onCallDutyPolicyId" = $1::uuid
+             AND "onCallDutyPolicyFeedEventType" = 'OnCallDutyPolicyCreated'"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&label_name), "{said:?}");
     Ok(())
 }

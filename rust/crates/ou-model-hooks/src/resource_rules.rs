@@ -2214,10 +2214,14 @@ pub async fn run_resource_pass(
 // A resource just created
 // ============================================================================
 
-/// The kinds whose own hooks apply their rules as one is created, with an engine of their own:
-/// a data asset's and a data store's (`ou-domain-platform`'s `security_data_hooks`), a data
-/// pipeline's ([`crate::data_pipeline_owner_rules`]).
-pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 3] = ["DataAsset", "DataPipeline", "DataStore"];
+/// The kinds whose own hooks apply their rules as one is created: a data asset's and a data
+/// store's with an engine of their own (`ou-domain-platform`'s `security_data_hooks`), a data
+/// pipeline's too ([`crate::data_pipeline_owner_rules`]), and an on-call policy's with this one
+/// ([`apply_rules_to_new_resource`]), from its own hooks (`ou-domain-incidents`) between holding
+/// its announcement and writing its "On-Call Policy Created" entry, which names the labels they
+/// add, as `OnCallDutyPolicyService.onCreateSuccess` ran them.
+pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 4] =
+    ["DataAsset", "DataPipeline", "DataStore", "OnCallDutyPolicy"];
 
 /// The kind of resource kept in `table`, when this engine applies its rules.
 pub fn ruled_resource(table: &str) -> Option<&'static RuledResource> {
@@ -2746,12 +2750,15 @@ mod tests {
         );
     }
 
-    /// The rules applied as a resource is created are this engine's for every kind but the
-    /// three whose own hooks apply theirs, and a monitor's run before what reads its labels.
+    /// The rules applied as a resource is created are this engine's hooks' for every kind but
+    /// those whose own hooks apply theirs, and a monitor's run before what reads its labels.
     #[test]
-    fn every_kind_but_three_is_ruled_on_create_by_this_engine() {
+    fn every_kind_but_four_is_ruled_on_create_by_these_hooks() {
         let ruled: Vec<&str> = kinds_ruled_on_create().map(|kind| kind.table).collect();
-        assert_eq!(ruled.len(), RULED_RESOURCES.len() - 3);
+        assert_eq!(
+            ruled.len(),
+            RULED_RESOURCES.len() - RULES_APPLIED_BY_THEIR_OWN_HOOKS.len()
+        );
         for own in RULES_APPLIED_BY_THEIR_OWN_HOOKS {
             assert!(ruled_resource(own).is_some(), "{own}");
             assert!(!ruled.contains(&own), "{own}");
