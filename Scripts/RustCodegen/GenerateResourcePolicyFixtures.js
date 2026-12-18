@@ -59,12 +59,14 @@ const POLICY_DIR = path.join(
 const ResourceCommandPolicy = require(
   path.join(POLICY_DIR, "ResourceCommandPolicy.ts"),
 ).default;
-const {
-  tokenizeResourceCommand,
-  renderResourceDisplayCommand,
-} = require(path.join(POLICY_DIR, "ResourceCommandPolicyCore.ts"));
+const { tokenizeResourceCommand, renderResourceDisplayCommand } = require(
+  path.join(POLICY_DIR, "ResourceCommandPolicyCore.ts"),
+);
 const { AI_RESOURCE_TYPE_INFO } = require(
-  path.join(REPO_ROOT, "packages/Common/Types/ResourceAiAgent/AiResourceType.ts"),
+  path.join(
+    REPO_ROOT,
+    "packages/Common/Types/ResourceAiAgent/AiResourceType.ts",
+  ),
 );
 
 /*
@@ -373,7 +375,10 @@ for (const tool of TOOLS) {
   ].join("\n");
 
   fs.mkdirSync(FIXTURES_DIR, { recursive: true });
-  fs.writeFileSync(path.join(FIXTURES_DIR, `${tool.name}.json`), `${fixture}\n`);
+  fs.writeFileSync(
+    path.join(FIXTURES_DIR, `${tool.name}.json`),
+    `${fixture}\n`,
+  );
   process.stdout.write(
     `${tool.name}: ${cases.length} commands, ${argvCases.length} argvs\n`,
   );
