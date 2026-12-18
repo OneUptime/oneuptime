@@ -29,7 +29,6 @@ const DEFAULT_METRIC_RETENTION_DAYS: i64 = 15;
 const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
 const RELATIONSHIP_TTL_DAYS: i64 = 30;
 const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: i64 = 15;
-const MERGE_BACK_SPLITS_MIGRATION_NAME: &str = "MergeBackExceptionsSplitByFailedLookups";
 const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
 const RECORDING_RULE_MAX_SERIES_PER_MINUTE: usize = 1000;
@@ -116,9 +115,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             }
             "TelemetryException:RetireFormerFingerprints" => {
                 retire_former_fingerprints(&self.deps, &ctx.deadline).await?
-            }
-            "TelemetryException:MergeBackExceptionsSplitByFailedLookups" => {
-                merge_back_split_exceptions(&self.deps, &ctx.deadline).await?
             }
             "TelemetryException:SendAssignedNotification" => {
                 send_assigned_exception_notifications(&self.deps, &ctx.deadline).await?
@@ -912,47 +908,6 @@ async fn retire_former_fingerprints(
     }
 
     Ok(total_retired)
-}
-
-/// `TelemetryException:MergeBackExceptionsSplitByFailedLookups` (`run_on_startup: true`):
-/// `#14397` Findings 5 & 6 — `splitFromTelemetryExceptionId` marks exceptions a scrub
-/// rule split so the Dashboard can offer a manual merge ("only a person merges").
-/// Automatically merging every row with `splitFromTelemetryExceptionId` destroys user
-/// unmerges and drops occurrence counts; keep only the `"DataMigrations"` marker.
-async fn merge_back_split_exceptions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let already_done: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "DataMigrations"
-               WHERE "name" = $1
-                 AND "executed" = TRUE
-                 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(MERGE_BACK_SPLITS_MIGRATION_NAME)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if !already_done {
-        sqlx::query(
-            r#"INSERT INTO "DataMigrations"
-               ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-               VALUES ($1, NOW(), NOW(), 1, $2, TRUE, NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(MERGE_BACK_SPLITS_MIGRATION_NAME)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(0)
 }
 
 /// Dispatches multi-channel exception assignment notifications via
