@@ -47,6 +47,7 @@ fn fake_cloud(
             transport,
             // 2015-08-30T12:36:00Z, so a signature is the same every run.
             now_ms: Arc::new(|| 1_440_938_160_000),
+            sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
         },
     }
@@ -418,8 +419,6 @@ async fn a_cloud_agent_sends_nothing_for_a_read_nor_a_change_it_does_not_carry_y
             "00000000-0000-4000-8000-000000000001",
             vec![
                 "cloud read-logs /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Web/sites/web",
-                "cloud dry-run reboot-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
-                "cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
             ],
         ),
         (
@@ -794,5 +793,211 @@ fn a_cloud_agent_never_changes_what_its_setup_command_made() -> TestResult {
         prepare_refusal(&cfg, &env, &elsewhere).as_deref(),
         Some("Refused by the Cloud AI agent: arn:aws:ecs:us-east-1:210987654321:service/prod/web is in AWS account 210987654321, and this agent acts in account 123456789012 only.")
     );
+    Ok(())
+}
+
+const AZURE_SUBSCRIPTION: &str = "00000000-0000-4000-8000-000000000001";
+const AZURE_VM: &str = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1";
+
+/// A fake Azure: IMDS hands a token of the identity asked for, ARM answers the VM `vm-1`
+/// (running), takes its deallocate as an operation, and answers the operation with `operation`.
+fn fake_azure(operation: &'static str, poll_url: &'static str) -> FakeCloud {
+    fake_cloud(move |request| {
+        if request.url.starts_with("http://169.254.169.254/") {
+            let token = if request.url.contains("msi_res_id=") {
+                "write.token.w"
+            } else {
+                "own.token.o"
+            };
+            return answer(
+                200,
+                &format!("{{\"access_token\":\"{token}\",\"expires_in\":\"3599\"}}"),
+                &[],
+            );
+        }
+        let path = request.url.split('?').next().unwrap_or_default();
+        match (request.method, path) {
+            (http::CloudHttpMethod::Get, "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1") => answer(
+                200,
+                "{\"name\":\"vm-1\",\"tags\":{\"team\":\"ops\"},\"properties\":{\"instanceView\":{\"statuses\":[{\"code\":\"ProvisioningState/succeeded\"},{\"code\":\"PowerState/running\"}]}}}",
+                &[],
+            ),
+            (http::CloudHttpMethod::Post, _) => answer(
+                202,
+                "",
+                &[("azure-asyncoperation", poll_url), ("retry-after", "1")],
+            ),
+            (http::CloudHttpMethod::Get, _) => answer(200, operation, &[]),
+            _ => answer(404, "{}", &[]),
+        }
+    })
+}
+
+#[tokio::test]
+async fn an_azure_change_follows_its_operation_to_the_end_and_says_how_to_undo_it() -> TestResult {
+    let env = EnvSource::from_pairs([("ONEUPTIME_AI_ALLOW_WRITES", "true")]);
+    let poll = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/providers/Microsoft.Compute/locations/eastus/operations/op-1?api-version=2024-07-01";
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud stop-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    let lines: Vec<&str> = result.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "oneuptime-replaced-value: {\"state\":\"running\"}",
+            "Virtual machine vm-1 (resource group prod): running \u{2192} deallocated (deallocated: its compute is released and no longer billed).",
+            "API call: Microsoft.Compute/virtualMachines deallocate (POST deallocate), as the managed identity of the machine it runs on (IMDS), system-assigned.",
+            "Azure carried the change out (its operation succeeded).",
+            "To undo it: cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/prod/providers/microsoft.compute/virtualmachines/vm-1",
+        ]
+    );
+    let sent = cloud.sent.lock().clone();
+    let calls: Vec<String> = sent
+        .iter()
+        .map(|request| {
+            format!(
+                "{} {}",
+                request.method.as_str(),
+                request.url.split('?').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "GET http://169.254.169.254/metadata/identity/oauth2/token".to_string(),
+            format!("GET https://management.azure.com{AZURE_VM}"),
+            format!("POST https://management.azure.com{AZURE_VM}/deallocate"),
+            "GET https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/providers/Microsoft.Compute/locations/eastus/operations/op-1".to_string(),
+        ]
+    );
+    assert!(
+        sent[1]
+            .url
+            .ends_with("?api-version=2024-07-01&%24expand=instanceView"),
+        "{}",
+        sent[1].url
+    );
+    assert_eq!(sent[2].header("Authorization"), Some("Bearer own.token.o"));
+
+    // The operation failed: the change ran, and did not work.
+    let cloud = fake_azure(
+        "{\"status\":\"Failed\",\"error\":{\"message\":\"the VM is locked\"}}",
+        poll,
+    );
+    let failed = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(!failed.success);
+    assert_eq!(failed.exit_code, 1);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "Exit code 1: Azure accepted the change, then its operation failed: the VM is locked."
+        )
+    );
+    assert!(
+        failed.stdout.starts_with("oneuptime-replaced-value: {}\n"),
+        "{}",
+        failed.stdout
+    );
+
+    // An operation URL that is not Azure Resource Manager is never followed.
+    let cloud = fake_azure(
+        "{\"status\":\"Succeeded\"}",
+        "https://203.0.113.9/operations/op-1",
+    );
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(result.stdout.contains("Azure accepted the change; the agent could not follow it (Azure pointed the agent at https://203.0.113.9, which is not Azure Resource Manager, so the agent did not follow it.)."), "{}", result.stdout);
+    assert!(!cloud
+        .sent
+        .lock()
+        .iter()
+        .any(|request| request.url.contains("203.0.113.9")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_azure_change_runs_as_the_write_identity_and_its_dry_run_as_the_agents_own() -> TestResult
+{
+    let identity = format!("/subscriptions/{AZURE_SUBSCRIPTION}/resourceGroups/oneuptime-ai-agent/providers/Microsoft.ManagedIdentity/userAssignedIdentities/oneuptime-ai-agent-write");
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+        ("ONEUPTIME_AI_AZURE_WRITE_IDENTITY", identity.as_str()),
+    ]);
+    let poll = "https://management.azure.com/operations/op-2";
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(
+        result
+            .stdout
+            .contains("as the write identity oneuptime-ai-agent-write, signed in for this change."),
+        "{}",
+        result.stdout
+    );
+    let sent = cloud.sent.lock().clone();
+    assert!(sent[0].url.contains("&msi_res_id="), "{}", sent[0].url);
+    assert!(sent
+        .iter()
+        .skip(1)
+        .all(|request| request.header("Authorization") == Some("Bearer write.token.w")));
+
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let dry = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud dry-run start-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(dry.success, "{dry:?}");
+    assert!(dry.stdout.starts_with("oneuptime-dry-run: {\"verdict\":\"would-be-refused\"}\nDry run: nothing was changed. cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/prod/providers/microsoft.compute/virtualmachines/vm-1 would be refused: the virtual machine vm-1 is running, and cloud start-instance needs it deallocated or stopped."), "{}", dry.stdout);
+    let sent = cloud.sent.lock().clone();
+    // Its own identity's token, a read, and no change call.
+    assert!(!sent
+        .iter()
+        .any(|request| request.url.contains("msi_res_id=")));
+    assert!(!sent
+        .iter()
+        .any(|request| request.method == http::CloudHttpMethod::Post));
     Ok(())
 }

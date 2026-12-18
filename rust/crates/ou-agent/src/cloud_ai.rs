@@ -17,6 +17,7 @@
 pub mod aws;
 pub mod aws_change;
 pub mod azure;
+pub mod azure_change;
 pub mod gcp;
 pub mod http;
 pub mod run;
@@ -113,7 +114,7 @@ pub fn prepare(guarded: &GuardedCommand) -> Result<ParsedCloudCommand, String> {
 
 /// Whether the agent carries the calls of this cloud's dry runs and changes.
 fn carries_changes(provider: CloudProvider) -> bool {
-    provider == CloudProvider::Aws
+    matches!(provider, CloudProvider::Aws | CloudProvider::Azure)
 }
 
 /// Why the agent refuses a cloud command every guard check allowed, or `None` when it may run
@@ -597,6 +598,7 @@ fn runtime_of(config: &ResourceAiConfig, transport: CloudTransport) -> CloudRunt
     CloudRuntime {
         transport,
         now_ms: Arc::new(system_now_ms),
+        sleep: run::tokio_sleep(),
         user_agent: format!(
             "{USER_AGENT_PREFIX}{}",
             if version.is_empty() { "dev" } else { version }
@@ -611,13 +613,38 @@ fn random_id() -> String {
 
 /// The change this run is, carried out on its cloud (`change`).
 async fn change(
-    run: &mut CloudCommandRun,
+    config: &ResourceAiConfig,
     env: &EnvSource,
+    guarded: &GuardedCommand,
+    run: &mut CloudCommandRun,
     account: &str,
 ) -> Result<run::CloudChangeOutcome, CloudError> {
     match run.command.provider {
         CloudProvider::Aws => {
             aws_change::AwsChange::new(run, env, account, &random_id())?
+                .run()
+                .await
+        }
+        CloudProvider::Azure => {
+            // The write scope of a second target a change must touch (an Azure SQL failover
+            // group's other side): the same rule the guard applied to the one the command names
+            // (`checkSecondTarget`).
+            let protected =
+                merge_targets(&[&config.protected_targets, &protected_targets(config, env)]);
+            let check_target = |target: &str| {
+                let mut result = guarded.policy.clone();
+                result.targets = vec![target.to_string()];
+                ou_resource_policy::get_write_scope_refusal(
+                    &result,
+                    config.allow_writes,
+                    &config.write_targets,
+                    &protected,
+                    guarded.resource_type,
+                )
+                .map(|refusal| sentence(&refusal))
+            };
+            azure_change::AzureChange::new(run, env, account, &check_target)
+                .await?
                 .run()
                 .await
         }
@@ -718,7 +745,7 @@ async fn dry_run(
         guarded.timeout_in_ms,
         true,
     );
-    match change(&mut run, env, account).await {
+    match change(config, env, guarded, &mut run, account).await {
         Err(CloudError::DryRunStop(replaced)) => finish(
             guarded.resource_type,
             true,
@@ -796,7 +823,7 @@ pub async fn execute_with(
         false,
     );
     if is_cloud_change_operation(run.command.operation) {
-        let outcome = change(&mut run, env, &account).await;
+        let outcome = change(config, env, guarded, &mut run, &account).await;
         return match outcome {
             Ok(outcome) => {
                 let replaced = run.replaced.clone().unwrap_or_default();
