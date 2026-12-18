@@ -30,8 +30,8 @@ use ou_db_pg::workspace_messaging::{
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_db_pg::{
-    find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, CreateBy, DbError, InteractionProps, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::security_case_notifications::SECURITY_CASE_NOTIFICATION_JOB;
@@ -39,6 +39,9 @@ use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityData
 use ou_domain_security::executors::NO_RUN_MESSAGE;
 use ou_domain_security::playbook::engine::{
     INTERRUPTED_MESSAGE, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB,
+};
+use ou_domain_security::playbook::run_hooks::{
+    start_ai_step_run, start_one_step_run, AiStepRunRequest, OneStepRunRequest,
 };
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -2268,5 +2271,253 @@ async fn post_a_status_page_announcement_posts_it_on_the_pages_the_step_names() 
         error.as_deref(),
         Some("Step 1 (Post a status page announcement) failed: None of the status pages this step posts on exists any more. Pick the pages again on the playbook.")
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Runs of one step: a person's or a policy's from a case, and OneUptime AI's
+// ---------------------------------------------------------------------------------------
+
+impl World {
+    /// The runs of the case with no playbook: their trigger, who started them and their status.
+    async fn runs_without_playbook(&self) -> TestResult<Vec<(String, Option<Uuid>, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "trigger", "triggeredByUserId", "status" FROM "SecurityPlaybookRun"
+               WHERE "securityCaseId" = $1 AND "securityPlaybookId" IS NULL ORDER BY "createdAt""#,
+        )
+        .bind(self.case)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    fn one_step(
+        &self,
+        user: Option<Uuid>,
+        policy: Option<Uuid>,
+        targets: Vec<Value>,
+    ) -> OneStepRunRequest {
+        OneStepRunRequest {
+            project_id: self.project,
+            security_case_id: self.case,
+            user_id: user,
+            automatic_response_policy_id: policy,
+            policy_name: Some("Scanners".to_string()),
+            step: json!({ "id": "block", "action": "Block Address", "config": {} }),
+            targets,
+        }
+    }
+}
+
+fn address(value: &str) -> Value {
+    json!({ "type": "IP Address", "value": value, "reason": "On the Case", "state": "Proposed" })
+}
+
+/// A one-step run is asked for by a person or by an automatic response policy - never by neither
+/// nor both - names its case and acts on something; a refused run writes nothing. A valid one is
+/// stored as its starter asked, queued and handed to the worker; the same block on the same
+/// address while it waits is refused.
+#[tokio::test]
+async fn a_one_step_run_is_refused_unless_it_is_one_a_person_or_policy_may_start() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let refused = |result: Result<_, DbError>| match result {
+        Err(DbError::BadData(message)) => message,
+        other => format!("not refused: {:?}", other.map(|_| ())),
+    };
+
+    assert_eq!(
+        refused(
+            start_one_step_run(
+                &w.service,
+                &w.one_step(None, None, vec![address("203.0.113.9")])
+            )
+            .await
+        ),
+        "A one-step run is asked for by a person or by an automatic response policy."
+    );
+    assert_eq!(
+        refused(
+            start_one_step_run(
+                &w.service,
+                &w.one_step(
+                    Some(w.ana),
+                    Some(Uuid::new_v4()),
+                    vec![address("203.0.113.9")]
+                )
+            )
+            .await
+        ),
+        "A one-step run is asked for by a person or by an automatic response policy."
+    );
+    assert_eq!(
+        refused(start_one_step_run(&w.service, &w.one_step(Some(w.ana), None, Vec::new())).await),
+        "A one-step run needs one step of an action it can take, and what it acts on."
+    );
+    let mut note = w.one_step(Some(w.ana), None, vec![address("203.0.113.9")]);
+    note.step = json!({ "id": "note", "action": "Add Case Note", "config": { "note": "x" } });
+    assert_eq!(
+        refused(start_one_step_run(&w.service, &note).await),
+        "\"Add Case Note\" cannot be run on its own from a case."
+    );
+    // Marked as a one-step run, but naming no case: refused by the run's own rules.
+    let mut no_case = CreateBy::new(
+        Map::from_iter([
+            ("projectId".to_string(), json!(w.project)),
+            (
+                "steps".to_string(),
+                json!([{ "id": "block", "action": "Block Address", "config": {} }]),
+            ),
+        ]),
+        InteractionProps::root(),
+    );
+    no_case
+        .misc_data_props
+        .insert("securityPlaybookOneStepRun".to_string(), json!(true));
+    let runs = find_table("SecurityPlaybookRun").ok_or("SecurityPlaybookRun")?;
+    assert_eq!(
+        refused(w.service.create_with(runs, no_case).await.map(|_| ())),
+        "A one-step run names its case."
+    );
+    assert!(
+        w.runs_without_playbook().await?.is_empty(),
+        "a refused run writes nothing"
+    );
+    assert!(w.queued(RUN_PLAYBOOK_JOB).await?.is_empty());
+
+    // Ana blocks the address from the case: stored as hers, queued and handed to the worker.
+    start_one_step_run(
+        &w.service,
+        &w.one_step(Some(w.ana), None, vec![address("203.0.113.9")]),
+    )
+    .await?;
+    assert_eq!(
+        w.runs_without_playbook().await?,
+        [("Manual".to_string(), Some(w.ana), "Queued".to_string())]
+    );
+    assert_eq!(w.queued(RUN_PLAYBOOK_JOB).await?.len(), 1);
+    let (name, results): (String, Value) = sqlx::query_as(
+        r#"SELECT "playbookName", "stepResults" FROM "SecurityPlaybookRun"
+           WHERE "securityCaseId" = $1 AND "securityPlaybookId" IS NULL"#,
+    )
+    .bind(w.case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(name, "Block the address");
+    assert_eq!(results[0]["targets"][0]["value"], json!("203.0.113.9"));
+
+    // A policy's block of the same address while hers waits: refused, saying for what.
+    assert_eq!(
+        refused(
+            start_one_step_run(
+                &w.service,
+                &w.one_step(None, Some(Uuid::new_v4()), vec![address("203.0.113.9")])
+            )
+            .await
+        ),
+        "Block the address is already waiting or running for 203.0.113.9 on this case. Wait for it to finish, or cancel it first."
+    );
+    assert_eq!(w.runs_without_playbook().await?.len(), 1);
+    Ok(())
+}
+
+/// OneUptime AI's run is one step of an action it takes, on the case it names, once at a time; a
+/// refused run writes nothing, and a valid one is stored as OneUptime AI's and queued.
+#[tokio::test]
+async fn oneuptime_ai_s_run_is_one_step_of_an_action_it_takes_once_at_a_time() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let refused = |result: Result<_, DbError>| match result {
+        Err(DbError::BadData(message)) => message,
+        other => format!("not refused: {:?}", other.map(|_| ())),
+    };
+    let step = |action: &str, config: Value| AiStepRunRequest {
+        project_id: w.project,
+        security_case_id: w.case,
+        step: json!({ "id": "ai", "action": action, "config": config }),
+        targets: None,
+    };
+
+    assert_eq!(
+        refused(
+            start_ai_step_run(
+                &w.service,
+                &step("Email People", json!({ "userIds": [w.ben.to_string()] }))
+            )
+            .await
+        ),
+        "\"Email People\" is not an action OneUptime AI runs on a case."
+    );
+    let runs = find_table("SecurityPlaybookRun").ok_or("SecurityPlaybookRun")?;
+    let marked = |data: Vec<(&str, Value)>| {
+        let mut create_by = CreateBy::new(
+            data.into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect(),
+            InteractionProps::root(),
+        );
+        create_by
+            .misc_data_props
+            .insert("securityPlaybookAiStepRun".to_string(), json!(true));
+        create_by
+    };
+    let priority =
+        json!({ "id": "ai", "action": "Set Case Priority", "config": { "priorityId": w.high } });
+    assert_eq!(
+        refused(
+            w.service
+                .create_with(
+                    runs,
+                    marked(vec![
+                        ("projectId", json!(w.project)),
+                        ("steps", json!([priority]))
+                    ])
+                )
+                .await
+                .map(|_| ())
+        ),
+        "OneUptime AI's step names its case."
+    );
+    assert_eq!(
+        refused(
+            w.service
+                .create_with(
+                    runs,
+                    marked(vec![
+                        ("projectId", json!(w.project)),
+                        ("securityCaseId", json!(w.case)),
+                        ("steps", json!([priority, priority])),
+                    ])
+                )
+                .await
+                .map(|_| ())
+        ),
+        "OneUptime AI's run is one step of an action it takes."
+    );
+    assert!(
+        w.runs_without_playbook().await?.is_empty(),
+        "a refused run writes nothing"
+    );
+
+    start_ai_step_run(
+        &w.service,
+        &step("Set Case Priority", json!({ "priorityId": w.high })),
+    )
+    .await?;
+    assert_eq!(
+        w.runs_without_playbook().await?,
+        [("OneUptime AI".to_string(), None, "Queued".to_string())]
+    );
+    assert_eq!(w.queued(RUN_PLAYBOOK_JOB).await?.len(), 1);
+    assert_eq!(
+        refused(
+            start_ai_step_run(
+                &w.service,
+                &step("Set Case Priority", json!({ "priorityId": w.high }))
+            )
+            .await
+        ),
+        "OneUptime AI's Set the priority is already waiting or running on this case."
+    );
+    assert_eq!(w.runs_without_playbook().await?.len(), 1);
     Ok(())
 }
