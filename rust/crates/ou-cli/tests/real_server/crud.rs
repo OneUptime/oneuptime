@@ -632,28 +632,54 @@ async fn create_and_update_turn_email_flags_into_user_ids() -> TestResult {
         1
     );
 
-    // An update: the address becomes the ID, and nothing else is said.
+    // An update: each address becomes its ID, and nothing else is said. Bob is away now, and
+    // Ada covers for him.
     let out = server
         .cli(&[
             "user-override",
             "update",
             &id,
+            "--override-user-email",
+            "bob@example.com",
             "--route-alerts-to-user-email",
             "ada@example.com",
         ])
         .await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
     assert_eq!(out.stderr, "");
+    let updates = format!("/api/on-call-duty-policy-user-override/{id}/");
     assert_eq!(
-        server.bodies(
-            "PUT",
-            &format!("/api/on-call-duty-policy-user-override/{id}/")
-        ),
-        [json!({ "data": { "routeAlertsToUserId": ADA_ID } })]
+        server.bodies("PUT", &updates),
+        [json!({ "data": { "overrideUserId": BOB_ID, "routeAlertsToUserId": ADA_ID } })]
     );
     assert_eq!(
         server.texts(PEOPLE, &id).await?,
-        [format!("{ADA_ID} {ADA_ID}")]
+        [format!("{BOB_ID} {ADA_ID}")]
+    );
+
+    // An update that has the person away cover for themselves: OneUptime's refusal, as Node
+    // gave it, and the override is left as it was.
+    let out = server
+        .cli(&[
+            "user-override",
+            "update",
+            &id,
+            "--route-alerts-to-user-email",
+            "bob@example.com",
+        ])
+        .await;
+    assert_refused(
+        &out,
+        CliExitCode::GeneralError,
+        "API error (400): The person who is away cannot cover for themselves. Pick someone else to cover, or nobody, to skip them in the rotation.\n`oneuptime user-override fields` lists every field, and the flag that sets it.",
+    );
+    assert_eq!(
+        server.bodies("PUT", &updates).last(),
+        Some(&json!({ "data": { "routeAlertsToUserId": BOB_ID } }))
+    );
+    assert_eq!(
+        server.texts(PEOPLE, &id).await?,
+        [format!("{BOB_ID} {ADA_ID}")]
     );
     Ok(())
 }
