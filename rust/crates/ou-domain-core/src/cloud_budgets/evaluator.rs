@@ -33,7 +33,6 @@ use super::notices::{
     budget_link, find_left_part_way, give_up, plan, take_up, tell, threshold_of_occurrence,
     who_can_read, Delivery, NoticeFacts,
 };
-use super::rotation::{order_for_rotation, read_cursor, RotationRun};
 use super::rules::{read_rules, Facts};
 use super::spend_reader::{history_window, ScopeRead};
 use super::summaries::{anomaly_days, compute_spend, AccountSummary, CostSummary};
@@ -48,6 +47,7 @@ use ou_db_pg::{DbError, InteractionProps};
 use ou_model_hooks::budgets::read_cloud_budget_thresholds;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -539,7 +539,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The enabled budgets, the newest first, as Node's `findBy` reads them; the run visits
-    /// them in its own order ([`super::rotation`]).
+    /// them in its own order ([`ou_workers::rotation`]).
     pub async fn enabled_budgets(&self) -> Result<Vec<Budget>, sqlx::Error> {
         let sql = format!(
             r#"{BUDGET_SELECT}
