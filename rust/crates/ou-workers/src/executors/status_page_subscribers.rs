@@ -61,6 +61,7 @@ use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_markdown::fit::convert_markdown_tables_for_slack;
 use ou_model_hooks::subscriber_templates::{fill_placeholders, is_custom_field_variable};
+use ou_notifications::custom_channel::allows_private_network_webhooks;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_settings::EmailServer;
@@ -3174,10 +3175,11 @@ async fn deliver_event_to_subscribers(
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_SEND_CONCURRENCY);
 
-    let allow_private_team_webhooks = deps
-        .env
-        .get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let allow_private_team_webhooks = allows_private_network_webhooks(
+        deps.env
+            .get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+            .as_deref(),
+    );
 
     let slack_client = SlackClient::new("https://slack.com/api", true);
     let teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true);

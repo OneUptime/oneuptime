@@ -212,6 +212,61 @@ fn is_fix_of(alias: &str, problem: &Problem) -> String {
     format!(r#"({record} AND ("{alias}"."codeFixTaskType" = ANY($3){unnamed}))"#)
 }
 
+/// The turn on its way of a fix of a problem (`findTurn`): its id, the task it is a turn of,
+/// and who asked for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnOnItsWay {
+    /// The turn.
+    pub turn_id: Uuid,
+    /// Its task, for a later turn: the first turn's id.
+    pub code_task_id: Option<Uuid>,
+    /// The person who asked for it: none when OneUptime AI did on its own.
+    pub user_id: Option<Uuid>,
+}
+
+impl TurnOnItsWay {
+    /// The task a page links to (`taskIdOf`): its own id for a first turn.
+    pub fn task_id(&self) -> Uuid {
+        self.code_task_id.unwrap_or(self.turn_id)
+    }
+}
+
+impl Problem {
+    /// A fix of an incident or of an alert with this recipe (`ofSubject`): none for both or
+    /// neither.
+    pub fn of_subject(
+        task_type: CodeFixTaskType,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    ) -> Option<Self> {
+        let record = match (incident_id, alert_id) {
+            (Some(id), None) => Record::Column("triggeredByIncidentId", id),
+            (None, Some(id)) => Record::Column("triggeredByAlertId", id),
+            _ => return None,
+        };
+        Some(Self {
+            record,
+            task_types: vec![task_type],
+        })
+    }
+
+    /// A performance fix of a trace (`ofTrace`).
+    pub fn of_trace(trace_id: &str) -> Self {
+        Self {
+            record: Record::Context(json!({ "traceId": trace_id })),
+            task_types: vec![CodeFixTaskType::FixPerformance],
+        }
+    }
+
+    /// A logging or tracing improvement of a service (`ofService`).
+    pub fn of_service(task_type: CodeFixTaskType, telemetry_service_id: &str) -> Self {
+        Self {
+            record: Record::Context(json!({ "telemetryServiceId": telemetry_service_id })),
+            task_types: vec![task_type],
+        }
+    }
+}
+
 /// Whether a fix of the problem is on its way in the project (`findTurn`): a turn queued or
 /// running of a task that is a fix of it, a reply in Code included.
 pub async fn is_on_its_way(
@@ -219,6 +274,18 @@ pub async fn is_on_its_way(
     project_id: Uuid,
     problem: &Problem,
 ) -> Result<bool, sqlx::Error> {
+    Ok(find_turn_on_its_way(connection, project_id, problem)
+        .await?
+        .is_some())
+}
+
+/// The newest turn queued or running of a task that is a fix of the problem
+/// (`findTurn`), a reply in Code included; none while no fix of it is on its way.
+pub async fn find_turn_on_its_way(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+    problem: &Problem,
+) -> Result<Option<TurnOnItsWay>, sqlx::Error> {
     let terminal: Vec<String> = TERMINAL_STATUSES.iter().map(ToString::to_string).collect();
     let recipes: Vec<String> = problem
         .task_types
@@ -226,33 +293,39 @@ pub async fn is_on_its_way(
         .map(|recipe| recipe.as_str().to_string())
         .collect();
     let sql = format!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "AIRun" AS "turn"
-               LEFT JOIN "AIRun" AS "task"
-                 ON "task"."_id" = "turn"."codeTaskId" AND "task"."projectId" = $1
-                    AND "task"."runType" = 'CodeFix' AND "task"."codeTaskId" IS NULL
-                    AND "task"."deletedAt" IS NULL
-               WHERE "turn"."projectId" = $1 AND "turn"."runType" = 'CodeFix'
-                 AND "turn"."deletedAt" IS NULL AND "turn"."status" <> ALL($2)
-                 AND ({} OR {})
-           )"#,
+        r#"SELECT "turn"."_id", "turn"."codeTaskId", "turn"."userId"
+           FROM "AIRun" AS "turn"
+           LEFT JOIN "AIRun" AS "task"
+             ON "task"."_id" = "turn"."codeTaskId" AND "task"."projectId" = $1
+                AND "task"."runType" = 'CodeFix' AND "task"."codeTaskId" IS NULL
+                AND "task"."deletedAt" IS NULL
+           WHERE "turn"."projectId" = $1 AND "turn"."runType" = 'CodeFix'
+             AND "turn"."deletedAt" IS NULL AND "turn"."status" <> ALL($2)
+             AND ({} OR {})
+           ORDER BY "turn"."createdAt" DESC, "turn"."_id" ASC
+           LIMIT 1"#,
         is_fix_of("turn", problem),
         is_fix_of("task", problem)
     );
     // Every value is bound: only the problem's own column is written in.
-    let query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    let query = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<Uuid>)>(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(terminal)
         .bind(recipes);
-    match &problem.record {
+    let found = match &problem.record {
         Record::Column(_, id) => query.bind(*id),
         Record::Context(context) => query.bind(context.clone()),
         Record::ContextInRepository(context, repository_id) => {
             query.bind(context.clone()).bind(*repository_id)
         }
     }
-    .fetch_one(connection)
-    .await
+    .fetch_optional(connection)
+    .await?;
+    Ok(found.map(|(turn_id, code_task_id, user_id)| TurnOnItsWay {
+        turn_id,
+        code_task_id,
+        user_id,
+    }))
 }
 
 impl Problem {

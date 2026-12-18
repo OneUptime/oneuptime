@@ -202,6 +202,11 @@ async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult 
             .count(),
         1
     );
+    // Without Valkey, each still mounts, with a cache of this process's own.
+    saas.datastores.cache = None;
+    let routers = module.routers(&saas.context());
+    assert_eq!(routers.len(), ENTERPRISE_ROUTERS.len());
+    assert!(routers.iter().all(|router| router.router.is_ok()));
 
     // BILLING_ENABLED is exactly `true`, as Node reads it.
     let spelled = Parts::new(&[("BILLING_ENABLED", "True")]).await?;
