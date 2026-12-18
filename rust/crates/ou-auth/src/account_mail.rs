@@ -102,6 +102,12 @@ pub enum ExtendedAccountMailKind {
     PrivateUserForgotPassword,
     /// `SsoSignInLinks`: emailed list of project SSO sign-in links (#13904).
     SsoSignInLinks,
+    /// `StatusPageWelcomeEmail`: the invitation a private user the team adds to a status page is
+    /// emailed, with the link that sets their first password, the page's logo and SMTP server.
+    StatusPageInvitation,
+    /// `PrivateUserInvitation`: the invitation a private user the team adds to a dashboard or a
+    /// form is emailed, with the link that sets their first password.
+    PrivateUserInvitation,
 }
 
 /// Status-page email branding and custom SMTP routing metadata (`#13939`).

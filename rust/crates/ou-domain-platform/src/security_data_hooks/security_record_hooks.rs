@@ -12,8 +12,6 @@
 //! - `SecurityBlockCloudWaf` (`SecurityBlockCloudWafService.ts`):
 //!   resolves `cloudResourceId` -> `CloudResource` to fill `cloudConnectionId`,
 //!   `cloudProvider`, `wafId`, `name`, `region`, and defaults `clientAddress`/`status`.
-//! - `SecurityHunt` (`SecurityHuntService.ts`):
-//!   computes `nextRunAt` from the hunt's schedule on create and update.
 //!
 //! A `SecurityPlaybookRun`'s hooks are `ou-domain-security`'s, with the engine that runs it.
 
@@ -24,7 +22,6 @@ use super::common::{
 use super::network_address_block::parse as parse_address_block;
 use super::security_blocklist_jobs::queue_reconcile;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
@@ -806,115 +803,5 @@ impl ModelHooks for SecurityBlockCloudWafHooks {
             .await;
         }
         Ok(created)
-    }
-}
-
-// ============================================================================
-// SecurityHunt Hooks (SecurityHuntService.ts, #14474 Finding 5)
-// ============================================================================
-
-/// Computes the next run timestamp for a `SecurityHunt` schedule (`Manual`, `Hourly`,
-/// `EverySixHours`, `Daily`, `Weekly`, or human-readable equivalents).
-pub fn compute_next_hunt_run_at(schedule: &str, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    match schedule.trim() {
-        "" | "Manual" | "None" | "Never" | "Off" => None,
-        "Every 15 Minutes" | "EveryFifteenMinutes" => Some(from + Duration::minutes(15)),
-        "Hourly" | "Every Hour" | "EveryHour" => Some(from + Duration::hours(1)),
-        "Every 6 Hours" | "EverySixHours" => Some(from + Duration::hours(6)),
-        "Every 12 Hours" | "EveryTwelveHours" => Some(from + Duration::hours(12)),
-        "Daily" | "Every Day" | "EveryDay" => Some(from + Duration::days(1)),
-        "Weekly" | "Every Week" | "EveryWeek" => Some(from + Duration::days(7)),
-        _ => Some(from + Duration::hours(1)),
-    }
-}
-
-/// Model hooks for `SecurityHunt` (`#14474` Finding 5): sets `nextRunAt` on create and
-/// schedule updates so scheduled hunts actually become due.
-#[derive(Debug, Clone, Default)]
-pub struct SecurityHuntHooks;
-
-#[derive(Debug)]
-struct HuntScheduleCarry {
-    next_run_at: Option<DateTime<Utc>>,
-    searched_up_to_at: Option<DateTime<Utc>>,
-}
-
-#[async_trait]
-impl ModelHooks for SecurityHuntHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let schedule = truthy_text_of(&create_by.data, "schedule")
-            .unwrap_or("Manual")
-            .to_string();
-        create_by
-            .data
-            .entry("schedule".to_string())
-            .or_insert_with(|| Value::String(schedule.clone()));
-        create_by
-            .data
-            .entry("timeRange".to_string())
-            .or_insert_with(|| json!("Last 24 Hours"));
-
-        let current_now = now();
-        let next_run_at = compute_next_hunt_run_at(&schedule, current_now);
-        let searched_up_to_at = next_run_at.map(|_| current_now);
-
-        Ok(OnCreate::with_carry_forward(
-            create_by,
-            CarryForward::new(HuntScheduleCarry {
-                next_run_at,
-                searched_up_to_at,
-            }),
-        ))
-    }
-
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_create.carry_forward.take::<HuntScheduleCarry>() else {
-            return Ok(());
-        };
-        if let Some(next_at) = carry.next_run_at {
-            on_create
-                .create_by
-                .data
-                .entry("nextRunAt".to_string())
-                .or_insert_with(|| json!(date_text(next_at)));
-        }
-        if let Some(up_to) = carry.searched_up_to_at {
-            on_create
-                .create_by
-                .data
-                .entry("searchedUpToAt".to_string())
-                .or_insert_with(|| json!(date_text(up_to)));
-        }
-        Ok(())
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if let Some(schedule) = text_of(&update_by.data, "schedule").map(ToString::to_string) {
-            let current_now = now();
-            match compute_next_hunt_run_at(&schedule, current_now) {
-                Some(next_at) => {
-                    update_by
-                        .data
-                        .entry("nextRunAt".to_string())
-                        .or_insert_with(|| json!(date_text(next_at)));
-                }
-                None => {
-                    update_by.data.insert("nextRunAt".to_string(), Value::Null);
-                }
-            }
-        }
-        Ok(OnUpdate::new(update_by))
     }
 }

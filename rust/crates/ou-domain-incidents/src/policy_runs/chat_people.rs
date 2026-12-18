@@ -50,21 +50,7 @@ impl PolicyChannels {
     /// Somebody as a policy's feed names them: a member as a link to their page, someone only
     /// invited as text, and "Somebody" when there is no name to say.
     pub async fn name_in_feed(&self, project_id: Uuid, user_id: Uuid) -> MarkdownText {
-        let name = user_markdown(
-            &self.service,
-            &self.dashboard_url,
-            &user_id.to_string(),
-            Some(&project_id.to_string()),
-        )
-        .await;
-        match name {
-            Ok(name) if !name.is_empty() => name,
-            Ok(_) => text_markdown(FEED_NOBODY_NAMED),
-            Err(error) => {
-                tracing::warn!(%project_id, %user_id, %error, "Could not read the name of somebody an on-call line names");
-                text_markdown(FEED_NOBODY_NAMED)
-            }
-        }
+        name_in_feed(&self.service, &self.dashboard_url, project_id, user_id).await
     }
 
     /// Somebody as `workspace`'s channels name them, and how a line mentions them there: by the
@@ -75,35 +61,12 @@ impl PolicyChannels {
         project_id: Uuid,
         user_id: Uuid,
     ) -> (MarkdownText, Option<WorkspaceMention>) {
-        let (project, user) = (project_id.to_string(), user_id.to_string());
-        // Someone only invited is named by their invitation, whatever they connected before.
-        let is_invited = pending_invitee_name(&self.service, &user, &project)
-            .await
-            .is_ok_and(|invited| invited.is_some());
-        let account = if is_invited {
-            None
-        } else {
-            self.workspaces
-                .account_in_workspace(&project, &user, workspace)
-                .await
+        let people = ChatPeople {
+            service: &self.service,
+            workspaces: self.workspaces.as_ref(),
+            dashboard_url: &self.dashboard_url,
         };
-        let Some(account) = account else {
-            return (self.name_in_feed(project_id, user_id).await, None);
-        };
-        let mentioned_as = match (workspace, &account.connected_as) {
-            (WorkspaceType::Mattermost, connected_as) => connected_as.clone().unwrap_or_default(),
-            (WorkspaceType::MicrosoftTeams | WorkspaceType::Matrix, Some(name)) => name.clone(),
-            _ => match user_name_parts(&self.service, &user).await {
-                Ok(Some((name, email))) => member_name(name.as_deref(), email.as_deref()),
-                _ => String::new(),
-            },
-        };
-        let mention = workspace_people::mention(workspace, &account.id, &mentioned_as);
-        let name = match &account.name {
-            Some(name) => FeedMarkdown::template(&["@", ""], &[MarkdownArg::Text(name)]),
-            None => self.name_in_feed(project_id, user_id).await,
-        };
-        (name, mention)
+        people.person_in(workspace, project_id, user_id).await
     }
 
     /// Somebody a schedule's rotation reaches whom nothing pages: their name as `bold` text -
@@ -135,6 +98,113 @@ impl PolicyChannels {
             },
             because,
         }
+    }
+}
+
+/// Somebody as a policy's feed names them: a member as a link to their page, someone only invited
+/// as text, and "Somebody" when there is no name to say (`OnCallChatByWorkspace.nameIn(null)`).
+pub async fn name_in_feed(
+    service: &PgService,
+    dashboard_url: &DashboardUrl,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> MarkdownText {
+    let name = user_markdown(
+        service,
+        dashboard_url,
+        &user_id.to_string(),
+        Some(&project_id.to_string()),
+    )
+    .await;
+    match name {
+        Ok(name) if !name.is_empty() => name,
+        Ok(_) => text_markdown(FEED_NOBODY_NAMED),
+        Err(error) => {
+            tracing::warn!(%project_id, %user_id, %error, "Could not read the name of somebody an on-call line names");
+            text_markdown(FEED_NOBODY_NAMED)
+        }
+    }
+}
+
+/// How the people an on-call line names are read: through the records' service, the project's
+/// workspaces, and the Dashboard their pages are on (`OnCallChatByWorkspace`).
+#[derive(Clone, Copy, Debug)]
+pub struct ChatPeople<'a> {
+    /// The records' service.
+    pub service: &'a PgService,
+    /// The project's workspaces.
+    pub workspaces: &'a dyn WorkspaceMessaging,
+    /// Where the Dashboard is.
+    pub dashboard_url: &'a DashboardUrl,
+}
+
+impl ChatPeople<'_> {
+    /// Somebody as `workspace`'s channels name them, and how a line mentions them there: by the
+    /// account they connected, else as the feed names them, and mentioned only by an account
+    /// (`OnCallChatByWorkspace.nameIn`, `mentionIn`).
+    pub async fn person_in(
+        &self,
+        workspace: WorkspaceType,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> (MarkdownText, Option<WorkspaceMention>) {
+        let (project, user) = (project_id.to_string(), user_id.to_string());
+        // Someone only invited is named by their invitation, whatever they connected before.
+        let is_invited = pending_invitee_name(self.service, &user, &project)
+            .await
+            .is_ok_and(|invited| invited.is_some());
+        let account = if is_invited {
+            None
+        } else {
+            self.workspaces
+                .account_in_workspace(&project, &user, workspace)
+                .await
+        };
+        let in_feed = || name_in_feed(self.service, self.dashboard_url, project_id, user_id);
+        let Some(account) = account else {
+            return (in_feed().await, None);
+        };
+        let mentioned_as = match (workspace, &account.connected_as) {
+            (WorkspaceType::Mattermost, connected_as) => connected_as.clone().unwrap_or_default(),
+            (WorkspaceType::MicrosoftTeams | WorkspaceType::Matrix, Some(name)) => name.clone(),
+            _ => match user_name_parts(self.service, &user).await {
+                Ok(Some((name, email))) => member_name(name.as_deref(), email.as_deref()),
+                _ => String::new(),
+            },
+        };
+        let mention = workspace_people::mention(workspace, &account.id, &mentioned_as);
+        let name = match &account.name {
+            Some(name) => FeedMarkdown::template(&["@", ""], &[MarkdownArg::Text(name)]),
+            None => in_feed().await,
+        };
+        (name, mention)
+    }
+
+    /// A line for each workspace the project is connected to, with its people named as that
+    /// workspace knows them (`OnCallChatByWorkspace.write`): `say` is handed the names of
+    /// `people`, in their order. A line that comes out empty is left out.
+    pub async fn lines_by_workspace(
+        &self,
+        project_id: Uuid,
+        people: &[Uuid],
+        say: impl Fn(&[MarkdownText]) -> MarkdownText + Send + Sync,
+    ) -> Vec<(WorkspaceType, String)> {
+        let mut lines = Vec::new();
+        for workspace in self
+            .workspaces
+            .connected_workspaces(&project_id.to_string())
+            .await
+        {
+            let mut names = Vec::with_capacity(people.len());
+            for user_id in people {
+                names.push(self.person_in(workspace, project_id, *user_id).await.0);
+            }
+            let line = say(&names);
+            if !line.is_empty() {
+                lines.push((workspace, line.into_string()));
+            }
+        }
+        lines
     }
 }
 
