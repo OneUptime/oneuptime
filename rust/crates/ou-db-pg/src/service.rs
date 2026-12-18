@@ -26,9 +26,7 @@ use crate::query::{
     ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
     SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
-use crate::rbac::{
-    effective_column_permissions, ColumnWithholdingPlan, RbacEngine, RbacQueryResult,
-};
+use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, read_through,
     relation_conditions, service_narrowing, write_narrowing, write_reach, PrivateRecordColumn,
@@ -4684,8 +4682,13 @@ impl PgService {
 
         // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
         if !rbac_res.withholding_by_tenant.is_empty() {
-            self.apply_withholding_by_tenant(table, &mut rows, &rbac_res)
-                .await?;
+            self.apply_withholding_by_tenant(
+                table,
+                &mut rows,
+                &rbac_res.withholding,
+                &rbac_res.withholding_by_tenant,
+            )
+            .await?;
         } else {
             let row_ids: Vec<Uuid> = rows
                 .iter()
@@ -7519,8 +7522,18 @@ impl PgService {
         &self,
         table: &'static PgTableDescriptor,
         rows: &mut Vec<PgRow>,
-        rbac_res: &RbacQueryResult,
+        withholding: &ColumnWithholdingPlan,
+        by_tenant: &[(Uuid, ColumnWithholdingPlan)],
     ) -> Result<(), DbError> {
+        // A row of a project that keeps no column back is held to nothing; one whose project
+        // cannot be told, to every project's plan at once.
+        let plan_of = |tenant: Option<Uuid>| match tenant {
+            Some(tenant) => by_tenant
+                .iter()
+                .find(|(id, _)| *id == tenant)
+                .map(|(_, plan)| plan),
+            None => Some(withholding),
+        };
         let id_of = |row: &PgRow| row.get("_id").and_then(|v| extract_uuid(v).ok());
         let mut tenant_of: HashMap<Uuid, Uuid> = HashMap::new();
         if let Some(tc) = table.tenant_column {
@@ -7582,10 +7595,7 @@ impl PgService {
         }
         let mut placed = Vec::new();
         for (tenant, (indices, mut group)) in by_tenant {
-            if let Some(plan) = rbac_res
-                .withholding_of(tenant)
-                .filter(|plan| !plan.is_empty())
-            {
+            if let Some(plan) = plan_of(tenant).filter(|plan| !plan.is_empty()) {
                 let ids: Vec<Uuid> = group.iter().filter_map(id_of).collect();
                 if !ids.is_empty() {
                     self.apply_withholding(table, &mut group, &ids, plan)
