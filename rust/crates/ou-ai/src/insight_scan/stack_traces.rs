@@ -367,6 +367,201 @@ pub fn build_stack_trace_detail(service_name: &str, evidence: &StackTraceEvidenc
     join_lines(&lines)
 }
 
+/// The problem, in sentences: the opening of the request OneUptime writes, and of the
+/// person's. The exceptions are the ones seen in the day read; how often they happened is their
+/// occurrence count, since each was first seen (`describeExceptionStackTraceProblem`).
+pub fn describe_stack_trace_problem(evidence: &StackTraceEvidence, service_name: &str) -> String {
+    let service = if service_name.is_empty() {
+        "the service"
+    } else {
+        service_name
+    };
+    let is_one = evidence.exception_count == 1;
+    let loudest = evidence
+        .exceptions
+        .iter()
+        .map(|group| {
+            format!(
+                "{} ({})",
+                describe_stack_trace_group(group),
+                times(group.occurrence_count)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let recorded = format!(
+        "In the last day {service} recorded {} {}",
+        count(evidence.exception_count as i64),
+        exceptions_noun(evidence.exception_count)
+    );
+    let others = if evidence.with_stack_trace_count == 1 {
+        "while 1 other carried one".to_string()
+    } else {
+        format!(
+            "while {} others carried one",
+            count(evidence.with_stack_trace_count)
+        )
+    };
+    let opening = if evidence.is_every_exception() {
+        let none = if is_one {
+            "it carried no stack trace"
+        } else {
+            "none of them carried a stack trace"
+        };
+        format!("{recorded}, and {none}.")
+    } else {
+        format!("{recorded} without a stack trace, {others}.")
+    };
+    let together = if is_one {
+        "It has".to_string()
+    } else if evidence.is_every_exception() {
+        "Together they have".to_string()
+    } else {
+        format!(
+            "Together those {} have",
+            count(evidence.exception_count as i64)
+        )
+    };
+    let raised = if is_one { "it was" } else { "they were" };
+    let mut sentences = vec![
+        opening,
+        format!("{together} happened {}.", times_since_first_seen(evidence)),
+        format!("Without one, nobody can tell where in its code {raised} raised."),
+    ];
+    if !loudest.is_empty() {
+        sentences.push(format!("The loudest: {loudest}."));
+    }
+    sentences.join(" ")
+}
+
+/// The request's first line: what to do, and where - the task's title in Code, the service
+/// named "in" it as the finding names it (`getExceptionStackTraceRequestTitle`).
+pub fn stack_trace_request_title(service_name: &str) -> String {
+    let service = if service_name.is_empty() {
+        "this service"
+    } else {
+        service_name
+    };
+    format!("Record a stack trace with each exception in {service}")
+}
+
+/// What the AI is asked to do - and what it must not (`STACK_TRACE_ASK`).
+const STACK_TRACE_ASK: &str = "Make the service record a stack trace with every exception it records: raise errors that carry one (an Error object rather than a string, or in Go an error wrapped with its stack), and record each exception where it is caught with the error itself, so its stack trace goes with it (in OpenTelemetry, recordException with the error, and in Go RecordError with trace.WithStackTrace(true)). Do not change what the code does, and record no secrets or personal data. If you find where one of these exceptions comes from, say so.";
+
+/// The leave OneUptime gives the AI on a task nobody waits on (`STACK_TRACE_LEAVE`).
+const STACK_TRACE_LEAVE: &str = "If this service records its exceptions somewhere other than this repository, say where and change nothing.";
+
+/// What OneUptime asks the AI, for a finding: the title, what was found, and what to do - said
+/// as OneUptime's own, with leave to change nothing, when OneUptime starts the task itself
+/// (`buildExceptionStackTraceRequestMessage`).
+pub fn build_stack_trace_request_message(
+    evidence: &StackTraceEvidence,
+    service_name: &str,
+    is_started_by_oneuptime: bool,
+) -> String {
+    let problem = describe_stack_trace_problem(evidence, service_name);
+    [
+        stack_trace_request_title(service_name),
+        String::new(),
+        if is_started_by_oneuptime {
+            format!("OneUptime found this in the service's exceptions on its own. {problem}")
+        } else {
+            problem
+        },
+        String::new(),
+        if is_started_by_oneuptime {
+            format!("{STACK_TRACE_ASK} {STACK_TRACE_LEAVE}")
+        } else {
+            STACK_TRACE_ASK.to_string()
+        },
+    ]
+    .join("\n")
+}
+
+/// What the task is told OneUptime found, beside the exception it is given: the deterministic
+/// evidence, in plain text (`buildExceptionStackTraceEvidenceNote`).
+pub fn build_stack_trace_evidence_note(evidence: &StackTraceEvidence) -> String {
+    let mut lines = vec![
+        format!(
+            "Window: {} to {}",
+            evidence.window_start_time, evidence.window_end_time
+        ),
+        format!(
+            "Exceptions seen in the window without a stack trace: {}, {}",
+            count(evidence.exception_count as i64),
+            times_since_first_seen(evidence)
+        ),
+        format!(
+            "Exceptions of the service seen in the window with a stack trace: {}",
+            count(evidence.with_stack_trace_count)
+        ),
+    ];
+    if !evidence.exceptions.is_empty() {
+        lines.push(String::new());
+        for group in &evidence.exceptions {
+            lines.push(format!(
+                "{} ({}, last seen {})",
+                describe_stack_trace_group(group),
+                times(group.occurrence_count),
+                group.last_seen_at
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+/// A whole number the evidence keeps, however JSON wrote it.
+fn whole_at(value: &serde_json::Value, key: &str) -> i64 {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|number| number.is_finite())
+        .map_or(0, |number| number as i64)
+}
+
+/// A text the evidence keeps, "" for none.
+fn text_at(value: &serde_json::Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+impl StackTraceEvidence {
+    /// The evidence an insight keeps under `exceptionStackTrace`, as its fix reads it back:
+    /// none when it names no service (`ExceptionInsightFix.getStackTraceEvidence`).
+    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+        let service_id = text_at(value, "serviceId");
+        if service_id.is_empty() {
+            return None;
+        }
+        let exceptions = value
+            .get("exceptions")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|group| group.is_object())
+            .map(|group| StackTraceGroupEvidence {
+                telemetry_exception_id: text_at(group, "telemetryExceptionId"),
+                exception_type: text_at(group, "exceptionType"),
+                exception_message: text_at(group, "exceptionMessage"),
+                occurrence_count: whole_at(group, "occurrenceCount"),
+                last_seen_at: text_at(group, "lastSeenAt"),
+            })
+            .collect();
+        Some(Self {
+            service_id,
+            window_start_time: text_at(value, "windowStartTime"),
+            window_end_time: text_at(value, "windowEndTime"),
+            exceptions,
+            exception_count: usize::try_from(whole_at(value, "exceptionCount")).unwrap_or(0),
+            occurrence_count: whole_at(value, "occurrenceCount"),
+            with_stack_trace_count: whole_at(value, "withStackTraceCount"),
+        })
+    }
+}
+
 /// The detector (Node's `ExceptionMissingStackTraceDetector`), run by the Exceptions product's
 /// AI. Postgres only.
 #[derive(Debug, Clone, Copy, Default)]
@@ -697,5 +892,136 @@ mod tests {
             evidence["exceptions"][0]["lastSeenAt"],
             "2026-12-18T10:00:00.000Z"
         );
+    }
+
+    /// Node's `stackTraceEvidence()` of the stack-trace texts' tests: payments' two exceptions,
+    /// none of the day's with a stack trace.
+    fn payments(
+        exception_count: usize,
+        occurrence_count: i64,
+        with_stack_trace_count: i64,
+        named: bool,
+    ) -> StackTraceEvidence {
+        let group =
+            |id: &str, kind: &str, message: &str, count: i64, at: &str| StackTraceGroupEvidence {
+                telemetry_exception_id: id.to_string(),
+                exception_type: kind.to_string(),
+                exception_message: message.to_string(),
+                occurrence_count: count,
+                last_seen_at: at.to_string(),
+            };
+        StackTraceEvidence {
+            service_id: "svc".to_string(),
+            window_start_time: "2026-10-23T09:00:00.000Z".to_string(),
+            window_end_time: "2026-10-24T09:00:00.000Z".to_string(),
+            exceptions: match named {
+                true => vec![
+                    group(
+                        "e1",
+                        "TimeoutError",
+                        "context deadline exceeded",
+                        900,
+                        "2026-10-24T08:55:00.000Z",
+                    ),
+                    group(
+                        "e2",
+                        "*errors.errorString",
+                        "",
+                        340,
+                        "2026-10-24T08:40:00.000Z",
+                    ),
+                ],
+                false => Vec::new(),
+            },
+            exception_count,
+            occurrence_count,
+            with_stack_trace_count,
+        }
+    }
+
+    #[test]
+    fn the_problem_in_sentences_with_the_loudest_exceptions() {
+        assert_eq!(
+            describe_stack_trace_problem(&payments(2, 1240, 0, true), "payments"),
+            "In the last day payments recorded 2 exceptions, and none of them carried a stack trace. Together they have happened 1,240 times since they were first seen. Without one, nobody can tell where in its code they were raised. The loudest: TimeoutError: context deadline exceeded (900 times), *errors.errorString (340 times)."
+        );
+        assert_eq!(
+            describe_stack_trace_problem(&payments(1, 25, 30, false), "payments"),
+            "In the last day payments recorded 1 exception without a stack trace, while 30 others carried one. It has happened 25 times since it was first seen. Without one, nobody can tell where in its code it was raised."
+        );
+        assert_eq!(
+            describe_stack_trace_problem(&payments(3, 60, 1, false), "payments"),
+            "In the last day payments recorded 3 exceptions without a stack trace, while 1 other carried one. Together those 3 have happened 60 times since they were first seen. Without one, nobody can tell where in its code they were raised."
+        );
+        assert_eq!(
+            describe_stack_trace_problem(&payments(1, 42, 0, false), "payments"),
+            "In the last day payments recorded 1 exception, and it carried no stack trace. It has happened 42 times since it was first seen. Without one, nobody can tell where in its code it was raised."
+        );
+        assert!(
+            describe_stack_trace_problem(&payments(2, 1240, 0, false), "")
+                .starts_with("In the last day the service recorded 2 exceptions, ")
+        );
+    }
+
+    #[test]
+    fn what_oneuptime_asks_the_ai_about_missing_stack_traces() {
+        assert_eq!(
+            stack_trace_request_title("payments"),
+            "Record a stack trace with each exception in payments"
+        );
+        assert_eq!(
+            stack_trace_request_title(""),
+            "Record a stack trace with each exception in this service"
+        );
+        let own = build_stack_trace_request_message(&payments(2, 1240, 0, true), "payments", true);
+        let lines: Vec<&str> = own.split('\n').collect();
+        assert_eq!(
+            lines[0],
+            "Record a stack trace with each exception in payments"
+        );
+        assert_eq!(lines[1], "");
+        assert!(lines[2].starts_with("OneUptime found this in the service's exceptions on its own. In the last day payments recorded 2 exceptions"));
+        for asked in [
+            "Make the service record a stack trace with every exception it records",
+            "trace.WithStackTrace(true)",
+            "Do not change what the code does",
+            "If this service records its exceptions somewhere other than this repository, say where and change nothing.",
+        ] {
+            assert!(lines[4].contains(asked), "{asked}");
+        }
+        let asked =
+            build_stack_trace_request_message(&payments(2, 1240, 0, true), "payments", false);
+        assert!(!asked.contains("OneUptime found this"));
+        assert!(!asked.contains("change nothing"));
+        assert!(asked.contains("record no secrets or personal data"));
+    }
+
+    #[test]
+    fn the_note_names_the_window_the_counts_and_each_exception() {
+        assert_eq!(
+            build_stack_trace_evidence_note(&payments(2, 1240, 0, true)),
+            [
+                "Window: 2026-10-23T09:00:00.000Z to 2026-10-24T09:00:00.000Z",
+                "Exceptions seen in the window without a stack trace: 2, 1,240 times since they were first seen",
+                "Exceptions of the service seen in the window with a stack trace: 0",
+                "",
+                "TimeoutError: context deadline exceeded (900 times, last seen 2026-10-24T08:55:00.000Z)",
+                "*errors.errorString (340 times, last seen 2026-10-24T08:40:00.000Z)",
+            ]
+            .join("\n")
+        );
+        assert!(!build_stack_trace_evidence_note(&payments(2, 1240, 0, false)).contains("\n\n"));
+    }
+
+    #[test]
+    fn the_evidence_an_insight_keeps_reads_back_as_it_was_written() {
+        let written = payments(2, 1240, 3, true);
+        let json = serde_json::to_value(&written).unwrap_or_default();
+        assert_eq!(StackTraceEvidence::from_json(&json), Some(written));
+        assert_eq!(
+            StackTraceEvidence::from_json(&json!({ "serviceId": "" })),
+            None
+        );
+        assert_eq!(StackTraceEvidence::from_json(&json!(null)), None);
     }
 }
