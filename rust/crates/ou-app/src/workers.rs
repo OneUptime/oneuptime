@@ -661,6 +661,14 @@ fn executor_deps_watching(
         &composition.database,
         Some(Arc::clone(&cache)),
     ));
+    // Which Enterprise features work now: what the on-call pages, the
+    // notifications, OneUptime Health and the Outage Notifications ask before
+    // they reach or speak of a custom channel.
+    let enterprise_features = crate::licensing::server_features(
+        composition.edition.is_enterprise(),
+        crate::billing_enabled(&composition.env),
+        composition.database.licensing(),
+    );
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
     let installation_health = Arc::new(
@@ -685,6 +693,7 @@ fn executor_deps_watching(
                 crate::billing_enabled(&composition.env),
             ),
         )))
+        .with_enterprise_features(Arc::clone(&enterprise_features))
         .with_extended_channel_source(Some(Arc::new(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
@@ -701,6 +710,7 @@ fn executor_deps_watching(
     .with_env(composition.env.clone())
     .with_billing_enabled(crate::billing_enabled(&composition.env))
     .with_enterprise_edition(composition.edition.is_enterprise())
+    .with_enterprise_features(enterprise_features)
     .with_installation_health(installation_health)
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(

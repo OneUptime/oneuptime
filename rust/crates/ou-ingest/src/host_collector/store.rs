@@ -26,6 +26,7 @@ use super::{host_collector_config_hash, HostCollectorConfigStatus, HostCollector
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use rand::Rng;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
@@ -364,8 +365,11 @@ impl HostCollectorAgentStore {
             .await;
         match created {
             Ok(id) => {
-                // Its feed says how it came, as `HostService` wrote it when the collector made one.
-                write_discovered_line_in(&self.pool, "Host", &id.to_string()).await;
+                // Its feed says how it came, as `HostService` wrote it when the collector made one,
+                // and its project's label and owner rules are applied (`onCreateSuccess`).
+                let record = id.to_string();
+                write_discovered_line_in(&self.pool, "Host", &record).await;
+                apply_rules_to_discovered_resource(&self.pool, "Host", project_id, &record).await;
                 Ok(id)
             }
             // Another poll created it first, or a host holds the name: read it again.

@@ -76,6 +76,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use ou_config::{AppConfig, EnvSource};
+use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
+use ou_model_hooks::DashboardUrl;
 use ou_runtime::{build_runtime_router, RuntimeState};
 
 pub use boot::{BootPolicy, BootProgress, BootStep};
@@ -263,6 +265,12 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
         &datastores,
         edition.module(),
     )?;
+    // What ingest and discovery create with SQL of their own takes its project's label and
+    // owner rules through the app's service, whose hooks the owners they add run.
+    install_new_resource_rules(NewResourceRules::new(
+        database.service(),
+        DashboardUrl::from_env(inputs.env),
+    ));
     let health = health::Health::new(&datastores);
     let routes = Routes::default();
     let mut steps = inputs.boot_steps;
