@@ -13,6 +13,7 @@ use ou_telemetry_jobs::rum::erasure::PROCESS_SESSION_ERASURE_REQUESTS;
 use ou_telemetry_jobs::rum::replay_budget_metrics::PUBLISH_SESSION_REPLAY_BUDGET_METRICS;
 use ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE;
 use ou_telemetry_jobs::telemetry_usage::meter::METER_TELEMETRY_USAGE;
+use ou_telemetry_jobs::telemetry_usage::usage_metrics::PUBLISH_TELEMETRY_USAGE_METRICS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::not_ported::is_not_run;
 use std::collections::BTreeSet;
@@ -35,6 +36,7 @@ async fn every_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResu
         PROCESS_SESSION_ERASURE_REQUESTS,
         PRUNE_STALE_ENTITIES_JOB,
         PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
+        PUBLISH_TELEMETRY_USAGE_METRICS,
         RUM_CLEANUP_JOB,
         SYNC_INVENTORY_ENTITIES_JOB,
     ]

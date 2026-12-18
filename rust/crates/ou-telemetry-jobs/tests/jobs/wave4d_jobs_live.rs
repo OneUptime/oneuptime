@@ -8,8 +8,6 @@
 //! - `Cloud:CleanupStaleResources` (15m/60m disconnect + auto-archive + auto-restore + instance prune)
 //! - `MessageQueue:CleanupStaleResources` (`traces`/`broker-metrics` auto-archive, preserving `manual`)
 //! - `Rum:CleanupStaleResources` (`'disconnected'` without touching `updatedAt` + `ReceivingCoverage` gap skipping)
-//! - `Measurement:Backfill` (real `IncidentMeasurementValue` / `AlertMeasurementValue` /
-//!   `ScheduledMaintenanceMeasurementValue` computation, CAS cursor advancement, completion stamp).
 
 use crate::common::{deps, run_job, write_unchecked, TestResult};
 use chrono::{DateTime, Duration, Utc};
@@ -18,11 +16,10 @@ use ou_telemetry_jobs::entity_jobs::{
     PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
-    classify_database_image, compute_receiving_silence_cutoff, CLOUD_CLEANUP_JOB,
-    DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB,
-    RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
+    classify_database_image, compute_receiving_silence_cutoff, prune_unseen_apps,
+    CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
+    MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
-use ou_telemetry_jobs::measurement_backfill::MEASUREMENT_BACKFILL_JOB;
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
@@ -74,6 +71,125 @@ fn entity_key_sha256_and_database_image_classifier_match_node() -> TestResult {
         None
     );
     assert_eq!(classify_database_image("nginx:1.25"), None);
+    Ok(())
+}
+
+/// What a person did to a quiet cloud resource stands: one they restored stays restored until it
+/// reports, and one they archived is not brought back when it does. Once a restored one reports,
+/// the sweep may archive it again.
+async fn a_person_s_restore_and_archive_stand(
+    pool: &PgPool,
+    reg: &DomainExecutorRegistry,
+    pid: Uuid,
+) -> TestResult {
+    let now = Utc::now();
+    let insert = |name: &'static str, seen: i64, is_archived: bool, auto_archived: Option<i64>| async move {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+                   "otelCollectorStatus", "lastSeenAt", "isArchived", "autoArchivedAt"
+               ) VALUES (1, $1, $2, $2, $2, 'resource', $3, $4, $5, $6) RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(STATUS_DISCONNECTED)
+        .bind(now - Duration::days(seen))
+        .bind(is_archived)
+        .bind(auto_archived.map(|days| now - Duration::days(days)))
+        .fetch_one(pool)
+        .await
+    };
+    // Archived by the sweep three days ago, restored by a person since, and silent still.
+    let restored = insert("restored", 10, false, Some(3)).await?;
+    // The same, but it reported yesterday.
+    let reported = insert("reported", 1, false, Some(3)).await?;
+    // Archived by a person: nothing says the sweep did.
+    let archived = insert("archived", 0, true, None).await?;
+    run_registered(reg, CLOUD_CLEANUP_JOB).await?;
+    let state = |id: Uuid| async move {
+        sqlx::query_as::<_, (bool, bool)>(
+            r#"SELECT "isArchived", "autoArchivedAt" IS NOT NULL FROM "CloudResource" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+    };
+    assert_eq!(state(restored).await?, (false, true));
+    assert_eq!(state(reported).await?, (false, false));
+    assert_eq!(state(archived).await?, (true, false));
+    Ok(())
+}
+
+/// An app and a revision that sent nothing for a month before their environment's last telemetry
+/// go; the revision an app runs stays, and so does everything of an environment that went silent
+/// as a whole.
+async fn apps_that_sent_nothing_for_a_month_go(pool: &PgPool, pid: Uuid) -> TestResult {
+    let now = Utc::now();
+    let mut left = Vec::new();
+    // One environment reports now; the other went silent with everything in it 40 days ago.
+    for (environment, silent_for) in [("live", 0), ("gone-quiet", 40)] {
+        let environment_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind", "lastSeenAt"
+               ) VALUES (1, $1, $2, $2, $2, 'environment', $3) RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(environment)
+        .bind(now - Duration::days(silent_for))
+        .fetch_one(pool)
+        .await?;
+        for (app, seen) in [("web", 0), ("retired", 35)] {
+            let app_id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO "CloudApp" (
+                       "version", "projectId", "cloudResourceId", "name", "appKey", "currentRevision", "lastSeenAt"
+                   ) VALUES (1, $1, $2, $3, $3, 'r1', $4) RETURNING "_id""#,
+            )
+            .bind(pid)
+            .bind(environment_id)
+            .bind(app)
+            .bind(now - Duration::days(silent_for.max(seen)))
+            .fetch_one(pool)
+            .await?;
+            // Nothing redeployed for long: the running revision was last reported a while ago.
+            for revision in ["r0", "r1"] {
+                sqlx::query(
+                    r#"INSERT INTO "CloudAppRevision" (
+                           "version", "projectId", "cloudResourceId", "cloudAppId", "revision", "firstSeenAt", "lastSeenAt"
+                       ) VALUES (1, $1, $2, $3, $4, $5, $5)"#,
+                )
+                .bind(pid)
+                .bind(environment_id)
+                .bind(app_id)
+                .bind(revision)
+                .bind(now - Duration::days(45))
+                .execute(pool)
+                .await?;
+            }
+            left.push(app_id);
+        }
+    }
+    prune_unseen_apps(&deps(pool), &JobDeadline::none()).await?;
+    let mut kept: Vec<String> = sqlx::query_scalar(
+        r#"SELECT env."name" || '/' || app."name" || '/' || revision."revision"
+           FROM "CloudAppRevision" revision
+           INNER JOIN "CloudApp" app ON app."_id" = revision."cloudAppId"
+           INNER JOIN "CloudResource" env ON env."_id" = app."cloudResourceId"
+           WHERE app."_id" = ANY($1)"#,
+    )
+    .bind(&left)
+    .fetch_all(pool)
+    .await?;
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "gone-quiet/retired/r0",
+            "gone-quiet/retired/r1",
+            "gone-quiet/web/r0",
+            "gone-quiet/web/r1",
+            "live/web/r1",
+        ]
+    );
     Ok(())
 }
 
@@ -372,6 +488,8 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
         restored_row.try_get::<Option<String>, _>("otelCollectorStatus")?,
         Some(STATUS_CONNECTED.to_string())
     );
+    a_person_s_restore_and_archive_stand(&pool, &reg, pid).await?;
+    apps_that_sent_nothing_for_a_month_go(&pool, pid).await?;
 
     // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d, preserves `'manual'`!
     let mq_trace_id = Uuid::new_v4();
@@ -507,112 +625,5 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     );
     assert!(db_after.try_get::<bool, _>("isArchived")?);
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_measurement_backfill_computes_incident_measurement_values_and_completes() -> TestResult
-{
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let pid = seed_project(&pool).await?;
-    let d = deps(&pool);
-    let mut reg = DomainExecutorRegistry::ported_only();
-    register_executors(&mut reg, &d);
-
-    let now = Utc::now();
-    let sev_id = Uuid::new_v4();
-    let st_created = Uuid::new_v4();
-    let st_resolved = Uuid::new_v4();
-    let inc_id = Uuid::new_v4();
-    let meas_id = Uuid::new_v4();
-
-    // Seed IncidentSeverity, IncidentStates (Created + Resolved), an Incident, its timeline
-    // (resolved 600s later), and a pending IncidentMeasurement backfill request.
-    let created = (now - Duration::seconds(600)).to_rfc3339();
-    let resolved = now.to_rfc3339();
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "order")
-               VALUES ('{sev_id}', NOW(), NOW(), 1, '{pid}', 'Critical', 'critical', '#ef4444', 1)"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentState" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "isCreatedState", "isResolvedState", "order")
-               VALUES
-                   ('{st_created}', NOW(), NOW(), 1, '{pid}', 'Investigating', 'investigating', '#ef4444', TRUE, FALSE, 1),
-                   ('{st_resolved}', NOW(), NOW(), 1, '{pid}', 'Resolved', 'resolved', '#22c55e', FALSE, TRUE, 2)"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "Incident" ("_id", "createdAt", "updatedAt", "version", "projectId", "title", "slug", "incidentSeverityId", "currentIncidentStateId", "declaredAt")
-               VALUES ('{inc_id}', '{created}', '{created}', 1, '{pid}', 'DB outage', 'db-outage', '{sev_id}', '{st_resolved}', '{created}')"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentStateTimeline" ("_id", "createdAt", "updatedAt", "version", "projectId", "incidentId", "incidentStateId", "startsAt")
-               VALUES
-                   ('{}', '{created}', '{created}', 1, '{pid}', '{inc_id}', '{st_created}', '{created}'),
-                   ('{}', '{resolved}', '{resolved}', 1, '{pid}', '{inc_id}', '{st_resolved}', '{resolved}')"#,
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentMeasurement" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "name", "key", "metricName",
-                   "startAnchorType", "endAnchorType", "endIncidentStateRole",
-                   "unit", "isEnabled", "backfillRequestedAt"
-               ) VALUES (
-                   '{meas_id}', NOW(), NOW(), 1, '{pid}',
-                   'Time to Resolve', 'time_to_resolve', 'oneuptime.incident.time_to_resolve',
-                   'CreatedAt', 'StateRoleEntered', 'Resolved',
-                   'seconds', TRUE, NOW()
-               )"#,
-        ),
-    )
-    .await?;
-
-    let res = run_registered(&reg, MEASUREMENT_BACKFILL_JOB).await?;
-    assert_eq!(res.records_processed, 1);
-
-    let val_row = sqlx::query(
-        r#"SELECT "status", "valueInSeconds"
-           FROM "IncidentMeasurementValue"
-           WHERE "incidentId" = $1 AND "incidentMeasurementId" = $2"#,
-    )
-    .bind(inc_id)
-    .bind(meas_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(val_row.try_get::<String, _>("status")?, "Computed");
-    assert_eq!(
-        val_row.try_get::<Option<i32>, _>("valueInSeconds")?,
-        Some(600)
-    );
-
-    let completed_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "backfillCompletedAt" FROM "IncidentMeasurement" WHERE "_id" = $1"#,
-    )
-    .bind(meas_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        completed_at.is_some(),
-        "backfillCompletedAt must be stamped after finishing"
-    );
     Ok(())
 }

@@ -13,7 +13,7 @@
 //! and 30-day `manuallyRestoredAt` grace windows.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -44,6 +44,12 @@ pub const RUM_CLEANUP_JOB: &str = "Rum:CleanupStaleResources";
 const DEFAULT_COLLECTOR_STALE_MINUTES: i64 = 15;
 const DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES: i64 = 60;
 const DEFAULT_AUTO_ARCHIVE_DAYS: i64 = 7;
+/// How many days an app of App Platforms that sends nothing stays listed
+/// (`DEFAULT_CLOUD_APP_RETENTION_DAYS`): a job that runs once a month keeps its row.
+const DEFAULT_APP_RETENTION_DAYS: i64 = 30;
+/// The minutes of an hour in whose run the apps are pruned (`isAppPruneTick`): the job runs
+/// every five.
+const APP_PRUNE_MINUTES: u32 = 5;
 const PAGE_LIMIT: i64 = 500;
 const MEMBER_FRESHNESS_MINUTES: i64 = 15;
 
@@ -886,7 +892,14 @@ pub async fn discover_container_databases(
 ///    `CLOUD_RESOURCE_DISCONNECTED_MINUTES` (default 60 receiving minutes).
 /// 3. Restore previously auto-archived `'resource'` rows that have reported again.
 /// 4. Auto-archive `'resource'` rows unseen for `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` (default 7d).
+///    `autoArchivedAt` tells a row this job archived from one a person did: a person's archive
+///    clears it (`ou_model_hooks::cloud_resource`), so the job never restores theirs; and a row
+///    that still has it and is not archived is one a person restored while it was silent, which
+///    is left alone until it reports again.
 /// 5. Prune stale `CloudResourceInstance` rows for STILL `'connected'` environments only.
+/// 6. In the first run of each hour, remove the apps of App Platforms that sent nothing for
+///    `CLOUD_APP_RETENTION_DAYS` (default 30d), and the revisions no instance reported for as
+///    long but the one an app runs now ([`prune_unseen_apps`]).
 pub async fn cleanup_stale_cloud_resources(
     deps: &ExecutorDeps,
     deadline: &ou_workers::execution::JobDeadline,
@@ -952,6 +965,7 @@ pub async fn cleanup_stale_cloud_resources(
         r#"UPDATE "CloudResource"
            SET "isArchived" = FALSE,
                "archivedAt" = NULL,
+               "archivedByUserId" = NULL,
                "autoArchivedAt" = NULL,
                "otelCollectorStatus" = $1,
                "updatedAt" = $2
@@ -968,6 +982,20 @@ pub async fn cleanup_stale_cloud_resources(
     .await
     .map_err(failed)?;
     total = total.saturating_add(restored.rows_affected());
+    // One a person restored while it was silent reports again: the sweep may archive it again
+    // should it ever go silent.
+    sqlx::query(
+        r#"UPDATE "CloudResource"
+           SET "autoArchivedAt" = NULL
+           WHERE "deletedAt" IS NULL
+             AND "cloudResourceKind" = 'resource'
+             AND COALESCE("isArchived", FALSE) = FALSE
+             AND "autoArchivedAt" IS NOT NULL
+             AND "lastSeenAt" > "autoArchivedAt""#,
+    )
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
 
     // 4. Auto-archive silent `'resource'` rows after CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS (default 7d).
     if let Some(archive_days) = read_auto_archive_days(
@@ -985,6 +1013,7 @@ pub async fn cleanup_stale_cloud_resources(
                    SET "isArchived" = TRUE,
                        "archivedAt" = $1,
                        "autoArchivedAt" = $1,
+                       "archivedByUserId" = NULL,
                        "otelCollectorStatus" = $2,
                        "healthSeverity" = NULL,
                        "updatedAt" = $1
@@ -994,9 +1023,9 @@ pub async fn cleanup_stale_cloud_resources(
                        WHERE "deletedAt" IS NULL
                          AND "cloudResourceKind" = 'resource'
                          AND COALESCE("isArchived", FALSE) = FALSE
-                         AND "lastSeenAt" IS NOT NULL
-                         AND "lastSeenAt" < $3
-                       ORDER BY "_id" ASC
+                         AND "autoArchivedAt" IS NULL
+                         AND COALESCE("lastSeenAt", "createdAt") < $3
+                       ORDER BY COALESCE("lastSeenAt", "createdAt") ASC
                        LIMIT $4
                    )"#,
             )
@@ -1063,6 +1092,77 @@ pub async fn cleanup_stale_cloud_resources(
         }
     }
 
+    // 6. Apps and revisions, once an hour.
+    if now.minute() < APP_PRUNE_MINUTES {
+        total = total.saturating_add(prune_unseen_apps(deps, deadline).await?);
+    }
+
+    Ok(total)
+}
+
+/// Removes the App Platforms apps that sent nothing for the retention days, with their
+/// revisions, and the revisions no instance reported for as long but the one each app runs now
+/// (`pruneUnseenAppsAndRevisions`): a service deleted on its platform just stops sending, and
+/// nothing else says it is gone. Measured from each environment's own last telemetry, so one
+/// whose telemetry stopped altogether keeps its apps and their history until it reports again.
+/// Returns how many went.
+pub async fn prune_unseen_apps(
+    deps: &ExecutorDeps,
+    deadline: &ou_workers::execution::JobDeadline,
+) -> Result<u64, HandlerError> {
+    let retention_days =
+        read_positive_env_i64(deps, "CLOUD_APP_RETENTION_DAYS", DEFAULT_APP_RETENTION_DAYS);
+    let mut total = 0u64;
+    let mut after_id: Option<Uuid> = None;
+    while !deadline.has_passed() {
+        let environments: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "_id", "lastSeenAt"
+               FROM "CloudResource"
+               WHERE "deletedAt" IS NULL
+                 AND COALESCE("cloudResourceKind", 'environment') = 'environment'
+                 AND "lastSeenAt" IS NOT NULL
+                 AND ($1::uuid IS NULL OR "_id" > $1)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(PAGE_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some((last_id, _)) = environments.last() else {
+            break;
+        };
+        after_id = Some(*last_id);
+        let ids: Vec<Uuid> = environments.iter().map(|(id, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = environments
+            .iter()
+            .map(|(_, last_seen)| *last_seen - ChronoDuration::days(retention_days))
+            .collect();
+        for sql in [
+            r#"DELETE FROM "CloudApp" AS app
+               USING UNNEST($1::uuid[], $2::timestamptz[]) AS environment(id, cutoff)
+               WHERE app."cloudResourceId" = environment.id
+                 AND app."lastSeenAt" < environment.cutoff"#,
+            r#"DELETE FROM "CloudAppRevision" AS gone
+               USING UNNEST($1::uuid[], $2::timestamptz[]) AS environment(id, cutoff), "CloudApp" AS app
+               WHERE app."cloudResourceId" = environment.id
+                 AND gone."cloudAppId" = app."_id"
+                 AND gone."lastSeenAt" < environment.cutoff
+                 AND gone."revision" IS DISTINCT FROM app."currentRevision""#,
+        ] {
+            let removed = sqlx::query(sql)
+                .bind(&ids)
+                .bind(&cutoffs)
+                .execute(&deps.pool)
+                .await
+                .map_err(failed)?;
+            total = total.saturating_add(removed.rows_affected());
+        }
+        if i64::try_from(environments.len()).unwrap_or(0) < PAGE_LIMIT {
+            break;
+        }
+    }
     Ok(total)
 }
 

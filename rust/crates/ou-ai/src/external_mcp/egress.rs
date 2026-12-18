@@ -180,16 +180,25 @@ impl McpEgress {
         let addresses = self.addresses(&host, port).await?;
         let is_name = host.parse::<IpAddr>().is_err() && !host.starts_with('[');
         // A certificate is checked against the server's roots, a refusal kept in Node's
-        // words; the TLS config is reqwest's own if that config could not be made.
+        // words. A TLS config that cannot be made fails the request: reqwest's own roots
+        // would leave out the certificates `NODE_EXTRA_CA_CERTS` names (#14233).
+        let tls =
+            node_tls_config_with(CertificateCheck::Required, &self.trust_roots).map_err(|err| {
+                McpError::new(
+                    FailureKind::Unreachable,
+                    format!(
+                        "OneUptime could not set up the TLS client it reaches the {} with: {err}",
+                        TARGET_LABEL.to_lowercase()
+                    ),
+                )
+            })?;
         // Node's `http` asks for no compressed answer, and reads none.
-        let plain = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .redirect(reqwest::redirect::Policy::none())
             .no_gzip()
             .no_brotli()
             .no_deflate();
-        let mut builder = node_tls_config_with(CertificateCheck::Required, &self.trust_roots)
-            .into_iter()
-            .fold(plain, |builder, tls| builder.use_preconfigured_tls(tls));
         builder = match self
             .proxies
             .proxy_for(&url)
