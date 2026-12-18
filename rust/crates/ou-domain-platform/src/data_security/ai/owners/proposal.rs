@@ -216,7 +216,7 @@ impl OwnerRef {
 }
 
 /// A piece of evidence of who owns a store (`DataStoreOwnerEvidence`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Evidence {
     /// "E1": what a proposal, and OneUptime AI, call it.
     pub id: String,
@@ -828,10 +828,10 @@ fn tag_text(value: Option<&Value>) -> String {
     }
 }
 
-/// `readCloudTags`: a store's cloud tags as one map, whichever shape the cloud wrote them in -
-/// AWS's `[{ Key, Value }]` list, Azure's and Google Cloud's `{ key: value }` map - with at most
-/// [`CLOUD_TAGS_MAX`] of them, keys and values clamped, empty keys dropped and the first
-/// spelling of a repeated key kept. In the order they were read.
+/// `readCloudTags`: the tags kept on a row, read back - a `{ key: value }` map, as a store keeps
+/// them (`normalizeCloudTags` wrote them so), with at most [`CLOUD_TAGS_MAX`] of them, keys and
+/// values clamped and empty keys dropped. In the order they were read. Anything else - AWS's
+/// `[{ Key, Value }]` list too, which only `normalizeCloudTags` reads - is no tags.
 pub fn read_cloud_tags(value: Option<&Value>) -> Vec<(String, String)> {
     let mut tags: Vec<(String, String)> = Vec::new();
     let mut add = |key: Option<&Value>, value: Option<&Value>| {
@@ -845,21 +845,10 @@ pub fn read_cloud_tags(value: Option<&Value>) -> Vec<(String, String)> {
         let text = utf16_prefix(&tag_text(value), CLOUD_TAG_VALUE_MAX_LENGTH).to_string();
         tags.push((name, text));
     };
-    match value {
-        Some(Value::Array(entries)) => {
-            for entry in entries.iter().filter_map(Value::as_object) {
-                add(
-                    entry.get("Key").or_else(|| entry.get("key")),
-                    entry.get("Value").or_else(|| entry.get("value")),
-                );
-            }
+    if let Some(Value::Object(object)) = value {
+        for (key, value) in object {
+            add(Some(&Value::String(key.clone())), Some(value));
         }
-        Some(Value::Object(object)) => {
-            for (key, value) in object {
-                add(Some(&Value::String(key.clone())), Some(value));
-            }
-        }
-        _ => {}
     }
     tags
 }
@@ -1034,12 +1023,12 @@ mod tests {
     #[test]
     fn email_addresses_are_found_lower_case_and_once() {
         assert_eq!(
-            find_email_addresses("Ada@Example.com, bo@example.co.uk; ada@example.com."),
-            vec!["ada@example.com", "bo@example.co.uk"]
+            find_email_addresses("User@Example.com, user2@example.co.uk; user@example.com."),
+            vec!["user@example.com", "user2@example.co.uk"]
         );
         assert_eq!(
-            find_email_addresses("arn:aws:sts::1:assumed-role/admin/ada@example.com-"),
-            vec!["ada@example.com"]
+            find_email_addresses("arn:aws:sts::1:assumed-role/admin/user@example.com-"),
+            vec!["user@example.com"]
         );
         assert!(find_email_addresses("payments").is_empty());
     }
@@ -1086,19 +1075,23 @@ mod tests {
             .as_deref(),
             Some(r"^a\.b-")
         );
-        // AWS's list of tags reads as the map.
+        // A store keeps its tags as a map, values read as written; a list is no tags, as in
+        // Node's `readCloudTags`.
         assert_eq!(
-            read_cloud_tags(Some(&json!([{ "Key": "team", "Value": "ops" }, { "key": "n", "value": 5 }]))),
+            read_cloud_tags(Some(&json!({ "team": " ops ", "n": 5, "": "x" }))),
             vec![
-                ("team".to_string(), "ops".to_string()),
-                ("n".to_string(), "5".to_string())
+                ("n".to_string(), "5".to_string()),
+                ("team".to_string(), "ops".to_string())
             ]
+        );
+        assert!(
+            read_cloud_tags(Some(&json!([{ "Key": "team", "Value": "ops" }]))).is_empty()
         );
     }
 
     #[test]
     fn owners_and_names_read_as_a_sentence_and_a_key() {
-        assert_eq!(list_owner_names(&["Payments", "", "Ada", "Bo"]), "Payments, Ada and Bo");
+        assert_eq!(list_owner_names(&["Payments", "", "Example User", "Second User"]), "Payments, Example User and Second User");
         assert_eq!(list_owner_names(&["Payments"]), "Payments");
         assert_eq!(list_owner_names::<&str>(&[]), "");
         let owners = [OwnerRef::user("B"), OwnerRef::team("a"), OwnerRef::user("b")];

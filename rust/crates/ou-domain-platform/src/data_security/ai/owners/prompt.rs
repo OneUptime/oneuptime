@@ -286,7 +286,7 @@ mod tests {
             sensitivity: Some("Confidential".to_string()),
             cloud_tags: vec![
                 ("team".to_string(), json!("payments")),
-                ("owner".to_string(), json!("ada@example.com")),
+                ("owner".to_string(), json!("user@example.com")),
                 ("env".to_string(), json!("prod")),
             ],
             ..StoreRecord::default()
@@ -304,7 +304,7 @@ mod tests {
                 kind: OwnerKind::User,
                 id: "u1".to_string(),
                 reference: "P1".to_string(),
-                name: "Ada".to_string(),
+                name: "Example User".to_string(),
                 evidence_ids: vec!["E1".to_string()],
                 can_open_store: false,
             },
@@ -314,7 +314,7 @@ mod tests {
                 id: "E1".to_string(),
                 source: Some(EvidenceSource::CloudTag),
                 tag_key: Some("owner".to_string()),
-                tag_value: Some("ada@example.com".to_string()),
+                tag_value: Some("user@example.com".to_string()),
                 owners: vec![OwnerRef::user("u1")],
                 ..Evidence::default()
             },
@@ -369,8 +369,8 @@ mod tests {
             })
         );
         assert!(prompt.instructions.starts_with("You are OneUptime AI, working out who owns"));
-        assert!(!prompt.data.to_json_text().contains("ada@example.com"));
-        assert!(!prompt.data.to_json_text().contains("Ada"));
+        assert!(!prompt.data.to_json_text().contains("user@example.com"));
+        assert!(!prompt.data.to_json_text().contains("Example User"));
     }
 
     #[test]

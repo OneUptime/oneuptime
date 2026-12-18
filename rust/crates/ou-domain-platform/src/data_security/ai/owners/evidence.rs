@@ -469,14 +469,14 @@ mod tests {
             vec![
                 Person {
                     id: "u1".to_string(),
-                    name: "Ada".to_string(),
-                    email: "ada@example.com".to_string(),
+                    name: "Example User".to_string(),
+                    email: "user@example.com".to_string(),
                     team_ids: vec!["t1".to_string()],
                 },
                 Person {
                     id: "u2".to_string(),
                     name: String::new(),
-                    email: "bo@example.com".to_string(),
+                    email: "user2@example.com".to_string(),
                     team_ids: Vec::new(),
                 },
             ],
@@ -528,14 +528,14 @@ mod tests {
         assert!(!directory.can_team_open_store("t1", &["SECRET".to_string()]));
         assert!(directory.can_open_store(&OwnerRef::user("u1"), &[]));
         assert!(!directory.can_open_store(&OwnerRef::user("u2"), &[]));
-        assert_eq!(directory.name_of(&OwnerRef::user("u2")), "bo");
+        assert_eq!(directory.name_of(&OwnerRef::user("u2")), "user2");
     }
 
     #[test]
     fn the_evidence_names_candidates_teams_first_in_the_order_they_were_named() {
         let facts = Facts {
             cloud_tags: vec![
-                ("owner".to_string(), "bo@example.com".to_string()),
+                ("owner".to_string(), "user2@example.com".to_string()),
                 ("team".to_string(), "payments, nobody".to_string()),
                 ("contact".to_string(), "someone@else.com".to_string()),
                 ("env".to_string(), "prod".to_string()),
@@ -565,7 +565,7 @@ mod tests {
                     last_changed_at: String::new(),
                 },
                 ChangeFact {
-                    actor: "assumed-role/admin/ada@example.com".to_string(),
+                    actor: "assumed-role/admin/user@example.com".to_string(),
                     operation: "PutBucketTagging".to_string(),
                     change_count: 2,
                     last_changed_at: "2026-12-01T00:00:00.000Z".to_string(),
@@ -615,8 +615,8 @@ mod tests {
             candidates,
             vec![
                 ("T1", "t1", "Payments Team", vec!["E3"], true),
-                ("P1", "u2", "bo", vec!["E2", "E7"], false),
-                ("P2", "u1", "Ada", vec!["E5", "E6"], true),
+                ("P1", "u2", "user2", vec!["E2", "E7"], false),
+                ("P2", "u1", "Example User", vec!["E5", "E6"], true),
             ]
         );
         assert_eq!(set.services_using_it, 3);

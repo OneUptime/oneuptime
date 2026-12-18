@@ -772,13 +772,13 @@ mod tests {
         let refs: Vec<&OwnerStore> = stores.iter().collect();
         let resource = Uuid::from_u128(9).to_string();
         let rows = vec![
-            json!({"cloudResourceId": resource, "providerResourceId": "ledger", "actor": "ada@example.com",
+            json!({"cloudResourceId": resource, "providerResourceId": "ledger", "actor": "user@example.com",
                    "operation": "PutBucketPolicy", "changes": "2", "lastChangedAtInMs": "1765000000000"}),
-            json!({"cloudResourceId": "", "providerResourceId": "ledger", "actor": "ada@example.com",
+            json!({"cloudResourceId": "", "providerResourceId": "ledger", "actor": "user@example.com",
                    "operation": "PutBucketTagging", "changes": "3", "lastChangedAtInMs": "1766000000000"}),
-            json!({"cloudResourceId": "", "providerResourceId": "arn:aws:s3:::ledger", "actor": "bo@example.com",
+            json!({"cloudResourceId": "", "providerResourceId": "arn:aws:s3:::ledger", "actor": "user2@example.com",
                    "operation": "DeleteBucketPolicy", "changes": 9, "lastChangedAtInMs": 1764000000000_i64}),
-            json!({"cloudResourceId": "", "providerResourceId": "other", "actor": "cy@example.com",
+            json!({"cloudResourceId": "", "providerResourceId": "other", "actor": "user3@example.com",
                    "operation": "PutBucketAcl", "changes": "1", "lastChangedAtInMs": "1763000000000"}),
         ];
         let matched = match_change_rows(&refs, &rows);
@@ -791,11 +791,11 @@ mod tests {
         assert_eq!(
             of(1),
             vec![
-                ("bo@example.com".to_string(), "DeleteBucketPolicy".to_string(), 9),
-                ("ada@example.com".to_string(), "PutBucketTagging".to_string(), 5),
+                ("user2@example.com".to_string(), "DeleteBucketPolicy".to_string(), 9),
+                ("user@example.com".to_string(), "PutBucketTagging".to_string(), 5),
             ]
         );
-        assert_eq!(of(2), vec![("cy@example.com".to_string(), "PutBucketAcl".to_string(), 1)]);
+        assert_eq!(of(2), vec![("user3@example.com".to_string(), "PutBucketAcl".to_string(), 1)]);
         assert_eq!(
             matched[&Uuid::from_u128(1).to_string()][1].last_changed_at,
             "2025-12-17T19:33:20.000Z"

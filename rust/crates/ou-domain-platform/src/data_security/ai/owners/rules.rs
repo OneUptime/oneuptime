@@ -592,14 +592,14 @@ mod tests {
             Some(vec!["tag:team=payments".to_string()])
         );
         let result = json!({ "changedBeforeApproving": true,
-                             "approvedOwners": [{"kind": "User", "id": "u9", "name": "Bo"}] });
+                             "approvedOwners": [{"kind": "User", "id": "u9", "name": "Second User"}] });
         let changed = read_group_store(Some(&plan), Some(&result), "Applied");
         assert_eq!(
             changed.map(|store| (store.owners, store.rests_on_tag_fact_keys)),
             Some((
                 vec![NamedOwner {
                     owner: OwnerRef::user("u9"),
-                    name: "Bo".to_string()
+                    name: "Second User".to_string()
                 }],
                 Vec::new()
             ))

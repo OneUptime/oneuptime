@@ -156,9 +156,11 @@ pub fn write_owner_sentence(sentence: &str, candidates: &[Candidate]) -> String 
                 let whole = &text[found.byte_start..found.byte_end];
                 let braced = found.groups.get(1).cloned().flatten();
                 let bare = found.groups.get(2).cloned().flatten();
+                // `byRef.get(ref) || whole`: a candidate with no name keeps a bare ref as written.
                 let replaced = match (braced, bare) {
                     (Some(braced), _) => name_of(&braced).unwrap_or_default(),
                     (None, bare) => name_of(&bare.unwrap_or_default())
+                        .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| whole.to_string()),
                 };
                 written.push_str(&replaced);
@@ -313,10 +315,10 @@ mod tests {
 
     #[test]
     fn a_sentence_names_the_candidates_and_nothing_it_was_not_told() {
-        let candidates = [candidate("T1", "Payments", &[]), candidate("P1", "Ada", &[])];
+        let candidates = [candidate("T1", "Payments", &[]), candidate("P1", "Example User", &[])];
         assert_eq!(
             write_owner_sentence("The tag names {T1} , and { p1 } changed it ; {X9} too.", &candidates),
-            "The tag names Payments, and Ada changed it; too."
+            "The tag names Payments, and Example User changed it; too."
         );
         assert_eq!(
             write_owner_sentence("T1 owns it, not T2 or T1234 or xT1.", &candidates),
@@ -332,7 +334,7 @@ mod tests {
     fn owners_are_held_to_the_candidates_and_rest_on_evidence_that_names_them() {
         let candidates = [
             candidate("T1", "Payments", &["E1", "E3"]),
-            candidate("P1", "Ada", &["E2"]),
+            candidate("P1", "Example User", &["E2"]),
         ];
         let evidence = [evidence("E1"), evidence("E2"), evidence("E3")];
         let held = hold_to_evidence(
@@ -350,7 +352,7 @@ mod tests {
             held,
             HeldAnswer::Owners {
                 owners: candidates.to_vec(),
-                // E3 was cited for Payments; nothing cited names Ada, so all that names her.
+                // E3 was cited for Payments; nothing cited names Example User, so all that names them.
                 rests_on: vec!["E3".to_string(), "E2".to_string()],
                 confidence: Confidence::High,
                 reason: "Payments is tagged.".to_string(),

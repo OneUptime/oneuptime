@@ -115,7 +115,7 @@ async fn run_into(
         .map_err(failed)?;
 
     // Sensitive stores: their issues, to the engine.
-    let issues: Vec<(Uuid, Uuid)> = sqlx::query_as(
+    let issues: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         r#"SELECT "_id", "dataStoreId" FROM "DataSecurityIssue"
            WHERE "projectId" = $1 AND "checkId" = $2 AND "status" = $3 AND "deletedAt" IS NULL
            ORDER BY "riskScore" DESC
@@ -130,6 +130,10 @@ async fn run_into(
     .map_err(failed)?;
     let mut sensitive_store_ids: HashSet<String> = HashSet::new();
     for (issue_id, data_store_id) in issues {
+        // An issue of no store has no owners to propose.
+        let Some(data_store_id) = data_store_id else {
+            continue;
+        };
         let store = data_store_id.to_string().to_lowercase();
         sensitive_store_ids.insert(store.clone());
         if proposed_store_ids.contains(&store) || outcome.issues_queued >= OWNER_ISSUES_PER_RUN {

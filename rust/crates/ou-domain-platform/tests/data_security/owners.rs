@@ -71,16 +71,16 @@ impl ProjectLlm for Model {
     }
 }
 
-/// The people and teams of the project: the team Payments, which may read every store, and Ada,
-/// one of its members, who owns the service `api`. Ada's id and the service's.
+/// The people and teams of the project: the team Payments, which may read every store, and Example User,
+/// one of its members, who owns the service `api`. the person's id and the service's.
 async fn people(h: &Harness) -> TestResult<(Uuid, Uuid)> {
-    let (ada, payments, api) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (user, payments, api) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     h.run(&[
         r#"UPDATE "Project" SET "enableAi" = true, "enableAutomaticDataSecurityAi" = true
            WHERE "_id" = '{project}'"#,
         &format!(
             r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified")
-               VALUES ('{ada}', 1, 'ada@example.com', 'Ada', '{ada}', true)"#
+               VALUES ('{user}', 1, 'user@example.com', 'Example User', '{user}', true)"#
         ),
         &format!(
             r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
@@ -88,7 +88,7 @@ async fn people(h: &Harness) -> TestResult<(Uuid, Uuid)> {
         ),
         &format!(
             r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
-               VALUES (1, '{{project}}', '{payments}', '{ada}', true)"#
+               VALUES (1, '{{project}}', '{payments}', '{user}', true)"#
         ),
         &format!(
             r#"INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
@@ -100,21 +100,21 @@ async fn people(h: &Harness) -> TestResult<(Uuid, Uuid)> {
         ),
         &format!(
             r#"INSERT INTO "ServiceOwnerUser" ("version", "projectId", "userId", "serviceId")
-               VALUES (1, '{{project}}', '{ada}', '{api}')"#
+               VALUES (1, '{{project}}', '{user}', '{api}')"#
         ),
     ])
     .await?;
-    Ok((ada, api))
+    Ok((user, api))
 }
 
-/// A bucket tagged `team=payments`, used by the service `api` and added by Ada; `sensitivity` is
+/// A bucket tagged `team=payments`, used by the service `api` and added by Example User; `sensitivity` is
 /// a person's override (`None` for none), and `first_seen` when discovery first found it.
 async fn bucket(
     h: &Harness,
     name: &str,
     sensitivity: Option<&str>,
     first_seen: &str,
-    (ada, api): (Uuid, Uuid),
+    (user, api): (Uuid, Uuid),
 ) -> TestResult<Uuid> {
     let store = Uuid::new_v4();
     let sensitivity = sensitivity.map_or_else(|| "NULL".to_string(), |level| format!("'{level}'"));
@@ -125,7 +125,7 @@ async fn bucket(
                    "firstSeenAt", "createdByActorType", "createdByUserId")
                VALUES ('{store}', 1, '{{project}}', '{name}', 'cloud:aws:{name}', 'AWS S3 Bucket', 'aws',
                    'Object storage', 'Production', 'us-east-1', {sensitivity},
-                   '{{"team": "payments", "env": "prod"}}', {first_seen}, 'User', '{ada}')"#
+                   '{{"team": "payments", "env": "prod"}}', {first_seen}, 'User', '{user}')"#
         ),
         &format!(
             r#"INSERT INTO "DataStoreAccess" ("version", "projectId", "dataStoreId", "accessKey", "principal",
@@ -220,7 +220,7 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     assert_eq!(plan["isSensitive"], json!(true));
     assert_eq!(
         plan["reason"],
-        json!("The cloud tag names Payments, and the service's owner Ada is in it.")
+        json!("The cloud tag names Payments, and the service's owner Example User is in it.")
     );
     // The evidence: the tag, the service's owner, and who added the store.
     let sources: Vec<&str> = plan["evidence"]
@@ -241,10 +241,10 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     let reason = proposal["reasonMarkdown"].as_str().unwrap_or_default();
     assert!(reason.contains("The cloud tag `team=payments` names **Payments**."), "{reason}");
     assert!(
-        reason.contains("The service **api** uses this store, and is owned by **Ada**."),
+        reason.contains("The service **api** uses this store, and is owned by **Example User**."),
         "{reason}"
     );
-    assert!(reason.contains("**Ada** added it to OneUptime."), "{reason}");
+    assert!(reason.contains("**Example User** added it to OneUptime."), "{reason}");
     assert!(proposal["proofMarkdown"]
         .as_str()
         .unwrap_or_default()
@@ -264,8 +264,8 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
         .join("\n");
     assert!(sent.contains(r#""ref":"T1","kind":"team","name":"Payments""#), "{sent}");
     assert!(sent.contains(r#""ref":"P1","kind":"person""#), "{sent}");
-    assert!(!sent.contains("ada@example.com"), "{sent}");
-    assert!(!sent.contains("Ada"), "{sent}");
+    assert!(!sent.contains("user@example.com"), "{sent}");
+    assert!(!sent.contains("Example User"), "{sent}");
     // The tag that names the owner goes in the evidence, never in the store's own tags.
     assert!(sent.contains(r#""tags":{"env":"prod"}"#), "{sent}");
 

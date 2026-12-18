@@ -543,11 +543,11 @@ mod tests {
     #[test]
     fn the_change_names_each_owner_the_evidence_and_what_approving_it_does() {
         let payments = candidate(OwnerKind::Team, "t1", "T1", "Payments", true);
-        let bo = candidate(OwnerKind::User, "u2", "P1", "bo", false);
+        let second = candidate(OwnerKind::User, "u2", "P1", "user2", false);
         let plan = OwnersPlan {
             data_store_id: "s1".to_string(),
             data_store_name: "ledger".to_string(),
-            owners: vec![payments.clone(), bo.clone()],
+            owners: vec![payments.clone(), second.clone()],
             confidence: Confidence::Medium,
             reason: "The tag names Payments.".to_string(),
             disagreement: String::new(),
@@ -579,7 +579,7 @@ mod tests {
                     ..Evidence::default()
                 },
             ],
-            candidates: vec![payments, bo],
+            candidates: vec![payments, second],
             rule_facts: vec![RuleFact::CloudTag {
                 key: "team".to_string(),
                 value: "payments".to_string(),
@@ -587,14 +587,14 @@ mod tests {
             is_sensitive: true,
         };
         let change = to_change(&plan);
-        assert_eq!(change.title, "Make Payments and bo the owners of ledger");
+        assert_eq!(change.title, "Make Payments and user2 the owners of ledger");
         assert_eq!(
             change.change_markdown,
-            "- **Payments** (team)\n- **bo** (person)\n\nThese owners are added to **ledger**, and told, as any owner is.\n\nbo cannot open this store in Data Security today: give them a Security role, or pick another owner."
+            "- **Payments** (team)\n- **user2** (person)\n\nThese owners are added to **ledger**, and told, as any owner is.\n\nuser2 cannot open this store in Data Security today: give them a Security role, or pick another owner."
         );
         assert_eq!(
             change.reason_markdown,
-            "The tag names Payments.\n\nHow sure OneUptime AI is: **Medium**.\n\nWhat it rests on:\n\n- The cloud tag `team=payments` names **Payments**.\n\nWhat else was found:\n\n- **bo** changed it 1 time in the cloud, last on 2026-12-01 (PutBucketPolicy).\n- The service **api** uses this store, and has no owners."
+            "The tag names Payments.\n\nHow sure OneUptime AI is: **Medium**.\n\nWhat it rests on:\n\n- The cloud tag `team=payments` names **Payments**.\n\nWhat else was found:\n\n- **user2** changed it 1 time in the cloud, last on 2026-12-01 (PutBucketPolicy).\n- The service **api** uses this store, and has no owners."
         );
         assert!(change.proof_markdown.contains("**Nobody owns this sensitive store** passes"));
         assert!(change.plan_key.starts_with("owners:"));
