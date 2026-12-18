@@ -19,12 +19,16 @@
 //!    project as `Unknown`.
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use crate::auto_create_budget::AutoCreateBudget;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
+use ou_model_hooks::resource_feeds::write_discovered_line;
+use ou_model_hooks::DashboardUrl;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -349,6 +353,14 @@ pub enum NonServiceResourceKind {
 }
 
 impl NonServiceResourceKind {
+    /// The table a resource of this kind is a row of.
+    pub fn table(self) -> &'static str {
+        match self {
+            Self::RumApplication => "RumApplication",
+            other => other.entity_type(),
+        }
+    }
+
     /// `ServiceType` string stored in `primaryEntityType`.
     pub fn entity_type(self) -> &'static str {
         match self {
@@ -663,6 +675,12 @@ pub struct PgTelemetryServiceStore {
     pool: PgPool,
     pg_service: Arc<PgService>,
     valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Where the dashboard is, for the links of a new resource's feed line; read from the
+    /// server's settings when the first one is written, where none was given.
+    dashboard_url: Option<DashboardUrl>,
+    /// The databases discovery may create for a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`).
+    database_server_budget: Arc<AutoCreateBudget>,
 }
 
 impl std::fmt::Debug for PgTelemetryServiceStore {
@@ -684,7 +702,27 @@ impl PgTelemetryServiceStore {
             pool,
             pg_service,
             valkey: None,
+            dashboard_url: None,
+            database_server_budget: Arc::new(AutoCreateBudget::default()),
         }
+    }
+
+    /// Links a new resource's feed line to the dashboard at `dashboard_url`.
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = Some(dashboard_url);
+        self
+    }
+
+    /// Writes the feed line of the resource `id` of `table` this store has just made with its
+    /// own SQL, where no hook runs: what Node's services wrote when ingest made one through
+    /// them (`write<Resource>CreatedFeed` with no person). Never fails the ingest.
+    async fn tell_feed(&self, table: &str, id: &str) {
+        let dashboard_url = self.dashboard_url.clone().unwrap_or_else(|| {
+            DashboardUrl::from_env(
+                &EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new()),
+            )
+        });
+        write_discovered_line(&self.pg_service, &dashboard_url, table, id).await;
     }
 
     /// Attaches a Valkey backend for distributed metric-catalog fencing and
@@ -692,6 +730,39 @@ impl PgTelemetryServiceStore {
     pub fn with_valkey(mut self, valkey: Option<Arc<ValkeyCacheBackend>>) -> Self {
         self.valkey = valkey;
         self
+    }
+
+    /// Lets discovery create at most `budget` databases a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`; 0 none).
+    pub fn with_database_server_budget(mut self, budget: u64) -> Self {
+        self.database_server_budget = Arc::new(AutoCreateBudget::new(budget));
+        self
+    }
+
+    /// Whether a database may be created for `project_id`'s collector
+    /// endpoint `endpoint`: not past the project's budget, saying so when it is,
+    /// and not when its count cannot be read.
+    async fn allows_database_server(&self, project_id: &str, endpoint: &str) -> bool {
+        match self
+            .database_server_budget
+            .allows(&self.pool, project_id)
+            .await
+        {
+            Ok(true) => true,
+            Ok(false) => {
+                self.database_server_budget
+                    .say_reached(project_id, endpoint);
+                false
+            }
+            Err(err) => {
+                tracing::error!(
+                    project_id,
+                    error = %err,
+                    "The auto-create budget of project {project_id} could not be read; not creating a database for collector endpoint {endpoint}."
+                );
+                false
+            }
+        }
     }
 
     async fn ensure_label_ids(&self, project_id: &str, labels: &[String]) -> Vec<String> {
@@ -801,6 +872,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .fetch_one(&self.pool)
             .await
             .map_err(store_error)?;
+        self.tell_feed("Service", &row.0).await;
         Ok(resolution_of(row))
     }
 
@@ -1033,6 +1105,9 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                     // fabricated into a bogus row keyed by UUID.
                     return Ok(None);
                 }
+                if !self.allows_database_server(project_id, &identifier).await {
+                    return Ok(None);
+                }
                 let db_system = clamp100(spec.host_type).unwrap_or_else(|| "other".to_string());
                 sqlx::query_as(CREATE_DATABASE_SERVER_SQL)
                     .bind(project_id)
@@ -1046,8 +1121,14 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             }
         };
 
+        if created.is_ok() && spec.kind == NonServiceResourceKind::DatabaseServer {
+            self.database_server_budget.created(project_id);
+        }
         match created {
-            Ok(row) => Ok(Some(resolution_of(row))),
+            Ok(row) => {
+                self.tell_feed(spec.kind.table(), &row.0).await;
+                Ok(Some(resolution_of(row)))
+            }
             Err(_) => {
                 // Race with another replica creating the same resource: re-select.
                 let found: Option<ServiceRow> = sqlx::query_as(sqlx::AssertSqlSafe(find_sql))

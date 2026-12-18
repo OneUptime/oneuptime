@@ -4,9 +4,9 @@
 
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    AuditEmitter, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
@@ -31,6 +31,8 @@ pub struct Harness {
     pub pool: PgPool,
     pub cache: Arc<LocalCacheBackend>,
     pub service: PgService,
+    /// What the writes told the audit log.
+    pub audit: Arc<RecordingAuditEmitter>,
 }
 
 impl Harness {
@@ -58,10 +60,12 @@ impl Harness {
         );
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(&mut hooks, &deps)?;
+        let audit = Arc::new(RecordingAuditEmitter::default());
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
+                audit_emitter: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
                 ..PgServiceConfig::default()
             },
         );
@@ -70,6 +74,7 @@ impl Harness {
             pool,
             cache,
             service,
+            audit,
         }))
     }
 

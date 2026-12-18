@@ -2648,6 +2648,28 @@ pub fn decode_pg_bytea_hex(raw: &str) -> Option<Vec<u8>> {
     hex::decode(hex_part).ok()
 }
 
+/// What a write of `raw` to a boolean column stores, as [`bind_column_value`] binds it: `None`
+/// for null, and for a value the write refuses. A hook that weighs a flag a write sets reads it
+/// here, so a `"false"` or a `0` is weighed as the `false` it is written as.
+pub fn written_boolean(raw: &Value) -> Option<bool> {
+    boolean_of(&unwrap_typed_wire_scalar(raw).ok()?)
+}
+
+/// A boolean column's value: `true` and `false`, and the words and digits forms send for them.
+fn boolean_of(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        },
+        Value::Number(n) if n.as_i64() == Some(1) => Some(true),
+        Value::Number(n) if n.as_i64() == Some(0) => Some(false),
+        _ => None,
+    }
+}
+
 /// Binds a value according to `col.sql_type` into `ParamBinder`.
 pub fn bind_column_value(
     col: &PgColumnDescriptor,
@@ -2664,27 +2686,13 @@ pub fn bind_column_value(
             Ok(binder.push(SqlParam::Uuid(uuid)))
         }
         "boolean" => {
-            let b = match &val {
-                Value::Bool(b) => *b,
-                Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" => true,
-                    "false" | "0" | "no" => false,
-                    _ => {
-                        return Err(DbError::BadData(format!(
-                            "Invalid boolean value \"{s}\" for column '{}'.",
-                            col.name
-                        )))
-                    }
-                },
-                Value::Number(n) if n.as_i64() == Some(1) => true,
-                Value::Number(n) if n.as_i64() == Some(0) => false,
-                _ => {
-                    return Err(DbError::BadData(format!(
-                        "Invalid boolean value for column '{}'.",
-                        col.name
-                    )))
-                }
-            };
+            let b = boolean_of(&val).ok_or_else(|| match &val {
+                Value::String(s) => DbError::BadData(format!(
+                    "Invalid boolean value \"{s}\" for column '{}'.",
+                    col.name
+                )),
+                _ => DbError::BadData(format!("Invalid boolean value for column '{}'.", col.name)),
+            })?;
             Ok(binder.push(SqlParam::Bool(b)))
         }
         "integer" | "int4" | "smallint" | "bigint" => {
@@ -3185,6 +3193,47 @@ mod tests {
         assert_eq!(glob_to_like_pattern("100%_raw"), r"100\%\_raw");
         assert_eq!(glob_to_like_pattern(r"a\*b\?c\\d\"), r"a*b?c\\d\\");
         assert_eq!(escape_like_literal(r"a%b_c\d"), r"a\%b\_c\\d");
+        Ok(())
+    }
+
+    /// A hook reads a flag as the write binds it: every spelling the binder takes for `false`
+    /// is `false` to the hook too, and what the binder refuses is no flag at all.
+    #[test]
+    fn a_written_boolean_is_read_as_the_binder_binds_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let col = find_pg_table("TeamMember")
+            .and_then(|table| crate::metadata::find_column(table, "hasAcceptedInvitation"))
+            .ok_or("TeamMember.hasAcceptedInvitation is in the schema")?;
+        for (raw, flag) in [
+            (json!(false), Some(false)),
+            (json!("false"), Some(false)),
+            (json!(" No "), Some(false)),
+            (json!(0), Some(false)),
+            (json!(true), Some(true)),
+            (json!("TRUE"), Some(true)),
+            (json!("1"), Some(true)),
+            (json!(1), Some(true)),
+            (json!(null), None),
+            (json!("maybe"), None),
+            (json!(2), None),
+        ] {
+            assert_eq!(written_boolean(&raw), flag, "{raw}");
+            let mut binder = ParamBinder::new();
+            let bound = bind_column_value(col, &raw, &mut binder);
+            match flag {
+                Some(flag) => {
+                    bound?;
+                    assert!(
+                        matches!(binder.into_params().as_slice(), [SqlParam::Bool(b)] if *b == flag),
+                        "{raw}"
+                    );
+                }
+                None if raw.is_null() => {
+                    bound?;
+                }
+                None => assert!(bound.is_err(), "{raw}"),
+            }
+        }
         Ok(())
     }
 
