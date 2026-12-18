@@ -339,6 +339,8 @@ pub fn build_production_otlp_router(
     snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
     inventory_settings::configure(config.inventory_settings);
     crate::inventory::heartbeat::configure(config.valkey.clone());
+    // Where one iOS crash's two reports are paired (#9923).
+    crate::apple_crash_register::configure(config.valkey.clone());
     crate::inventory::openstack::store::configure(config.openstack_stale_minutes.as_deref());
 
     let service = Arc::new(OtlpIngestService {

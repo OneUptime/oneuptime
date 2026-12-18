@@ -169,6 +169,8 @@ const RUN_HERE: &[&str] = &[
     "compare_profiles",
     "get_profile_function",
     "recent_changes",
+    "get_change_details",
+    "query_feature_flag_impact",
     "query_incidents",
     "search_incidents",
     "get_incident_timeline",

@@ -19,6 +19,7 @@ pub mod aws_change;
 pub mod azure;
 pub mod azure_change;
 pub mod gcp;
+pub mod gcp_change;
 pub mod http;
 pub mod run;
 pub mod settings;
@@ -114,7 +115,10 @@ pub fn prepare(guarded: &GuardedCommand) -> Result<ParsedCloudCommand, String> {
 
 /// Whether the agent carries the calls of this cloud's dry runs and changes.
 fn carries_changes(provider: CloudProvider) -> bool {
-    matches!(provider, CloudProvider::Aws | CloudProvider::Azure)
+    matches!(
+        provider,
+        CloudProvider::Aws | CloudProvider::Azure | CloudProvider::Gcp
+    )
 }
 
 /// Why the agent refuses a cloud command every guard check allowed, or `None` when it may run
@@ -648,11 +652,10 @@ async fn change(
                 .run()
                 .await
         }
-        provider => run.refuse(format!(
-            "the {} Cloud AI agent does not carry the calls of cloud {} yet",
-            provider.name(),
-            run.command.operation.name
-        )),
+        CloudProvider::Gcp => {
+            gcp_change::verify_gcp_project(run, account).await?;
+            gcp_change::GcpChange::new(run, account).await?.run().await
+        }
     }
 }
 
