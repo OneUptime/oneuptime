@@ -10,6 +10,8 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use ou_telemetry::source_maps::ResolvedStackFrame;
+
 use super::source_links::{normalize_path, STRONG_MATCH_MIN_SEGMENTS};
 
 /// How many of a trace's files are looked for, from its top (`MAX_CANDIDATE_PATHS`).
@@ -138,6 +140,86 @@ pub(crate) fn candidate_paths(stack_trace: &str) -> Vec<String> {
         }
     }
     candidates
+}
+
+/// A frame's path as a repository would name it (`cleanResolvedFramePath`): without the
+/// scheme and host of an address, its query and hash, and the `./` and `../` before it.
+fn clean_resolved_frame_path(raw: &str) -> String {
+    let mut cleaned = raw.trim().replace('\\', "/");
+    if let Some(scheme_end) = url_scheme_end(&cleaned) {
+        let after_scheme = &cleaned[scheme_end..];
+        cleaned = match after_scheme.find('/') {
+            Some(slash) => after_scheme[slash + 1..].to_string(),
+            None => String::new(),
+        };
+    }
+    if let Some(query) = cleaned.find('?') {
+        cleaned.truncate(query);
+    }
+    if let Some(hash) = cleaned.find('#') {
+        cleaned.truncate(hash);
+    }
+    let mut rest = cleaned.as_str();
+    while let Some(after) = rest.strip_prefix("./").or_else(|| rest.strip_prefix("../")) {
+        rest = after;
+    }
+    rest.to_string()
+}
+
+/// Where `text`'s leading `scheme://` ends, as `^[a-zA-Z][a-zA-Z0-9+.-]*://` matches it.
+fn url_scheme_end(text: &str) -> Option<usize> {
+    let scheme_end = text.find("://")?;
+    let scheme = text.get(..scheme_end)?;
+    let mut bytes = scheme.bytes();
+    let is_scheme = bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+    is_scheme.then_some(scheme_end + 3)
+}
+
+/// The files source-map-resolved frames name, as paths in a repository, from the top
+/// (`extractCandidatePathsFromResolvedFrames`): a resolved frame's original file, else the one
+/// it reported; no library's, each once.
+pub(crate) fn candidate_paths_of_frames(frames: &[ResolvedStackFrame]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates = Vec::new();
+    for frame in frames {
+        let raw = match frame.original_file_name.as_deref() {
+            Some(original) if frame.resolved && !original.is_empty() => original,
+            _ => frame.file_name.as_str(),
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let Some(path) = normalize_path(&clean_resolved_frame_path(raw)) else {
+            continue;
+        };
+        if seen.insert(path.clone()) {
+            candidates.push(path);
+            if candidates.len() >= MAX_CANDIDATE_PATHS {
+                break;
+            }
+        }
+    }
+    candidates
+}
+
+/// `primary`'s paths, then `secondary`'s, each once and at most [`MAX_CANDIDATE_PATHS`] of
+/// them (`mergeCandidatePaths`).
+pub(crate) fn merge_candidate_paths(primary: &[String], secondary: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut merged = Vec::new();
+    for path in primary.iter().chain(secondary) {
+        if path.is_empty() || !seen.insert(path.as_str()) {
+            continue;
+        }
+        merged.push(path.clone());
+        if merged.len() >= MAX_CANDIDATE_PATHS {
+            break;
+        }
+    }
+    merged
 }
 
 /// A repository's files by the name each ends with.
@@ -276,5 +358,72 @@ mod tests {
             None
         );
         assert_eq!(repository_of(&[], &repositories), None);
+    }
+
+    fn frame(file_name: &str, original: Option<&str>) -> ResolvedStackFrame {
+        ResolvedStackFrame {
+            function_name: "e".to_string(),
+            file_name: file_name.to_string(),
+            line_number: 1,
+            column_number: Some(5),
+            in_app: true,
+            resolved: original.is_some(),
+            original_file_name: original.map(ToString::to_string),
+            original_line_number: original.map(|_| 14),
+            original_column_number: None,
+            original_function_name: None,
+            source_code_snippet: None,
+        }
+    }
+
+    #[test]
+    fn the_files_of_resolved_frames_are_their_sources_the_unresolved_as_reported() {
+        let frames = [
+            frame(
+                "https://shop.example.com/assets/main.js",
+                Some("webpack://shop/./src/orders/parser.ts?v=2#top"),
+            ),
+            // The same source again, and a library's.
+            frame(
+                "https://shop.example.com/assets/main.js",
+                Some("src/orders/parser.ts"),
+            ),
+            frame(
+                "https://shop.example.com/assets/main.js",
+                Some("../node_modules/lodash/map.js"),
+            ),
+            // Not resolved: the file it reported, without its address.
+            frame("https://shop.example.com/assets/chunk.js", None),
+            frame("", None),
+        ];
+        assert_eq!(
+            candidate_paths_of_frames(&frames),
+            ["src/orders/parser.ts", "assets/chunk.js"]
+        );
+        let many: Vec<ResolvedStackFrame> = (0..MAX_CANDIDATE_PATHS + 3)
+            .map(|index| frame("bundle.js", Some(&format!("src/file{index}.ts"))))
+            .collect();
+        assert_eq!(candidate_paths_of_frames(&many).len(), MAX_CANDIDATE_PATHS);
+    }
+
+    #[test]
+    fn the_sources_paths_come_before_the_reported_ones_each_once() {
+        assert_eq!(
+            merge_candidate_paths(
+                &files(&["src/orders/parser.ts", "src/app.ts"]),
+                &files(&["assets/main.js", "src/app.ts", ""]),
+            ),
+            ["src/orders/parser.ts", "src/app.ts", "assets/main.js"]
+        );
+        let long = files(&["a", "b", "c", "d", "e", "f", "g", "h"]);
+        assert_eq!(
+            merge_candidate_paths(&long, &files(&["i", "j", "k", "l"])).len(),
+            MAX_CANDIDATE_PATHS
+        );
+        assert_eq!(
+            clean_resolved_frame_path(" ./../src\\a.ts?x#y "),
+            "src/a.ts"
+        );
+        assert_eq!(clean_resolved_frame_path("webpack://shop"), "");
     }
 }

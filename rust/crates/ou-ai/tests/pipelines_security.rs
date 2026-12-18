@@ -1629,6 +1629,7 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
         assert!(resp.get("counts").is_none(), "{resp}");
     }
 
+    // A store without PostgreSQL holds no connection to read, and says so: no read is claimed.
     let (st, resp) = send(
         &f.app,
         Method::POST,
@@ -1637,10 +1638,10 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
         Some(json!({})),
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{resp}");
     assert_eq!(
         resp["message"],
-        json!(ou_ai::insights_api::LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE)
+        json!("This server cannot read AI connections.")
     );
     assert!(resp.get("queued").is_none(), "no read is claimed: {resp}");
 
@@ -1773,10 +1774,11 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
         Some(json!({})),
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    // The read-now handler's own answer, not the CRUD router's.
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{resp}");
     assert_eq!(
         resp["message"],
-        json!(ou_ai::insights_api::LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE)
+        json!("This server cannot read AI connections.")
     );
 
     let (st, resp) = send(

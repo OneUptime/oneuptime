@@ -167,6 +167,11 @@ pub struct NetworkAddressNameHooks;
 
 #[async_trait]
 impl ModelHooks for NetworkAddressNameHooks {
+    /// An address is named once here, in these words (`getUniqueColumnsCheckedOnUpdate`).
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        vec!["address"]
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
