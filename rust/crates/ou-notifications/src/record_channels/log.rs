@@ -101,7 +101,27 @@ struct Row<'a> {
     status_message: &'a str,
 }
 
+/// What a row says was done when its writer says nothing more, as Node's
+/// `WorkspaceNotificationLogService` says it: a channel opened or not (`logCreateChannel`,
+/// `logCreateChannelError`), a person invited (`logInviteUser`).
+fn default_message(action: Action, status: &str, channel_name: &str) -> Option<String> {
+    match (action, status) {
+        (Action::CreateChannel, "Success") => {
+            Some(format!("Channel \"{channel_name}\" was created"))
+        }
+        (Action::CreateChannel, _) => Some(format!("Channel \"{channel_name}\" was not created")),
+        (Action::InviteUser, "Success") => {
+            Some(format!("User was invited to channel \"{channel_name}\""))
+        }
+        _ => None,
+    }
+}
+
 async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
+    let message = row
+        .message
+        .map(str::to_string)
+        .or_else(|| default_message(row.action, row.status, row.channel_name));
     let of = |kind: WorkspaceEventType| {
         row.record
             .and_then(|(record_kind, id)| (record_kind == kind).then_some(id))
@@ -122,7 +142,7 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
     .bind(id(row.channel_id))
     .bind(cut_to_length(row.channel_name, MAX_TEXT_LENGTH))
     .bind(row.thread_id.and_then(id))
-    .bind(row.message)
+    .bind(message)
     .bind(row.status)
     .bind(cut_to_length(row.status_message, MAX_TEXT_LENGTH))
     .bind(row.action.as_str())
@@ -262,4 +282,30 @@ pub(crate) async fn was_channel_refused(
     .bind(cut_to_length(channel_name, MAX_TEXT_LENGTH))
     .fetch_one(pool)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_channel_opened_and_a_person_invited_are_said_as_node_says_them() {
+        assert_eq!(
+            default_message(Action::CreateChannel, "Success", "inc-42").as_deref(),
+            Some("Channel \"inc-42\" was created")
+        );
+        assert_eq!(
+            default_message(Action::CreateChannel, "Error", "inc-42").as_deref(),
+            Some("Channel \"inc-42\" was not created")
+        );
+        assert_eq!(
+            default_message(Action::InviteUser, "Success", "inc-42").as_deref(),
+            Some("User was invited to channel \"inc-42\"")
+        );
+        assert_eq!(default_message(Action::InviteUser, "Error", "inc-42"), None);
+        assert_eq!(
+            default_message(Action::SendMessage, "Success", "inc-42"),
+            None
+        );
+    }
 }

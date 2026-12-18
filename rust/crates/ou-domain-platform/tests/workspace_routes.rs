@@ -1392,6 +1392,25 @@ async fn a_test_of_a_rule_opens_its_channel_invites_the_tester_and_posts_where_i
         ])
     );
 
+    // The channel opened and the invitation say so in Node's words; the posts say the message.
+    let said: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "actionType", "message" FROM "WorkspaceNotificationLog"
+           WHERE "projectId" = $1 AND "actionType" IN ('CreateChannel', 'InviteUser')
+           ORDER BY "actionType""#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    let opened = format!("Channel \"{}-2\" was created", names[0]);
+    let invited = format!("User was invited to channel \"{}-2\"", names[0]);
+    assert_eq!(
+        said,
+        vec![
+            ("CreateChannel".to_string(), Some(opened)),
+            ("InviteUser".to_string(), Some(invited)),
+        ]
+    );
+
     // An existing channel that is not there is said before anything is posted.
     calls.lock().clear();
     let missing = insert_rule(
