@@ -28,6 +28,7 @@ pub mod azure;
 pub mod bill;
 pub mod cloud;
 pub mod clouds;
+pub mod code_fix;
 pub mod environment;
 pub mod feed;
 pub mod gcp;

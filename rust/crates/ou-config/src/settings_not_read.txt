@@ -30,7 +30,6 @@ DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	18.7.0	A job waits for a PostgreSQL con
 DATABASE_READ_REPLICA_PASSWORD		Nothing in this release of OneUptime reads it.
 DATABASE_READ_REPLICA_PORT		Nothing in this release of OneUptime reads it.
 DATABASE_READ_REPLICA_USERNAME		Nothing in this release of OneUptime reads it.
-DATABASE_SERVER_MIN_CALLS	18.7.0	OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).
 DISABLE_TELEMETRY_FOR_TEST_SERVER	18.7.0	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
 ENABLE_PROFILING_FOR_TEST_SERVER	18.7.0	The test server has no profiler, so there is nothing to turn on.	false
 ERROR_STACK_TRACE_LIMIT	18.7.0	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.

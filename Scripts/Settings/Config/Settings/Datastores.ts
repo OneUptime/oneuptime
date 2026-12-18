@@ -816,6 +816,10 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "DATABASE_SERVER_MIN_CALLS",
+      type: SettingType.String,
+    },
+    {
       name: "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
       type: SettingType.Duration,
       description:

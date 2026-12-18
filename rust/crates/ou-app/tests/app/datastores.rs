@@ -11,7 +11,9 @@ use ou_app::datastores::{
 };
 use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
-use ou_cache::{AtomicCacheBackend, LocalCacheBackend, ValkeyTimeouts, ValkeyTls};
+use ou_cache::{
+    AtomicCacheBackend, AttemptPace, LocalCacheBackend, PacedAttempt, ValkeyTimeouts, ValkeyTls,
+};
 use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
 use sqlx::postgres::{PgPoolOptions, PgSslMode};
@@ -528,6 +530,37 @@ async fn app_cache_forwards_increment_with_expiry() -> TestResult {
             .increment_by_with_expiry("app-cache-incr-test", 4, Duration::from_secs(60))
             .await?,
         5
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_cache_forwards_paced_attempts() -> TestResult {
+    let local = AppCache::Local(Arc::new(LocalCacheBackend::new(64)));
+    let pace = AttemptPace {
+        before_waiting: 1,
+        first_wait: Duration::from_secs(60),
+        longest_wait: Duration::from_secs(60),
+        forgotten_after: Duration::from_secs(60),
+    };
+    let (in_a_row, wait) = (1, pace.first_wait);
+    assert_eq!(
+        local
+            .start_paced_attempt("app-cache-pace-test", 0, &pace)
+            .await?,
+        PacedAttempt::Allowed {
+            in_a_row,
+            next_wait: wait
+        }
+    );
+    assert_eq!(
+        local
+            .start_paced_attempt("app-cache-pace-test", 0, &pace)
+            .await?,
+        PacedAttempt::Waiting {
+            in_a_row,
+            left: wait
+        }
     );
     Ok(())
 }
