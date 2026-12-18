@@ -969,6 +969,17 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::NOT_FOUND
     );
+    // A link already mailed to the reader's old address works no more once the identity provider
+    // gives them another (`StatusPagePrivateUserService`).
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUser"
+           SET "resetPasswordToken" = 'a-link-mailed-to-the-old-address',
+               "resetPasswordExpires" = now() + interval '1 hour'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_uid)?)
+    .execute(&pool)
+    .await?;
     assert_eq!(
         send(
             &id_app,
@@ -981,6 +992,13 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::OK
     );
+    let (address, reset_link): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT email, "resetPasswordToken" FROM "StatusPagePrivateUser" WHERE _id = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_uid)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((address.as_str(), reset_link), ("viewer2@sp.test", None));
     // PUT without userName and PATCH keeping active=true.
     assert_eq!(
         send(

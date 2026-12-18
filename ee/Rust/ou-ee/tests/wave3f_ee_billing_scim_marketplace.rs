@@ -1403,7 +1403,9 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     assert_eq!(u_name.as_deref(), Some("Jane M. Doe"));
     assert_eq!(u_phone.as_deref(), Some("+14155550999"));
 
-    // 7. Manual team membership & last-owner (`shouldHaveAtLeastOneMember=true`) preserved on deactivate (#14489 #5)
+    // 7. A deactivation that would take the last member out of a team that must keep one (Owners)
+    //    is refused whole, as Node's TeamMemberService refused it: every membership stays, the
+    //    one the identity provider never wrote included (#14489 #5).
     sqlx::query(
         r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
            VALUES ($1, 1, $2, $3, $4, true)"#,
@@ -1422,7 +1424,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
         Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let remaining_teams: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "teamId" FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -1432,7 +1434,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .await?;
     assert!(remaining_teams.contains(&owners_team));
     assert!(remaining_teams.contains(&manual_team));
-    assert!(!remaining_teams.contains(&default_team));
+    assert!(remaining_teams.contains(&default_team));
 
     // 8. Project.seatLimit = 2: 2nd user succeeds, 3rd user refused (#14489 #7)
     let (st, _, _) = send_json(
@@ -3285,6 +3287,26 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // Add u2 to Unassigned team then DELETE u2 -> covers `delete_project_user` removing default_teams (with Owners count > 1) AND Unassigned!
     sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
         .bind(Uuid::new_v4()).bind(scim_proj).bind(t_unassigned).bind(Uuid::parse_str(&u2_id)?).execute(&pool).await?;
+    // u2 is the only Owner who accepted (the linked account's invitation still waits): Owners
+    // must keep somebody, so deleting u2 is refused whole (Node's ONE_MEMBER_REQUIRED) ...
+    assert_eq!(
+        send_json(
+            &hosted_app,
+            "DELETE",
+            &format!("/scim/v2/{scim_conn_id}/Users/{u2_id}"),
+            &[("authorization", &edge_auth)],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // ... until another Owner has accepted.
+    let keeper = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'keeper@edge.test', 'keeper-edge')"#)
+        .bind(keeper).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
+        .bind(Uuid::new_v4()).bind(scim_proj).bind(t_owners).bind(keeper).execute(&pool).await?;
     assert_eq!(
         send_json(
             &hosted_app,
