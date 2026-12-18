@@ -1580,6 +1580,41 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         assert_eq!(answered, Some(email), "{exch_body}");
     }
 
+    // Signing out of a session the project's SAML provider gave sends the browser on to the
+    // provider's Sign Out URL with a signed LogoutRequest, as the provider asks (Node's
+    // `IdentityProviderSignOut.getSignOutUrl`); a password session has nowhere to go.
+    let again_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_proj,
+        "samluser@example.com",
+        Some("11111111-2222-4333-8444-555555555555"),
+    )?;
+    let (st, signed_in, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(&again_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FOUND);
+    let cookies = cookie_header_from_set_cookies(&signed_in);
+    let (st, _, answer) = app
+        .post_json("/api/identity/logout", json!({}), &[("cookie", &cookies)])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let url = answer["identityProviderSignOutUrl"]
+        .as_str()
+        .ok_or("no identityProviderSignOutUrl")?;
+    let url = Url::parse(url)?;
+    assert_eq!(url.host_str(), Some("idp.example.com"));
+    assert_eq!(url.path(), "/slo");
+    let params: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    for name in ["SAMLRequest", "SigAlg", "Signature"] {
+        assert!(params.iter().any(|p| p == name), "{name}: {url}");
+    }
+
     // 4. Hosted Project SSO Confirmation GET & POST flow
     let hosted = TestApp::new(true)?;
     hosted
@@ -1645,41 +1680,6 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(post_conf.contains("\"sso-confirmation-title\">Single sign-on confirmed.</h2>"));
-
-    // Signing out of a session the project's SAML provider gave sends the browser on to the
-    // provider's Sign Out URL with a signed LogoutRequest, as the provider asks (Node's
-    // `IdentityProviderSignOut.getSignOutUrl`); a password session has nowhere to go.
-    let again_xml = sign_saml_assertion_xml(
-        &idp_kp,
-        &idp_cert,
-        "https://idp.example.com",
-        &sp_proj,
-        "samluser@example.com",
-        Some("11111111-2222-4333-8444-555555555555"),
-    )?;
-    let (st, signed_in, _) = app
-        .post_form(
-            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
-            &[("SAMLResponse", &STANDARD.encode(&again_xml))],
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::FOUND);
-    let cookies = cookie_header_from_set_cookies(&signed_in);
-    let (st, _, answer) = app
-        .post_json("/api/identity/logout", json!({}), &[("cookie", &cookies)])
-        .await?;
-    assert_eq!(st, StatusCode::OK);
-    let url = answer["identityProviderSignOutUrl"]
-        .as_str()
-        .ok_or("no identityProviderSignOutUrl")?;
-    let url = Url::parse(url)?;
-    assert_eq!(url.host_str(), Some("idp.example.com"));
-    assert_eq!(url.path(), "/slo");
-    let params: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
-    for name in ["SAMLRequest", "SigAlg", "Signature"] {
-        assert!(params.iter().any(|p| p == name), "{name}: {url}");
-    }
 
     Ok(())
 }
