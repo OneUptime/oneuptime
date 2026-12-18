@@ -1117,6 +1117,14 @@ async fn poll_and_settle_receipt_group(
             continue;
         };
         summary.checked += 1;
+        // What Apple or Google did with it, for OneUptime Health > Delivery: each receipt is
+        // read once, as its entry leaves the queue.
+        crate::delivery_reports::count_push_receipt(
+            receipt.status.eq_ignore_ascii_case("ok"),
+            receipt.error_code.as_deref(),
+            entry.user_on_call_log_timeline_id.is_some(),
+            entry.project_id.as_deref(),
+        );
         if receipt.status.eq_ignore_ascii_case("ok") {
             summary.delivered += 1;
             let _ = record_server_sending_outcome(

@@ -336,7 +336,7 @@ Elk attribuut bevat een van een paar waarden, zoals de naam van een wachtrij of 
 
 Een metric verschijnt zodra OneUptime hem voor het eerst vastlegt: die van een sonde alleen in de sondes, en die van een taak zodra er een taak draait.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-verzoeken
 
@@ -354,7 +354,7 @@ Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan
 
 ### Achtergrondtaken en wachtrijen
 
-De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -571,6 +571,8 @@ De pagina's die mensen open hebben, volgen via live-updates de records die ze to
 | `oneuptime.realtime.before_write.decision.skipped.count` | Teller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Wijzigingen waarvoor niemands leesrecht hoefde te worden gecontroleerd |
 
 ### Workflows, runbooks, de Runner en AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |

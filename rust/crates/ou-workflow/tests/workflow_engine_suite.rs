@@ -5,6 +5,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::DbError;
+use ou_runtime::app_metrics::automation::{
+    WORKFLOW_COMPONENT_COUNT, WORKFLOW_COMPONENT_DURATION, WORKFLOW_RUN_COUNT,
+    WORKFLOW_RUN_DURATION,
+};
 use ou_workflow::engine::{
     DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
     RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
@@ -1747,5 +1751,55 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
         )
     );
     assert!(log.logs.ends_with(&message));
+    Ok(())
+}
+
+/// Each run and each component it ran is counted in OneUptime's own metrics, as Node's
+/// `RunWorkflow` counted them: a run by its outcome and mode, a component by its id and outcome.
+/// The counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn each_run_and_each_component_is_counted_as_node_counted_them() -> TestResult {
+    let trigger = || node("t", "manual", json!({}));
+    let (engine, _store) = engine_with(vec![
+        workflow(
+            "logs",
+            vec![trigger(), node("l", "log", json!({ "text": "ran" }))],
+            vec![edge("t", "out", "l")],
+        ),
+        workflow(
+            "unknown",
+            vec![trigger(), node("x", "no-such-step", json!({}))],
+            vec![edge("t", "out", "x")],
+        ),
+    ]);
+    let ran = engine.execute(request("logs")).await?;
+    assert_eq!(ran.workflow_status, WorkflowStatus::Success);
+    let live = |outcome: &'static str| [("outcome", outcome), ("mode", "live")];
+    assert_eq!(WORKFLOW_RUN_COUNT.sum_of(&live("success")), 1.0);
+    assert_eq!(WORKFLOW_RUN_DURATION.count_of(&live("success")), 1);
+    let component = [("workflow.component.id", "log"), ("outcome", "success")];
+    assert_eq!(WORKFLOW_COMPONENT_COUNT.sum_of(&component), 1.0);
+    assert_eq!(WORKFLOW_COMPONENT_DURATION.count_of(&component), 1);
+
+    // A step the run does not know stops it: an error, and no component run.
+    let stopped = engine.execute(request("unknown")).await?;
+    assert_eq!(stopped.workflow_status, WorkflowStatus::Error);
+    assert_eq!(WORKFLOW_RUN_COUNT.sum_of(&live("error")), 1.0);
+    assert_eq!(
+        WORKFLOW_COMPONENT_COUNT.sum_of(&[
+            ("workflow.component.id", "no-such-step"),
+            ("outcome", "error")
+        ]),
+        0.0
+    );
+
+    // A test run is counted under its mode.
+    let mut test_run = request("logs");
+    test_run.is_test_run = true;
+    engine.execute(test_run).await?;
+    assert_eq!(
+        WORKFLOW_RUN_COUNT.sum_of(&[("outcome", "success"), ("mode", "test_run")]),
+        1.0
+    );
     Ok(())
 }

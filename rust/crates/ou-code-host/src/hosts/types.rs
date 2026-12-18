@@ -288,3 +288,102 @@ mod tests {
         assert_eq!(read_moment(Some(&json!("yesterday"))), None);
     }
 }
+
+/// The most commits a deploy's range keeps, as GitHub's does (`CODE_HOST_MAX_COMMITS`).
+pub const CODE_HOST_MAX_COMMITS: usize = 30;
+
+/// The most files a deploy's range, or a commit, keeps (`CODE_HOST_MAX_FILES`).
+pub const CODE_HOST_MAX_FILES: usize = 50;
+
+/// The most digits of a pull request's number read from a commit message
+/// (`MAX_REFERENCE_DIGITS`).
+const MAX_REFERENCE_DIGITS: usize = 9;
+
+/// One commit, as a deploy's list of them says it (`CodeHostCommitSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostCommitSummary {
+    /// Its SHA.
+    pub sha: String,
+    /// The first line of its message.
+    pub message: String,
+    /// Who wrote it.
+    pub author_name: String,
+    /// Their account on the server, when it says.
+    pub author_login: Option<String>,
+    /// When it was written, as the server wrote it.
+    pub date: Option<String>,
+    /// The pull (or merge) requests its message names: `(#482)`, `Merge pull request #482`,
+    /// GitLab's `See merge request x!12`.
+    pub pull_request_numbers: Vec<u64>,
+}
+
+/// A file a commit, or a range of them, changed (`CodeHostCommitFile`). Forgejo and Gitea
+/// say which files and how, not how many lines: their counts are none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostCommitFile {
+    /// Its path.
+    pub path: String,
+    /// `added`, `removed`, `modified` or `renamed`.
+    pub status: String,
+    /// The lines it adds.
+    pub additions: Option<u64>,
+    /// The lines it removes.
+    pub deletions: Option<u64>,
+}
+
+/// What a deploy shipped since the one before it: the commits from one to the other, newest
+/// first, and the files they changed (`CodeHostCommitRange`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostCommitRange {
+    /// `ahead` (the head has commits the base does not), `behind` (the head is older than the
+    /// base: a rollback), `identical` or, on GitHub and an old Gitea, `diverged`.
+    pub status: String,
+    /// How many commits the range has.
+    pub total_commits: u64,
+    /// The newest first, at most [`CODE_HOST_MAX_COMMITS`].
+    pub commits: Vec<CodeHostCommitSummary>,
+    /// At most [`CODE_HOST_MAX_FILES`].
+    pub files: Vec<CodeHostCommitFile>,
+    /// Whether it has more commits or files than are listed.
+    pub is_truncated: bool,
+}
+
+/// A pull (or merge) request a commit came from (`CodeHostPullRequestSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostPullRequestSummary {
+    /// Its number.
+    pub number: u64,
+    /// Its title.
+    pub title: String,
+    /// Who opened it.
+    pub author_login: Option<String>,
+    /// When it was merged.
+    pub merged_at: Option<String>,
+    /// Where a person reads it.
+    pub url: String,
+}
+
+/// The pull requests a commit's message names the way Forgejo and Gitea (and GitHub) write
+/// them when they merge one: "Title (#12)", "Merge pull request 'Title' (#12) from ..." - each
+/// `(#` followed by digits and `)`, in order, once each (`CodeHostText.readParenthesizedNumbers`).
+pub fn read_parenthesized_numbers(message: &str) -> Vec<u64> {
+    let mut numbers: Vec<u64> = Vec::new();
+    for (start, _) in message.match_indices("(#") {
+        let digits: String = message
+            .get(start + 2..)
+            .unwrap_or_default()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .take(MAX_REFERENCE_DIGITS)
+            .collect();
+        let closes = message
+            .get(start + 2 + digits.len()..)
+            .is_some_and(|rest| rest.starts_with(')'));
+        if let (true, Ok(number)) = (closes, digits.parse::<u64>()) {
+            if number > 0 && !numbers.contains(&number) {
+                numbers.push(number);
+            }
+        }
+    }
+    numbers
+}
