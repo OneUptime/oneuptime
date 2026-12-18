@@ -111,7 +111,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, and keeps the repository's lessons from a merged or closed one on GitHub; Node also kept them from GitLab's, Forgejo's and Gitea's, and set the production check a merged fix is watched with.",
     ),
     not_run(
         "AIAgent:VerifyFixesInProduction",
@@ -436,7 +436,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Slack or Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of App replicas refusing probe work and of backups.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
