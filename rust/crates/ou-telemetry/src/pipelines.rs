@@ -20,6 +20,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
@@ -912,9 +913,8 @@ pub struct CompiledScrubRule {
     /// or the only ones a pattern rule reads (none: it reads every one).
     pub keys: ScrubRuleKeyMatcher,
     /// A Custom Regex rule's pattern with a look-ahead or a look-behind, which the linear-time
-    /// matcher has not and Node's `LinearRegExp` ran: run by a backtracking matcher held to
-    /// [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a search (see [`compile_look_around_scrub_pattern`]).
-    pub look_around: Option<fancy_regex::Regex>,
+    /// matcher has not and Node's `LinearRegExp` ran (see [`LookAroundScrubPattern`]).
+    pub look_around: Option<LookAroundScrubPattern>,
     /// A Custom Regex rule whose pattern no matcher here runs: it hides every value it reads
     /// whole, rather than letting through what it was saved to hide.
     pub hides_whole_values: bool,
@@ -1079,7 +1079,8 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                         // A look-ahead or a look-behind, which Node's LinearRegExp ran and
                         // the linear-time matcher has not, runs on the bounded backtracking
                         // matcher. A pattern neither runs hides each value it reads whole.
-                        let look_around = compile_look_around_scrub_pattern(pat);
+                        let look_around =
+                            compile_look_around_scrub_pattern(pat).map(LookAroundScrubPattern::new);
                         let hides_whole_values = look_around.is_none();
                         out.push(CompiledScrubRule {
                             rule,
@@ -1109,6 +1110,64 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
 /// is hidden whole, as Node hid a value its `LinearRegExp` could not finish reading
 /// (`PatternWorkLimitError`: "a scrub rule scrubs the whole value").
 pub const LOOK_AROUND_SCRUB_BACKTRACK_LIMIT: usize = 100_000;
+
+/// How many searches of one compiled look-around pattern may run past their limit: after them
+/// the pattern hides every value it reads whole without being run again, so one pattern takes
+/// a batch's work no further (Node's `PatternWork` allowance for a batch).
+pub const LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH: u32 = 8;
+
+/// A Custom Regex rule's pattern with a look-ahead or a look-behind, compiled for one batch of
+/// records: run by a backtracking matcher held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a
+/// search and [`LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH`] searches past it.
+#[derive(Debug)]
+pub struct LookAroundScrubPattern {
+    regex: fancy_regex::Regex,
+    overruns: AtomicU32,
+}
+
+impl LookAroundScrubPattern {
+    /// The pattern, with none of its batch's work spent.
+    pub fn new(regex: fancy_regex::Regex) -> Self {
+        Self {
+            regex,
+            overruns: AtomicU32::new(0),
+        }
+    }
+
+    /// Every match in `input`, as a global JavaScript pattern finds them (see
+    /// [`js_global_matches`]), the text before each search read by its look-behinds. The whole
+    /// value when a search cannot be finished within its limit, and once the batch's overruns
+    /// are spent.
+    fn ranges(&self, input: &str) -> Vec<(usize, usize)> {
+        if self.overruns.load(Ordering::Relaxed) >= LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH {
+            return whole_value_range(input);
+        }
+        let mut ranges = Vec::new();
+        let mut from = 0usize;
+        while from <= input.len() {
+            match self.regex.find_from_pos(input, from) {
+                Ok(Some(m)) => {
+                    let (start, end) = (m.start(), m.end());
+                    ranges.push((start, end));
+                    from = if start == end {
+                        match input[end..].chars().next() {
+                            Some(c) => end + c.len_utf8(),
+                            None => break,
+                        }
+                    } else {
+                        end
+                    };
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    self.overruns.fetch_add(1, Ordering::Relaxed);
+                    return whole_value_range(input);
+                }
+            }
+        }
+        ranges
+    }
+}
 
 /// A Custom Regex pattern that the linear-time matcher cannot compile, compiled for the matcher
 /// that runs look-aheads and look-behinds (JavaScript's `(?=`, `(?!`, `(?<=`, `(?<!`, as Node's
@@ -1143,33 +1202,6 @@ pub fn refers_back_to_a_group(pattern: &str) -> bool {
         }
     }
     false
-}
-
-/// Every match of a look-around pattern in `input`, as a global JavaScript pattern finds them
-/// (see [`js_global_matches`]), the text before each search read by its look-behinds. The whole
-/// value when a search cannot be finished within its limit.
-fn look_around_scrub_ranges(re: &fancy_regex::Regex, input: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut from = 0usize;
-    while from <= input.len() {
-        match re.find_from_pos(input, from) {
-            Ok(Some(m)) => {
-                let (start, end) = (m.start(), m.end());
-                ranges.push((start, end));
-                from = if start == end {
-                    match input[end..].chars().next() {
-                        Some(c) => end + c.len_utf8(),
-                        None => break,
-                    }
-                } else {
-                    end
-                };
-            }
-            Ok(None) => break,
-            Err(_) => return whole_value_range(input),
-        }
-    }
-    ranges
 }
 
 /// The whole of `input` as one range: none for an empty value.
@@ -1670,7 +1702,7 @@ fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)
         ScrubPatternType::Email => find_email_scrub_ranges(input, compiled.regex.as_ref()),
         _ if compiled.hides_whole_values => whole_value_range(input),
         _ => match compiled.look_around.as_ref() {
-            Some(re) => look_around_scrub_ranges(re, input),
+            Some(pattern) => pattern.ranges(input),
             None => compiled
                 .regex
                 .iter()

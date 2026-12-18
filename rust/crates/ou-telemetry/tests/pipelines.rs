@@ -22,6 +22,7 @@ use ou_telemetry::pipelines::{
 };
 use ou_telemetry::pipelines::{
     compared_scrub_rule_key, does_scrub_rule_find, is_sensitive_attribute_key, ScrubRuleKeyMatcher,
+    LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH,
 };
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use serde_json::json;
@@ -3211,7 +3212,11 @@ fn a_custom_pattern_with_a_look_around_hides_what_it_hid_in_node() {
         Some("login password=[REDACTED] user=ada")
     );
     assert_eq!(
-        custom_scrub(r"(?<=token: )\w+(?= end)", "token: abc123 end, token: zz9 more").as_deref(),
+        custom_scrub(
+            r"(?<=token: )\w+(?= end)",
+            "token: abc123 end, token: zz9 more"
+        )
+        .as_deref(),
         Some("token: [REDACTED] end, token: zz9 more")
     );
     // A negative look-behind: a key that is not a public one.
@@ -3319,4 +3324,37 @@ fn a_look_around_search_that_cannot_finish_hides_the_value_whole() {
         custom_scrub(r"(?:a|(?=a)a)*b", "x aab y").as_deref(),
         Some("x [REDACTED] y")
     );
+
+    // A pattern that keeps running past its limit takes a batch's work no further: after
+    // LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH such searches it hides what it reads whole, unread.
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(r"(?:a|(?=a)a)*b".into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Attributes,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let overruns = usize::try_from(LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH).unwrap_or(usize::MAX);
+    let keys: Vec<String> = (0..overruns).map(|n| format!("a{n}")).collect();
+    let mut attributes: Vec<(&str, &str)> =
+        keys.iter().map(|k| (k.as_str(), long.as_str())).collect();
+    attributes.push(("z", "x aab y"));
+    let mut log = make_log("ok", "INFO", 9, &attributes);
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    for key in &keys {
+        assert_eq!(
+            log.attributes.get(key).map(String::as_str),
+            Some(SCRUB_REDACTED_TEXT)
+        );
+    }
+    assert_eq!(
+        log.attributes.get("z").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
 }

@@ -2237,8 +2237,16 @@ async fn a_hash_rule_keeps_nothing_of_what_it_hid() -> TestResult {
             record.table
         );
         let payload = String::from_utf8_lossy(&record.payload);
-        assert!(!payload.contains("203.0.113.7"), "{}: {payload}", record.table);
-        assert!(!payload.contains("ada.lovelace"), "{}: {payload}", record.table);
+        assert!(
+            !payload.contains("203.0.113.7"),
+            "{}: {payload}",
+            record.table
+        );
+        assert!(
+            !payload.contains("ada.lovelace"),
+            "{}: {payload}",
+            record.table
+        );
     }
     Ok(())
 }
