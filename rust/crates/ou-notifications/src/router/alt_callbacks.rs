@@ -1009,6 +1009,66 @@ async fn collect_project_secrets(
     out
 }
 
+/// The accounts whose secret `token` is (`findAwsWebhookTokenMatches`,
+/// `findAzureEventGridTokenMatches`): `None` for the installation's own (its environment,
+/// `server_secrets`, or its telephony settings), and the project of each project config that has it.
+async fn accounts_of_callback_token(
+    state: &NotificationRouterState,
+    token: &str,
+    server_secrets: &[String],
+    provider_type: &str,
+    keys: &[&str],
+) -> Vec<Option<String>> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Vec::new();
+    }
+    let mut accounts = Vec::new();
+    let installation = collect_global_alt_secrets(state, provider_type, keys).await;
+    if server_secrets
+        .iter()
+        .chain(installation.iter())
+        .any(|expected| constant_time_str_eq(expected, token))
+    {
+        accounts.push(None);
+    }
+    let Some(store) = &state.data_store else {
+        return accounts;
+    };
+    let Ok(configs) = store
+        .list_call_sms_configs_by_provider(None, provider_type)
+        .await
+    else {
+        return accounts;
+    };
+    for cfg in configs {
+        let secrets = parse_secrets_object(cfg.provider_secrets.as_deref());
+        let in_config = cfg
+            .provider_config
+            .as_ref()
+            .and_then(Value::as_object)
+            .and_then(|config| read_json_str(config, keys));
+        if read_json_str(&secrets, keys)
+            .into_iter()
+            .chain(in_config)
+            .any(|expected| constant_time_str_eq(&expected, token))
+        {
+            accounts.push(Some(cfg.project_id));
+        }
+    }
+    accounts
+}
+
+/// Whether one of `accounts` may report on a message of `project` (`resolveAuthorizedAwsAccount`,
+/// `resolveAuthorizedAzureAccount`, `resolveAuthorizedSinchApp`): the installation's own account
+/// reports on any, a project's only on its own project's.
+fn may_report_on(accounts: &[Option<String>], project: Option<&str>) -> bool {
+    accounts.iter().any(|account| match account {
+        None => true,
+        Some(owner) => project.is_some_and(|project| project.eq_ignore_ascii_case(owner)),
+    })
+}
+
 async fn apply_sms_callback_update(
     store: &dyn crate::router::stores::NotificationDataStore,
     log: &crate::router::stores::SmsLogCallbackRecord,
@@ -1143,22 +1203,16 @@ pub async fn handle_aws_sms_status_callback(
     Path(token): Path<String>,
     body: Bytes,
 ) -> Response {
-    let project_tokens = collect_project_secrets(
+    // The accounts whose SNS subscription the event came in on.
+    let accounts = accounts_of_callback_token(
         &state,
-        None,
+        &token,
+        &state.alt_callback_secrets.aws_webhook_verify_tokens,
         "AwsEndUserMessaging",
         &["webhookVerifyToken", "webhook_verify_token"],
     )
     .await;
-    let candidates = merge_unique(
-        &state.alt_callback_secrets.aws_webhook_verify_tokens,
-        project_tokens,
-    );
-    let authorized = !token.trim().is_empty()
-        && candidates
-            .iter()
-            .any(|expected| constant_time_str_eq(expected, token.trim()));
-    if !authorized {
+    if accounts.is_empty() {
         return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token");
     }
 
@@ -1207,6 +1261,10 @@ pub async fn handle_aws_sms_status_callback(
 
     if let (Some(store), Some(next_status)) = (&state.data_store, map_aws_sms_status(event_type)) {
         if let Ok(Some(log)) = store.find_sms_log_by_provider_message_id(message_id).await {
+            // A project's token reports only on its own project's messages.
+            if !may_report_on(&accounts, log.project_id.as_deref()) {
+                return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token");
+            }
             apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
         }
     }
@@ -1371,22 +1429,16 @@ pub async fn handle_azure_acs_sms_events(
     Path(token): Path<String>,
     body: Bytes,
 ) -> Response {
-    let proj_secrets = collect_project_secrets(
+    // The accounts whose Event Grid subscription the events came in on.
+    let accounts = accounts_of_callback_token(
         &state,
-        None,
+        &token,
+        &state.alt_callback_secrets.azure_webhook_secrets,
         "AzureCommunicationServices",
         &["webhookSecret", "webhook_secret"],
     )
     .await;
-    let secrets = merge_unique(
-        &state.alt_callback_secrets.azure_webhook_secrets,
-        proj_secrets,
-    );
-    let authorized = !token.trim().is_empty()
-        && secrets
-            .iter()
-            .any(|expected| constant_time_str_eq(expected, token.trim()));
-    if !authorized {
+    if accounts.is_empty() {
         return json_error(StatusCode::FORBIDDEN, "invalid azure webhook secret");
     }
 
@@ -1422,8 +1474,17 @@ pub async fn handle_azure_acs_sms_events(
                     if let Ok(Some(log)) =
                         store.find_sms_log_by_provider_message_id(message_id).await
                     {
-                        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None)
+                        // A project's secret reports only on its own project's messages.
+                        if may_report_on(&accounts, log.project_id.as_deref()) {
+                            apply_sms_callback_update(
+                                store.as_ref(),
+                                &log,
+                                next_status,
+                                None,
+                                None,
+                            )
                             .await;
+                        }
                     }
                 }
             }
@@ -1831,7 +1892,9 @@ pub async fn handle_sinch_voice_callback(
     let path = uri.path();
     let rewritten_path = crate::voice_sms::rewrite_twilio_public_path(path);
 
-    let signed_app = apps.iter().find(|app| {
+    let signed_by: Vec<Option<String>> = apps
+        .iter()
+        .filter(|app| {
         verify_sinch_voice_callback_signature(
             "POST",
             path,
@@ -1852,10 +1915,14 @@ pub async fn handle_sinch_voice_callback(
                 &app.application_key,
                 &app.application_secret,
             ))
-    });
-    if signed_app.is_none() {
+        })
+        .map(|app| app.project_id.clone())
+        .collect();
+    if signed_by.is_empty() {
         return json_error(StatusCode::FORBIDDEN, "invalid sinch voice signature");
     }
+    // A project's application acts only on its own project's calls.
+    let refused = || json_error(StatusCode::FORBIDDEN, "invalid sinch voice signature");
 
     let Ok(event) = serde_json::from_slice::<Value>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid json");
@@ -1879,6 +1946,9 @@ pub async fn handle_sinch_voice_callback(
             .unwrap_or("");
         if let Some(store) = &state.data_store {
             if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
+                if !may_report_on(&signed_by, log.project_id.as_deref()) {
+                    return refused();
+                }
                 if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
                     let _ = store.apply_on_call_keypad_digit(tid, digit).await;
                 }
@@ -1900,6 +1970,9 @@ pub async fn handle_sinch_voice_callback(
             (&state.data_store, map_sinch_dice_outcome(result, reason))
         {
             if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
+                if !may_report_on(&signed_by, log.project_id.as_deref()) {
+                    return refused();
+                }
                 apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
             }
         }
@@ -1910,6 +1983,9 @@ pub async fn handle_sinch_voice_callback(
     let mut spoken = "OneUptime alert notification.".to_owned();
     if let Some(store) = &state.data_store {
         if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
+            if !may_report_on(&signed_by, log.project_id.as_deref()) {
+                return refused();
+            }
             if let Ok(Some(call_data)) = store.find_call_log_call_data(&log.id).await {
                 if let Some(msg) = extract_spoken_message(&call_data) {
                     spoken = msg;
