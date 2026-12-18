@@ -689,7 +689,8 @@ fn executor_deps_watching(
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
     )))
-    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()));
+    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
+    .with_trial_gate(composition.database.trial_gate());
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
