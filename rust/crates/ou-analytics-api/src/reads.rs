@@ -1,7 +1,8 @@
 //! Rows of the analytics tables read for someone the server acts for - a person whose request
 //! in Code carries a trace, say - as the list routes read them for a request of theirs: refused
 //! what their role does not read, and held to the services their labels and what they own let
-//! them read.
+//! them read. A profile's kinds and one of its functions are read the same way, as the
+//! Profiler's routes answer them ([`profile_types`], [`function_focus`]).
 
 use ou_db_ch::{FindRequest, SortOrder, StatementGenerator};
 use ou_db_pg::InteractionProps;
@@ -10,7 +11,11 @@ use serde_json::{Map, Value};
 
 use crate::base_api::{bind_post_auth_read_query, serialize_analytics_row_for_wire};
 use crate::caller::caller_of;
-use crate::scope::{authorize_and_scope_query_with_columns, CheckedColumns, OperationKind};
+use crate::profiles_api::{function_focus_of, profile_types_of};
+use crate::scope::{
+    authorize_and_scope_query_with_columns, CheckedColumns, OperationKind, TelemetryReadScope,
+};
+use crate::telemetry_api::authorize_guarded_reader;
 use crate::{AnalyticsApiError, AnalyticsApiState};
 
 /// What [`read_rows`] reads.
@@ -75,4 +80,44 @@ pub async fn read_rows(
         serialize_analytics_row_for_wire(table, row);
     }
     Ok(rows)
+}
+
+/// The project and the profiles' read scope `props` reads `table` with, as the Profiler's
+/// routes hold a request of theirs to it.
+async fn profile_scope(
+    state: &AnalyticsApiState,
+    props: &InteractionProps,
+    table: &str,
+) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+    let table = find_ch_table(table).ok_or_else(|| {
+        AnalyticsApiError::Internal(format!("There is no analytics table {table}."))
+    })?;
+    let caller = state
+        .callers
+        .scope_to_table(caller_of(props), table, OperationKind::Read)
+        .await?;
+    let (_, project_id, scope) = authorize_guarded_reader(caller, table, "Invalid Project ID")?;
+    Ok((project_id, scope))
+}
+
+/// The kinds of profile a window holds, as `POST /telemetry/profiles/profile-types` answers
+/// `body` for `props`: held to the services their labels and what they own let them read.
+pub async fn profile_types(
+    state: &AnalyticsApiState,
+    props: &InteractionProps,
+    body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let (project_id, scope) = profile_scope(state, props, "ProfileItemV3").await?;
+    profile_types_of(state, &project_id, &scope, body).await
+}
+
+/// One function's part of a window, with who calls it and what it calls, as
+/// `POST /telemetry/profiles/function-focus` answers `body` for `props`.
+pub async fn function_focus(
+    state: &AnalyticsApiState,
+    props: &InteractionProps,
+    body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let (project_id, scope) = profile_scope(state, props, "ProfileSampleItemV3").await?;
+    function_focus_of(state, &project_id, &scope, body).await
 }

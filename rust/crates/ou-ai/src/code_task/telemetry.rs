@@ -100,7 +100,34 @@ pub trait TelemetryReads: Send + Sync {
         project_id: Uuid,
         search: &LogSearch,
     ) -> Result<Vec<LogLine>, DbError>;
+
+    /// The kinds of profile a window holds for the services `body` names, as the Profiler's
+    /// `POST /telemetry/profiles/profile-types` answers it. A server that reads no profile says
+    /// so.
+    async fn profile_types(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _body: &Value,
+    ) -> Result<Value, DbError> {
+        Err(refused(PROFILES_NOT_READ_MESSAGE))
+    }
+
+    /// One function's part of a window, with who calls it and what it calls, as the Profiler's
+    /// `POST /telemetry/profiles/function-focus` answers `body`.
+    async fn function_focus(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _body: &Value,
+    ) -> Result<Value, DbError> {
+        Err(refused(PROFILES_NOT_READ_MESSAGE))
+    }
 }
+
+/// What a read of a profile is told on a server that reads none.
+pub const PROFILES_NOT_READ_MESSAGE: &str =
+    "This OneUptime server reads no profiles for OneUptime AI.";
 
 impl fmt::Debug for dyn TelemetryReads {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

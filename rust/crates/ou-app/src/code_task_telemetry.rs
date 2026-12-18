@@ -35,6 +35,12 @@ fn database_error(error: AnalyticsApiError) -> DbError {
     }
 }
 
+/// `props`, pinned to the project the read is in: a read across the person's projects would
+/// read another's profiles.
+fn in_project(props: &InteractionProps, project_id: Uuid) -> InteractionProps {
+    props.pinned_to_tenant(&project_id.to_string())
+}
+
 fn text(row: &Value, column: &str) -> String {
     row.get(column)
         .and_then(Value::as_str)
@@ -130,6 +136,28 @@ impl TelemetryReads for AnalyticsTelemetryReads {
         .await
         .map_err(database_error)?;
         Ok(rows.iter().map(span_of).collect())
+    }
+
+    async fn profile_types(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        ou_analytics_api::reads::profile_types(&self.0, &in_project(props, project_id), body)
+            .await
+            .map_err(database_error)
+    }
+
+    async fn function_focus(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        ou_analytics_api::reads::function_focus(&self.0, &in_project(props, project_id), body)
+            .await
+            .map_err(database_error)
     }
 
     async fn log_lines(
