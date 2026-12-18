@@ -2295,17 +2295,14 @@ pub struct CheckedWebhookDelivery {
 }
 
 /// Why `error` refused the receiver's certificate, when it did: the TLS error somewhere in its
-/// chain of causes.
+/// chain of causes. An I/O error's cause is the error it carries - its `source` is that error's
+/// own cause, which would skip it - so the chain is followed into it.
 fn certificate_refusal_of(error: &(dyn std::error::Error + 'static)) -> Option<CertificateRefusal> {
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(current) = cause {
-        let tls = current.downcast_ref::<rustls::Error>().or_else(|| {
-            current
-                .downcast_ref::<std::io::Error>()
-                .and_then(std::io::Error::get_ref)
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        });
-        if let Some(rustls::Error::InvalidCertificate(problem)) = tls {
+        if let Some(rustls::Error::InvalidCertificate(problem)) =
+            current.downcast_ref::<rustls::Error>()
+        {
             use rustls::CertificateError as Problem;
             return Some(match problem {
                 Problem::UnknownIssuer => CertificateRefusal::Untrusted,
@@ -2324,7 +2321,12 @@ fn certificate_refusal_of(error: &(dyn std::error::Error + 'static)) -> Option<C
                 _ => CertificateRefusal::NotVerified("CERT_REJECTED"),
             });
         }
-        cause = current.source();
+        cause = match current.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|carried| carried as &(dyn std::error::Error + 'static)),
+            None => current.source(),
+        };
     }
     None
 }

@@ -1463,7 +1463,8 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
         .connected(
             &base,
             &[
-                ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+                // The fakes are on this machine: an operator lets webhooks reach it so.
+                ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
                 ("SERVER_APP_HOSTNAME", "127.0.0.1"),
                 ("APP_PORT", port.as_str()),
             ],

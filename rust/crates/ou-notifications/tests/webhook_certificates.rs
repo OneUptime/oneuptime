@@ -110,7 +110,9 @@ async fn a_receiver_s_certificate_is_checked_as_the_step_says() -> TestResult {
     assert_eq!(refused.delivery.status_code, None);
     assert_eq!(
         refused.certificate_refusal,
-        Some(CertificateRefusal::Untrusted)
+        Some(CertificateRefusal::Untrusted),
+        "{:?}",
+        refused.delivery.error
     );
     // By another CA alone: not that one either.
     let other = TestCa::new("Another CA")?;
@@ -142,7 +144,9 @@ async fn a_certificate_for_another_host_is_refused_whoever_signed_it() -> TestRe
     assert!(!refused.delivery.delivered);
     assert_eq!(
         refused.certificate_refusal,
-        Some(CertificateRefusal::ForAnotherHost)
+        Some(CertificateRefusal::ForAnotherHost),
+        "{:?}",
+        refused.delivery.error
     );
     assert_eq!(taken.load(Ordering::SeqCst), 0);
     // A step that checks no certificate sends it all the same.
