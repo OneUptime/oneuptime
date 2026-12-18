@@ -3883,6 +3883,8 @@ impl PgClickHouseToolExecutor {
             products: None,
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            // An MCP client's agent draws no card: what a card offers is said in words.
+            is_outside_chat: true,
         })
     }
 

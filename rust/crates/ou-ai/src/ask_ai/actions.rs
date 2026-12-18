@@ -202,6 +202,14 @@ impl ToolActions {
         }
     }
 
+    /// Records the card an action left once it ran (`setToolActionStatus`'s `widgetId`): the
+    /// action's own line is not drawn again under it.
+    pub fn set_widget(&mut self, id: &str, widget_id: &str) {
+        if let Some(action) = self.find_mut(id) {
+            action.insert("widgetId".to_string(), json!(widget_id));
+        }
+    }
+
     /// Where an action stands (`getToolActionStatus`); `None` for no such action.
     pub fn status_of(&self, id: &str) -> Option<&str> {
         self.actions
