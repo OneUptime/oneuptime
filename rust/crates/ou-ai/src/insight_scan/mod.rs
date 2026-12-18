@@ -10,8 +10,9 @@
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
 //! exceptions and error log spikes, the Exceptions lane's missing stack traces, the Profiles
-//! lane's slow code and the Traces lane's failing, slow and untraced operations (one look at the
-//! project's traces an hour, shared by the lane's three detectors, [`lane_look`]). Every other
+//! lane's slow code, the Traces lane's failing, slow and untraced operations (one look at the
+//! project's traces an hour, shared by the lane's three detectors, [`lane_look`]) and the Logs
+//! lane's error, missing and noisy logs (one look at its logs an hour, [`logs`]). Every other
 //! detector of Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI
 //! Insights and telemetry AI settings pages say so. Neither does what Node did with a new finding after
 //! filing it: its fix pull request, the priority ranking before the cap, the correlation of
@@ -21,6 +22,9 @@ pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
 pub mod lane_look;
+pub mod log_insight;
+pub mod log_pattern;
+pub mod logs;
 pub mod looks;
 pub mod profiles;
 pub mod scanner;
@@ -57,9 +61,15 @@ pub const TRACE_SLOW_OPERATION: &str = "TraceSlowOperation";
 pub const TRACE_FAILING_OPERATION: &str = "TraceFailingOperation";
 /// `AIInsightType.TraceMissingTracing`.
 pub const TRACE_MISSING_TRACING: &str = "TraceMissingTracing";
+/// `AIInsightType.LogErrorPattern`.
+pub const LOG_ERROR_PATTERN: &str = "LogErrorPattern";
+/// `AIInsightType.LogMissingLogging`.
+pub const LOG_MISSING_LOGGING: &str = "LogMissingLogging";
+/// `AIInsightType.LogNoisyPattern`.
+pub const LOG_NOISY_PATTERN: &str = "LogNoisyPattern";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 8] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 11] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     ERROR_LOG_SPIKE,
@@ -68,12 +78,15 @@ pub const PORTED_INSIGHT_TYPES: [&str; 8] = [
     TRACE_FAILING_OPERATION,
     TRACE_SLOW_OPERATION,
     TRACE_MISSING_TRACING,
+    LOG_ERROR_PATTERN,
+    LOG_MISSING_LOGGING,
+    LOG_NOISY_PATTERN,
 ];
 
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 18] = [
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 15] = [
     "TraceLatencyRegression",
     "DeployRegression",
     "LlmBadAnswerSpike",
@@ -85,9 +98,6 @@ pub const NOT_PORTED_INSIGHT_TYPES: [&str; 18] = [
     "MetricDrift",
     "DataDrift",
     "FeatureFlagRegression",
-    "LogErrorPattern",
-    "LogMissingLogging",
-    "LogNoisyPattern",
     "MetricHighCardinality",
     "MetricHistogramBuckets",
     "MetricMissingMetrics",

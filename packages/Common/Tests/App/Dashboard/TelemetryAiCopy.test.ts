@@ -971,10 +971,8 @@ describe("Logs' AI section", () => {
     expect(find!.description).toContain("unlogged failures");
     expect(find!.description).toContain("noisy lines");
     expect(find!.description).toContain("Changes no code.");
-    // The server's scan does not look through logs yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
-    );
+    // The server's scan checks the logs once an hour.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticLogRemediation");
     expect(fix!.title).toBe(
