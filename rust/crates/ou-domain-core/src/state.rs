@@ -91,6 +91,9 @@ pub struct CoreDomainConfig {
     pub slack_app: ou_notifications::workspace_app_health::SlackAppSettings,
     /// The Microsoft Teams app the server runs with (`MICROSOFT_TEAMS_APP_*`).
     pub microsoft_teams_app: ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings,
+    /// How the server was installed (`getServerInstallKind`): the setup
+    /// checklist's Backups step opens the steps it can run.
+    pub install_kind: ou_config::setup::InstallKind,
 }
 
 impl CoreDomainConfig {
@@ -145,6 +148,7 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("update_channel", &self.update_channel)
             .field("slack_app", &self.slack_app)
             .field("microsoft_teams_app", &self.microsoft_teams_app)
+            .field("install_kind", &self.install_kind)
             .finish()
     }
 }
@@ -172,6 +176,7 @@ impl Default for CoreDomainConfig {
             slack_app: ou_notifications::workspace_app_health::SlackAppSettings::default(),
             microsoft_teams_app:
                 ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::default(),
+            install_kind: ou_config::setup::InstallKind::Unknown,
         }
     }
 }
@@ -1289,6 +1294,11 @@ pub struct GlobalConfigState {
     /// `MicrosoftTeams:CheckApp` wrote it. Read only.
     #[serde(default)]
     pub microsoft_teams_app_health: Option<Value>,
+    /// The last run of `npm run backup`, or of a Kubernetes install's own
+    /// backups, that told the server it ran (`GlobalConfig.backupScriptLastRun`).
+    /// Read only: `POST /api/admin/health/backup-run` writes it.
+    #[serde(default)]
+    pub backup_script_last_run: Option<Value>,
     /// Server max incident retention in days (`maxIncidentRetentionInDays`).
     #[serde(default)]
     pub max_incident_retention_in_days: Option<i32>,
@@ -1372,6 +1382,7 @@ impl Default for GlobalConfigState {
             server_sending_health: None,
             slack_app_health: None,
             microsoft_teams_app_health: None,
+            backup_script_last_run: None,
             max_incident_retention_in_days: None,
             max_alert_retention_in_days: None,
             max_telemetry_retention_in_days: None,

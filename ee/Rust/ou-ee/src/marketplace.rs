@@ -3,6 +3,7 @@
 //! claim-before-send hourly usage reporting and 72h+30d license classification (`#13754`).
 
 use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
+use crate::cloud_marketplace_adapters::{MarketplacePurchaseFacts, PurchaseStatus};
 use crate::license::{
     EnterpriseFeature, LicenseSnapshot, LicenseStatus, LicenseTokenSource, LicenseVerification,
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
@@ -673,12 +674,13 @@ pub struct ResolvedMarketplacePurchase {
     /// The marketplace's id for the purchase (`externalSubscriptionId`): AWS's
     /// license ARN, Azure's SaaS subscription id, Google's account id.
     pub external_subscription_id: String,
-    /// The buyer's account, where the marketplace says it (`externalCustomerId`):
-    /// the AWS account its usage is metered against.
-    pub external_customer_id: Option<String>,
-    /// The agreement or entitlement it is read back by (`externalEntitlementId`):
-    /// AWS's agreement.
-    pub external_entitlement_id: Option<String>,
+    /// What the marketplace said of it, written onto its record (`MarketplacePurchaseFacts`):
+    /// AWS the buyer's account its usage is metered against and the agreement it is read
+    /// back by; Microsoft the subscription's plan, offer, quantity, tenant, purchaser and
+    /// trial.
+    pub facts: MarketplacePurchaseFacts,
+    /// Where the marketplace says it stands, when it said so.
+    pub status: Option<PurchaseStatus>,
 }
 
 impl ResolvedMarketplacePurchase {

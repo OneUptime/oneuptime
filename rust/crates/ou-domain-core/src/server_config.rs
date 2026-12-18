@@ -110,7 +110,10 @@ impl CoreDomainConfig {
     ///   attempts (5) and resend cooldown (60 seconds);
     /// - the Slack and Microsoft Teams apps' settings (`SLACK_APP_*`,
     ///   `MICROSOFT_TEAMS_APP_*`, `MICROSOFT_TEAMS_CLOUD`), with
-    ///   `ENCRYPTION_SECRET`, which their health entries are marked with.
+    ///   `ENCRYPTION_SECRET`, which their health entries are marked with;
+    /// - how the server was installed (`INSTALLED_WITH`, `POD_NAME`,
+    ///   `KUBERNETES_SERVICE_HOST`), whose backup steps the setup
+    ///   checklist's Backups step opens.
     ///
     /// Whether master admins must sign in with two-factor authentication is
     /// no setting: it is read from `GlobalConfig` whenever it is asked, as
@@ -166,6 +169,7 @@ impl CoreDomainConfig {
                 ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::from_lookup(
                     |name| env.get(name).map(str::to_string),
                 ),
+            install_kind: ou_config::setup::InstallKind::from_env(env),
         }
     }
 }

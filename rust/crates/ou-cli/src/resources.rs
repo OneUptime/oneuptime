@@ -6,7 +6,8 @@ use crate::client::ApiClient;
 use crate::commander::{Given, OptionSpec, Parsed};
 use crate::error::CliError;
 use ou_schema_ir::{
-    ChTableDescriptor, PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor,
+    is_after_create_column_kept_from_updates, ChTableDescriptor, PgColumnDescriptor,
+    PgRelationDescriptor, PgTableDescriptor,
 };
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -1971,13 +1972,17 @@ fn is_readable_field(pg: &PgTableDescriptor, field: ModelField) -> bool {
 /// Whether the API's create (or update) schema has the field (`isColumnInWriteSchema` in
 /// `TerraformSchema.ts`): not one the reference leaves out, a relation to one record, or
 /// what only OneUptime writes; one without an access rule always, one with a rule when it
-/// lets someone write it.
+/// lets someone write it. An update's has no column OneUptime keeps once the record exists
+/// that its record's update hooks do not move the record for yet, which the server refuses
+/// on an update (`ou_schema_ir::AFTER_CREATE_COLUMNS_AN_UPDATE_SETS`).
 fn is_in_write_schema(pg: &PgTableDescriptor, field: ModelField, op: FieldFlagOperation) -> bool {
     match field {
         ModelField::Column(col) => {
             if col.hide_column_in_documentation
                 || col.computed
                 || col.server_owned == Some("always")
+                || (op == FieldFlagOperation::Update
+                    && is_after_create_column_kept_from_updates(pg.table_name, col))
             {
                 return false;
             }

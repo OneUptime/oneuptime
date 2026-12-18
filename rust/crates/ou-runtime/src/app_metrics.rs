@@ -545,6 +545,12 @@ pub const FANIN_BATCH_ROWS_BUCKETS: &[f64] = &[
     1.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0, 100000.0,
 ];
 
+/// Bucket bounds of a call to an AI model, in ms (`GEN_AI_DURATION_BUCKETS_IN_MS`).
+pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0,
+    120000.0, 300000.0,
+];
+
 const fn counter(
     name: &'static str,
     unit: &'static str,
@@ -812,8 +818,53 @@ pub mod worker {
         &QUEUE_SIZE,
     ];
 
-    /// Those this release does not record: the jobs queued.
-    pub static NOT_RECORDED: [&Metric; 1] = [&ENQUEUE_COUNT];
+    /// Those this release does not record: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
+
+    /// How adding a job to a queue went (`outcome` of `queue.enqueue.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Enqueued {
+        /// The job was added.
+        Enqueued,
+        /// A job of the same key was already waiting or running: none was added.
+        Deduplicated,
+        /// It could not be added.
+        Error,
+    }
+
+    impl Enqueued {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Enqueued => "enqueued",
+                Self::Deduplicated => "deduplicated",
+                Self::Error => "error",
+            }
+        }
+
+        /// How an insert that skips a job whose key is already active went: one row inserted
+        /// is a job added, none one deduplicated, and a failed insert an error.
+        pub fn of_insert<E>(inserted: &Result<u64, E>) -> Self {
+            match inserted {
+                Ok(0) => Self::Deduplicated,
+                Ok(_) => Self::Enqueued,
+                Err(_) => Self::Error,
+            }
+        }
+    }
+
+    /// Counts a job added to `queue`, by how that went (`recordQueueEnqueueMetric` in Node's
+    /// Queue.ts). A scheduled job's next run is not counted: Node's queue added those itself.
+    pub fn count_enqueue(queue: &str, outcome: Enqueued) {
+        ENQUEUE_COUNT.add(
+            1.0,
+            &[
+                ("messaging.system", SYSTEM),
+                ("messaging.destination.name", queue),
+                ("outcome", outcome.as_str()),
+            ],
+        );
+    }
 
     /// How many jobs a queue holds now, by the `state` of `queue.size`, as Node's
     /// `readQueueStats` counted a BullMQ queue's.
@@ -1580,6 +1631,198 @@ pub mod telemetry_ingest {
     }
 }
 
+/// Workflows, runbooks, the runner and AI, as AppMetrics.ts defines them: each run and step,
+/// each call to an AI model and the tokens it used, and each tool OneUptime AI and its MCP
+/// server ran.
+pub mod automation {
+    use super::{
+        counter, histogram, up_down_counter, Metric, GEN_AI_DURATION_BUCKETS_IN_MS,
+        HTTP_DURATION_BUCKETS_IN_MS, WORKER_JOB_DURATION_BUCKETS_IN_MS,
+    };
+
+    const RUN: &[&str] = &["outcome", "mode"];
+    const COMPONENT: &[&str] = &["workflow.component.id", "outcome"];
+    const STEP: &[&str] = &["runbook.step.type", "outcome"];
+    const RUNNER_JOB: &[&str] = &["job.kind", "job.subtype", "outcome"];
+    const GEN_AI: &[&str] = &[
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.operation.name",
+        "outcome",
+    ];
+    const AI_TOOL: &[&str] = &["ai.tool.name", "outcome"];
+    const MCP_TOOL: &[&str] = &["mcp.tool.name", "outcome"];
+
+    pub static WORKFLOW_RUN_COUNT: Metric = counter(
+        "oneuptime.workflow.run.count",
+        "1",
+        RUN,
+        "Number of workflow executions completed, partitioned by outcome and execution mode.",
+    );
+    pub static WORKFLOW_RUN_DURATION: Metric = histogram(
+        "oneuptime.workflow.run.duration",
+        "ms",
+        RUN,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of workflow executions.",
+    );
+    pub static WORKFLOW_COMPONENT_COUNT: Metric = counter(
+        "oneuptime.workflow.component.count",
+        "1",
+        COMPONENT,
+        "Number of workflow components executed, partitioned by component id and outcome.",
+    );
+    pub static WORKFLOW_COMPONENT_DURATION: Metric = histogram(
+        "oneuptime.workflow.component.duration",
+        "ms",
+        COMPONENT,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of individual workflow component executions.",
+    );
+    pub static RUNBOOK_EXECUTION_COUNT: Metric = counter(
+        "oneuptime.runbook.execution.count",
+        "1",
+        &["outcome"],
+        "Number of runbook executions processed, partitioned by outcome.",
+    );
+    pub static RUNBOOK_EXECUTION_DURATION: Metric = histogram(
+        "oneuptime.runbook.execution.duration",
+        "ms",
+        &["outcome"],
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of runbook execution passes.",
+    );
+    pub static RUNBOOK_STEP_COUNT: Metric = counter(
+        "oneuptime.runbook.step.count",
+        "1",
+        STEP,
+        "Number of runbook steps executed, partitioned by step type and outcome.",
+    );
+    pub static RUNBOOK_STEP_DURATION: Metric = histogram(
+        "oneuptime.runbook.step.duration",
+        "ms",
+        STEP,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of individual runbook step executions.",
+    );
+    pub static RUNNER_JOB_COUNT: Metric = counter(
+        "oneuptime.runner.job.count",
+        "1",
+        RUNNER_JOB,
+        "Number of jobs executed by the OneUptime Runner, partitioned by kind (runbook or code_fix), subtype, and outcome.",
+    );
+    pub static RUNNER_JOB_DURATION: Metric = histogram(
+        "oneuptime.runner.job.duration",
+        "ms",
+        RUNNER_JOB,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of jobs executed by the OneUptime Runner.",
+    );
+    pub static RUNNER_JOB_ACTIVE: Metric = up_down_counter(
+        "oneuptime.runner.job.active",
+        "1",
+        &["job.kind"],
+        "Number of jobs currently executing on this OneUptime Runner, partitioned by kind.",
+    );
+    pub static GEN_AI_OPERATION_COUNT: Metric = counter(
+        "gen_ai.client.operation.count",
+        "1",
+        GEN_AI,
+        "Number of LLM / GenAI client calls made by OneUptime, partitioned by provider, model, operation, and outcome.",
+    );
+    pub static GEN_AI_OPERATION_DURATION: Metric = histogram(
+        "gen_ai.client.operation.duration",
+        "ms",
+        GEN_AI,
+        GEN_AI_DURATION_BUCKETS_IN_MS,
+        "Duration of LLM / GenAI client calls made by OneUptime.",
+    );
+    pub static GEN_AI_TOKEN_USAGE: Metric = counter(
+        "gen_ai.client.token.usage",
+        "1",
+        &[
+            "gen_ai.provider.name",
+            "gen_ai.request.model",
+            "gen_ai.token.type",
+        ],
+        "Number of tokens consumed by OneUptime LLM calls, partitioned by provider, model, and token type (input, output, cache_read, cache_creation).",
+    );
+    pub static AI_TOOL_CALL_COUNT: Metric = counter(
+        "oneuptime.ai.tool.call.count",
+        "1",
+        AI_TOOL,
+        "Number of AI chat agent tool executions, partitioned by tool name and outcome.",
+    );
+    pub static AI_TOOL_CALL_DURATION: Metric = histogram(
+        "oneuptime.ai.tool.call.duration",
+        "ms",
+        AI_TOOL,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of AI chat agent tool executions.",
+    );
+    pub static MCP_TOOL_CALL_COUNT: Metric = counter(
+        "oneuptime.mcp.tool.call.count",
+        "1",
+        MCP_TOOL,
+        "Number of MCP tool calls handled, partitioned by tool name and outcome.",
+    );
+    pub static MCP_TOOL_CALL_DURATION: Metric = histogram(
+        "oneuptime.mcp.tool.call.duration",
+        "ms",
+        MCP_TOOL,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of MCP tool call executions.",
+    );
+
+    /// Every metric of the page's workflows, runbooks, runner and AI table, in its order.
+    pub static ALL: [&Metric; 18] = [
+        &WORKFLOW_RUN_COUNT,
+        &WORKFLOW_RUN_DURATION,
+        &WORKFLOW_COMPONENT_COUNT,
+        &WORKFLOW_COMPONENT_DURATION,
+        &RUNBOOK_EXECUTION_COUNT,
+        &RUNBOOK_EXECUTION_DURATION,
+        &RUNBOOK_STEP_COUNT,
+        &RUNBOOK_STEP_DURATION,
+        &RUNNER_JOB_COUNT,
+        &RUNNER_JOB_DURATION,
+        &RUNNER_JOB_ACTIVE,
+        &GEN_AI_OPERATION_COUNT,
+        &GEN_AI_OPERATION_DURATION,
+        &GEN_AI_TOKEN_USAGE,
+        &AI_TOOL_CALL_COUNT,
+        &AI_TOOL_CALL_DURATION,
+        &MCP_TOOL_CALL_COUNT,
+        &MCP_TOOL_CALL_DURATION,
+    ];
+
+    /// Those this release does not record: the jobs a runner ran, which a runner records itself.
+    pub static NOT_RECORDED: [&Metric; 3] =
+        [&RUNNER_JOB_COUNT, &RUNNER_JOB_DURATION, &RUNNER_JOB_ACTIVE];
+
+    /// The name a value is counted under, as Node cut it: at most 64 characters, `unknown` for
+    /// none.
+    pub fn bounded_name(name: &str) -> String {
+        let name = name.trim();
+        if name.is_empty() {
+            return "unknown".to_string();
+        }
+        name.chars().take(64).collect()
+    }
+
+    /// Counts and times a run or a call: `count` once and `duration` by `duration_ms`, under
+    /// `attributes`.
+    pub fn record(
+        count: &'static Metric,
+        duration: &'static Metric,
+        duration_ms: f64,
+        attributes: &[(&str, &str)],
+    ) {
+        count.add(1.0, attributes);
+        duration.record(duration_ms.max(0.0), attributes);
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
@@ -2184,6 +2427,7 @@ mod tests {
             .chain(cron::ALL.iter())
             .chain(health::ALL.iter())
             .chain(telemetry_ingest::ALL.iter())
+            .chain(automation::ALL.iter())
             .chain(probe::ALL.iter())
             .map(|metric| metric.name)
             .collect();
@@ -2299,6 +2543,52 @@ mod tests {
     }
 
     #[test]
+    fn each_workflow_runbook_and_ai_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Workflows, runbooks, the runner and AI"),
+            defined_rows(&automation::ALL)
+        );
+        for metric in automation::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_workflows_and_ai() {
+        for (language, note) in notes_before_each_table("| `oneuptime.workflow.run.count`") {
+            for metric in automation::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = automation::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_a_call_and_a_name_are_counted_as_node_counted_them() {
+        automation::record(
+            &automation::MCP_TOOL_CALL_COUNT,
+            &automation::MCP_TOOL_CALL_DURATION,
+            -5.0,
+            &[("mcp.tool.name", "list_incidents"), ("outcome", "refused")],
+        );
+        let attributes = [("mcp.tool.name", "list_incidents"), ("outcome", "refused")];
+        assert_eq!(automation::MCP_TOOL_CALL_COUNT.sum_of(&attributes), 1.0);
+        assert_eq!(automation::MCP_TOOL_CALL_DURATION.count_of(&attributes), 1);
+        assert_eq!(automation::MCP_TOOL_CALL_DURATION.sum_of(&attributes), 0.0);
+        assert_eq!(automation::bounded_name("  "), "unknown");
+        assert_eq!(automation::bounded_name(&"x".repeat(80)).len(), 64);
+        assert_eq!(automation::bounded_name("http"), "http");
+    }
+
+    #[test]
     fn each_health_metric_is_the_one_the_monitor_oneuptime_page_lists() {
         assert_eq!(
             rows_under("### Health checks, logs and faults"),
@@ -2352,6 +2642,35 @@ mod tests {
                 "{severity}"
             );
         }
+    }
+
+    #[test]
+    fn a_job_queued_is_counted_by_how_its_insert_went() {
+        assert_eq!(
+            worker::Enqueued::of_insert::<()>(&Ok(1)),
+            worker::Enqueued::Enqueued
+        );
+        assert_eq!(
+            worker::Enqueued::of_insert::<()>(&Ok(0)),
+            worker::Enqueued::Deduplicated
+        );
+        assert_eq!(
+            worker::Enqueued::of_insert(&Err("away")),
+            worker::Enqueued::Error
+        );
+        worker::count_enqueue("Workflow", worker::Enqueued::Enqueued);
+        worker::count_enqueue("Workflow", worker::Enqueued::Deduplicated);
+        worker::count_enqueue("Workflow", worker::Enqueued::Enqueued);
+        let counted = |outcome: &str| {
+            worker::ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", "Workflow"),
+                ("outcome", outcome),
+            ])
+        };
+        assert_eq!(counted("enqueued"), 2.0);
+        assert_eq!(counted("deduplicated"), 1.0);
+        assert_eq!(counted("error"), 0.0);
     }
 
     #[test]

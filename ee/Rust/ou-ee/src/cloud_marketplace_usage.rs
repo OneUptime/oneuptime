@@ -585,14 +585,17 @@ impl CloudMarketplaceBilling<'_> {
     }
 
     pub(crate) async fn release(&self, lock: ou_cache::redis_semaphore::HeldLock) {
-        report_unreleased(self.semaphore.release(&lock).await.err());
+        report_unreleased(
+            "marketplace usage report",
+            self.semaphore.release(&lock).await.err(),
+        );
     }
 }
 
-/// Says that a report lock was not given back: the purchase's next report waits until it expires.
-fn report_unreleased(err: Option<impl fmt::Display>) {
+/// Says that a lock of a purchase was not given back: what waits on it waits until it expires.
+pub(crate) fn report_unreleased(what: &str, err: Option<impl fmt::Display>) {
     if let Some(err) = err {
-        tracing::error!("A marketplace usage report lock was not released: {err}");
+        tracing::error!("A {what} lock was not released: {err}");
     }
 }
 
@@ -1258,45 +1261,44 @@ impl CloudMarketplaceBilling<'_> {
         .await
         .map_err(said)?;
         if let (Some(status), Some(project_id)) = (new_status, purchase.project_id) {
-            self.set_marketplace_billing_status(project_id, status)
-                .await?;
+            set_marketplace_billing_status(self.pool, project_id, status).await?;
         }
         Ok(())
     }
+}
 
-    /// A marketplace-billed project's subscription columns follow its purchase
-    /// (`ProjectService.setMarketplaceBillingStatus`); a project paid for again has
-    /// its probes' work made due now (#12697).
-    async fn set_marketplace_billing_status(
-        &self,
-        project_id: Uuid,
-        status: PurchaseStatus,
-    ) -> Result<(), String> {
-        let billing = crate::pg_billing::PgBillingStore::new(self.pool.clone());
-        let served_before = billing
-            .read_served_projects(&[project_id])
-            .await
-            .map_err(said)?;
-        let updated = sqlx::query(
-            r#"UPDATE "Project"
-               SET "paymentProviderSubscriptionStatus" = $2,
-                   "paymentProviderMeteredSubscriptionStatus" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "billingMarketplace" IS NOT NULL"#,
-        )
-        .bind(project_id)
-        .bind(status.project_subscription_status())
-        .execute(self.pool)
+/// A marketplace-billed project's subscription columns follow its purchase
+/// (`ProjectService.setMarketplaceBillingStatus`); a project paid for again has
+/// its probes' work made due now (#12697).
+pub(crate) async fn set_marketplace_billing_status(
+    pool: &PgPool,
+    project_id: Uuid,
+    status: PurchaseStatus,
+) -> Result<(), String> {
+    let billing = crate::pg_billing::PgBillingStore::new(pool.clone());
+    let served_before = billing
+        .read_served_projects(&[project_id])
         .await
         .map_err(said)?;
-        if updated.rows_affected() > 0 {
-            billing
-                .resume_served_projects(&[project_id], &served_before, Utc::now())
-                .await
-                .map_err(said)?;
-        }
-        Ok(())
+    let updated = sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderSubscriptionStatus" = $2,
+               "paymentProviderMeteredSubscriptionStatus" = $2,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL AND "billingMarketplace" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .bind(status.project_subscription_status())
+    .execute(pool)
+    .await
+    .map_err(said)?;
+    if updated.rows_affected() > 0 {
+        billing
+            .resume_served_projects(&[project_id], &served_before, Utc::now())
+            .await
+            .map_err(said)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1306,8 +1308,8 @@ mod tests {
     #[test]
     fn a_lock_not_given_back_is_said_and_costs_the_run_nothing() {
         ou_testkit::trace_everything();
-        report_unreleased(Some("Valkey is gone"));
-        report_unreleased(None::<&str>);
+        report_unreleased("marketplace usage report", Some("Valkey is gone"));
+        report_unreleased("marketplace usage report", None::<&str>);
     }
 
     fn at(text: &str) -> DateTime<Utc> {

@@ -26,7 +26,7 @@ fn entries(answer: Option<&Value>) -> &[Value] {
 }
 
 /// One file of a merge request, as GitLab's `/diffs` and `/changes` list it (`readDiff`).
-fn read_gitlab_diff(entry: &Value) -> Option<CodeHostChangedFile> {
+pub(crate) fn read_gitlab_diff(entry: &Value) -> Option<CodeHostChangedFile> {
     let is_true = |key: &str| entry.get(key) == Some(&Value::Bool(true));
     let old_path = read_string(entry.get("old_path"));
     let new_path = read_string(entry.get("new_path"));

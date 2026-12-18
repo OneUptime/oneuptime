@@ -25,9 +25,11 @@
 //! A resource is found once it reports a key metric: AWS has no free call that lists
 //! everything an account holds.
 //!
-//! What this read does not do yet, which Node's did (#14927): read the member accounts of an
-//! organization (only the account the role is in is read, and the read says so), read the
-//! metrics people added to the reads, and leave to a stream the metrics it writes.
+//! A connection that reads an AWS Organization reads each of its accounts this way, through
+//! the role of the same name in it ([`read_aws`], Node's `readOrganization`).
+//!
+//! What this read does not do yet, which Node's did (#14927): read the metrics people added to
+//! the reads, and leave to a stream the metrics it writes.
 
 use super::aws_catalog::{self, AwsKeyMetric, AwsNamespaceKeyMetrics};
 use super::aws_cloudwatch::{CloudWatch, ListedMetric, MetricQuery, MetricResult};
@@ -38,10 +40,13 @@ use super::payload::{
 };
 use super::windows::{metric_window, metric_window_policy, AWS_METRIC_DELAY_MS};
 use crate::cloud_costs::aws::{
-    array_of, is_organization, send_json, sts_region, text_of, JsonCall,
+    array_of, is_organization, organization_accounts, organization_listing_due,
+    refresh_organization_accounts, send_json, sts_region, text_of, JsonCall,
 };
-use crate::cloud_costs::records::{ReadBudget, ReadError};
-use crate::cloud_savings::aws::{caller_identity, sign_in, AwsKeys};
+use crate::cloud_costs::records::{
+    order_least_recently_read, organization_limit_warning, ReadBudget, ReadError,
+};
+use crate::cloud_savings::aws::{caller_identity, role_for_account, sign_in, AwsKeys};
 use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -63,8 +68,8 @@ const NAMESPACE_CONCURRENCY: usize = 4;
 /// What a read says when it stopped at its limit.
 pub const BUDGET_SPENT_WARNING: &str = "This read stopped at its limit and carries on within a minute. Name fewer Regions to read the account in one go.";
 
-/// What a read of an organization's connection says while its member accounts are not read.
-pub const ORGANIZATION_NOT_READ_WARNING: &str = "Only the account the connection's role is in was read: this OneUptime server does not read the organization's other accounts yet.";
+/// The most warnings an organization's read keeps, of all its accounts'.
+const ORGANIZATION_MAX_WARNINGS: usize = 50;
 
 /// What a read says when the role may not read the resources' names.
 pub const NAME_TAGS_REFUSED_WARNING: &str = "Resources keep their ids as names: the role or user may not call tag:GetResources. Run the setup command again to allow it.";
@@ -587,9 +592,6 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         keys,
         budget,
     };
-    if is_organization(settings) {
-        warnings.push(ORGANIZATION_NOT_READ_WARNING.to_string());
-    }
 
     let inventory_due = is_older_than(
         state_text(&state, "inventoryAt").as_deref(),
@@ -883,6 +885,157 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         complete: !spent,
         next_state: state,
     })
+}
+
+/// The read of an AWS connection (`AwsCloudConnector.read`): every account of the organization
+/// when it reads one, else its one account.
+pub async fn read_aws(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
+    if is_organization(ask.settings) {
+        read_organization(ask).await
+    } else {
+        read_account(ask).await
+    }
+}
+
+/// The settings a member account is read with: the same role, by name, in that account - the
+/// one the organization's StackSet put there (`settingsForAccount`).
+pub fn settings_for_account(settings: &ConnectionSettings, account_id: &str) -> ConnectionSettings {
+    let mut member = settings.clone();
+    let role_arn = role_for_account(&settings.config_text("roleArn"), account_id);
+    member
+        .config
+        .insert("roleArn".to_string(), Value::from(role_arn));
+    member
+}
+
+/// When an account of the organization was last read: its own read state's `metricsReadAt`.
+fn metrics_read_at(previous: &Map<String, Value>, account_id: &str) -> Option<DateTime<Utc>> {
+    previous
+        .get(account_id)
+        .and_then(|state| state.get("metricsReadAt"))
+        .and_then(Value::as_str)
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// Every account of the organization, one after another, each with its own read state and the
+/// one budget of the read - the account read least recently first, so a read that stops at
+/// its limit reaches the others next time. An account whose role cannot be signed in to - the
+/// StackSet has not reached it yet - is a warning, and the others are read
+/// (`readOrganization`).
+///
+/// The accounts are listed from the management account once a day, or when none are known
+/// (`getOrganizationAccounts`); a refused listing fails the read.
+async fn read_organization(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
+    let AwsReadAsk {
+        clouds,
+        settings,
+        state,
+        now,
+        budget,
+        ..
+    } = ask;
+    let mut state = state.clone();
+    let mut listing_spent = false;
+    if organization_listing_due(&state, now) {
+        let call = sign_in(clouds, settings, sts_region(settings), "").await?;
+        match refresh_organization_accounts(clouds, settings, call.keys(), &mut state, now, budget)
+            .await
+        {
+            Ok(()) => {}
+            // Read what is known; the listing is due again next time.
+            Err(ReadError::BudgetSpent) => listing_spent = true,
+            Err(ReadError::Cloud(error)) => return Err(error),
+        }
+    }
+    let accounts = organization_accounts(&state);
+    let previous: Map<String, Value> = state
+        .get("accountStates")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut account_states = Map::new();
+    let mut result = CloudReadResult {
+        complete: !listing_spent,
+        ..CloudReadResult::default()
+    };
+    let total = state
+        .get("organizationAccountCount")
+        .and_then(Value::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count > 0)
+        .unwrap_or(accounts.len());
+    if let Some(warning) = organization_limit_warning(total, "accounts") {
+        result.warnings.push(warning);
+    }
+    let ordered =
+        order_least_recently_read(accounts.clone(), |(id, _)| metrics_read_at(&previous, id));
+    for (id, name) in ordered {
+        let shown = if name.is_empty() { &id } else { &name };
+        let account_state: Map<String, Value> = previous
+            .get(&id)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut fresh = Map::new();
+                fresh.insert("accounts".to_string(), json!([id]));
+                fresh
+            });
+        if budget.is_spent() {
+            account_states.insert(id, Value::Object(account_state));
+            result.complete = false;
+            continue;
+        }
+        let member = settings_for_account(settings, &id);
+        let read = read_account(AwsReadAsk {
+            settings: &member,
+            state: &account_state,
+            ..ask
+        })
+        .await;
+        match read {
+            Ok(read) => {
+                let mut next = read.next_state;
+                next.insert("metricsReadAt".to_string(), json!(iso(now)));
+                result.accounts.extend(read.accounts);
+                result.resources.extend(read.resources);
+                result.payloads.extend(read.payloads);
+                result.points_written += read.points_written;
+                result.reported.extend(read.reported);
+                result.warnings.extend(
+                    read.warnings
+                        .iter()
+                        .map(|warning| format!("{shown}: {warning}")),
+                );
+                result.complete = result.complete && read.complete;
+                account_states.insert(id, Value::Object(next));
+            }
+            Err(error) => {
+                // Tried: the others go first next time.
+                result.warnings.push(
+                    if matches!(error.kind, FailureKind::Authentication | FailureKind::Permission) {
+                        format!(
+                            "Could not sign in to {shown} ({id}): its role is not there yet, or does not trust this OneUptime. The setup command's StackSet adds it to every account."
+                        )
+                    } else {
+                        format!("Could not read {shown} ({id}): {}", error.message)
+                    },
+                );
+                let mut tried = account_state;
+                tried.insert("metricsReadAt".to_string(), json!(iso(now)));
+                account_states.insert(id, Value::Object(tried));
+            }
+        }
+    }
+    state.insert("accountStates".to_string(), Value::Object(account_states));
+    state.insert(
+        "accounts".to_string(),
+        json!(accounts.into_iter().map(|(id, _)| id).collect::<Vec<_>>()),
+    );
+    result.request_count = budget.used();
+    result.warnings.truncate(ORGANIZATION_MAX_WARNINGS);
+    result.next_state = state;
+    Ok(result)
 }
 
 #[cfg(test)]
