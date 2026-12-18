@@ -560,6 +560,13 @@ impl Composition {
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
+            // And the ledger its on-call pages are counted in, for OneUptime
+            // Health (#14998): in a server process alone, as its record.
+            if process_registry::records_itself() {
+                ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
+                    Arc::clone(&valkey),
+                ));
+            }
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.

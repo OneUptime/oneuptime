@@ -895,18 +895,6 @@ async fn global_config_vars(
     })))
 }
 
-/// Whether `user` has any local sign-in setting saved that SSO-only clearing
-/// counts and removes (Node's `hasLocalSignInSettings` in `LocalSignInClearing.ts`).
-fn user_has_saved_local_sign_in(u: &UserRecord) -> bool {
-    u.has_local_sign_in
-        || u.password_hash.is_some()
-        || u.reset_password_token_hash.is_some()
-        || u.enable_two_factor_auth
-        || !u.totp_authenticators.is_empty()
-        || !u.backup_code_hashes.is_empty()
-        || !u.webauthn_credentials.is_empty()
-}
-
 /// Builds one channel status entry matching Node's `ServerChannelStatus`.
 fn build_server_channel_status(
     channel: &str,
@@ -1137,7 +1125,7 @@ async fn global_config_saved_sign_in_settings(
     let users = state.store.list_users().await?;
     let people_count = users
         .iter()
-        .filter(|u| !u.is_master_admin && user_has_saved_local_sign_in(u))
+        .filter(|u| !u.is_master_admin && sign_in_clearing::has_anything_saved(u))
         .count();
     Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
@@ -1156,29 +1144,21 @@ async fn global_config_clear_saved_sign_in_settings(
             CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let users = state.store.list_users().await?;
-    let mut cleared = 0usize;
-    let mut emails = Vec::new();
-    for mut u in users {
-        if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
-            let settings = sign_in_clearing::saved_settings_of(&u, state.now_ms());
-            let user_id = u.id.clone();
-            sign_in_clearing::clear_saved_settings(&mut u);
-            state.store.upsert_user(u).await?;
-            cleared += 1;
-            // Each of them is told what was removed (#9818), and only them.
-            if settings.has_any() {
-                emails.extend(sign_in_clearing::cleared_email(
-                    &state,
-                    &user_id,
-                    settings,
-                    SignInSettingsClearedBy::ServerAdmin,
-                ));
-            }
-        }
-    }
-    sign_in_clearing::email_the_cleared(&state, &emails).await;
-    Ok(Json(json!({ "peopleCleared": cleared })))
+    let mut covered: Vec<String> = state
+        .store
+        .list_users()
+        .await?
+        .into_iter()
+        .filter(|user| !user.is_master_admin && sign_in_clearing::has_anything_saved(user))
+        .map(|user| user.id)
+        .collect();
+    covered.sort();
+    let clearer = sign_in_clearing::Clearer {
+        user_id: props.user_id.clone().unwrap_or_default(),
+        by: SignInSettingsClearedBy::ServerAdmin,
+    };
+    let people_cleared = sign_in_clearing::clear_people(&state, &covered, &clearer).await?;
+    Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
 /// Allowed admin choice per setup checklist check ID (`SERVER_SETUP_CHECKS`).

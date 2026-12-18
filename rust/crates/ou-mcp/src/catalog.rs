@@ -10,10 +10,11 @@
 //!   and 10-attempt restricted-column stripping on read retries.
 
 use async_trait::async_trait;
+use ou_db_pg::UserPermission;
 use ou_schema_ir::{ch_tables, find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Default pagination limit for MCP `list_*` tools.
@@ -1655,8 +1656,9 @@ pub struct ToolExecutionContext {
     pub mcp_client_id: Option<String>,
     /// OAuth client name for audit logging.
     pub mcp_client_name: Option<String>,
-    /// Caller's effective permissions in `project_id`.
-    pub permissions: BTreeSet<String>,
+    /// What the caller was given in `project_id`, each row with its labels, its scope and
+    /// whether it is a block.
+    pub permissions: Vec<UserPermission>,
     /// True if caller holds write capability.
     pub can_write: bool,
     /// True if caller is an API key master admin.
@@ -1910,12 +1912,13 @@ impl InMemoryMcpBackend {
             return Err("Read-only credentials cannot execute mutating tools.".to_string());
         }
         if !tool.required_permissions.is_empty() && !ctx.permissions.is_empty() {
-            let allowed = ctx.permissions.contains("ProjectOwner")
-                || ctx.permissions.contains("ProjectAdmin")
-                || tool
-                    .required_permissions
-                    .iter()
-                    .any(|p| ctx.permissions.contains(p));
+            let holds = |name: &str| {
+                let mut rows = ctx.permissions.iter();
+                rows.any(|row| row.is_allow_row() && row.permission == name)
+            };
+            let allowed = holds("ProjectOwner")
+                || holds("ProjectAdmin")
+                || tool.required_permissions.iter().any(|p| holds(p));
             if !allowed {
                 return Err(format!(
                     "Insufficient RBAC permissions to invoke '{}'.",

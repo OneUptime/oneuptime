@@ -378,6 +378,18 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::scrub_rule_helpers::post_scrub_rule_hash_instead),
         )
         .route(
+            "/telemetry/scrub-rule-readers",
+            post(crate::scrub_rule_readers::post_scrub_rule_readers),
+        )
+        .route(
+            "/telemetry/logs/drop-filter-impact",
+            post(crate::drop_filter_impact::post_log_drop_filter_impact),
+        )
+        .route(
+            "/telemetry/traces/drop-filter-impact",
+            post(crate::drop_filter_impact::post_trace_drop_filter_impact),
+        )
+        .route(
             "/receiving-gaps",
             post(crate::receiving_gaps::post_receiving_gaps),
         )
