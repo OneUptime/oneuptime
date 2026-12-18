@@ -24,6 +24,7 @@ use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::RateLimitStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1397,8 +1398,17 @@ impl PgRunbookStore {
         .execute(&self.pool)
         .await?;
         // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
-        // registration made one.
-        write_discovered_line_in(&self.pool, "KubernetesCluster", &id.to_string()).await;
+        // registration made one, and its project's label and owner rules are applied
+        // (`onCreateSuccess`).
+        let record = id.to_string();
+        write_discovered_line_in(&self.pool, "KubernetesCluster", &record).await;
+        apply_rules_to_discovered_resource(
+            &self.pool,
+            "KubernetesCluster",
+            &project_id.to_string(),
+            &record,
+        )
+        .await;
         Ok(id)
     }
 
