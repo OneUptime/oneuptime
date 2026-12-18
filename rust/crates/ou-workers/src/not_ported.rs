@@ -111,12 +111,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one on GitHub, and starts the production watch of a merged exception fix; Node also kept them from GitLab's, Forgejo's and Gitea's, and started the watch of the fixes whose production checks are not ported here.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one on GitHub, and starts the production watch of a merged fix of an exception or a slow operation; Node also kept them from GitLab's, Forgejo's and Gitea's, and started the watch of the fixes whose production checks are not ported here.",
     ),
     partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces) and outside pull requests registered for their deploy's health; Node also checked the fixes of slow operations, incidents' recurrence, telemetry, profiles, log patterns, metrics, frontend UX, cost, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix and lowered the repository's autonomy.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes and outside pull requests registered for their deploy's health; Node also checked the fixes of incidents' recurrence, telemetry, profiles, log patterns, metrics, frontend UX, cost, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix and lowered the repository's autonomy.",
     ),
     partial(
         "AIInsight:ScanForInsights",
@@ -276,7 +276,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node's checks found more.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the live updates connections and the server setup checklist, and found more within the checks made here.",
     ),
     partial(
         "LlmObservability:PullConnection",

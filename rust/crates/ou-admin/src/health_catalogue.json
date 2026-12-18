@@ -1933,6 +1933,46 @@
       "one": "{{count}} scheduled job",
       "other": "{{count}} scheduled jobs"
     },
+    "telemetryRefusedBatches.kubernetes-cost": {
+      "one": "{{count}} batch of Kubernetes cost reports",
+      "other": "{{count}} batches of Kubernetes cost reports"
+    },
+    "telemetryRefusedBatches.logs": {
+      "one": "{{count}} batch of logs",
+      "other": "{{count}} batches of logs"
+    },
+    "telemetryRefusedBatches.metrics": {
+      "one": "{{count}} batch of metrics",
+      "other": "{{count}} batches of metrics"
+    },
+    "telemetryRefusedBatches.product-analytics-events": {
+      "one": "{{count}} batch of product analytics events",
+      "other": "{{count}} batches of product analytics events"
+    },
+    "telemetryRefusedBatches.profiles": {
+      "one": "{{count}} batch of profiles",
+      "other": "{{count}} batches of profiles"
+    },
+    "telemetryRefusedBatches.security-events": {
+      "one": "{{count}} batch of security events",
+      "other": "{{count}} batches of security events"
+    },
+    "telemetryRefusedBatches.session-replay": {
+      "one": "{{count}} batch of session replays",
+      "other": "{{count}} batches of session replays"
+    },
+    "telemetryRefusedBatches.traces": {
+      "one": "{{count}} batch of traces",
+      "other": "{{count}} batches of traces"
+    },
+    "telemetryRefusedLimit": {
+      "one": "{{count}} batch",
+      "other": "{{count}} batches"
+    },
+    "telemetryRefusedMoreProjects": {
+      "one": "{{count}} more project",
+      "other": "{{count}} more projects"
+    },
     "twilioRefusedCallAnsweringMachine": {
       "one": "{{count}} answering machine report",
       "other": "{{count}} answering machine reports"

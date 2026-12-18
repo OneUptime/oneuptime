@@ -159,7 +159,12 @@ import {
   INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
   INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
 } from "../../../Types/InstallationHealth/ScheduledJobsHealth";
-import { VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS } from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+} from "../../../Types/InstallationHealth/TelemetryRefusals";
 import {
   INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
   INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
@@ -850,6 +855,19 @@ const catalogue: () => Record<string, unknown> = (): Record<
         monitors: INSTALLATION_HEALTH_MONITORS,
         // The probes App replicas refused their work (probe_work_refusals.rs).
         probes: INSTALLATION_HEALTH_PROBES,
+        // The telemetry OneUptime refuses (telemetry_refusals.rs): a project's batches waiting, of each signal.
+        ...Object.fromEntries(
+          Object.entries(TELEMETRY_REFUSED_BATCHES).map(
+            ([signal, words]: [string, { one: string; other: string }]): [
+              string,
+              { one: string; other: string },
+            ] => {
+              return [`telemetryRefusedBatches.${signal}`, words];
+            },
+          ),
+        ),
+        telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
+        telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,
