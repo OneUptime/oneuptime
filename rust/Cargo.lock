@@ -2826,6 +2826,7 @@ name = "ou-domain-platform"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -2900,6 +2901,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-config",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-domain-platform",
  "ou-http-kit",
