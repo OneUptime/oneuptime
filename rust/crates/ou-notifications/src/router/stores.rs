@@ -674,6 +674,28 @@ fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// What a page's notification says once the recipient's mail server refused its email for good,
+/// as a carrier's report of an SMS is kept (`EmailEventRecorder.getPageBounceMessage`): On-Call
+/// Readiness reads the code back, so the answer alone is cut to fit the column.
+fn page_bounce_line(detail: Option<&str>, code: Option<&str>) -> String {
+    const MAX_LENGTH: usize = 500;
+    let mut line = "Delivery status: Bounced.".to_owned();
+    let code = code.map(str::trim).unwrap_or_default();
+    if !code.is_empty() && !code.contains(char::is_whitespace) {
+        line.push_str(&format!(" Provider error code: {code}."));
+    }
+    let words: Vec<&str> = detail.unwrap_or_default().split_whitespace().collect();
+    let answer = words.join(" ");
+    let answer = answer.trim_end_matches(['.', ' ']);
+    let around = " Provider error: .".len();
+    let room = MAX_LENGTH.saturating_sub(line.len() + around);
+    let answer = clip_text(answer, room);
+    if !answer.is_empty() {
+        line.push_str(&format!(" Provider error: {answer}."));
+    }
+    line
+}
+
 fn parse_uuid(raw: &str) -> Result<Uuid, DbError> {
     Uuid::try_parse(raw.trim()).map_err(|_| DbError::BadData(format!("Invalid UUID: {raw}")))
 }
@@ -2347,7 +2369,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                         .record_on_call_timeline_provider_report(
                             &tid.to_string(),
                             "Error",
-                            &clipped_msg,
+                            &page_bounce_line(detail, code),
                         )
                         .await;
                 }
