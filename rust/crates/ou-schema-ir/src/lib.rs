@@ -703,6 +703,61 @@ pub fn permission_display_title(permission: &str) -> &str {
     permission_title(permission).unwrap_or(permission)
 }
 
+/// The columns OneUptime keeps once a record exists (`ServerOwned.AfterCreate`) that an update
+/// through the API may set all the same, by table and column. Node's API took every one of them
+/// from whoever its permissions let update it ("an update through the API changes it by hand",
+/// `ServerOwned.ts`), and the record's service then did what follows: a monitor's status an
+/// update writes is a status event (`MonitorService.onUpdateSuccess`); an incident's, an
+/// alert's, an episode's or a maintenance event's state is held to its state timeline's rule
+/// and then recorded on it (`StateMoveCheck.assertUpdateMovesAllowed`, `changeIncidentState`
+/// and its kin); a status page subscription cancelled or turned back on keeps when it was
+/// cancelled, and is turned back on only where its contact is free on its page; a domain's
+/// verification is its TXT record's. An exception's details, a cluster's provider and a fix
+/// pull request's state are taken as written.
+///
+/// The after-create columns left out are those no permission may update (the state and status
+/// timelines' `endsAt`, a cloud resource's account, platform, provider and region, a message
+/// queue's system, a workspace user group's handle, name and group): only OneUptime and a
+/// master admin write them, as Node's column permissions had it.
+///
+/// A column is listed once its record's update hooks do what Node's service did with it. Until
+/// then an update that names it is refused (`ou-db-pg`'s `is_server_owned_on_update`), and the
+/// API's update schemas, the MCP server's update tools and the CLI's update flags leave it out:
+/// written alone, it would move the record past everything that follows a move (#14949).
+pub const AFTER_CREATE_COLUMNS_AN_UPDATE_SETS: &[(&str, &str)] = &[
+    ("AIAgentTaskPullRequest", "pullRequestState"),
+    ("Alert", "currentAlertStateId"),
+    ("AlertEpisode", "currentAlertStateId"),
+    ("Domain", "isVerified"),
+    ("Incident", "currentIncidentStateId"),
+    ("IncidentEpisode", "currentIncidentStateId"),
+    ("KubernetesCluster", "provider"),
+    ("Monitor", "currentMonitorStatusId"),
+    ("ScheduledMaintenance", "currentScheduledMaintenanceStateId"),
+    ("StatusPageSubscriber", "isSubscriptionConfirmed"),
+    ("StatusPageSubscriber", "isUnsubscribed"),
+    ("TelemetryException", "environment"),
+    ("TelemetryException", "exceptionType"),
+    ("TelemetryException", "firstSeenAt"),
+    ("TelemetryException", "firstSeenInRelease"),
+    ("TelemetryException", "lastSeenAt"),
+    ("TelemetryException", "lastSeenInRelease"),
+    ("TelemetryException", "message"),
+    ("TelemetryException", "occuranceCount"),
+    ("TelemetryException", "stackTrace"),
+];
+
+/// Whether an update through the API may not set `column` of `table_name`: a column OneUptime
+/// keeps once the record exists (`ServerOwned.AfterCreate`) whose record's update hooks do not
+/// move the record as Node's service did (not in [`AFTER_CREATE_COLUMNS_AN_UPDATE_SETS`]).
+pub fn is_after_create_column_kept_from_updates(
+    table_name: &str,
+    column: &PgColumnDescriptor,
+) -> bool {
+    column.server_owned == Some("after-create")
+        && !AFTER_CREATE_COLUMNS_AN_UPDATE_SETS.contains(&(table_name, column.name))
+}
+
 /// Returns summary counts and fingerprint of the compiled schema metadata.
 pub fn schema_summary() -> SchemaSummary {
     SchemaSummary {
@@ -832,6 +887,54 @@ mod tests {
         assert!(probe_key
             .description
             .is_some_and(|d| d.contains("Leave it out and")));
+        Ok(())
+    }
+
+    /// A monitor's status, an incident's state and a domain's verification are after-create
+    /// columns an update may set: their update hooks do what Node's did. One no permission may
+    /// update is kept from updates, and a column OneUptime does not keep is never kept from
+    /// them.
+    #[test]
+    fn only_listed_after_create_columns_may_be_set_by_an_update(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let column = |table: &str, name: &str| -> Result<_, String> {
+            find_pg_table(table)
+                .and_then(|t| t.find_column(name))
+                .ok_or(format!("missing {table}.{name}"))
+        };
+        let status = column("Monitor", "currentMonitorStatusId")?;
+        assert_eq!(status.server_owned, Some("after-create"));
+        assert!(!is_after_create_column_kept_from_updates("Monitor", status));
+        let state = column("Incident", "currentIncidentStateId")?;
+        assert!(!is_after_create_column_kept_from_updates("Incident", state));
+
+        let verified = column("Domain", "isVerified")?;
+        assert!(!is_after_create_column_kept_from_updates(
+            "Domain", verified
+        ));
+
+        // No permission may update a timeline row's end: OneUptime writes it.
+        let ends_at = column("IncidentStateTimeline", "endsAt")?;
+        assert_eq!(ends_at.server_owned, Some("after-create"));
+        assert!(ends_at.update_permissions().is_empty());
+        assert!(is_after_create_column_kept_from_updates(
+            "IncidentStateTimeline",
+            ends_at
+        ));
+        // Listed for its table only.
+        assert!(is_after_create_column_kept_from_updates(
+            "IncidentStateTimeline",
+            status
+        ));
+
+        let name = column("Monitor", "name")?;
+        assert!(!is_after_create_column_kept_from_updates("Monitor", name));
+        let last_monitored = column("Monitor", "telemetryMonitorLastMonitorAt")?;
+        assert_eq!(last_monitored.server_owned, Some("always"));
+        assert!(!is_after_create_column_kept_from_updates(
+            "Monitor",
+            last_monitored
+        ));
         Ok(())
     }
 

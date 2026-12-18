@@ -5,8 +5,8 @@
 //! - `POST /ai-investigation/conversation/send-message`: a responder's question, answered in
 //!   the background by Ask AI's engine ([`crate::ask_ai`]) in the record's one shared thread;
 //! - `POST /ai-investigation/conversation/cancel-run`: the answer in flight stopped;
-//! - `POST /ai-investigation/conversation/respond-to-approval`: an answer written before this
-//!   server, which waits for an approval, refused in words: no answer of this server does.
+//! - `POST /ai-investigation/conversation/respond-to-approval`: a responder's decisions on the
+//!   actions an answer proposed, which resume it, the approved actions made as that responder.
 //!
 //! The thread is a conversation of the incident or alert and of no one person: everyone who
 //! may read the record reads it and asks in it. Each route checks that the person asking may
@@ -14,10 +14,11 @@
 //! server. What the model is offered to read is what that person may read.
 //!
 //! Every turn is told, from current data, what the record is, what its investigation found,
-//! and the notes of the AI rules that investigate it ([`thread_context`]). Node also gave the
-//! turn read-only commands on the linked clusters and resources, the project's external MCP
-//! servers and tools that act on the record; none of the three is here yet, and the model is
-//! told so.
+//! and the notes of the AI rules that investigate it ([`thread_context`]). A question runs in
+//! the mode its asker chose, Auto-run by default, so the setup actions Ask AI makes are offered
+//! here too, each waiting on its card for a responder's approval. Node also gave the turn
+//! read-only commands on the linked clusters and resources and tools that act on the record
+//! itself (acknowledge, resolve, notes, paging); neither is here yet, and the model is told so.
 
 use std::sync::Arc;
 
@@ -31,13 +32,14 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_rules::{ai_context_rules, RuleEntity};
+use crate::ask_ai::actions::{decisions_of, pending_action_ids, ActionDecision, PermissionMode};
 use crate::ask_ai::history::without_citation_markers;
 use crate::ask_ai::page_context::{utf16_prefix, PageContext, RequestedPageContext};
 use crate::ask_ai::prompt::{requested_reader_language, requested_timezone};
-use crate::ask_ai::routes::{cancel_active_run, APPROVALS_NOT_SERVED, NEEDS_AI_SERVICE};
+use crate::ask_ai::routes::{cancel_active_run, turn_deps, NEEDS_AI_SERVICE};
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
-use crate::ask_ai::turn::{run_turn, SharedThread, TurnDeps, TurnRequest};
+use crate::ask_ai::turn::{resume_turn, run_turn, SharedThread, TurnDeps, TurnRequest};
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::investigation_card::{
@@ -48,6 +50,10 @@ use crate::llm::is_js_white_space;
 use crate::pipelines::AiState;
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::store::provider_for_chat;
+
+/// The mode a question runs in when its asker chose none (`DEFAULT_THREAD_PERMISSION_MODE`):
+/// the box exists to let responders get things done, always within the asker's own permissions.
+const DEFAULT_THREAD_PERMISSION_MODE: PermissionMode = PermissionMode::AutoRun;
 
 /// The longest question a responder may ask (`MAX_THREAD_MESSAGE_LENGTH`), in UTF-16 units.
 const MAX_THREAD_MESSAGE_LENGTH: usize = 8_000;
@@ -203,12 +209,12 @@ pub async fn investigation_conversation_send_message(
         .await?;
     store.touch_conversation(conversation.id).await?;
 
-    let deps = TurnDeps {
-        store,
-        llm,
-        tools: Arc::clone(&state.observability_executor),
-        run_limits: state.run_limits_source(),
-        external_mcp: state.external_mcp_access(),
+    let deps = turn_deps(&state, store, llm);
+    let permission_mode = match body.get("permissionMode").and_then(Value::as_str) {
+        Some(mode @ ("AskForApproval" | "AutoRun" | "ReadOnly")) => {
+            PermissionMode::parse(Some(mode))
+        }
+        _ => DEFAULT_THREAD_PERMISSION_MODE,
     };
     let turn = TurnRequest {
         project_id: viewer.tenant,
@@ -223,8 +229,10 @@ pub async fn investigation_conversation_send_message(
         offered_tools: offered_tool_names(&viewer.props, state.reads_telemetry()),
         shared_thread: Some(SharedThread::default()),
         may_use_mcp_servers: may_use_servers(&viewer.props),
+        permission_mode,
+        props: viewer.props.clone(),
     };
-    tokio::spawn(answer_in_thread(deps, turn, pool, kind, subject_id));
+    tokio::spawn(answer_in_thread(deps, turn, pool, kind, subject_id, None));
 
     Ok(Json(json!({
         "conversationId": conversation.id.to_string(),
@@ -259,9 +267,9 @@ pub async fn investigation_conversation_cancel_run(
 }
 
 /// `POST /ai-investigation/conversation/respond-to-approval`, with Node's checks
-/// (`InvestigationThreadService.respondToApproval`). This server runs no action that needs an
-/// approval, so no answer of it waits for one; one written before it does is refused in words,
-/// and can be stopped.
+/// (`InvestigationThreadService.respondToApproval`): anyone who may read the record decides,
+/// and the approved actions run with the DECIDER's own permissions - the person who pressed
+/// Approve is the one acting - in the language they read.
 pub async fn investigation_conversation_respond_to_approval(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -278,7 +286,7 @@ pub async fn investigation_conversation_respond_to_approval(
         .ok()
         .filter(|_| crate::investigation_report::is_uuid(message_id))
         .ok_or_else(|| bad_data(crate::investigation_report::invalid_id_message(message_id)))?;
-    let store = AskAiStore::new(pool);
+    let store = AskAiStore::new(pool.clone());
     let thread = store
         .find_thread(viewer.tenant, kind.thread_subject(subject_id))
         .await?
@@ -293,36 +301,62 @@ pub async fn investigation_conversation_respond_to_approval(
         .ai_run_id
         .filter(|_| message.status == "WaitingForApproval")
         .ok_or_else(|| bad_data(NO_LONGER_WAITING))?;
-    let has_pending = message.tool_actions.iter().any(|action| {
-        action.get("status").and_then(Value::as_str) == Some("Pending")
-            && action.get("requiresApproval").and_then(Value::as_bool) == Some(true)
-    });
-    if !has_pending {
+    let pending = pending_action_ids(&message.tool_actions);
+    if pending.is_empty() {
         return Err(bad_data(
             "There are no actions waiting for approval on this answer.",
         ));
     }
-    let is_decided = body.get("decisions").is_some_and(Value::is_array)
-        || body.get("approved").is_some_and(Value::is_boolean);
-    if !is_decided {
-        return Err(bad_data(
-            "Provide either a `decisions` array or an `approved` boolean.",
-        ));
-    }
+    let decisions = decisions_of(&body, &pending)
+        .ok_or_else(|| bad_data("Provide either a `decisions` array or an `approved` boolean."))?;
     if store.run_status(ai_run_id).await?.as_deref() != Some("WaitingForApproval") {
         return Err(bad_data(NO_LONGER_WAITING));
     }
-    Err(bad_data(APPROVALS_NOT_SERVED))
+    let llm = state
+        .project_llm_service()
+        .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
+    let deps = turn_deps(&state, store, llm);
+    let turn = TurnRequest {
+        project_id: viewer.tenant,
+        user_id: viewer.user_id,
+        conversation_id: thread.id,
+        assistant_message_id: message.id,
+        ai_run_id,
+        llm_provider_id: thread.llm_provider_id,
+        page_context: RequestedPageContext::Keep,
+        language: requested_reader_language(body.get("language")),
+        timezone: requested_timezone(body.get("timezone")),
+        offered_tools: offered_tool_names(&viewer.props, state.reads_telemetry()),
+        shared_thread: Some(SharedThread::default()),
+        may_use_mcp_servers: may_use_servers(&viewer.props),
+        // Only a turn that asks for approval ever pauses.
+        permission_mode: PermissionMode::AskForApproval,
+        props: viewer.props.clone(),
+    };
+    tokio::spawn(answer_in_thread(
+        deps,
+        turn,
+        pool,
+        kind,
+        subject_id,
+        Some(decisions),
+    ));
+    Ok(Json(json!({
+        "assistantMessageId": message.id.to_string(),
+        "aiRunId": ai_run_id.to_string(),
+    })))
 }
 
 /// Runs a turn of the thread with what it is about, read now, so a responder who asks after
-/// the report landed gets an AI that knows it.
+/// the report landed gets an AI that knows it; with `decisions`, resumes the turn that paused
+/// for them.
 async fn answer_in_thread(
     deps: TurnDeps,
     mut turn: TurnRequest,
     pool: PgPool,
     kind: SubjectKind,
     subject_id: Uuid,
+    decisions: Option<Vec<ActionDecision>>,
 ) {
     match thread_context(&pool, turn.project_id, kind, subject_id).await {
         Ok((shared_thread, page_context)) => {
@@ -334,7 +368,10 @@ async fn answer_in_thread(
             tracing::error!(%subject_id, "AI: could not build the investigation thread's context; answering without it: {error:?}");
         }
     }
-    run_turn(deps, turn).await;
+    match decisions {
+        Some(decisions) => resume_turn(deps, turn, decisions).await,
+        None => run_turn(deps, turn).await,
+    }
 }
 
 /// What a turn of the thread is told besides the conversation
@@ -650,7 +687,9 @@ How to work:
 - Ground every factual claim in data you fetched in THIS conversation and cite it [C#]. Things change during an incident — when a question is about current state, query it fresh instead of repeating older findings.
 - Investigate as deeply as the question needs — run as many queries as it takes — then answer.
 - A long tool output is cut short, and says so: narrow the query to see the rest. Never say something was not in an output you did not see whole.
-- When someone asks you to DO something (acknowledge or resolve, post a status update or internal note, change severity, page on-call, run a runbook, start a new investigation, …), say that OneUptime AI cannot act on this server yet, and where in OneUptime they can do it themselves. Never claim to have done it.
+- When someone asks you to set something up that a tool offered here makes, use that tool: its card asks for a responder's approval before anything is made, so propose it rather than asking in words, then say exactly what was done. Only act on what a responder clearly asked for; if the request is ambiguous, ask one short clarifying question instead of guessing.
+- When someone asks you to DO something no tool offered here does (acknowledge or resolve, post a status update or internal note, change severity, page on-call, run a runbook, start a new investigation, …), say that OneUptime AI cannot do it on this server yet, and where in OneUptime they can do it themselves. Never claim to have done it.
+- If you could not do something (no permission, the action was denied), say so plainly and say what would unblock it.
 - You cannot open a terminal on the clusters or hosts here. When the answer or the fix needs a command, give the exact command and what it will show or change, for a responder to run — never claim you ran it.",
         label = record.label,
         title = record.title,

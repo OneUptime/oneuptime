@@ -1221,7 +1221,11 @@ async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> 
     assert_eq!(row("email")["told"], "failing");
     assert_eq!(row("email")["toldAt"], "2026-12-01T10:00:00.000Z");
     assert_eq!(row("backups")["told"], "failing");
-    assert_eq!(row("backups")["channels"], json!([]));
+    // Told here, through what carries any subject not about a channel.
+    assert_eq!(
+        row("backups")["channels"],
+        row("clickhouseDisk")["channels"]
+    );
     assert_eq!(row("sms")["told"], Value::Null);
     assert_eq!(row("healthFindings")["toldAt"], Value::Null);
     Ok(())
@@ -2165,6 +2169,163 @@ async fn a_teams_app_entra_refuses_is_told_to_each_destination_and_back() -> Tes
     assert_eq!(
         server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
         "working"
+    );
+    Ok(())
+}
+
+/// The last run `npm run backup` told the server of, as the job reads it.
+async fn backup_script_ran(pool: &PgPool, run: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "backupScriptLastRun" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(run)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Backups are read as the server setup checklist's Backups step reads them
+/// (`BackupsAlertReader`): a run of `npm run backup` that failed is told to
+/// each destination in the step's words, and backups that work again once
+/// more; scheduled backups a master admin turned off are told why.
+#[tokio::test]
+async fn backups_that_fail_are_told_to_each_destination_and_back() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    // One look of the job, the backups read from the server.
+    let tell = |deps: &ExecutorDeps, now: chrono::DateTime<Utc>| {
+        let sender = &sender;
+        let deps = deps.clone();
+        async move {
+            let backups = read_subject_signals(
+                &deps.pool,
+                None,
+                None,
+                &deps.env,
+                deps.enterprise_features.as_ref(),
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .backups;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.backups = backups.clone();
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(&deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+    let iso = |at: chrono::DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    // Never set up: nothing said, nothing kept.
+    assert_eq!(tell(&deps, now).await?, (0, Vec::new()));
+    let kept: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "serverAlertState" FROM "GlobalConfig" WHERE _id = $1"#)
+            .bind(Uuid::nil())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept.as_ref().and_then(|kept| kept.get("backups")), None);
+
+    // The nightly run did not finish: told at the first look, by push and to the destination.
+    backup_script_ran(
+        &pool,
+        json!({"at": iso(now - Duration::hours(3)), "succeeded": false, "sizeInBytes": null}),
+    )
+    .await?;
+    assert_eq!(
+        tell(&deps, now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["Backups of status.example.com are failing".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:backups");
+    let words = received[0].body["words"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("On status.example.com: npm run backup did not finish a backup. Run it on the server to see why. See Server Setup in the Admin Dashboard."),
+        "{words}"
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["backups"]["told"],
+        "failing"
+    );
+
+    // The next night's run worked: told on the next look.
+    backup_script_ran(
+        &pool,
+        json!({"at": iso(now + Duration::minutes(8)), "succeeded": true, "sizeInBytes": 4096}),
+    )
+    .await?;
+    assert_eq!(
+        tell(&deps, now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["Backups of status.example.com work again".to_string()]
+        )
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["backups"]["told"],
+        "working"
+    );
+    receiver.take();
+
+    // On the Enterprise Edition, scheduled backups a master admin turned off
+    // after their last backup: stopped, and why.
+    let enterprise = deps
+        .clone()
+        .with_enterprise_features(Arc::new(EveryFeature));
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "backupScriptLastRun" = NULL WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" ("version", "kind", "trigger", "status", "createdAt", "finishedAt")
+           VALUES (1, 'backup', 'schedule', 'succeeded', $1, $1)"#,
+    )
+    .bind(now - Duration::hours(3))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "BackupSetting" ("version", "destinationType", "isEnabled")
+           VALUES (1, 'local', false)"#,
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        tell(&enterprise, now + Duration::hours(2)).await?,
+        (1, vec!["Backups of status.example.com stopped".to_string()])
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    let words = received[0].body["words"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("Scheduled backups of status.example.com were turned off. The last one finished 5 hours ago. See Server Setup in the Admin Dashboard."),
+        "{words}"
+    );
+    // A master admin chose it: not told again a day on.
+    assert_eq!(
+        tell(&enterprise, now + Duration::hours(27)).await?,
+        (0, Vec::new())
     );
     Ok(())
 }

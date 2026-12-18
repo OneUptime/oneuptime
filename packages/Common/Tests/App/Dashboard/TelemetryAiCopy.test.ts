@@ -494,10 +494,8 @@ describe("Traces' AI section", () => {
     expect(find!.title).toBe("Find slow and failing operations");
     expect(find!.description).toContain("missing tracing");
     expect(find!.description).toContain("Changes no code.");
-    // The server's scan does not look through traces yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look through traces for slow and failing operations or missing tracing yet.",
-    );
+    // The server's scan looks through traces once an hour.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticTraceRemediation");
     expect(fix!.title).toBe(

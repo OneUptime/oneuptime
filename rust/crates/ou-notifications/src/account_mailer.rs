@@ -277,6 +277,29 @@ impl NotificationAccountMailer {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 "PrivateUserForgotPassword.hbs"
             }
+            ExtendedAccountMailKind::StatusPageInvitation => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Status Page");
+                vars.insert(
+                    "statusPageName".to_string(),
+                    Value::String(name.to_string()),
+                );
+                vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
+                "StatusPageWelcomeEmail.hbs"
+            }
+            ExtendedAccountMailKind::PrivateUserInvitation => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("OneUptime");
+                vars.insert("resourceName".to_string(), Value::String(name.to_string()));
+                vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
+                "PrivateUserInvitation.hbs"
+            }
             ExtendedAccountMailKind::SsoSignInLinks => {
                 let projects: Vec<Value> = mail
                     .sso_projects

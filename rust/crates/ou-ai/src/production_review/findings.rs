@@ -13,7 +13,9 @@
 //!   profile;
 //! - INCIDENTS open on the services the change runs in, or whose root cause, remediation or
 //!   postmortem names a changed file or function;
-//! - DEPLOYS of those services OneUptime suspects.
+//! - DEPLOYS of those services OneUptime suspects;
+//! - the SLO ERROR BUDGET of those services, when an SLO is frozen or burns fast
+//!   ([`crate::slo_budget`]), and whether the pull request is a fix a freeze lets through.
 //!
 //! Paths are matched from their end, as the repository resolution matches a stack frame
 //! ([`match_changed_file`]): production names `/app/src/x.ts`, the repository
@@ -28,9 +30,7 @@
 //! And the commits OneUptime suspects of the exceptions and hot functions, read from the
 //! repository's history on its host when a [`CommitReader`] is given ([`crate::suspect_commits`]).
 //!
-//! Ported so far: everything but the SLO error budget of the services the change runs in
-//! (`SloBudgetPolicyCheck`), which comes with its own port. Nothing uses the findings yet:
-//! production reviews keep refusing (#14464).
+//! Nothing uses the findings yet: production reviews keep refusing (#14464).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -52,10 +52,12 @@ use super::diff::{
 use super::limits::{PRODUCTION_REVIEW_LIMITS, PRODUCTION_REVIEW_WINDOWS};
 use super::report::{
     ProductionReviewDeployJson, ProductionReviewExceptionJson,
-    ProductionReviewExceptionSuspectCommitJson, ProductionReviewHotFunctionJson,
-    ProductionReviewIncidentJson, ProductionReviewIncidentsJson, ProductionReviewOperationJson,
-    ProductionReviewOperationMatch, ProductionReviewSection, ProductionReviewServiceJson,
-    ProductionReviewSuspectCommitJson, ProductionReviewWhere,
+    ProductionReviewExceptionSuspectCommitJson, ProductionReviewFrozenSloJson,
+    ProductionReviewHotFunctionJson, ProductionReviewIncidentJson, ProductionReviewIncidentsJson,
+    ProductionReviewOperationJson, ProductionReviewOperationMatch, ProductionReviewSection,
+    ProductionReviewServiceJson, ProductionReviewSloBudgetJson,
+    ProductionReviewSloFreezeCheckEnforcement, ProductionReviewSuspectCommitJson,
+    ProductionReviewWhere,
 };
 use super::repository_profile::{
     RepositoryProductionProfile, ServiceOperation, ServiceTraffic, SuspectDeploy,
@@ -66,6 +68,10 @@ use crate::code_task::{utf16_len, utf16_prefix};
 use crate::insight_scan::exception_text::sanitize_stack_trace;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::service_knowledge::resolved_incident_state_ids;
+use crate::slo_budget::{
+    check_for_services, classify_pull_request, round_to_hundredths, EvaluatedSloSummary,
+    PullRequestClassificationInput, SloBudgetCheckQueryOptions, SloErrorBudgetEvaluation,
+};
 use crate::stack_frame_enricher::{enrich_batch, strip_query_and_hash, EnrichInput};
 use crate::suspect_commits::{
     attribute_from_code_host, AttributionInput, AttributionTarget, CommitReader,
@@ -107,6 +113,16 @@ const MAX_OPERATION_NAME_READ: usize = 1000;
 const MAX_SUSPECT_COMMITS_IN_REVIEW: usize = 3;
 const SUSPECT_COMMIT_ATTRIBUTION_BUDGET: Duration = Duration::from_millis(4_000);
 
+/// What a pull request says of itself, read for whether it is a fix a deploy freeze lets
+/// through (`ProductionReviewPullRequestMetadataInput`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequestMetadata {
+    pub title: Option<String>,
+    pub branch_name: Option<String>,
+    pub labels: Vec<String>,
+    pub body: Option<String>,
+}
+
 /// What the findings are read for (`ProductionReviewFindingsInput`).
 #[derive(Clone, Copy)]
 pub struct FindingsInput<'a> {
@@ -124,6 +140,11 @@ pub struct FindingsInput<'a> {
     /// The commit and the branch the pull request is based on, which the history is read at.
     pub base_commit_sha: Option<&'a str>,
     pub base_ref_name: Option<&'a str>,
+    /// The pull request, for whether it is a fix an SLO's deploy freeze lets through.
+    pub pull_request: Option<&'a PullRequestMetadata>,
+    /// Whether the repository or the pull request opts the check into failing on a freeze
+    /// ([`crate::slo_budget::resolve_slo_freeze_check_enforcement`]).
+    pub slo_freeze_check_enforcement: Option<ProductionReviewSloFreezeCheckEnforcement>,
 }
 
 /// The history reader is not printed.
@@ -145,6 +166,9 @@ pub struct Findings {
     pub hot_functions: Vec<ProductionReviewHotFunctionJson>,
     pub incidents: ProductionReviewIncidentsJson,
     pub suspect_deploys: Vec<ProductionReviewDeployJson>,
+    /// The SLO error budget of the services the change runs in, when an SLO of theirs is frozen
+    /// or burns fast.
+    pub slo_error_budget: Option<ProductionReviewSloBudgetJson>,
     /// The commits OneUptime suspects of the exceptions and hot functions, when the history was
     /// read.
     pub suspect_commits: Vec<ProductionReviewSuspectCommitJson>,
@@ -870,6 +894,97 @@ pub async fn attribute_suspect_commits(
 
 /// Whether the change holds a file of a script, whose traces source maps may resolve
 /// (`hasSourceMappedLanguageFiles`).
+/// The SLO error budget as a review reports it (`buildSloErrorBudgetJSON`): the frozen SLOs,
+/// the burning ones that are not frozen - each named with the first of its services the
+/// repository serves, its names held to a line - whether the pull request is a fix a freeze
+/// lets through, and whether its check asks for action or fails on it.
+pub fn build_slo_error_budget_json(
+    check: &SloErrorBudgetEvaluation,
+    services_by_id: &HashMap<Uuid, &ScopedService>,
+    pull_request: Option<&PullRequestMetadata>,
+    enforcement: Option<ProductionReviewSloFreezeCheckEnforcement>,
+) -> ProductionReviewSloBudgetJson {
+    let max_name = PRODUCTION_REVIEW_LIMITS.max_name_length;
+    let summary = |entry: &EvaluatedSloSummary| {
+        let matched = entry.service_ids.iter().find_map(|id| {
+            let service = Uuid::parse_str(id)
+                .ok()
+                .and_then(|uuid| services_by_id.get(&uuid))?;
+            Some((id.clone(), service.name.clone()))
+        });
+        let (service_id, service_name) = match matched {
+            Some((id, name)) => (Some(id), Some(name).filter(|name| !name.is_empty())),
+            None => (None, None),
+        };
+        ProductionReviewFrozenSloJson {
+            slo_id: entry.slo_id.clone(),
+            slo_name: bounded_line(&entry.slo_name, max_name),
+            service_id,
+            service_name: service_name.map(|name| bounded_line(&name, max_name)),
+            deployments_allowed: entry.deployments_allowed,
+            policy_tier_name: entry
+                .policy_tier_name
+                .as_deref()
+                .map(|name| bounded_line(name, max_name)),
+            error_budget_remaining_percentage: entry
+                .error_budget_remaining_percentage
+                .map(round_to_hundredths),
+            current_burn_rate: entry.current_burn_rate.map(round_to_hundredths),
+            frozen_at: entry.frozen_at.clone().filter(|at| !at.is_empty()),
+        }
+    };
+    let classification = classify_pull_request(&PullRequestClassificationInput {
+        title: pull_request.and_then(|pull_request| pull_request.title.as_deref()),
+        branch_name: pull_request.and_then(|pull_request| pull_request.branch_name.as_deref()),
+        labels: pull_request.map_or(&[], |pull_request| pull_request.labels.as_slice()),
+        body: pull_request.and_then(|pull_request| pull_request.body.as_deref()),
+        category: None,
+        is_reliability_fix: None,
+    });
+    let flagged_as_feature_during_freeze = check.is_frozen && !classification.is_reliability_or_fix;
+    let check_enforcement = enforcement.unwrap_or_default();
+    let escalates_check = flagged_as_feature_during_freeze
+        && check_enforcement != ProductionReviewSloFreezeCheckEnforcement::None;
+    let max_slos = PRODUCTION_REVIEW_LIMITS.max_services;
+    let frozen_slos: Vec<ProductionReviewFrozenSloJson> = check
+        .frozen_slos
+        .iter()
+        .take(max_slos)
+        .map(summary)
+        .collect();
+    let burning_slos: Vec<ProductionReviewFrozenSloJson> = check
+        .burning_slos
+        .iter()
+        .filter(|entry| !entry.is_frozen)
+        .take(max_slos)
+        .map(summary)
+        .collect();
+    ProductionReviewSloBudgetJson {
+        evaluated_slo_count: check.evaluated_slo_count,
+        deployments_allowed: check.deployments_allowed,
+        is_frozen: check.is_frozen,
+        is_burn_rate_elevated: check.is_burn_rate_elevated,
+        is_burn_rate_critical: check.is_burn_rate_critical,
+        active_policy_tier_name: check
+            .active_policy_tier_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(|name| bounded_line(name, max_name)),
+        highest_burn_rate: check.highest_burn_rate.map(round_to_hundredths),
+        frozen_slos,
+        burning_slos: (!burning_slos.is_empty()).then_some(burning_slos),
+        is_exempt_pull_request: classification.is_reliability_or_fix,
+        exemption_classification: Some(classification.classification),
+        exemption_reason: classification
+            .reason
+            .as_deref()
+            .map(|reason| bounded_line(reason, max_name)),
+        flagged_as_feature_during_freeze,
+        check_enforcement: Some(check_enforcement),
+        escalates_check: Some(escalates_check),
+    }
+}
+
 fn has_source_mapped_files(changed: &ChangedCode) -> bool {
     changed.files.iter().any(|file| {
         std::iter::once(file.path.as_str())
@@ -1025,6 +1140,18 @@ impl FindingsReads {
             self.read_incidents(input.project_id, &run_in, input.changed, input.now)
                 .await
         };
+        let slo_error_budget = if run_in.is_empty() {
+            None
+        } else {
+            self.read_slo_error_budget(
+                input.project_id,
+                &run_in,
+                &services_by_id,
+                input.pull_request,
+                input.slo_freeze_check_enforcement,
+            )
+            .await
+        };
         let mut unread_sections = input.profile.unread.clone();
         if exceptions.is_none() {
             unread_sections.push(ProductionReviewSection::Exceptions);
@@ -1054,9 +1181,43 @@ impl FindingsReads {
             hot_functions,
             incidents: incidents.unwrap_or_default(),
             suspect_deploys: pick_deploys(&input.profile.suspect_deploys, &run_in, &services_by_id),
+            slo_error_budget,
             suspect_commits,
             unread_sections,
         }
+    }
+
+    /// The SLO error budget of the services the change runs in (`readSloErrorBudget`): none
+    /// when they have no SLO, when every SLO of theirs allows deployments and burns slowly, or
+    /// when it cannot be read - an SLO read never holds a review up.
+    async fn read_slo_error_budget(
+        &self,
+        project_id: Uuid,
+        run_in: &[Uuid],
+        services_by_id: &HashMap<Uuid, &ScopedService>,
+        pull_request: Option<&PullRequestMetadata>,
+        enforcement: Option<ProductionReviewSloFreezeCheckEnforcement>,
+    ) -> Option<ProductionReviewSloBudgetJson> {
+        let service_ids: Vec<String> = run_in.iter().map(Uuid::to_string).collect();
+        let check = check_for_services(
+            &self.pool,
+            &project_id.to_string(),
+            &service_ids,
+            &SloBudgetCheckQueryOptions::default(),
+        )
+        .await;
+        let evaluation = &check.evaluation;
+        if !evaluation.has_configured_slos
+            || (!evaluation.is_frozen && !evaluation.is_burn_rate_elevated)
+        {
+            return None;
+        }
+        Some(build_slo_error_budget_json(
+            evaluation,
+            services_by_id,
+            pull_request,
+            enforcement,
+        ))
     }
 
     /// The exception groups of the repository's services thrown in the last week whose stack
@@ -2116,6 +2277,8 @@ mod tests {
                 commit_reader: None,
                 base_commit_sha: None,
                 base_ref_name: None,
+                pull_request: None,
+                slo_freeze_check_enforcement: None,
             })
             .await;
         assert_eq!(findings.exceptions.len(), 1, "{:?}", findings.exceptions);
@@ -2198,6 +2361,8 @@ mod tests {
                 commit_reader: None,
                 base_commit_sha: None,
                 base_ref_name: None,
+                pull_request: None,
+                slo_freeze_check_enforcement: None,
             })
             .await;
         assert_eq!(
@@ -2220,6 +2385,8 @@ mod tests {
                 commit_reader: None,
                 base_commit_sha: None,
                 base_ref_name: None,
+                pull_request: None,
+                slo_freeze_check_enforcement: None,
             })
             .await;
         assert_eq!(

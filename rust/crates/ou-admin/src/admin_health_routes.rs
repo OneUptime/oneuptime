@@ -54,6 +54,7 @@ use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
 use crate::delivery_ledger;
 use crate::master_admin_auth::MasterAdminPrincipal;
+use crate::read_replica::read_replica_diagnostics;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
 use crate::AdminState;
@@ -1171,18 +1172,52 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
 // 11. Delivery (`GET /api/admin/health/delivery`) & Receiving (`GET /api/admin/health/receiving`)
 // ---------------------------------------------------------------------------
 
-/// How every project's notifications went (`NotificationDeliveryAnswer`): not checked
-/// yet. Every sender counts what it sends again (`ou_delivery_ledger`), but not yet what
-/// the providers say later - an SMS not delivered, a call not answered, a push that never
-/// arrived - and a success rate without those would say more got through than did. So
-/// nothing is said of delivery until they are counted too (#14868), as Node said nothing
-/// without its counts.
-fn unchecked_delivery() -> Value {
-    serde_json::to_value(delivery_ledger::unchecked_answer(Utc::now())).unwrap_or(Value::Null)
+/// How every project's notifications went in the last hour and the last 24
+/// hours (`getDeliveryAnswer`), from what each sender counted in Valkey:
+/// nothing is said of delivery when Valkey could not be read.
+async fn collect_delivery(state: &AdminState) -> delivery_ledger::DeliveryAnswer {
+    let now = Utc::now();
+    let Some(ledger) = state.delivery_ledger() else {
+        return delivery_ledger::unchecked_answer(now);
+    };
+    match ledger.read(now).await {
+        Ok(read) => delivery_ledger::summarize(&read, now),
+        Err(err) => {
+            tracing::warn!("Could not read how notifications were delivered: {err}");
+            delivery_ledger::unchecked_answer(now)
+        }
+    }
 }
 
-pub(crate) async fn handle_get_delivery() -> Response {
-    json_ok(unchecked_delivery())
+/// What the support bundle keeps of delivery (`getDeliveryBundle`): the same
+/// answer, and each of the last 24 hours' counts by the hour, the oldest first.
+async fn collect_delivery_bundle(state: &AdminState) -> Value {
+    let now = Utc::now();
+    let read = match state.delivery_ledger() {
+        Some(ledger) => ledger.read(now).await.map_err(|err| {
+            tracing::warn!("Could not read how notifications were delivered: {err}");
+        }),
+        None => Err(()),
+    };
+    let (answer, hours) = match read {
+        Ok(read) => (
+            delivery_ledger::summarize(&read, now),
+            delivery_ledger::hour_buckets(&read, now),
+        ),
+        Err(()) => (delivery_ledger::unchecked_answer(now), Vec::new()),
+    };
+    let mut bundle = serde_json::to_value(answer).unwrap_or(Value::Null);
+    if let Some(fields) = bundle.as_object_mut() {
+        fields.insert(
+            "hours".to_string(),
+            serde_json::to_value(hours).unwrap_or_else(|_| json!([])),
+        );
+    }
+    bundle
+}
+
+pub(crate) async fn handle_get_delivery(State(state): State<AdminState>) -> Response {
+    json_ok(serde_json::to_value(collect_delivery(&state).await).unwrap_or(Value::Null))
 }
 
 /// When OneUptime was not receiving data in the last `days`, and the
@@ -1532,7 +1567,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     let versions = collect_versions(state).await;
     let queue_failures = collect_queue_failures(state).await;
     let job_failures = collect_job_failures(state).await;
-    let delivery = unchecked_delivery();
+    let delivery = collect_delivery_bundle(state).await;
     let receiving = collect_receiving(state, 30).await;
     // The last 30 days, counted in UTC; whoever saved settings named by their
     // id alone: the bundle leaves the server.
@@ -1547,6 +1582,9 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     .and_then(|answer| serde_json::to_value(answer).ok())
     .unwrap_or(Value::Null);
     let instance_health_logs = collect_instance_health_logs(state, 100).await;
+    // PostgreSQL's read replica: whether it answers, the reads it failed and where the reads it
+    // could serve went (Node's `postgresReadReplica`).
+    let read_replica = read_replica_diagnostics(state.read_replica()).await;
 
     let (backup_last_run, host_checks) = match state.postgres_pool() {
         Some(pool) => {
@@ -1582,6 +1620,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
         "migrations": migrations,
         "clickhouseCapacity": ch_capacity,
         "clickhouseMutations": ch_mutations,
+        "postgresReadReplica": read_replica,
         "runningProcesses": running_processes,
         "processes": processes,
         "fleet": fleet,

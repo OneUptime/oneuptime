@@ -21,7 +21,7 @@ use crate::DashboardUrl;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceChannelToSkip, WorkspaceEventType, WorkspaceMessaging,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceUpdateKind,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_markdown::MarkdownText;
@@ -131,6 +131,10 @@ struct Post {
     update_kinds: Option<Vec<WorkspaceUpdateKind>>,
     created_card_facts: Vec<String>,
     except_channel: Option<WorkspaceChannelToSkip>,
+    /// What the channels hear in place of what the feed says, when they need less of it.
+    channel_markdown: Option<String>,
+    /// What a workspace hears in place of that, with its people named as it knows them.
+    markdown_by_workspace_type: Vec<(WorkspaceType, String)>,
 }
 
 /// An entry of a record's feed.
@@ -255,6 +259,21 @@ impl RecordEntry {
     #[must_use]
     pub fn except_in(mut self, channel: Option<WorkspaceChannelToSkip>) -> Self {
         self.post.get_or_insert_default().except_channel = channel;
+        self
+    }
+
+    /// Posted saying `markdown` in place of what the feed says, which keeps more than a channel
+    /// needs, and in each workspace of `by_workspace_type` what is written for it there
+    /// (`chatInfoInMarkdown`, `chatInfoByWorkspaceType`).
+    #[must_use]
+    pub fn said_in_channels_as(
+        mut self,
+        markdown: String,
+        by_workspace_type: Vec<(WorkspaceType, String)>,
+    ) -> Self {
+        let post = self.post.get_or_insert_default();
+        post.channel_markdown = Some(markdown).filter(|markdown| !markdown.is_empty());
+        post.markdown_by_workspace_type = by_workspace_type;
         self
     }
 }
@@ -428,7 +447,9 @@ impl RecordFeeds {
             } else {
                 EntryAuthor::default()
             };
-            let mut message = entry_message(record.clone(), event_type, markdown, author);
+            let said = post.channel_markdown.unwrap_or(markdown);
+            let mut message = entry_message(record.clone(), event_type, said, author);
+            message.markdown_by_workspace_type = post.markdown_by_workspace_type;
             if let Some(kinds) = post.update_kinds {
                 message.update_kinds = Some(kinds);
             }

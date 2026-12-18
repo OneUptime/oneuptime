@@ -16,12 +16,10 @@
 //! - [`owners`]: who owns it, and the owners no Created email reaches.
 //! - [`episodes`]: the episode a grouping rule opens for it, and the episode rules that tell it.
 //! - [`declarations`]: the incident an alert incident rule declares from an alert.
+//! - [`resources`]: the hosts, clusters and services what opens is about besides its monitor,
+//!   which owner and label rules inherit from (`MonitorResourceContext`).
 //! - [`resolve`]: every monitor's chain at once (`resolveProject`).
 //! - [`reader`]: the private records the chains would open that are hidden from one caller.
-//!
-//! The resources owner and label rules inherit from other than the monitor are the rest of the
-//! resolve, not here yet: Setup Health refuses an answer such a rule would change
-//! (`setup_health::NOT_SERVED_INHERITED_RESOURCES`) until they are.
 
 pub mod context;
 pub mod criteria;
@@ -36,3 +34,4 @@ pub mod plans;
 pub mod reader;
 pub mod record_rules;
 pub mod resolve;
+pub mod resources;

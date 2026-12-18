@@ -42,10 +42,6 @@ const MAX_BRANCH_PAGES: i64 = 6;
 /// The pages of open pull requests looked through for one (`MAX_OPEN_PULL_REQUEST_PAGES`).
 const MAX_OPEN_PULL_REQUEST_PAGES: i64 = 5;
 
-/// The pages of a commit's history looked through for another (`MAX_HISTORY_PAGES`): a
-/// deploy ships a fix merged days before it, near the top.
-const MAX_HISTORY_PAGES: i64 = 10;
-
 /// A server that writes this into its version is Forgejo (`readForgejoServerProduct`).
 const FORGEJO_VERSION_MARK: &str = "+gitea";
 
@@ -330,53 +326,6 @@ impl ForgejoApi {
             .and_then(Value::as_array)
             .map(Vec::is_empty)
             .ok_or_else(|| bad_answer("how the two commits compare"))
-    }
-
-    /// Whether `commit` is in the history of `containing`, read a page at a time, newest
-    /// first, as far as [`MAX_HISTORY_PAGES`] pages (`historyContains`): past them, not
-    /// contained - a deploy that old is no deploy of the fix. A `containing` commit the
-    /// repository does not have is a `NotFound` error.
-    async fn history_contains(
-        &self,
-        owner: &str,
-        name: &str,
-        commit: &str,
-        containing: &str,
-    ) -> Result<bool, CodeHostHttpError> {
-        let wanted = commit.trim().to_lowercase();
-        for page in 1..=MAX_HISTORY_PAGES {
-            let answer = self
-                .client
-                .get_json(
-                    &format!("{}/commits", repository_path(owner, name)),
-                    vec![
-                        ("sha", Some(containing.into())),
-                        ("page", Some(page.into())),
-                        ("limit", Some(FORGEJO_PAGE_SIZE.into())),
-                        ("stat", Some(false.into())),
-                        ("verification", Some(false.into())),
-                        ("files", Some(false.into())),
-                    ],
-                )
-                .await?;
-            let commits = answer
-                .json
-                .as_ref()
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let found = commits.iter().any(|entry| {
-                let sha = read_string(entry.get("sha")).to_lowercase();
-                !sha.is_empty() && !wanted.is_empty() && (sha == wanted || sha.starts_with(&wanted))
-            });
-            if found {
-                return Ok(true);
-            }
-            if (commits.len() as i64) < FORGEJO_PAGE_SIZE {
-                return Ok(false);
-            }
-        }
-        Ok(false)
     }
 
     /// Every file in the repository at `reference`, by its path (`getTreePaths`), read a page
@@ -813,7 +762,7 @@ pub fn summarize_statuses(statuses: &[Value]) -> CodeHostCiSummary {
 }
 
 /// A pull request as the API answers it, or `None` for one that is not (`readPullRequest`).
-fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+pub(crate) fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
     let pull_request = raw.as_object()?;
     let number = positive_integer(pull_request.get("number"))?;
     let part = |key: &str| pull_request.get(key).and_then(Value::as_object);
@@ -829,6 +778,12 @@ fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
     let title = read_string(pull_request.get("title"));
     let head_ref_name = read_string(head.and_then(|head| head.get("ref")));
     let is_merged = is_true("merged");
+    // `Math.max(0, Number(value) || 0)`.
+    let count = |key: &str| {
+        super::types::js_number(pull_request.get(key))
+            .filter(|count| *count > 0.0)
+            .map_or(0, |count| count.floor() as u64)
+    };
     Some(CodeHostPullRequestDetails {
         number,
         is_open: read_string(pull_request.get("state")) == "open" && !is_merged,
@@ -845,6 +800,12 @@ fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
             || !is_branch_head(&head_ref_name),
         head_ref_name,
         base_ref_name: read_string(base.and_then(|base| base.get("ref"))),
+        changed_files_count: count("changed_files"),
+        changed_line_count: count("additions") + count("deletions"),
+        updated_at: read_string(pull_request.get("updated_at")),
+        labels: Vec::new(),
+        body: None,
+        diff_refs: None,
     })
 }
 
