@@ -233,7 +233,7 @@ describe("one place for the choice", () => {
     expect(card).not.toContain("enableMasterPassword: false");
   });
 
-  test("the Rust server routes dashboard access through resolve_accessible_dashboard and exposes the master-password route", () => {
+  test("the Rust server routes dashboard access through resolve_dashboard_read_access and exposes the master-password route", () => {
     const rustDashboard: string = fs.readFileSync(
       path.join(
         COMMON_ROOT,
@@ -248,11 +248,25 @@ describe("one place for the choice", () => {
       "utf8",
     );
 
-    expect(rustDashboard).toContain("async fn resolve_accessible_dashboard(");
+    /*
+     * What a link lets in is decided in one place: every read of a shared
+     * dashboard's content resolves it through resolve_dashboard_read_access,
+     * which asks public_dashboard_access, which asks decide_public_access -
+     * and a dashboard that is not public has no link at all.
+     */
+    expect(rustDashboard).toContain("async fn resolve_dashboard_read_access(");
+    expect(rustDashboard).toContain(
+      "let (access, _) = public_dashboard_access(state, headers, dash.as_ref()).await?;",
+    );
+    expect(rustDashboard).toContain(
+      "let access = decide_public_access(dash, headers.client_ip(), signed_in_as.is_some(), || {",
+    );
+    expect(rustDashboard).toContain(
+      "dash.filter(|dash| dash.is_public && !dash.is_archived && !dash.is_project_blocked)",
+    );
     expect(rustDashboard).toContain(
       '"/dashboard/master-password/{dashboardId}"',
     );
-    expect(rustDashboard).toContain("if !dash.is_public {");
   });
 
   test("so does the public dashboard app's first load", () => {
