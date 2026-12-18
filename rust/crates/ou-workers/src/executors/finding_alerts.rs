@@ -105,10 +105,8 @@ const SETUP_FINDING_PREFIX: &str = "setup-";
 
 /// The kinds of finding a subject of its own tells (`ServerAlerts`,
 /// `server_alert_subjects`), or that are of no use to tell
-/// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told one more kind by its subject,
-/// which is not told here yet: the App replicas refusing probe work. Its
-/// finding is told as a finding until it is.
-pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 16] = [
+/// (`FINDING_KINDS_TOLD_ELSEWHERE`).
+pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 17] = [
     // WhatsApp and Telegram (`ServerAlertSubject::WhatsApp`, `Telegram`).
     "extended-sending-channel-failing",
     // `ServerAlertSubject::CustomChannels`.
@@ -122,6 +120,8 @@ pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 16] = [
     "global-probe-disconnected",
     // `ServerAlertSubject::GlobalRunners` (#12963).
     "global-runner-silent",
+    // `ServerAlertSubject::ProbeWorkRefused`.
+    "probe-work-refused",
     // The background work.
     "no-queue-workers",
     "scheduled-jobs-overdue",
