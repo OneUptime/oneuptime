@@ -12,7 +12,7 @@
 
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, evaluate_validate_endpoint,
-    format_refusal_response, is_protobuf_request, AuthorizedIngest, BudgetSignal,
+    format_refusal_response, is_protobuf_request, AuthorizedIngest, BatchCount, BudgetSignal,
     IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter, TelemetryIngestSurface,
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
 };
@@ -1209,7 +1209,7 @@ impl OtlpIngestService {
         resource_metrics: Vec<ResourceMetrics>,
     ) -> futures::future::BoxFuture<'a, ()> {
         // Of the project, and not of the key that happened to bring the batch: a key may be
-        // held to one service.
+        // held to one service. The counts are the server's own, so no budget counted them.
         let of_the_project = AuthorizedIngest {
             policy: TelemetryIngestionKeyPolicy {
                 key_type: TelemetryIngestionKeyType::Server,
@@ -1217,6 +1217,7 @@ impl OtlpIngestService {
                 ..authorized.policy.clone()
             },
             resolved_client_origin: None,
+            counted: BatchCount::default(),
         };
         Box::pin(async move {
             let request = OtlpMetricsRequest { resource_metrics };
