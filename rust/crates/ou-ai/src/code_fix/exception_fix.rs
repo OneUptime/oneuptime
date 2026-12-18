@@ -89,6 +89,16 @@ impl ExceptionToFix {
     }
 }
 
+/// Where a task of an exception is asked from, beside the person who asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExceptionFixAsked {
+    /// The AI insight it is the fix of: the finding links it, and one fix of the finding is on
+    /// its way at a time.
+    pub ai_insight_id: Option<Uuid>,
+    /// The repository the person picked, when none was found for certain: it is not resolved.
+    pub repository_id: Option<Uuid>,
+}
+
 /// The recipe a request's `taskType` names: the fix when it names none.
 pub fn read_task_type(raw: Option<&Value>) -> Result<CodeFixTaskType, DbError> {
     let Some(raw) = raw.filter(|raw| !raw.is_null()) else {
@@ -239,6 +249,19 @@ impl ExceptionFixes {
         exception: &ExceptionToFix,
         task_type: CodeFixTaskType,
     ) -> Result<Uuid, DbError> {
+        self.start_asked(props, exception, task_type, ExceptionFixAsked::default())
+            .await
+    }
+
+    /// [`Self::start`], asked from an AI insight, or in a repository the person picked
+    /// (`createCodeFixRunForException`'s `triggeredByAiInsightId` and `codeRepositoryId`).
+    pub async fn start_asked(
+        &self,
+        props: &InteractionProps,
+        exception: &ExceptionToFix,
+        task_type: CodeFixTaskType,
+        asked: ExceptionFixAsked,
+    ) -> Result<Uuid, DbError> {
         let project_id = exception.project_id;
         self.llm.assert_project_ai_enabled(project_id).await?;
         if exception.is_resolved {
@@ -247,10 +270,18 @@ impl ExceptionFixes {
         if exception.is_archived {
             return Err(bad(EXCEPTION_ARCHIVED_MESSAGE));
         }
-        let (readiness, repository_id) = self
-            .readiness
-            .exception_readiness_and_repository(project_id, exception.trace())
-            .await?;
+        let (readiness, repository_id) = match asked.repository_id {
+            Some(picked) => {
+                self.readiness
+                    .exception_readiness_in_repository(project_id, picked)
+                    .await?
+            }
+            None => {
+                self.readiness
+                    .exception_readiness_and_repository(project_id, exception.trace())
+                    .await?
+            }
+        };
         let missing = readiness.missing_titles();
         let Some(repository_id) = repository_id.filter(|_| missing.is_empty()) else {
             return Err(bad(format!(
@@ -291,6 +322,10 @@ impl ExceptionFixes {
         ]);
         if let Some(user_id) = props.user_id.as_deref() {
             data.insert("userId".to_string(), json!(user_id));
+        }
+        // The finding it is for.
+        if let Some(insight_id) = asked.ai_insight_id {
+            data.insert("triggeredByAiInsightId".to_string(), json!(insight_id));
         }
         let created = self
             .db

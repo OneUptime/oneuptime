@@ -210,6 +210,9 @@ where
     core.server_alert_tests =
         server_alert_tests(app, env, datastores, database, edition, cache_backend);
     core.billing_provider = billing_provider;
+    // A marketplace-billed project's plan change is told to the Enterprise Edition's
+    // marketplace billing, as Node's `ProjectService` told `getProjectBillingHooks`.
+    core.project_billing_hooks = enterprise::project_billing_hooks(edition.module());
     // The routes that end a membership build the person's permissions again through the
     // relay the membership's own hooks use, filled with the server's resolver.
     core.permissions = database.permissions();

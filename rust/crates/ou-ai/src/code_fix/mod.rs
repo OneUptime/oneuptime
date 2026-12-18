@@ -68,6 +68,10 @@
 //!   (`AIAgentDataAPI`'s `get-instrumentation-task-details`).
 //! - [`suggested_fixes`]: what the fixes OneUptime AI offers outside Code read.
 //! - [`suggestion`]: what a page offers of a fix (`CodeFixSuggestion`, `SuggestionOffer`).
+//! - [`telemetry_ai_fix`]: what every telemetry lane's "Fix with AI" shares
+//!   (`TelemetryAiFix`, `TelemetryAiFixSuggestion`), with the Traces lane's
+//!   ([`trace_insight_fix`], `TraceInsightFix`) and the Exceptions lane's
+//!   ([`exception_insight_fix`], `ExceptionInsightFix`).
 //! - [`telemetry_improvement`]: a service's logging or tracing improved, and what its page
 //!   offers of it (`TelemetryImprovementTaskTrigger`).
 
@@ -78,6 +82,7 @@ pub mod ci_log;
 pub mod ci_repair;
 pub mod code_host_run_reply;
 pub mod exception_fix;
+pub mod exception_insight_fix;
 pub mod fix_budget;
 pub mod fix_from_incident;
 pub mod fix_performance;
@@ -106,6 +111,8 @@ pub mod subject_task_details;
 pub mod suggested_fixes;
 pub mod suggestion;
 pub(crate) mod task_number;
+pub mod telemetry_ai_fix;
 pub mod telemetry_improvement;
 pub mod telemetry_scope;
+pub mod trace_insight_fix;
 pub mod types;
