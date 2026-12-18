@@ -165,13 +165,19 @@ mod tests {
 
     #[test]
     fn a_lane_is_read_only_by_its_exact_name() {
-        assert_eq!(TelemetryAiLane::parse("Trace"), Some(TelemetryAiLane::Trace));
+        assert_eq!(
+            TelemetryAiLane::parse("Trace"),
+            Some(TelemetryAiLane::Trace)
+        );
         assert_eq!(TelemetryAiLane::parse("trace"), None);
         assert_eq!(TelemetryAiLane::parse(""), None);
         assert_eq!(lane_names(), "Profile, Trace, Exception, Log, Metric");
         for definition in &TELEMETRY_AI_LANES {
             assert_eq!(definition.lane.definition(), definition);
-            assert_eq!(TelemetryAiLane::parse(definition.lane.as_str()), Some(definition.lane));
+            assert_eq!(
+                TelemetryAiLane::parse(definition.lane.as_str()),
+                Some(definition.lane)
+            );
         }
     }
 

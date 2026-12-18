@@ -33,8 +33,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::{
-    connection_summaries, is_code_readable, select_of, table, text_at, uuid_at, Access,
-    Repository,
+    connection_summaries, is_code_readable, select_of, table, text_at, uuid_at, Access, Repository,
 };
 use super::filter::run_about_sql;
 use super::reads::{fetch, PullRequest, Runs, Turn, CODE_FIX};
@@ -207,7 +206,15 @@ pub(crate) async fn logs(
     let result = async {
         let lane = parse_lane(&body)?;
         let skip = parse_logs_skip(&body)?;
-        read_logs(&state, &props, project_id, lane, skip, TELEMETRY_AI_LOGS_PAGE_SIZE).await
+        read_logs(
+            &state,
+            &props,
+            project_id,
+            lane,
+            skip,
+            TELEMETRY_AI_LOGS_PAGE_SIZE,
+        )
+        .await
     }
     .await;
     answer(result, &props)
@@ -376,7 +383,10 @@ async fn first_locatable_repository(
         project_id,
     };
     let repositories = access.list_readable_repositories().await?;
-    let ids: Vec<Uuid> = repositories.iter().map(|repository| repository.id).collect();
+    let ids: Vec<Uuid> = repositories
+        .iter()
+        .map(|repository| repository.id)
+        .collect();
     let summaries = connection_summaries(state.db(), project_id, &ids).await?;
     Ok(repositories
         .into_iter()
@@ -507,9 +517,7 @@ async fn read_logs(
         .filter_map(|run| {
             let problem = problems.get(&run.triggered_by_ai_insight_id?)?;
             // A repository the reader may not read in Code is not named.
-            let repository = run
-                .code_repository_id
-                .and_then(|id| repositories.get(&id));
+            let repository = run.code_repository_id.and_then(|id| repositories.get(&id));
             let latest_turn = run
                 .is_pull_request()
                 .then(|| replies.get(&run.id).and_then(|read| read.newest.as_ref()))
@@ -657,7 +665,11 @@ async fn read_logged_runs(
 
 /// How a run stands, in the words a log row says (`getState`). A run that waits in the queue
 /// is Waiting; Code says Working for it, as Code's state is whether a reply may be sent.
-pub fn log_state(run_type: Option<&str>, status: Option<&str>, needs_user_input: bool) -> &'static str {
+pub fn log_state(
+    run_type: Option<&str>,
+    status: Option<&str>,
+    needs_user_input: bool,
+) -> &'static str {
     match status {
         Some("Running" | "WaitingForApproval") => "Working",
         Some("Completed") => {
@@ -796,9 +808,15 @@ mod tests {
     #[test]
     fn a_logs_page_starts_at_a_whole_number_up_to_ten_thousand() {
         assert_eq!(parse_logs_skip(&body(json!({}))).ok(), Some(0));
-        assert_eq!(parse_logs_skip(&body(json!({ "skip": null }))).ok(), Some(0));
+        assert_eq!(
+            parse_logs_skip(&body(json!({ "skip": null }))).ok(),
+            Some(0)
+        );
         assert_eq!(parse_logs_skip(&body(json!({ "skip": 40 }))).ok(), Some(40));
-        assert_eq!(parse_logs_skip(&body(json!({ "skip": 40.0 }))).ok(), Some(40));
+        assert_eq!(
+            parse_logs_skip(&body(json!({ "skip": 40.0 }))).ok(),
+            Some(40)
+        );
         assert_eq!(
             parse_logs_skip(&body(json!({ "skip": 10_000 }))).ok(),
             Some(10_000)
@@ -822,7 +840,9 @@ mod tests {
         );
         assert_eq!(
             parse_fix_insight_id(&body(json!({ "insightId": "nope" }))).err(),
-            Some(DbError::BadData("insightId must be an insight's ID.".to_string()))
+            Some(DbError::BadData(
+                "insightId must be an insight's ID.".to_string()
+            ))
         );
         assert_eq!(parse_fix_repository_id(&body(json!({}))).ok(), Some(None));
         assert_eq!(
@@ -859,7 +879,10 @@ mod tests {
             assert_eq!(log_state(Some(CODE_FIX), status, needs_user_input), state);
         }
         // Only a Code task waits for someone.
-        assert_eq!(log_state(Some(INVESTIGATION), Some("Completed"), true), "Done");
+        assert_eq!(
+            log_state(Some(INVESTIGATION), Some("Completed"), true),
+            "Done"
+        );
     }
 
     #[test]

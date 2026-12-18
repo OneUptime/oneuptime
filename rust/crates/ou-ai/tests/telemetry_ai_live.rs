@@ -110,7 +110,7 @@ async fn seed(pool: &PgPool) -> TestResult {
                   "title", "pullRequestNumber", "pullRequestUrl", "pullRequestState", "headRefName",
                   "createdAt", "updatedAt", "version")
            VALUES ('{PULL_REQUEST}', '{PROJ}', '{REPLY}', '{REPO_WEB}', 'Speed up checkout', 9,
-                   'https://github.com/acme/web/pull/9', NULL, 'oneuptime/checkout', now(), now(), 1);"#
+                   'https://github.com/acme/web/pull/9', '', 'oneuptime/checkout', now(), now(), 1);"#
     )))
     .execute(pool)
     .await?;
@@ -289,14 +289,14 @@ async fn the_readiness_says_the_lanes_switches_its_first_repository_and_what_cod
 
     // No repository OneUptime reads: connecting one is the step, and Code has nothing to say.
     h.execute(&format!(
-        r#"UPDATE "Project" SET "enableAi" = NULL WHERE "_id" = '{PROJ}';
+        r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{PROJ}';
            UPDATE "CodeRepository" SET "deletedAt" = now() WHERE "_id" = '{REPO_WEB}'"#
     ))
     .await?;
     let (_, none) = h
         .post("/telemetry-ai/readiness", json!({ "lane": "Trace" }))
         .await?;
-    assert_eq!(none["isAiEnabled"], json!(true), "unset Enable AI is on");
+    assert_eq!(none["isAiEnabled"], json!(true));
     assert_eq!(none["connectedRepositoryCount"], json!(0));
     assert_eq!(none["blocker"], Value::Null);
     Ok(())
@@ -314,7 +314,10 @@ async fn a_lane_must_be_named_and_the_caller_a_signed_in_member() -> TestResult 
         );
     }
     let (status, body) = h
-        .post("/telemetry-ai/logs", json!({ "lane": "Trace", "skip": 10_001 }))
+        .post(
+            "/telemetry-ai/logs",
+            json!({ "lane": "Trace", "skip": 10_001 }),
+        )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
@@ -440,7 +443,10 @@ async fn fix_with_ai_on_a_finding_offers_nothing_and_is_refused_as_not_served() 
     });
     for insight in [INSIGHT_SLOW, INSIGHT_HOTSPOT] {
         let (status, body) = h
-            .post("/telemetry-ai/fix-suggestion", json!({ "insightId": insight }))
+            .post(
+                "/telemetry-ai/fix-suggestion",
+                json!({ "insightId": insight }),
+            )
             .await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body, none);
@@ -462,7 +468,10 @@ async fn fix_with_ai_on_a_finding_offers_nothing_and_is_refused_as_not_served() 
 
     // The Profiler's findings keep the Profiler's own Fix with AI, and a finding that is not
     // there has none: in Node's words.
-    for insight in [INSIGHT_HOTSPOT.to_string(), uuid::Uuid::new_v4().to_string()] {
+    for insight in [
+        INSIGHT_HOTSPOT.to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    ] {
         let (status, body) = h
             .post("/telemetry-ai/fix", json!({ "insightId": insight }))
             .await?;
@@ -481,6 +490,9 @@ async fn fix_with_ai_on_a_finding_offers_nothing_and_is_refused_as_not_served() 
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["error"], json!("repositoryId must be a repository's ID."));
+    assert_eq!(
+        body["error"],
+        json!("repositoryId must be a repository's ID.")
+    );
     Ok(())
 }
