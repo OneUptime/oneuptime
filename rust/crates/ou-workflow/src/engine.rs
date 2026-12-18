@@ -27,6 +27,7 @@ use crate::redaction::{
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
     DEFAULT_MAX_WORKFLOW_LOG_CHARS,
 };
+use crate::run_records::RunRecordRead;
 use crate::template::{
     refresh_referenced_oauth_variables, EmptyValueOptions, OAuth2TokenRefresher, StorageMap,
     TemplateEngine, UnreadableJsonArgument,
@@ -42,9 +43,11 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::trial_features::{
     workflow_component_calls_out, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
 };
+use ou_db_pg::InteractionProps;
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::automation;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
+use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -341,6 +344,20 @@ pub trait WorkflowStore: Send + Sync + Debug {
     ) -> Result<(), WorkflowError> {
         Ok(())
     }
+
+    /// The rows of `table` that `read` asks for - its query in its project, with the caller's
+    /// own permissions (`props`, held to that project), newest first, at most `read.limit` of
+    /// them, held to `read.narrowed_by` - for Run Workflow to look up the record a run names
+    /// (`RunRecordSearch.read`). A read the caller may not make is
+    /// [`WorkflowError::NotAuthorized`]. A store with no database finds none.
+    async fn find_run_records(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _read: &RunRecordRead,
+        _props: &InteractionProps,
+    ) -> Result<Vec<Map<String, Value>>, WorkflowError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Who starts a run of a workflow by hand, and with which of their grants
@@ -348,7 +365,7 @@ pub trait WorkflowStore: Send + Sync + Debug {
 #[derive(Debug, Clone, Copy)]
 pub struct RunByHand<'a> {
     /// The caller, as the request's session read them.
-    pub props: &'a ou_db_pg::InteractionProps,
+    pub props: &'a InteractionProps,
     /// Whether they hold a permission that edits workflows (`WORKFLOW_EDIT_PERMISSIONS`).
     pub may_edit: bool,
     /// Whether they hold a permission that only runs them (`WORKFLOW_RUN_ONLY_PERMISSIONS`).
