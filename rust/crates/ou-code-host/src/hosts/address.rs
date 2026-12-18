@@ -166,6 +166,217 @@ pub fn read_git_remote_url(
     })
 }
 
+/// Azure DevOps Services' host (`AZURE_DEVOPS_HOST`), and the suffix of its older hosts,
+/// `<organization>.visualstudio.com` (`AZURE_DEVOPS_LEGACY_HOST_SUFFIX`).
+const AZURE_DEVOPS_HOST: &str = "dev.azure.com";
+const AZURE_DEVOPS_LEGACY_HOST_SUFFIX: &str = ".visualstudio.com";
+
+/// Where a repository's name follows in an Azure DevOps address (`AZURE_DEVOPS_GIT_SEGMENT`).
+const AZURE_DEVOPS_GIT_SEGMENT: &str = "_git";
+
+/// What may stand between `_git` and a repository's name: a clone that skips part of the
+/// history (`AZURE_DEVOPS_CLONE_OPTIONS`).
+const AZURE_DEVOPS_CLONE_OPTIONS: [&str; 2] = ["_full", "_optimized"];
+
+/// The virtual directory an Azure DevOps Server's addresses may start with
+/// (`AZURE_DEVOPS_SERVER_VIRTUAL_DIRECTORY`).
+const AZURE_DEVOPS_SERVER_VIRTUAL_DIRECTORY: &str = "tfs";
+
+/// The collection the older Services addresses may name (`AZURE_DEVOPS_LEGACY_COLLECTION`).
+const AZURE_DEVOPS_LEGACY_COLLECTION: &str = "defaultcollection";
+
+/// A Git repository's address on Azure DevOps (`AzureDevOpsRepositoryAddress`): where its file
+/// API is, and its page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AzureDevOpsRepositoryAddress {
+    /// Azure DevOps Services, rather than an Azure DevOps Server (TFS).
+    pub is_services: bool,
+    /// The project, as the address names it (or as the repository is named).
+    pub project_name: String,
+    /// The repository.
+    pub repository_name: String,
+    /// The repository's Git API: everything before `_git`, the project added where the
+    /// address leaves it out, then `_apis/git/repositories/<name>`.
+    pub api_url: String,
+    /// The repository's page: the address without `.git` or a clone option.
+    pub web_url: String,
+}
+
+/// An Azure DevOps address's collection, and its project when it names one.
+struct AzureDevOpsPlace {
+    collection: Vec<String>,
+    project_name: Option<String>,
+}
+
+/// `CodeHostUrl.readAzureDevOpsRepository`: a Git repository's address on Azure DevOps -
+/// Azure DevOps Services by its host, an Azure DevOps Server by the `_git` its addresses name a
+/// repository after - or none for any other address, or one Azure DevOps does not give a
+/// repository. Read a segment at a time, never with a pattern: a person typed it.
+pub fn read_azure_devops_repository(address: &str) -> Option<AzureDevOpsRepositoryAddress> {
+    let url = Url::parse(js::trim(address)).ok()?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    let mut segments: Vec<String> = Vec::new();
+    for raw in url.path().split('/').filter(|raw| !raw.is_empty()) {
+        let segment = js::decode_uri_component(raw)?;
+        if segment == "." || segment == ".." || segment.contains('/') {
+            return None;
+        }
+        segments.push(segment);
+    }
+    let git_index = segments
+        .iter()
+        .position(|segment| segment.to_lowercase() == AZURE_DEVOPS_GIT_SEGMENT)?;
+    // After _git: the repository's name, with a clone option before it or not.
+    let mut after = &segments[git_index + 1..];
+    if after.len() == 2 && AZURE_DEVOPS_CLONE_OPTIONS.contains(&after[0].to_lowercase().as_str()) {
+        after = &after[1..];
+    }
+    let [last] = after else {
+        return None;
+    };
+    let repository_name = strip_git_suffix(last).to_string();
+    if repository_name.is_empty() {
+        return None;
+    }
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    let is_services = host == AZURE_DEVOPS_HOST || host.ends_with(AZURE_DEVOPS_LEGACY_HOST_SUFFIX);
+    let before = &segments[..git_index];
+    let place = if is_services {
+        azure_devops_services_place(&host, before)
+    } else {
+        azure_devops_server_place(before)
+    }?;
+    let origin = format!("{}//{}", protocol(&url), host_of(&url).to_lowercase());
+    let project_name = place
+        .project_name
+        .clone()
+        .unwrap_or_else(|| repository_name.clone());
+    let path = |parts: &[&str]| -> String {
+        parts
+            .iter()
+            .map(|part| format!("/{}", js::encode_uri_component(part)))
+            .collect()
+    };
+    let collection: Vec<&str> = place.collection.iter().map(String::as_str).collect();
+    let mut api_parts = collection.clone();
+    api_parts.push(&project_name);
+    let mut web_parts = collection;
+    if let Some(project) = &place.project_name {
+        web_parts.push(project);
+    }
+    web_parts.extend([AZURE_DEVOPS_GIT_SEGMENT, repository_name.as_str()]);
+    Some(AzureDevOpsRepositoryAddress {
+        is_services,
+        api_url: format!(
+            "{origin}{}/_apis/git/repositories/{}",
+            path(&api_parts),
+            js::encode_uri_component(&repository_name)
+        ),
+        web_url: format!("{origin}{}", path(&web_parts)),
+        project_name,
+        repository_name,
+    })
+}
+
+/// Azure DevOps Services' collection and project, before `_git`:
+/// `dev.azure.com/<organization>[/<project>]`, or
+/// `<organization>.visualstudio.com[/DefaultCollection][/<project>]`
+/// (`readAzureDevOpsServicesPlace`).
+fn azure_devops_services_place(host: &str, before: &[String]) -> Option<AzureDevOpsPlace> {
+    if host == AZURE_DEVOPS_HOST {
+        return match before {
+            [organization] => Some(AzureDevOpsPlace {
+                collection: vec![organization.clone()],
+                project_name: None,
+            }),
+            [organization, project] => Some(AzureDevOpsPlace {
+                collection: vec![organization.clone()],
+                project_name: Some(project.clone()),
+            }),
+            _ => None,
+        };
+    }
+    let collection: Vec<String> = before
+        .first()
+        .filter(|first| first.to_lowercase() == AZURE_DEVOPS_LEGACY_COLLECTION)
+        .cloned()
+        .into_iter()
+        .collect();
+    match &before[collection.len()..] {
+        [] => Some(AzureDevOpsPlace {
+            collection,
+            project_name: None,
+        }),
+        [project] => Some(AzureDevOpsPlace {
+            collection,
+            project_name: Some(project.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// An Azure DevOps Server's collection and project, before `_git`
+/// (`readAzureDevOpsServerPlace`). It always names its collection, under the `/tfs` virtual
+/// directory or not: one segment is the collection (the project left out); two are `/tfs` and
+/// the collection, or the collection and the project; more are a virtual directory and the
+/// collection, then the project.
+fn azure_devops_server_place(before: &[String]) -> Option<AzureDevOpsPlace> {
+    let first = before.first()?;
+    let starts_with_virtual_directory =
+        first.to_lowercase() == AZURE_DEVOPS_SERVER_VIRTUAL_DIRECTORY;
+    match before.len() {
+        1 if starts_with_virtual_directory => None,
+        1 => Some(AzureDevOpsPlace {
+            collection: before.to_vec(),
+            project_name: None,
+        }),
+        2 if starts_with_virtual_directory => Some(AzureDevOpsPlace {
+            collection: before.to_vec(),
+            project_name: None,
+        }),
+        _ => Some(AzureDevOpsPlace {
+            collection: before[..before.len() - 1].to_vec(),
+            project_name: before.last().cloned(),
+        }),
+    }
+}
+
+/// An Azure DevOps repository's page, for its links: its address without a clone option or
+/// `.git` - or the address as it is, where it is not one (`getAzureDevOpsWebUrl`).
+pub fn azure_devops_web_url(web_url: &str) -> String {
+    read_azure_devops_repository(web_url).map_or_else(|| web_url.to_string(), |read| read.web_url)
+}
+
+/// A file's page on Azure DevOps, at its line (`CodeHost.getFileWebUrl` for an Azure DevOps
+/// repository): the repository's page with the file's path and the branch (`GB`) or commit
+/// (`GC`) it was read at - or none where `web_url` is no Azure DevOps repository's address.
+pub fn azure_devops_file_url(
+    web_url: &str,
+    path: &str,
+    reference: &str,
+    is_commit: bool,
+    line: i64,
+) -> Option<String> {
+    let repository = read_azure_devops_repository(trim_trailing_slashes(web_url))?;
+    let version = if is_commit {
+        format!("GC{reference}")
+    } else {
+        format!("GB{reference}")
+    };
+    let mut url = format!(
+        "{}?path={}&version={}",
+        repository.web_url,
+        js::encode_uri_component(&format!("/{path}")),
+        js::encode_uri_component(&version)
+    );
+    if line > 0 {
+        url.push_str(&format!("&line={line}"));
+    }
+    Some(url)
+}
+
 /// `text` without a last `.git`, matched whatever its case.
 fn strip_git_suffix(text: &str) -> &str {
     let cut = text.len().saturating_sub(4);
@@ -246,6 +457,182 @@ fn assert_web_scheme(url: &Url, allow_http: bool) -> Result<(), CodeHostUrlError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn azure(address: &str) -> Option<AzureDevOpsRepositoryAddress> {
+        read_azure_devops_repository(address)
+    }
+
+    #[test]
+    fn a_git_repository_on_azure_devops_is_read_by_the_address_it_is_cloned_by() {
+        assert_eq!(
+            azure("https://dev.azure.com/acme/Shop/_git/checkout"),
+            Some(AzureDevOpsRepositoryAddress {
+                is_services: true,
+                project_name: "Shop".to_string(),
+                repository_name: "checkout".to_string(),
+                api_url: "https://dev.azure.com/acme/Shop/_apis/git/repositories/checkout"
+                    .to_string(),
+                web_url: "https://dev.azure.com/acme/Shop/_git/checkout".to_string(),
+            })
+        );
+        // The older Services address, with the collection it may name, and a Server's, with
+        // its virtual directory or without, on its own port, or under another directory.
+        for (address, api_url, is_services) in [
+            (
+                "https://acme.visualstudio.com/Shop/_git/checkout",
+                "https://acme.visualstudio.com/Shop/_apis/git/repositories/checkout",
+                true,
+            ),
+            (
+                "https://acme.visualstudio.com/DefaultCollection/Shop/_git/checkout",
+                "https://acme.visualstudio.com/DefaultCollection/Shop/_apis/git/repositories/checkout",
+                true,
+            ),
+            (
+                "https://tfs.example.com/DefaultCollection/Shop/_git/checkout",
+                "https://tfs.example.com/DefaultCollection/Shop/_apis/git/repositories/checkout",
+                false,
+            ),
+            (
+                "https://tfs.example.com/tfs/DefaultCollection/Shop/_git/checkout",
+                "https://tfs.example.com/tfs/DefaultCollection/Shop/_apis/git/repositories/checkout",
+                false,
+            ),
+            (
+                "http://TFS.example.com:8080/tfs/Fabrikam/Shop/_git/checkout",
+                "http://tfs.example.com:8080/tfs/Fabrikam/Shop/_apis/git/repositories/checkout",
+                false,
+            ),
+            (
+                "https://devops.example.com/azure/tfs/Fabrikam/Shop/_git/checkout",
+                "https://devops.example.com/azure/tfs/Fabrikam/Shop/_apis/git/repositories/checkout",
+                false,
+            ),
+        ] {
+            let read = azure(address);
+            assert_eq!(read.as_ref().map(|read| read.api_url.as_str()), Some(api_url));
+            assert_eq!(read.map(|read| read.is_services), Some(is_services));
+        }
+    }
+
+    #[test]
+    fn a_repository_whose_address_leaves_its_project_out_is_read_in_the_project_named_like_it() {
+        for (address, api_url) in [
+            (
+                "https://dev.azure.com/acme/_git/Shop",
+                "https://dev.azure.com/acme/Shop/_apis/git/repositories/Shop",
+            ),
+            (
+                "https://acme.visualstudio.com/_git/Shop",
+                "https://acme.visualstudio.com/Shop/_apis/git/repositories/Shop",
+            ),
+            (
+                "https://acme.visualstudio.com/DefaultCollection/_git/Shop",
+                "https://acme.visualstudio.com/DefaultCollection/Shop/_apis/git/repositories/Shop",
+            ),
+            (
+                "https://tfs.example.com/DefaultCollection/_git/Shop",
+                "https://tfs.example.com/DefaultCollection/Shop/_apis/git/repositories/Shop",
+            ),
+            (
+                "https://tfs.example.com/tfs/DefaultCollection/_git/Shop",
+                "https://tfs.example.com/tfs/DefaultCollection/Shop/_apis/git/repositories/Shop",
+            ),
+        ] {
+            let read = azure(address);
+            assert_eq!(
+                read.as_ref()
+                    .map(|read| (read.project_name.as_str(), read.repository_name.as_str())),
+                Some(("Shop", "Shop")),
+                "{address}"
+            );
+            assert_eq!(
+                read.as_ref().map(|read| read.api_url.as_str()),
+                Some(api_url)
+            );
+            // Its page is the address it was given.
+            assert_eq!(read.map(|read| read.web_url), Some(address.to_string()));
+        }
+        // Names with spaces are read whole and written back encoded.
+        let spaced = azure("https://dev.azure.com/acme/My%20Shop/_git/Check%20Out");
+        assert_eq!(
+            spaced.as_ref().map(|read| read.api_url.as_str()),
+            Some("https://dev.azure.com/acme/My%20Shop/_apis/git/repositories/Check%20Out")
+        );
+        assert_eq!(
+            spaced.map(|read| (read.project_name, read.repository_name)),
+            Some(("My Shop".to_string(), "Check Out".to_string()))
+        );
+        // A clone option before the name, or .git after it, is not part of the repository.
+        for address in [
+            "https://dev.azure.com/acme/Shop/_git/_full/checkout",
+            "https://dev.azure.com/acme/Shop/_git/_optimized/checkout",
+            "https://dev.azure.com/acme/Shop/_git/checkout.git",
+        ] {
+            assert_eq!(
+                azure_devops_web_url(address),
+                "https://dev.azure.com/acme/Shop/_git/checkout"
+            );
+        }
+        assert_eq!(
+            azure_devops_web_url("https://git.example.com/team/app"),
+            "https://git.example.com/team/app"
+        );
+    }
+
+    #[test]
+    fn a_files_page_on_azure_devops_names_its_path_and_the_branch_or_commit_it_was_read_at() {
+        assert_eq!(
+            azure_devops_file_url(
+                "https://dev.azure.com/acme/Shop/_git/checkout.git/",
+                "src/orders/a b.ts",
+                "release/1",
+                false,
+                12
+            )
+            .as_deref(),
+            Some("https://dev.azure.com/acme/Shop/_git/checkout?path=%2Fsrc%2Forders%2Fa%20b.ts&version=GBrelease%2F1&line=12")
+        );
+        assert_eq!(
+            azure_devops_file_url(
+                "https://tfs.example.com/DefaultCollection/Shop/_git/checkout",
+                "app.ts",
+                "abc1234",
+                true,
+                0
+            )
+            .as_deref(),
+            Some("https://tfs.example.com/DefaultCollection/Shop/_git/checkout?path=%2Fapp.ts&version=GCabc1234")
+        );
+        assert_eq!(
+            azure_devops_file_url("https://git.example.com/team/app", "a.ts", "main", false, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn any_other_address_is_not_azure_devops() {
+        for address in [
+            "https://git.example.com/team/app.git",
+            "https://github.com/acme/app",
+            "https://bitbucket.org/acme/app.git",
+            "https://git.example.com/_git/app",
+            "https://tfs.example.com/tfs/_git/app",
+            "https://tfs.example.com/DefaultCollection/Shop/_git/app/extra",
+            "https://tfs.example.com/DefaultCollection/Shop/_git",
+            "https://tfs.example.com/DefaultCollection/Shop/_git/.git",
+            "https://dev.azure.com/acme/Shop/More/_git/app",
+            "https://dev.azure.com/_git/app",
+            "https://acme.visualstudio.com/One/Two/_git/app",
+            "ssh://git@ssh.dev.azure.com/v3/acme/Shop/checkout",
+            "git@ssh.dev.azure.com:v3/acme/Shop/checkout",
+            "https://tfs.example.com/Coll/Shop/_git/%E0%A4%A",
+            "",
+            "not an address",
+        ] {
+            assert_eq!(azure(address), None, "{address}");
+        }
+    }
 
     fn normalized(raw: &str) -> Result<String, String> {
         normalize_host_url(raw, false).map_err(|error| error.0)
