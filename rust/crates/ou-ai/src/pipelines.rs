@@ -5101,7 +5101,40 @@ async fn service_task_details(
         "projectId": run.project_id,
     });
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
-        Some(repository) => answer["repositories"] = json!([repository]),
+        Some(repository) => {
+            // What OneUptime remembers of the repository and of the service.
+            let text_of = |key: &str| {
+                repository
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            };
+            let telemetry_service: Vec<String> = run
+                .task_context
+                .as_ref()
+                .and_then(|context| context.get("telemetryServiceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            let memory_brief = service_memory_brief(
+                state,
+                run,
+                text_of("id").as_deref(),
+                text_of("repositoryName")
+                    .or_else(|| text_of("name"))
+                    .as_deref(),
+                &telemetry_service,
+                service_name,
+            )
+            .await;
+            if !memory_brief.is_empty() {
+                answer["memoryBrief"] = json!(memory_brief);
+            }
+            answer["repositories"] = json!([repository]);
+        }
         None => {
             answer["repositories"] = json!([]);
             answer["resolutionError"] =
@@ -5109,6 +5142,50 @@ async fn service_task_details(
         }
     }
     Ok(answer)
+}
+
+/// What OneUptime remembers of a repository and of the service a logging or tracing improvement
+/// is for (Node's `improvementMemoryBrief`): read for every reader of the project.
+async fn service_memory_brief(
+    state: &AiState,
+    run: &AiRunRecord,
+    repository_id: Option<&str>,
+    repository_name: Option<&str>,
+    service_ids: &[String],
+    service_name: Option<&str>,
+) -> String {
+    use crate::code_fix::lessons::brief::{
+        build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
+    };
+    let (Some(lessons), Ok(project_id), Some(Ok(repository_id))) = (
+        state.lesson_store.as_ref(),
+        Uuid::parse_str(&run.project_id),
+        repository_id.map(Uuid::parse_str),
+    ) else {
+        return String::new();
+    };
+    let pool = state.pipeline_store.pg_pool();
+    let db = pool.map(|pool| {
+        ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        )
+    });
+    let mut input = MemoryBriefInput::new(project_id, repository_id, &[]);
+    input.repository_name = repository_name;
+    input.service_ids = service_ids;
+    input.service_name = service_name;
+    input.exclude_run_id = Uuid::parse_str(&run.id).ok();
+    build_for_code_fix_task(
+        MemoryStores {
+            lessons,
+            database: pool
+                .zip(db.as_ref())
+                .map(|(pool, db)| MemoryDatabase { db, pool }),
+        },
+        &input,
+    )
+    .await
 }
 
 /// What a GitHub run is told of the conversation it was started from (Node's
@@ -5233,21 +5310,23 @@ async fn code_fix_get_github_task_details(
         }
     };
     // What OneUptime remembers of the repository, for the files of the pull request.
-    let memory_brief = match &state.lesson_store {
-        Some(lessons) => {
-            crate::code_fix::lessons::brief::build_for_code_fix_task(
-                lessons,
-                &run.project_id,
-                &repository.id,
-                &crate::code_fix::lessons::brief::candidate_file_paths(
-                    files.iter().map(|file| file.filename.as_str()),
-                ),
-                Utc::now(),
-            )
-            .await
-        }
-        None => String::new(),
-    };
+    let candidates: Vec<String> = files.iter().map(|file| file.filename.clone()).collect();
+    let repository_name = [
+        github.repository_name.as_str(),
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    let memory_brief = memory_brief_of(
+        &state,
+        &run.project_id,
+        &run.id,
+        &repository.id,
+        repository_name,
+        &candidates,
+    )
+    .await;
     let mut answer = json!({
         "taskType": run.code_fix_task_type,
         "commandType": github.command_type,
@@ -5308,6 +5387,50 @@ async fn code_fix_get_github_task_details(
     Ok(Json(answer))
 }
 
+/// What OneUptime remembers of repository `repository_id`, as a coding agent working run
+/// `run_id` on `candidates` is told it (`CodeAgentMemoryContextBuilder.buildForCodeFixTask`):
+/// the repository's lessons, and - read for every reader of the project - its past fixes'
+/// outcomes. Empty when nothing is remembered, or the lessons are kept nowhere.
+async fn memory_brief_of(
+    state: &AiState,
+    project_id: &str,
+    run_id: &str,
+    repository_id: &str,
+    repository_name: Option<&str>,
+    candidates: &[String],
+) -> String {
+    use crate::code_fix::lessons::brief::{
+        build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
+    };
+    let (Some(lessons), Ok(project_id), Ok(repository_id)) = (
+        state.lesson_store.as_ref(),
+        Uuid::parse_str(project_id),
+        Uuid::parse_str(repository_id),
+    ) else {
+        return String::new();
+    };
+    let pool = state.pipeline_store.pg_pool();
+    let db = pool.map(|pool| {
+        ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        )
+    });
+    let mut input = MemoryBriefInput::new(project_id, repository_id, candidates);
+    input.repository_name = repository_name;
+    input.exclude_run_id = Uuid::parse_str(run_id).ok();
+    build_for_code_fix_task(
+        MemoryStores {
+            lessons,
+            database: pool
+                .zip(db.as_ref())
+                .map(|(pool, db)| MemoryDatabase { db, pool }),
+        },
+        &input,
+    )
+    .await
+}
+
 /// As [`code_fix_get_github_task_details`], for a CI repair of a pull request on GitLab,
 /// Forgejo or Gitea: the pull request and its files, read from that host now through the
 /// repository's connection. Its description and its thread are not told: the repair is asked
@@ -5346,7 +5469,28 @@ async fn code_host_repair_details(
     let html_url = Some(pull_request.html_url)
         .filter(|url| !url.is_empty())
         .or_else(|| asked_on.url.clone());
-    Ok(Json(json!({
+    // What OneUptime remembers of the repository, for the files of the pull request.
+    let candidates: Vec<String> = changed
+        .files
+        .iter()
+        .map(|file| file.filename.clone())
+        .collect();
+    let repository_name = [
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    let memory_brief = memory_brief_of(
+        state,
+        &run.project_id,
+        &run.id,
+        &repository.id,
+        repository_name,
+        &candidates,
+    )
+    .await;
+    let mut answer = json!({
         "taskType": run.code_fix_task_type,
         "commandType": "Revise",
         "instruction": format!(
@@ -5390,7 +5534,11 @@ async fn code_host_repair_details(
         "filesTruncated": changed.has_more || changed.files.len() >= MAX_PULL_REQUEST_FILES,
         "comments": [],
         "ciRepair": ci_repair_json(repair),
-    })))
+    });
+    if let (false, Some(fields)) = (memory_brief.is_empty(), answer.as_object_mut()) {
+        fields.insert("memoryBrief".to_string(), json!(memory_brief));
+    }
+    Ok(Json(answer))
 }
 
 /// The failing CI a run repairs, as the worker is told it.
