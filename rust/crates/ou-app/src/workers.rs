@@ -32,9 +32,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
-use ou_ai::{
-    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ProjectLlm, QueuedRunServices,
-};
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
@@ -385,14 +383,12 @@ pub async fn start_with_auth(
         composition.database.service(),
         env.clone(),
     );
-    executors.register_job(
-        ADAPTIVE_AUTONOMY_JOB_NAME,
-        Arc::new(AdaptiveAutonomyExecutor {
-            pool: pool.clone(),
-            cache: Arc::clone(&cache),
-        }),
+    crate::remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        server_products.clone(),
+        format!("{}/dashboard", composition.config.base_url()),
     );
-    crate::remediation_jobs::register_executors(&mut executors, &deps);
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),
@@ -677,6 +673,11 @@ fn executor_deps_watching(
                 composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
@@ -915,114 +916,6 @@ fn register_data_observability_executors(
 // #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
 // ============================================================================
 
-/// Catalog job name for Adaptive Autonomy evaluation (`#14463` Finding 7).
-pub const ADAPTIVE_AUTONOMY_JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
-
-const ADAPTIVE_AUTONOMY_LOOKBACK_DAYS: i64 = 30;
-const ADAPTIVE_AUTONOMY_COOLDOWN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn adaptive_autonomy_cooldown_key(rule_id: Uuid) -> String {
-    format!("adaptive-autonomy:last-demoted:{rule_id}")
-}
-
-/// Evaluates all enabled `FullAuto` `AutoRemediationRule` rows against Node's
-/// `AdaptiveAutonomyPolicy` (`>= 5` settled runs in the last 30 days, `< 60%`
-/// verified, and 24-hour demotion cooldown) via
-/// [`ou_ai::evaluate_adaptive_autonomy_policy`] (`#14463` Finding 7).
-pub async fn run_adaptive_autonomy_evaluation(
-    pool: &PgPool,
-    cache: &dyn CacheBackend,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = now - ChronoDuration::days(ADAPTIVE_AUTONOMY_LOOKBACK_DAYS);
-    let rows = sqlx::query(
-        r#"SELECT r."_id",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Verified')::bigint AS "verifiedCount",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')::bigint AS "failedCount"
-           FROM "AutoRemediationRule" AS r
-           INNER JOIN "AutoRemediationSuggestion" AS s
-             ON s."autoRemediationRuleId" = r."_id"
-            AND s."deletedAt" IS NULL
-            AND s."createdAt" >= $1
-            AND s."verificationStatus" IN ('Verified', 'Failed')
-           WHERE r."deletedAt" IS NULL
-             AND COALESCE(r."isEnabled", TRUE) = TRUE
-             AND r."executionMode" = 'FullAuto'
-           GROUP BY r."_id""#,
-    )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-    let mut demoted = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let rule_id: Uuid = row
-            .try_get("_id")
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-        let verified_raw: i64 = row.try_get("verifiedCount").unwrap_or(0);
-        let failed_raw: i64 = row.try_get("failedCount").unwrap_or(0);
-        let verified = u64::try_from(verified_raw.max(0)).unwrap_or(0);
-        let failed = u64::try_from(failed_raw.max(0)).unwrap_or(0);
-
-        let cooldown_key = adaptive_autonomy_cooldown_key(rule_id);
-        let last_demoted_at = cache
-            .get(&cooldown_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-
-        let eval = evaluate_adaptive_autonomy_policy(verified, failed, last_demoted_at, now);
-        if !eval.should_demote {
-            continue;
-        }
-
-        let updated = sqlx::query(
-            r#"UPDATE "AutoRemediationRule"
-               SET "executionMode" = 'Suggest',
-                   "updatedAt" = $2,
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "executionMode" = 'FullAuto'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rule_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        if updated.rows_affected() > 0 {
-            let _ = cache
-                .set(
-                    &cooldown_key,
-                    now.to_rfc3339(),
-                    ADAPTIVE_AUTONOMY_COOLDOWN_TTL,
-                )
-                .await;
-            tracing::info!(
-                %rule_id,
-                settled = eval.settled_count,
-                verified = eval.verified_count,
-                reason = %eval.reason,
-                "Adaptive autonomy demoted FullAuto rule to Suggest"
-            );
-            demoted = demoted.saturating_add(1);
-        }
-    }
-
-    Ok(demoted)
-}
-
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
 /// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
 /// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
@@ -1119,40 +1012,6 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
         Ok(JobExecutionResult {
             records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
             summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
-        })
-    }
-}
-
-#[derive(Clone)]
-struct AdaptiveAutonomyExecutor {
-    pool: PgPool,
-    cache: Arc<dyn CacheBackend>,
-}
-
-impl std::fmt::Debug for AdaptiveAutonomyExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdaptiveAutonomyExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AdaptiveAutonomyExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let demoted = run_adaptive_autonomy_evaluation(
-            &self.pool,
-            self.cache.as_ref(),
-            &ctx.deadline,
-            Utc::now(),
-        )
-        .await?;
-        Ok(JobExecutionResult {
-            records_processed: demoted,
-            summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
         })
     }
 }

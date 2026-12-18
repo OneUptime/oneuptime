@@ -9,6 +9,7 @@
 //! so a test there holds each module's to the catalog's.
 
 pub mod aws_security_hub;
+pub mod cloudflare;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
 pub mod google_workspace;
