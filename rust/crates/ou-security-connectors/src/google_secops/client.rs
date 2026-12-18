@@ -852,6 +852,58 @@ fn read_view(response: &HttpResponse, most: usize) -> Result<AlertsView, Connect
     })
 }
 
+/// What Google SecOps answered an alert's update (`GoogleSecOpsImportResult`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AlertUpdate {
+    /// Whether it took it.
+    pub(super) ok: bool,
+    /// Its status.
+    pub(super) status: u16,
+    /// What it said when it did not, redacted.
+    pub(super) error_text: String,
+}
+
+impl SecOpsClient {
+    /// Updates the alert `alert_id` with `feedback` through the Chronicle API's
+    /// `legacyUpdateAlert` (`updateAlertFeedback`): Google's answer, whatever its status. One
+    /// refused 401 is sent once more with a new token.
+    ///
+    /// # Errors
+    ///
+    /// When nothing answered, or Google refused the key's sign-in.
+    pub(super) async fn update_alert_feedback(
+        &self,
+        alert_id: &str,
+        feedback: &serde_json::Value,
+    ) -> Result<AlertUpdate, ConnectorError> {
+        let url = format!("{}/legacy:legacyUpdateAlert", self.base_url);
+        let body = json!({ "alertId": alert_id, "feedback": feedback }).to_string();
+        let signed = |token: &str| {
+            HttpRequest::new(Method::POST, url.clone(), self.timeout)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Accept", "application/json")
+                .json(body.clone())
+        };
+        let token = self.token().await?;
+        let mut response = self.send("alert update", signed(&token), &[&token]).await?;
+        if response.status == 401 {
+            *self.token.lock() = None;
+            let token = self.token().await?;
+            response = self.send("alert update", signed(&token), &[&token]).await?;
+        }
+        let ok = response.is_success();
+        Ok(AlertUpdate {
+            ok,
+            status: response.status,
+            error_text: if ok {
+                String::new()
+            } else {
+                safe_body(&response, &[])
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

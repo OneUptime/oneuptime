@@ -98,13 +98,6 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-channel-members/:recordType/:recordId/add",
-        ],
-        issue: 14411,
-    },
-    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
@@ -355,13 +348,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-watchlist/readers",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading who is in a record's channels is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/workspace-channel-members/:recordType/:recordId",
-        ],
-        issue: 14411,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",

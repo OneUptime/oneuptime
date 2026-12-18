@@ -14,6 +14,7 @@
 //!
 //! Secrets never leave a connector: not in an error, a check or a log line ([`redaction`]).
 
+pub mod alert_closing;
 pub mod aws_security_hub;
 pub mod catalog;
 pub mod cloudflare;
