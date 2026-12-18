@@ -439,6 +439,18 @@ pub struct GoogleCloudEntitlement {
     pub update_time: Option<String>,
 }
 
+/// A buyer's procurement account, as the Procurement API returns it, only what
+/// OneUptime reads (`GoogleCloudAccount`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleCloudAccount {
+    /// Its ID.
+    pub id: String,
+    /// `ACCOUNT_ACTIVE`...
+    pub state: Option<String>,
+    /// Each approval's state by its name: `signup` is `APPROVED` once OneUptime approved it.
+    pub approvals: BTreeMap<String, String>,
+}
+
 /// The last segment of a resource name (`providers/x/accounts/ID` -> `ID`).
 fn last_segment(name: &str) -> String {
     name.rsplit('/').next().unwrap_or_default().to_string()
@@ -635,6 +647,120 @@ impl GoogleCloudMarketplaceApi {
             }
         }
         Ok(entitlements)
+    }
+
+    /// The account, `None` when Google has no such one (`getAccount`).
+    pub async fn get_account(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<GoogleCloudAccount>, MarketplaceApiError> {
+        let url = format!(
+            "{}/{}",
+            self.endpoints.procurement_base_url,
+            self.account_name(account_id)?
+        );
+        let Some(body) = self.call_or_none_if_missing(&url, now).await? else {
+            return Ok(None);
+        };
+        let approvals = body
+            .get("approvals")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|approval| {
+                let name = approval.get("name")?.as_str()?;
+                let state = approval.get("state")?.as_str()?;
+                Some((name.to_string(), state.to_string()))
+            })
+            .collect();
+        Ok(Some(GoogleCloudAccount {
+            id: account_id.to_string(),
+            state: body
+                .get("state")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            approvals,
+        }))
+    }
+
+    /// Approves the account's sign-up (`approveAccount`).
+    pub async fn approve_account(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), MarketplaceApiError> {
+        let url = format!(
+            "{}/{}:approve",
+            self.endpoints.procurement_base_url,
+            self.account_name(account_id)?
+        );
+        let body = json!({ "approvalName": "signup" });
+        self.call(Method::POST, &url, Some(&body), now)
+            .await
+            .map(|_| ())
+    }
+
+    /// The entitlement, `None` when Google has no such one (`getEntitlement`).
+    pub async fn get_entitlement(
+        &self,
+        entitlement_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<GoogleCloudEntitlement>, MarketplaceApiError> {
+        let url = format!(
+            "{}/{}",
+            self.endpoints.procurement_base_url,
+            self.entitlement_name(entitlement_id)?
+        );
+        let body = self.call_or_none_if_missing(&url, now).await?;
+        Ok(body.as_ref().and_then(GoogleCloudEntitlement::parse))
+    }
+
+    /// Approves an entitlement waiting for it, which is what activates it (`approveEntitlement`).
+    pub async fn approve_entitlement(
+        &self,
+        entitlement_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), MarketplaceApiError> {
+        let url = format!(
+            "{}/{}:approve",
+            self.endpoints.procurement_base_url,
+            self.entitlement_name(entitlement_id)?
+        );
+        self.call(Method::POST, &url, Some(&json!({})), now)
+            .await
+            .map(|_| ())
+    }
+
+    /// `providers/<provider>/accounts/<account>`, each ID checked (`getAccountName`).
+    fn account_name(&self, account_id: &str) -> Result<String, MarketplaceApiError> {
+        Ok(format!(
+            "providers/{}/accounts/{}",
+            google_resource_id("provider", &self.provider_id)?,
+            google_resource_id("account", account_id)?
+        ))
+    }
+
+    /// `providers/<provider>/entitlements/<entitlement>`, each ID checked (`getEntitlementName`).
+    fn entitlement_name(&self, entitlement_id: &str) -> Result<String, MarketplaceApiError> {
+        Ok(format!(
+            "providers/{}/entitlements/{}",
+            google_resource_id("provider", &self.provider_id)?,
+            google_resource_id("entitlement", entitlement_id)?
+        ))
+    }
+
+    /// A read, `None` when Google has no such thing (`callOrNullIfMissing`).
+    async fn call_or_none_if_missing(
+        &self,
+        url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Map<String, Value>>, MarketplaceApiError> {
+        match self.call(Method::GET, url, None, now).await {
+            Ok(body) => Ok(Some(body)),
+            Err(err) if err.is_not_found() => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Service Control's `check` of one usage operation: the errors it answered,

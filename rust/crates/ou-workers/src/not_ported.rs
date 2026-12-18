@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, and slow, failing and untraced operations in traces; Node also ran 18 other detectors over metrics, logs, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -141,7 +141,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -403,10 +403,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
-    not_run(
+    partial(
         "SecurityHunts:RunScheduledHunts",
         14511,
-        "Ran each hunt's query and filters on its schedule and told people about findings; the job here matched the query as plain text.",
+        "Runs each hunt's search and chips on its schedule as the person who set it, as Node did, and keeps what it found on the hunt and in its run history, but tells nobody: SecurityHunts:SendNotification is not run.",
     ),
     not_run(
         "SecurityHunts:SendNotification",
@@ -422,21 +422,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityWatchlists:ReadListsFromUrls",
         14511,
         "Only adds fetched values, to every list, once a day; Node replaced the values of URL-sourced lists on their own schedule.",
-    ),
-    partial(
-        "ServerAlerts:Standby",
-        14998,
-        "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
-    ),
-    partial(
-        "ServerAlerts:TellMasterAdmins",
-        14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Slack or Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, App replicas handing probes their work, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of backups.",
-    ),
-    not_run(
-        "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
-        14436,
-        "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
     ),
     partial(
         "ThreatIntel:MatchThreatIntelIndicators",
