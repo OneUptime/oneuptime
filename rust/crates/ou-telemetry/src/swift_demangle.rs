@@ -4286,27 +4286,7 @@ fn is_mangled_name(name: &str) -> bool {
 
 /// JavaScript's `String.prototype.trim`: white space and line terminators off both ends.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\u{0009}'
-                | '\u{000A}'
-                | '\u{000B}'
-                | '\u{000C}'
-                | '\u{000D}'
-                | '\u{0020}'
-                | '\u{00A0}'
-                | '\u{1680}'
-                | '\u{2000}'
-                ..='\u{200A}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202F}'
-                    | '\u{205F}'
-                    | '\u{3000}'
-                    | '\u{FEFF}'
-        )
-    })
+    text.trim_matches(crate::apple_symbols::is_js_space)
 }
 
 /// The simplified form `swift-demangle --simplified` prints (Node's `demangleSwiftSymbol`), or

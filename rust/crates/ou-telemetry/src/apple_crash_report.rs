@@ -25,6 +25,9 @@
 //! exactly as it does, in time linear in the line. Pure, bounded, and never panics: what is not
 //! such a report is `None`.
 
+use crate::apple_symbols::is_js_space;
+use crate::swift_demangle::js_trim;
+
 /// One frame of a thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleCrashFrame {
@@ -102,20 +105,7 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// What JavaScript's `\s` matches.
 fn is_ws(c: char) -> bool {
-    matches!(
-        c,
-        '\u{09}'..='\u{0d}'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    )
+    is_js_space(c)
 }
 
 /// What JavaScript's `.` stops at.
@@ -140,10 +130,6 @@ fn is_not_ws(c: char) -> bool {
     !is_ws(c)
 }
 
-/// JavaScript's `String.prototype.trim`.
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_ws)
-}
 
 /// The index after the run of `is_in_run` characters that starts at `at`.
 fn run_end(text: &[char], at: usize, is_in_run: fn(char) -> bool) -> usize {
