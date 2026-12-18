@@ -9,6 +9,7 @@
 //! protected, or when it cannot be identified at all.
 
 use crate::resource_ai::{merge_targets, GuardedCommand};
+use ou_config::EnvSource;
 use ou_resource_policy::{get_write_scope_refusal, AiResourceType, ResourceCommandTier};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -230,16 +231,66 @@ pub fn parse_proc_cgroup_units(text: &str) -> Vec<String> {
 }
 
 /// The targets the executor for `resource_type` never changes, joined with the configured ones:
-/// for a host what [`HostProcess::protected_targets`] finds; for the other types, still only
+/// for a host what [`HostProcess::protected_targets`] finds, for a container engine what
+/// [`crate::docker_ai::DockerProcess::protected_targets`] finds; for the other types, still only
 /// the configured list.
 pub fn executor_protected_targets(
     resource_type: Option<AiResourceType>,
     configured: &[String],
+    env: &EnvSource,
 ) -> Vec<String> {
     match resource_type {
         Some(AiResourceType::Host) => HostProcess::system().protected_targets(configured),
+        Some(
+            AiResourceType::DockerHost
+            | AiResourceType::PodmanHost
+            | AiResourceType::DockerSwarmCluster,
+        ) => crate::docker_ai::DockerProcess::system().protected_targets(configured),
+        Some(AiResourceType::VMwareVCenter) => {
+            merge_targets(&[&vcenter_endpoint_protected_targets(env), configured])
+        }
         _ => merge_targets(&[configured]),
     }
+}
+
+/// The address the VMware agent reaches vCenter at, as its executor reads it.
+pub fn vcenter_endpoint(env: &EnvSource) -> Option<String> {
+    env.get_non_empty("VCENTER_ENDPOINT")
+        .or_else(|| env.get_non_empty("ONEUPTIME_AI_VCENTER_URL"))
+        .or_else(|| env.get_non_empty("VCENTER_URL"))
+        .or_else(|| env.get_non_empty("GOVC_URL"))
+}
+
+/// The vCenter appliance, by the host name the agent reaches it at: the VM is nearly always
+/// named after it (`vcsa` for vcsa.example.com). An IP address names no VM, so it protects
+/// nothing (Node's `getEndpointProtectedTargets`).
+pub fn vcenter_endpoint_protected_targets(env: &EnvSource) -> Vec<String> {
+    let Some(endpoint) = vcenter_endpoint(env) else {
+        return Vec::new();
+    };
+    let with_scheme = if endpoint.contains("://") {
+        endpoint
+    } else {
+        format!("https://{endpoint}")
+    };
+    let Some(host) = url::Url::parse(&with_scheme)
+        .ok()
+        .and_then(|url| match url.host() {
+            Some(url::Host::Domain(domain)) => Some(domain.to_string()),
+            _ => None,
+        })
+    else {
+        return Vec::new();
+    };
+    let mut targets = vec![host.clone()];
+    if let Some(short) = host
+        .split('.')
+        .next()
+        .filter(|short| !short.is_empty() && *short != host)
+    {
+        targets.push(short.to_string());
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -405,6 +456,40 @@ mod tests {
             None
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_vcenter_appliance_is_protected_by_the_name_the_agent_reaches_it_at() {
+        let env = |value: &str| EnvSource::from_pairs([("VCENTER_ENDPOINT", value)]);
+        assert_eq!(
+            vcenter_endpoint_protected_targets(&env("https://vcsa.example.com/sdk")),
+            vec!["vcsa.example.com".to_string(), "vcsa".to_string()]
+        );
+        assert_eq!(
+            vcenter_endpoint_protected_targets(&env("vcenter")),
+            vec!["vcenter".to_string()]
+        );
+        assert!(vcenter_endpoint_protected_targets(&env("https://10.0.0.5")).is_empty());
+        assert!(vcenter_endpoint_protected_targets(&env("https://[2001:db8::5]")).is_empty());
+        let targets = executor_protected_targets(
+            Some(AiResourceType::VMwareVCenter),
+            &["db-*".to_string()],
+            &env("https://vcsa.example.com"),
+        );
+        assert_eq!(targets, vec!["vcsa.example.com", "vcsa", "db-*"]);
+        // Read by the VM's own name, whatever path a change names it by.
+        let argv: Vec<String> = ["govc", "vm.power", "-off", "/DC/vm/infra/vcsa"]
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect();
+        let result = evaluate_resource_argv(AiResourceType::VMwareVCenter, &argv);
+        let refusal =
+            get_write_scope_refusal(&result, true, &[], &targets, AiResourceType::VMwareVCenter)
+                .unwrap_or_default();
+        assert!(
+            refusal.contains("which the VMware AI agent protects (vcsa)"),
+            "{refusal}"
+        );
     }
 
     #[test]

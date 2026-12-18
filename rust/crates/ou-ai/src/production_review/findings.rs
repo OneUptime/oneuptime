@@ -25,11 +25,12 @@
 //! them), a function, a path, counts, rates and shares. Never an exception's message, a log
 //! line, an attribute's value or an incident's text.
 //!
-//! Ported so far: everything but two parts Node also read here, which come with their own
-//! ports: the SLO error budget of the services the change runs in (`SloBudgetPolicyCheck`), and
-//! the commits OneUptime suspects of the exceptions and hot functions (`SuspectCommitAttribution`,
-//! from the code host's history). Nothing uses the findings yet: production reviews keep refusing
-//! (#14464).
+//! And the commits OneUptime suspects of the exceptions and hot functions, read from the
+//! repository's history on its host when a [`CommitReader`] is given ([`crate::suspect_commits`]).
+//!
+//! Ported so far: everything but the SLO error budget of the services the change runs in
+//! (`SloBudgetPolicyCheck`), which comes with its own port. Nothing uses the findings yet:
+//! production reviews keep refusing (#14464).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -50,10 +51,11 @@ use super::diff::{
 };
 use super::limits::{PRODUCTION_REVIEW_LIMITS, PRODUCTION_REVIEW_WINDOWS};
 use super::report::{
-    ProductionReviewDeployJson, ProductionReviewExceptionJson, ProductionReviewHotFunctionJson,
+    ProductionReviewDeployJson, ProductionReviewExceptionJson,
+    ProductionReviewExceptionSuspectCommitJson, ProductionReviewHotFunctionJson,
     ProductionReviewIncidentJson, ProductionReviewIncidentsJson, ProductionReviewOperationJson,
     ProductionReviewOperationMatch, ProductionReviewSection, ProductionReviewServiceJson,
-    ProductionReviewWhere,
+    ProductionReviewSuspectCommitJson, ProductionReviewWhere,
 };
 use super::repository_profile::{
     RepositoryProductionProfile, ServiceOperation, ServiceTraffic, SuspectDeploy,
@@ -65,6 +67,10 @@ use crate::insight_scan::exception_text::sanitize_stack_trace;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::service_knowledge::resolved_incident_state_ids;
 use crate::stack_frame_enricher::{enrich_batch, strip_query_and_hash, EnrichInput};
+use crate::suspect_commits::{
+    attribute_from_code_host, AttributionInput, AttributionTarget, CommitReader,
+    RankedSuspectCommit,
+};
 use crate::untrusted_line;
 
 /// The exception groups read for each changed file's name (`EXCEPTION_GROUPS_PER_FILE`).
@@ -96,9 +102,13 @@ const MIN_MATCHED_NAME_LENGTH: usize = 4;
 const OCCURRENCE_COUNT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The longest an operation's name is read before it is masked.
 const MAX_OPERATION_NAME_READ: usize = 1000;
+/// The commits a review names at most, and how long finding them may take
+/// (`MAX_SUSPECT_COMMITS_IN_REVIEW`, `SUSPECT_COMMIT_ATTRIBUTION_BUDGET_MS`).
+const MAX_SUSPECT_COMMITS_IN_REVIEW: usize = 3;
+const SUSPECT_COMMIT_ATTRIBUTION_BUDGET: Duration = Duration::from_millis(4_000);
 
 /// What the findings are read for (`ProductionReviewFindingsInput`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FindingsInput<'a> {
     pub project_id: Uuid,
     pub changed: &'a ChangedCode,
@@ -108,6 +118,22 @@ pub struct FindingsInput<'a> {
     pub touched: &'a [ScopedService],
     pub profile: &'a RepositoryProductionProfile,
     pub now: DateTime<Utc>,
+    /// The repository's history on its host, for the commits OneUptime suspects; none reads
+    /// none.
+    pub commit_reader: Option<&'a dyn CommitReader>,
+    /// The commit and the branch the pull request is based on, which the history is read at.
+    pub base_commit_sha: Option<&'a str>,
+    pub base_ref_name: Option<&'a str>,
+}
+
+/// The history reader is not printed.
+impl std::fmt::Debug for FindingsInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FindingsInput")
+            .field("project_id", &self.project_id)
+            .field("reads_history", &self.commit_reader.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What production says about the change (`ProductionReviewFindingsResult`).
@@ -119,6 +145,9 @@ pub struct Findings {
     pub hot_functions: Vec<ProductionReviewHotFunctionJson>,
     pub incidents: ProductionReviewIncidentsJson,
     pub suspect_deploys: Vec<ProductionReviewDeployJson>,
+    /// The commits OneUptime suspects of the exceptions and hot functions, when the history was
+    /// read.
+    pub suspect_commits: Vec<ProductionReviewSuspectCommitJson>,
     /// The parts that could not be read.
     pub unread_sections: Vec<ProductionReviewSection>,
 }
@@ -718,6 +747,127 @@ pub fn find_mention(texts: &[Option<&str>], changed: &ChangedCode) -> Option<Str
         .map(|name| format!("{name}()"))
 }
 
+/// The commits most likely to have put the exceptions and the hot functions where they are,
+/// read from the repository's history at the pull request's base (`attributeSuspectCommits`),
+/// each exception marked with the top one that touched its file or line. Never fails: a history
+/// that cannot be read leaves the findings as they are.
+pub async fn attribute_suspect_commits(
+    reader: &dyn CommitReader,
+    exceptions: &mut [ProductionReviewExceptionJson],
+    hot_functions: &[ProductionReviewHotFunctionJson],
+    base_commit_sha: Option<&str>,
+    base_ref_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> Vec<ProductionReviewSuspectCommitJson> {
+    let mut targets: Vec<AttributionTarget> = Vec::new();
+    for (index, exception) in exceptions.iter().enumerate() {
+        if exception.path.is_empty() {
+            continue;
+        }
+        targets.push(AttributionTarget {
+            file_path: exception.path.clone(),
+            line_number: exception.line,
+            function_name: exception.function_name.clone(),
+            frame_index: Some(index),
+        });
+    }
+    for hot in hot_functions {
+        if hot.path.is_empty() {
+            continue;
+        }
+        targets.push(AttributionTarget {
+            file_path: hot.path.clone(),
+            line_number: None,
+            function_name: Some(hot.function_name.clone()).filter(|name| !name.is_empty()),
+            frame_index: None,
+        });
+    }
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let result = attribute_from_code_host(
+        &AttributionInput {
+            targets: &targets,
+            commit_sha: base_commit_sha,
+            fallback_ref: base_ref_name,
+            reference_time: Some(now),
+            max_results: Some(MAX_SUSPECT_COMMITS_IN_REVIEW),
+            budget: Some(SUSPECT_COMMIT_ATTRIBUTION_BUDGET),
+            ..AttributionInput::default()
+        },
+        reader,
+    )
+    .await;
+    if result.suspect_commits.is_empty() {
+        return Vec::new();
+    }
+    for exception in exceptions.iter_mut() {
+        let path = exception.path.to_lowercase();
+        let touches = |commit: &&RankedSuspectCommit, with_line: bool| {
+            commit.matched_frames.iter().any(|frame| {
+                frame.file_path.to_lowercase() == path
+                    && (!with_line
+                        || exception.line.is_none()
+                        || frame.line_number.is_none()
+                        || frame.line_number == exception.line)
+            })
+        };
+        let matching = result
+            .suspect_commits
+            .iter()
+            .find(|commit| touches(commit, true))
+            .or_else(|| {
+                result
+                    .suspect_commits
+                    .iter()
+                    .find(|commit| touches(commit, false))
+            });
+        if let Some(commit) = matching {
+            let precision = commit
+                .matched_frames
+                .iter()
+                .find(|frame| frame.file_path.to_lowercase() == path)
+                .map_or(commit.best_precision, |frame| frame.precision);
+            exception.suspect_commit = Some(ProductionReviewExceptionSuspectCommitJson {
+                sha: commit.sha.clone(),
+                short_sha: commit.short_sha.clone(),
+                author: commit.author.clone(),
+                subject: commit.subject.clone(),
+                pull_request_number: commit.pull_request_numbers.first().copied(),
+                precision: precision.as_str().to_string(),
+            });
+        }
+    }
+    result
+        .suspect_commits
+        .iter()
+        .map(|commit| {
+            let mut matched_files: Vec<String> = Vec::new();
+            for frame in &commit.matched_frames {
+                let label = match frame.line_number {
+                    Some(line) => format!("{}:{line}", frame.file_path),
+                    None => frame.file_path.clone(),
+                };
+                if !matched_files.contains(&label) {
+                    matched_files.push(label);
+                }
+            }
+            ProductionReviewSuspectCommitJson {
+                sha: commit.sha.clone(),
+                short_sha: commit.short_sha.clone(),
+                subject: commit.subject.clone(),
+                author: commit.author.clone(),
+                author_login: commit.author_login.clone(),
+                committed_at: commit.committed_at.clone(),
+                pull_request_numbers: commit.pull_request_numbers.clone(),
+                best_precision: commit.best_precision.as_str().to_string(),
+                matched_files,
+                reasons: commit.reasons.clone(),
+            }
+        })
+        .collect()
+}
+
 /// Whether the change holds a file of a script, whose traces source maps may resolve
 /// (`hasSourceMappedLanguageFiles`).
 fn has_source_mapped_files(changed: &ChangedCode) -> bool {
@@ -882,13 +1032,29 @@ impl FindingsReads {
         if incidents.is_none() {
             unread_sections.push(ProductionReviewSection::Incidents);
         }
+        let mut exceptions = exceptions.unwrap_or_default();
+        let suspect_commits = match input.commit_reader {
+            Some(reader) if !exceptions.is_empty() || !hot_functions.is_empty() => {
+                attribute_suspect_commits(
+                    reader,
+                    &mut exceptions,
+                    &hot_functions,
+                    input.base_commit_sha,
+                    input.base_ref_name,
+                    input.now,
+                )
+                .await
+            }
+            _ => Vec::new(),
+        };
         Findings {
             services: describe_services(&run_in, &services_by_id, &input.profile.traffic),
-            exceptions: exceptions.unwrap_or_default(),
+            exceptions,
             operations,
             hot_functions,
             incidents: incidents.unwrap_or_default(),
             suspect_deploys: pick_deploys(&input.profile.suspect_deploys, &run_in, &services_by_id),
+            suspect_commits,
             unread_sections,
         }
     }
@@ -1947,6 +2113,9 @@ mod tests {
                 touched: &touched,
                 profile: &profile,
                 now,
+                commit_reader: None,
+                base_commit_sha: None,
+                base_ref_name: None,
             })
             .await;
         assert_eq!(findings.exceptions.len(), 1, "{:?}", findings.exceptions);
@@ -2026,6 +2195,9 @@ mod tests {
                 touched: &touched,
                 profile: &profile,
                 now,
+                commit_reader: None,
+                base_commit_sha: None,
+                base_ref_name: None,
             })
             .await;
         assert_eq!(
@@ -2045,6 +2217,9 @@ mod tests {
                 touched: &touched,
                 profile: &profile,
                 now,
+                commit_reader: None,
+                base_commit_sha: None,
+                base_ref_name: None,
             })
             .await;
         assert_eq!(
@@ -2055,5 +2230,151 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    /// A history of the test's own: one commit that changed charge.ts's line 41.
+    struct History;
+
+    #[async_trait::async_trait]
+    impl CommitReader for History {
+        async fn compare(
+            &self,
+            _base: &str,
+            _head: &str,
+        ) -> Result<crate::suspect_commits::CommitRange, crate::suspect_commits::CommitReadError>
+        {
+            Ok(crate::suspect_commits::CommitRange::default())
+        }
+
+        async fn commit(
+            &self,
+            sha: &str,
+        ) -> Result<
+            (
+                crate::suspect_commits::CommitSummary,
+                Vec<crate::suspect_commits::CommitFile>,
+            ),
+            crate::suspect_commits::CommitReadError,
+        > {
+            Err(crate::suspect_commits::CommitReadError::Failed(format!(
+                "no {sha}"
+            )))
+        }
+
+        async fn pull_requests_of_commit(
+            &self,
+            _sha: &str,
+        ) -> Result<
+            Vec<crate::suspect_commits::PullRequestSummary>,
+            crate::suspect_commits::CommitReadError,
+        > {
+            Ok(Vec::new())
+        }
+
+        fn lists_commits_of_file(&self) -> bool {
+            true
+        }
+
+        async fn commits_of_file(
+            &self,
+            _file_path: &str,
+            _reference: Option<&str>,
+            _limit: usize,
+        ) -> Result<
+            Vec<crate::suspect_commits::CommitSummary>,
+            crate::suspect_commits::CommitReadError,
+        > {
+            Ok(vec![crate::suspect_commits::CommitSummary {
+                sha: "4444444444444444444444444444444444444444".to_string(),
+                message: "feat: read card.id directly (#421)".to_string(),
+                author_name: "Alice".to_string(),
+                author_login: Some("alice".to_string()),
+                date: Some("2026-10-22T11:00:00.000Z".to_string()),
+                pull_request_numbers: Vec::new(),
+            }])
+        }
+
+        fn reads_patches(&self) -> bool {
+            true
+        }
+
+        async fn commit_with_patches(
+            &self,
+            sha: &str,
+        ) -> Result<
+            (
+                crate::suspect_commits::CommitSummary,
+                Vec<crate::suspect_commits::ChangedFile>,
+            ),
+            crate::suspect_commits::CommitReadError,
+        > {
+            Ok((
+                crate::suspect_commits::CommitSummary {
+                    sha: sha.to_string(),
+                    ..crate::suspect_commits::CommitSummary::default()
+                },
+                vec![crate::suspect_commits::ChangedFile {
+                    filename: "services/checkout/src/billing/charge.ts".to_string(),
+                    previous_filename: None,
+                    status: "modified".to_string(),
+                    patch: Some(
+                        "@@ -40,2 +40,3 @@\n   const amount = card.amount;\n+  const id = card.id;"
+                            .to_string(),
+                    ),
+                }],
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_commits_that_touched_an_exceptions_line_are_named_on_it() {
+        let mut exceptions = vec![ProductionReviewExceptionJson {
+            exception_id: GROUP.to_string(),
+            exception_type: "TypeError".to_string(),
+            service_id: CHECKOUT.to_string(),
+            service_name: "checkout-api".to_string(),
+            path: "services/checkout/src/billing/charge.ts".to_string(),
+            line: Some(41),
+            function_name: Some("chargeCard".to_string()),
+            where_: ProductionReviewWhere::ChangedLine,
+            occurrences: 12,
+            is_window_count: true,
+            first_seen_at: None,
+            last_seen_at: None,
+            is_unhandled: true,
+            is_new: true,
+            suspect_commit: None,
+        }];
+        let commits = attribute_suspect_commits(
+            &History,
+            &mut exceptions,
+            &[],
+            None,
+            Some("main"),
+            Utc::now(),
+        )
+        .await;
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].pull_request_numbers, [421]);
+        assert_eq!(commits[0].best_precision, "exact-hunk-line");
+        assert_eq!(
+            commits[0].matched_files,
+            ["services/checkout/src/billing/charge.ts:41"]
+        );
+        let marked = exceptions[0].suspect_commit.as_ref();
+        assert_eq!(
+            marked.map(|commit| (
+                commit.short_sha.as_str(),
+                commit.pull_request_number,
+                commit.precision.as_str()
+            )),
+            Some(("4444444", Some(421), "exact-hunk-line"))
+        );
+        // Nothing to attribute, nothing asked.
+        assert!(
+            attribute_suspect_commits(&History, &mut [], &[], None, None, Utc::now())
+                .await
+                .is_empty()
+        );
     }
 }
