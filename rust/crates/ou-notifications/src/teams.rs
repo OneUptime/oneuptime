@@ -1864,25 +1864,44 @@ impl MicrosoftTeamsClient {
             .await
     }
 
+    /// Posts an Adaptive Card built elsewhere as the bot's message in a channel or a chat, with
+    /// `summary` as what its notification says (`sendAdaptiveCardToChannel`): its activity.
+    /// `service_url` is one [`Self::service_url_of`] resolved.
+    pub async fn send_card(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        card: &Value,
+        summary: Option<&str>,
+    ) -> Result<String, TeamsError> {
+        self.post_activity_once(service_url, conversation_id, bot_token, card, summary)
+            .await
+    }
+
     async fn post_activity_once(
         &self,
         service_url: &str,
         conversation_id: &str,
         bot_token: &str,
         card: &Value,
+        summary: Option<&str>,
     ) -> Result<String, TeamsError> {
         let url = format!(
             "{}/v3/conversations/{}/activities",
             service_url.trim_end_matches('/'),
             conversation_id.trim()
         );
-        let activity = json!({
+        let mut activity = json!({
             "type": "message",
             "attachments": [{
                 "contentType": "application/vnd.microsoft.card.adaptive",
                 "content": card
             }]
         });
+        if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
+            activity["summary"] = json!(summary);
+        }
         let mut attempt = 0usize;
         let resp = loop {
             match self
@@ -2004,6 +2023,7 @@ impl MicrosoftTeamsClient {
             send.conversation_id,
             send.bot_token,
             card,
+            None,
         )
         .await
     }

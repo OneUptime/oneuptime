@@ -16,7 +16,9 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::call_keypad::{sign_keypad_token, CallKeypadPrompt};
-use ou_domain_incidents::escalation::{EscalationEngine, ExecutionLogTimelineRecord};
+use ou_domain_incidents::escalation::{
+    EscalationEngine, ExecutionLogTimelineRecord, NotDeliveredLevel,
+};
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnRefusal,
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
@@ -2761,6 +2763,14 @@ async fn a_deleted_level_is_followed_by_the_level_at_its_place() -> TestResult {
     Ok(())
 }
 
+/// A level none of whose pages was delivered, ten minutes of its wait left.
+fn undelivered(rule_id: &str) -> NotDeliveredLevel {
+    NotDeliveredLevel {
+        rule_id: rule_id.to_string(),
+        wait_ends_at: Utc::now() + Duration::minutes(10),
+    }
+}
+
 async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2777,7 +2787,7 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let ignored = w
         .state
         .escalation_engine
-        .report_level_undelivered(&run.id, RULE_1)
+        .advance_from_undelivered(&run.id, &undelivered(RULE_1))
         .await?;
     assert!(!ignored.claimed);
     assert_eq!(ignored.executed_rule_id.as_deref(), Some(RULE_2));
@@ -2786,7 +2796,7 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let moved = w
         .state
         .escalation_engine
-        .report_level_undelivered(&run.id, RULE_2)
+        .advance_from_undelivered(&run.id, &undelivered(RULE_2))
         .await?;
     assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_3));
 
@@ -2802,7 +2812,10 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let test = w
         .state
         .escalation_engine
-        .report_level_undelivered(sent["executionLogId"].as_str().ok_or("run")?, RULE_1)
+        .advance_from_undelivered(
+            sent["executionLogId"].as_str().ok_or("run")?,
+            &undelivered(RULE_1),
+        )
         .await?;
     assert!(!test.claimed);
     assert_eq!(test.executed_rule_id.as_deref(), Some(RULE_1));
@@ -3618,7 +3631,7 @@ async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult 
             .map(|_| ()),
         engine.wake_waiting_execution(MISSING).await.map(|_| ()),
         engine
-            .report_level_undelivered(MISSING, RULE_1)
+            .advance_from_undelivered(MISSING, &undelivered(RULE_1))
             .await
             .map(|_| ()),
         engine
@@ -4262,8 +4275,8 @@ async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
     let (status, body) = w
         .get(&format!("/on-call-readiness/user/{VIEWER}"), Who::Admin)
         .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "User readiness profile not found.");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "User is not a member of this project");
     Ok(())
 }
 
