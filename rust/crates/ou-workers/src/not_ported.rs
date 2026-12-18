@@ -173,25 +173,20 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Recounts each store's watched tables, but reports nothing to billing as Node did with billing on.",
     ),
-    not_run(
+    partial(
         "DataObservability:DiscoverTableUsage",
         14516,
-        "Read a warehouse's query history to record which tables are used; nothing here does.",
-    ),
-    not_run(
-        "DataObservability:DiscoverTableUsageForProjects",
-        14516,
-        "Queued the table usage read per project; nothing here reads it.",
+        "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
     not_run(
         "DataObservability:SyncBiDashboards",
         14516,
         "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
-        "Had OneUptime AI evaluate one Data Security issue; nothing here does.",
+        "Analyzes each new or reopened issue and records what each kind of work did, but proposes no owners for a store with none and no scrub rules for a telemetry issue, and the analysis names no code that declares the store, all of which Node did.",
     ),
     not_run(
         "DataSecurity:AssessExposure",
@@ -227,11 +222,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataSecurity:JudgeFindings",
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
-    partial(
-        "DataSecurity:NotifyOwners",
-        14516,
-        "Emails a store's owners about their issues still open; Node waited for OneUptime AI's analysis of them first and wrote it in the email.",
     ),
     not_run(
         "DataSecurity:ProposeOwnerRules",
@@ -288,11 +278,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    partial(
-        "DatabaseServer:CleanupStaleResources",
-        14440,
-        "Disconnects and archives stale database servers, without Node's guards for untouched rows and quiet parents, and keeps client-socket servers Node deleted.",
-    ),
     not_run(
         "DatabaseServer:DiscoverContainerDatabases",
         14440,
@@ -307,11 +292,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DetectionRules:EvaluateRealTime",
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
-    ),
-    partial(
-        "IncidentOwner:SendUnresolvedReminderNotification",
-        14950,
-        "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
     ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -342,11 +322,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "LlmObservability:PullDueConnections",
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
-    ),
-    partial(
-        "MessageQueue:CleanupStaleResources",
-        14440,
-        "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -506,7 +481,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks) and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, email, data store owners, Slack, Microsoft Teams, status page announcements, webhooks, workflows, runbooks, threat intel, entity activity, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, data store owners, status page announcements, runbooks, threat intel, entity activity, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
@@ -521,7 +496,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, global probes behind, App replicas refusing probe work and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, App replicas refusing probe work and backups.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",

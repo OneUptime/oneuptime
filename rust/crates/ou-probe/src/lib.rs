@@ -10,6 +10,7 @@ pub mod batcher;
 pub mod check_slots;
 pub mod client;
 pub mod config;
+pub mod cron_runs;
 pub mod daemon;
 pub mod discovery;
 pub mod ingress;

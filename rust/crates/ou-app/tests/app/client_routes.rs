@@ -71,13 +71,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/workspace-channel-members/incident/{}/add", "#14411"),
     ("GET", "/api/workspace-channel-members/scheduled-maintenance/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
-    ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
-    ("POST", "/api/ai-investigation/create-profile-fix-task", "#14464"),
-    ("POST", "/api/ai-investigation/profile-fix-suggestion", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.

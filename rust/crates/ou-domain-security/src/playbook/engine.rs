@@ -55,6 +55,8 @@ pub const EVENT_PLAYBOOK_RUN: &str = "PlaybookRun";
 pub const EVENT_PLAYBOOK_STEP: &str = "PlaybookStep";
 /// A step waits for approval.
 pub const EVENT_APPROVAL_REQUESTED: &str = "ApprovalRequested";
+/// A step told people (`Notification`).
+pub const EVENT_NOTIFICATION: &str = "Notification";
 
 const INDIGO_500: &str = "#6366f1";
 const GREEN_500: &str = "#22c55e";
@@ -526,6 +528,7 @@ async fn run_step(
         deps,
         run,
         step,
+        number: name.number,
         case: &case,
     };
     let outcome = actions::execute(&context).await;

@@ -626,7 +626,7 @@ async fn data_migrations_run_once_and_are_recorded_as_the_node_release_records_t
 #[tokio::test]
 async fn the_real_baseline_is_the_node_release_s_database() -> TestResult {
     ou_testkit::trace_everything();
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
     let baseline = Baseline::embedded()?;
 
     let tables: i64 = sqlx::query_scalar(

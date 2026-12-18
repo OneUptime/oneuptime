@@ -343,7 +343,9 @@ enum LastSent {
 /// `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` (a OneUptime project adds up the
 /// points of each step, so it reads a time range exactly only from deltas). A series with
 /// nothing new is left out, as OpenTelemetry's delta reader leaves it out; a histogram's
-/// minimum and maximum, which running totals cannot say for a step, are left out too.
+/// minimum and maximum, which running totals cannot say for a step, are left out too. An
+/// up-down counter, a sum that is not monotonic, stays a running total, as OpenTelemetry's
+/// delta preference keeps it.
 #[derive(Debug, Default)]
 pub struct DeltaTemporality {
     last: BTreeMap<String, LastSent>,
@@ -371,6 +373,9 @@ impl DeltaTemporality {
                     let Some(data) = metric.get_mut(kind) else {
                         continue;
                     };
+                    if data["isMonotonic"] == json!(false) {
+                        continue;
+                    }
                     data["aggregationTemporality"] = json!(1);
                     let points = data["dataPoints"].as_array().cloned().unwrap_or_default();
                     let kept: Vec<Value> = points
@@ -609,6 +614,27 @@ mod tests {
         let third = delta.deltas(app_metrics::otlp_metrics(SystemTime::now()), "3000");
         assert!(sent(&third, "test.own_telemetry.count").is_none());
         assert!(sent(&third, "test.own_telemetry.duration").is_none());
+    }
+
+    #[test]
+    fn an_up_down_counter_stays_a_running_total() {
+        static ACTIVE: Metric = Metric {
+            name: "test.own_telemetry.active",
+            kind: MetricKind::UpDownCounter,
+            unit: "1",
+            description: "A test up-down counter.",
+            attributes: &[],
+            bounds: &[],
+        };
+        let mut delta = DeltaTemporality::default();
+        ACTIVE.add(3.0, &[]);
+        delta.deltas(app_metrics::otlp_metrics(SystemTime::now()), "1000");
+        ACTIVE.add(-1.0, &[]);
+        let second = delta.deltas(app_metrics::otlp_metrics(SystemTime::now()), "2000");
+        let active = sent(&second, "test.own_telemetry.active").unwrap_or_default();
+        assert_eq!(active["sum"]["aggregationTemporality"], 2);
+        assert_eq!(active["sum"]["isMonotonic"], false);
+        assert_eq!(active["sum"]["dataPoints"][0]["asDouble"], 2.0);
     }
 
     #[test]

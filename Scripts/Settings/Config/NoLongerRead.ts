@@ -4,6 +4,10 @@ import { SettingNoLongerReadDefinition } from "../../../packages/Common/Types/Co
 const QUEUES_ARE_IN_POSTGRES: string =
   "OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.";
 
+// Why each of OneUptime's services' Node.js heaps does nothing.
+const SERVICES_RUN_NO_NODE: string =
+  "OneUptime's services run no Node.js any more, so there is no heap to size.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -678,5 +682,52 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       name: "REDIS_QUEUE_SENTINEL_PASSWORD",
       why: QUEUES_ARE_IN_POSTGRES,
       lastShippedIn: "18.7.0",
+    },
+    {
+      name: "APP_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["app.nodeMaxHeapMb", "ingest.nodeMaxHeapMb", "home.nodeMaxHeapMb"],
+    },
+    {
+      name: "WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["worker.nodeMaxHeapMb"],
+    },
+    {
+      name: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["criticalWorker.nodeMaxHeapMb"],
+    },
+    {
+      name: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["telemetryWriter.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["probes.*.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["globalRunner.nodeMaxHeapMb"],
+    },
+    {
+      name: "INGRESS_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["nginx.nodeMaxHeapMb"],
     },
   ];

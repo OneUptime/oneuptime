@@ -31,6 +31,7 @@ pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
 pub mod profile_frames;
+pub mod scrub_built_in_patterns;
 pub mod scrub_rules;
 pub mod service_resolution;
 pub mod source_maps;
