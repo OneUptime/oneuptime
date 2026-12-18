@@ -803,7 +803,7 @@ async fn openstacks_own_drop_filters_keep_the_lines_security_events_reads() -> T
         &third,
         (
             "OpenStack: health checks",
-            "openstack.log.noise = 'health_check'",
+            "openstack.log.noise = 'health-check'",
             "drop",
             None,
         ),

@@ -7,6 +7,7 @@
 //! `ONEUPTIME_AI_ALLOW_WRITES=true`, only `ONEUPTIME_AI_WRITE_TARGETS`, never the agent's own
 //! protected targets).
 
+use crate::ceph::CEPH_COMMAND_POLICY;
 use crate::core::{
     allowlist_pattern_matches, apply_auto_execution_ladder, denied_result,
     get_privilege_escalation_refusal, glob_matches_target, js_trim, tokenize_resource_command,
@@ -15,6 +16,7 @@ use crate::core::{
 };
 use crate::docker_engine::DOCKER_ENGINE_COMMAND_POLICY;
 use crate::docker_swarm::DOCKER_SWARM_COMMAND_POLICY;
+use crate::govc::GOVC_COMMAND_POLICY;
 use crate::host::HOST_COMMAND_POLICY;
 use crate::proxmox::PROXMOX_COMMAND_POLICY;
 use crate::types::{
@@ -94,9 +96,9 @@ pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn Resourc
         }
         AiResourceType::DockerSwarmCluster => Some(&DOCKER_SWARM_COMMAND_POLICY),
         AiResourceType::ProxmoxCluster => Some(&PROXMOX_COMMAND_POLICY),
-        AiResourceType::VMwareVCenter
-        | AiResourceType::CephCluster
-        | AiResourceType::DatabaseServer
+        AiResourceType::VMwareVCenter => Some(&GOVC_COMMAND_POLICY),
+        AiResourceType::CephCluster => Some(&CEPH_COMMAND_POLICY),
+        AiResourceType::DatabaseServer
         | AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
         | AiResourceType::GoogleCloudProject
