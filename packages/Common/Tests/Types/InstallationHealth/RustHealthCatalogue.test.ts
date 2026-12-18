@@ -53,6 +53,7 @@ import InstallationHealthUtil, {
   TLS_REASON_LENGTH,
   INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
   INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
+  INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -581,6 +582,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
             },
           ),
         ),
+        // The address mismatch's fix on each install (opened_address.rs).
+        addressMismatchFix: INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
         // The live updates connections refused, by the reason behind most of them (realtime_connections.rs).
         realtimeConnectionErrors: {
           upgradeNotForwarded:
