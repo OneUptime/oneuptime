@@ -18,8 +18,9 @@ use crate::public_dashboard::{
 };
 use crate::public_dashboard_lists::{
     build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
-    read_drawn_variables, read_list as read_resource_list, resolved_state_ids, ResourceListPolicy,
-    ResourceStore, SloTarget, DASHBOARD_WIDGET_SORT_REQUEST_FIELD,
+    read_drawn_variables, read_list as read_resource_list, read_telemetry_list, resolved_state_ids,
+    ResourceListPolicy, ResourceStore, SloTarget, TelemetryStore,
+    DASHBOARD_WIDGET_SORT_REQUEST_FIELD,
 };
 use crate::request_transport::is_https_request;
 use crate::state::{
@@ -426,10 +427,6 @@ const DASHBOARD_MASTER_PASSWORD_INVALID: &str = "Invalid master password. Please
 const DASHBOARD_SIGN_IN_REQUIRED: &str = "Sign in to view this dashboard.";
 /// `PUBLIC_DASHBOARD_NOT_AVAILABLE_MESSAGE`.
 const PUBLIC_DASHBOARD_NOT_AVAILABLE: &str = "This dashboard is not available.";
-/// What a public dashboard's trace and log lists are answered: their records are read from
-/// the telemetry store, which this route does not read yet (#15351).
-const PUBLIC_DASHBOARD_TELEMETRY_LISTS_NOT_SERVED: &str =
-    "A public dashboard's trace and log lists are not served by this OneUptime server yet.";
 /// `PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION`.
 const PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION: &str = "View dashboard metrics and insights.";
 /// Public image `Cache-Control` (`DASHBOARD_IMAGE_MAX_AGE_SECONDS = 300`).
@@ -1810,8 +1807,10 @@ async fn dashboard_master_password(
 /// (`DashboardAPI.servePublicResourceList`): the dashboard as the link lets the visitor in, the
 /// one widget of the resource's types the page draws under the id it asks with, and the read
 /// that widget's own settings make (`PublicDashboardResourceListPolicy`), held to the
-/// dashboard's project. Nothing the visitor sends picks the records, the columns or the order,
-/// beside a column the widget can be sorted by and the picks of the dashboard's own variables.
+/// dashboard's project: from PostgreSQL, or a trace or log list's from the telemetry store.
+/// Nothing the visitor sends picks the records, the columns or the order, beside a column the
+/// widget can be sorted by, the picks of the dashboard's own variables, and the time window a
+/// trace or log list shows.
 async fn dashboard_resource_list(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1841,16 +1840,13 @@ async fn dashboard_resource_list(
         resource.widgets,
         req_body.get("componentId"),
     )?;
-    let ResourceStore::Postgres(table_name) = resource.store else {
-        return Err(PlatformError::BadData(
-            PUBLIC_DASHBOARD_TELEMETRY_LISTS_NOT_SERVED.to_string(),
-        ));
-    };
     let drawn_variables = read_drawn_variables(&drawn_view_config);
+    // Of the visitor's `query`, a trace or log list reads only the window it shows.
     let policy = build_resource_list_policy(
         widget,
         &drawn_variables,
         req_body.get("variables"),
+        req_body.get("query"),
         req_body.get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD),
     )?;
     if policy.resource_type != resource_type {
@@ -1860,8 +1856,23 @@ async fn dashboard_resource_list(
     }
     let (skip, limit) = read_list_page(raw_query.as_deref())?;
 
-    let rows = match state.store.pg_pool() {
-        Some(pool) => {
+    let rows = match (resource.store, state.store.pg_pool()) {
+        (ResourceStore::Telemetry(table_name), pg_pool) => {
+            // The project is the read's last word here too.
+            let mut query = policy.query.clone();
+            query.insert(
+                "projectId".to_string(),
+                Value::String(dash.project_id.clone()),
+            );
+            let steps = policy.read_steps(&query);
+            let store = TelemetryStore {
+                client: state.store.clickhouse_client(),
+                pg_pool,
+                encryption_secret: &state.config.encryption_secret,
+            };
+            read_telemetry_list(store, table_name, &dash.project_id, &steps, &policy).await?
+        }
+        (ResourceStore::Postgres(table_name), Some(pool)) => {
             let service = dashboard_pg_service(pool, &state);
             let mut query = policy.query.clone();
             // A root read passes the incident and alert services' own privacy: a public
@@ -1898,7 +1909,9 @@ async fn dashboard_resource_list(
             )
             .await?
         }
-        None => in_memory_resource_rows(&state, &dash, &policy).await?,
+        (ResourceStore::Postgres(_), None) => {
+            in_memory_resource_rows(&state, &dash, &policy).await?
+        }
     };
 
     let count = rows.len();

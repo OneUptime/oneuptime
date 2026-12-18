@@ -17,6 +17,9 @@ crc32fast.workspace = true
 flate2.workspace = true
 hex.workspace = true
 http.workspace = true
+# What a command OneUptime AI ran printed, its credentials masked before it leaves the agent:
+# Node's output redactors, pure, so the host agent builds for Windows and macOS too.
+ou-command-redaction.workspace = true
 ou-config.workspace = true
 # What Data Observability reads a PostgreSQL or MySQL database with, the server's statements
 # and the agent's alike (#11148): builds wherever the agent does.

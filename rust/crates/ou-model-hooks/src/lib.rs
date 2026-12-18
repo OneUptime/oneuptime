@@ -63,6 +63,7 @@ pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod private_user_invitations;
 pub mod project_default_row;
 pub mod recommendation;
 pub mod record_entries;
@@ -115,6 +116,10 @@ pub mod workspace_project_auth_token;
 
 pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
+pub use private_user_invitations::{
+    InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
+    PrivateUserInvitationsRelay, PrivateUserResource,
+};
 use std::sync::Arc;
 
 /// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
@@ -394,21 +399,30 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPagePrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::StatusPage,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::StatusPage,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "DashboardPrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::Dashboard,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::Dashboard,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "FormPrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::Form,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::Form,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "StatusPageSubscriber",

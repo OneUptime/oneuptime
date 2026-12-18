@@ -16,12 +16,13 @@ use crate::framework::{
 };
 use crate::otlp::OtlpExporter;
 use crate::proxmox::{parse_pve_candidates, ProxmoxClient, ProxmoxClientConfig};
-use crate::redact::{is_credential_key, redact_command_output};
+use crate::redact::is_credential_key;
 use crate::spawn_sandbox::{self, JobPaths, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use ou_command_redaction::redact_resource_command_output;
 use ou_config::EnvSource;
 use ou_database_agent::reader::collect_database;
 use ou_database_agent::work::{
@@ -63,8 +64,32 @@ const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 /// Maximum output bytes returned from any command execution (1 MiB).
 pub const MAX_RESOURCE_OUTPUT_BYTES: usize = 1_000_000;
 
-/// Maximum protected / write target entries accepted by OneUptime posture.
-pub const MAX_POSTURE_LIST_ENTRIES: usize = 100;
+/// The most entries a write or protected target list may hold (`MAX_POSTURE_LIST_ENTRIES`): the
+/// posture carries both lists, and OneUptime reads a longer one as malformed.
+pub const MAX_POSTURE_LIST_ENTRIES: usize = 64;
+
+/// The longest a target entry may be, in UTF-16 units (`MAX_POSTURE_STRING_LENGTH`).
+pub const MAX_POSTURE_STRING_LENGTH: usize = 256;
+
+/// Where OneUptime AI's changes may land (`RESOURCE_AI_WRITE_TARGETS_ENV`).
+pub const WRITE_TARGETS_ENV: &str = "ONEUPTIME_AI_WRITE_TARGETS";
+
+/// What OneUptime AI never changes (`PROTECTED_TARGETS_ENV`).
+pub const PROTECTED_TARGETS_ENV: &str = "ONEUPTIME_AI_PROTECTED_TARGETS";
+
+/// An OpenStack AI agent's credential for changes, never the one it reads with
+/// (`RESOURCE_AI_OPENSTACK_WRITE_CREDENTIAL_ID_ENV` / `_SECRET_ENV`).
+pub const OPENSTACK_WRITE_CREDENTIAL_ID_ENV: &str =
+    "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID";
+pub const OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV: &str =
+    "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET";
+
+/// An XCP-ng AI agent's Xen Orchestra tokens: every read uses the first, a fix only the second
+/// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`). The read token's older
+/// names still read.
+pub const XO_READ_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_READ_TOKEN";
+pub const XO_WRITE_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_WRITE_TOKEN";
+const XO_READ_TOKEN_LEGACY_ENVS: [&str; 2] = ["ONEUPTIME_AI_XO_TOKEN", "XO_TOKEN"];
 
 /// Minimum payload size before compressing job results with gzip.
 pub const RESULT_GZIP_THRESHOLD_BYTES: usize = 1024;
@@ -654,10 +679,62 @@ impl ResourceAiConfig {
         let ai_settings = resolve_agent_ai_settings(env, write_switch);
         let writes_off_by_fixes = ai_settings.fixes == AgentAiFixesMode::Disabled
             && env.get_non_empty("ONEUPTIME_AI_FIXES").is_some();
-        let allow_writes = write_switch && !writes_off_by_fixes;
+        let mut allow_writes = write_switch && !writes_off_by_fixes;
 
-        let write_targets = parse_csv_env(env, "ONEUPTIME_AI_WRITE_TARGETS");
-        let protected_targets = parse_csv_env(env, "ONEUPTIME_AI_PROTECTED_TARGETS");
+        // Where fixes need a second opt-in, the write switch is not a choice of how they run:
+        // with this agent's AI settings in its .env, only naming a mode there can be that choice.
+        let fix_mode_chosen = env.get_non_empty("ONEUPTIME_AI_FIXES").is_some();
+        let fixes_wait_for_a_choice =
+            resource_type.is_some_and(fixes_need_a_second_opt_in) && !fix_mode_chosen;
+        if fixes_wait_for_a_choice && ai_settings.is_configured {
+            if write_switch {
+                warn!("ONEUPTIME_AI_ALLOW_WRITES=true, but ONEUPTIME_AI_FIXES names no mode and this agent's AI settings are in its .env, so the agent stays read-only until it names one.");
+            }
+            allow_writes = false;
+        }
+
+        let write_targets = parse_target_list(env.get(WRITE_TARGETS_ENV), WRITE_TARGETS_ENV);
+        let protected_targets =
+            parse_target_list(env.get(PROTECTED_TARGETS_ENV), PROTECTED_TARGETS_ENV);
+        // Fail closed, as the server will: it reads a list over the bounds as malformed and
+        // treats the agent as read-only.
+        for problem in [&write_targets.problem, &protected_targets.problem]
+            .into_iter()
+            .flatten()
+        {
+            if allow_writes {
+                warn!("{problem} The agent stays read-only until it is fixed.");
+            } else {
+                warn!("{problem}");
+            }
+            allow_writes = false;
+        }
+
+        // What this kind of agent still needs before it writes, whatever the switch says.
+        let mut writes_off_reason: Option<String> = None;
+        let needs = resource_type.map_or_else(Vec::new, |resource_type| {
+            describe_what_writes_still_need(
+                resource_type,
+                env,
+                &write_targets.targets,
+                &protected_targets.targets,
+            )
+        });
+        for need in needs {
+            if allow_writes {
+                warn!("{need} The agent stays read-only until it is fixed.");
+            } else {
+                warn!("{need}");
+            }
+            writes_off_reason.get_or_insert(need);
+            allow_writes = false;
+        }
+        // Said only where the switch and the AI settings would otherwise let it write.
+        if !(write_switch && !writes_off_by_fixes) {
+            writes_off_reason = None;
+        }
+        let write_targets = write_targets.targets;
+        let protected_targets = protected_targets.targets;
 
         let poll_interval = env
             .get_non_empty("ONEUPTIME_AI_AGENT_POLL_INTERVAL_MS")
@@ -730,7 +807,7 @@ impl ResourceAiConfig {
             allow_writes,
             allow_writes_setting,
             writes_off_by_fixes,
-            writes_off_reason: None,
+            writes_off_reason,
             write_targets,
             protected_targets,
             poll_interval,
@@ -778,16 +855,212 @@ impl ResourceAiConfig {
     }
 }
 
-fn parse_csv_env(env: &EnvSource, key: &str) -> Vec<String> {
-    env.get_non_empty(key)
-        .map(|raw| {
-            raw.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+/// A write or protected target list as Node's `parseTargetList` read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedTargetList {
+    /// The entries: trimmed, without blanks or repeats, case kept (target globs match
+    /// case-sensitively).
+    pub targets: Vec<String>,
+    /// Why the list breaks the posture's bounds (more than [`MAX_POSTURE_LIST_ENTRIES`] entries,
+    /// or one longer than [`MAX_POSTURE_STRING_LENGTH`]), or `None`. Such a list is reported,
+    /// never silently cut: dropping an entry would change what a write may touch.
+    pub problem: Option<String>,
+}
+
+/// `parseTargetList`: a comma-separated list of target globs named `name`.
+pub fn parse_target_list(value: Option<&str>, name: &str) -> ParsedTargetList {
+    let mut targets: Vec<String> = Vec::new();
+    let mut too_long: Option<&str> = None;
+    for part in value.unwrap_or_default().split(',') {
+        let target = ou_resource_policy::core::js_trim(part);
+        if target.is_empty() {
+            continue;
+        }
+        if target.encode_utf16().count() > MAX_POSTURE_STRING_LENGTH {
+            too_long = too_long.or(Some(target));
+            continue;
+        }
+        if !targets.iter().any(|known| known == target) {
+            targets.push(target.to_string());
+        }
+    }
+    let problem = match too_long {
+        Some(entry) => Some(format!(
+            "{name} has an entry longer than {MAX_POSTURE_STRING_LENGTH} characters (\"{}...\").",
+            utf16_prefix(entry, 40)
+        )),
+        None if targets.len() > MAX_POSTURE_LIST_ENTRIES => Some(format!(
+            "{name} has {} entries; at most {MAX_POSTURE_LIST_ENTRIES} are allowed.",
+            targets.len()
+        )),
+        None => None,
+    };
+    if problem.is_some() {
+        targets.truncate(MAX_POSTURE_LIST_ENTRIES);
+    }
+    ParsedTargetList { targets, problem }
+}
+
+/// The first `units` UTF-16 units of `text` (`text.slice(0, units)`), never half a character.
+fn utf16_prefix(text: &str, units: usize) -> &str {
+    let mut seen = 0;
+    for (index, c) in text.char_indices() {
+        if seen + c.len_utf16() > units {
+            return text.get(..index).unwrap_or_default();
+        }
+        seen += c.len_utf16();
+    }
+    text
+}
+
+/// The types whose fixes only come on when someone says so twice: the agent's write switch, and
+/// a mode that is not Off (`FIXES_NEED_A_SECOND_OPT_IN_AI_RESOURCE_TYPES`).
+pub fn fixes_need_a_second_opt_in(resource_type: AiResourceType) -> bool {
+    resource_type == AiResourceType::OpenStackCloud
+}
+
+/// The Xen Orchestra token every read uses (`ONEUPTIME_AI_XO_READ_TOKEN`, or an older name).
+pub fn xo_read_token(env: &EnvSource) -> Option<String> {
+    std::iter::once(XO_READ_TOKEN_ENV)
+        .chain(XO_READ_TOKEN_LEGACY_ENVS)
+        .find_map(|name| env.get_non_empty(name))
+}
+
+/// Why an entry of the write or protected targets means nothing to this type's tool, or `None`
+/// (`describeTargetEntryProblem`).
+pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
+    match resource_type {
+        AiResourceType::OpenStackCloud => {
+            crate::openstack_ai::describe_openstack_target_entry_problem(entry)
+        }
+        AiResourceType::XcpNgPool => describe_xcp_ng_target_entry_problem(entry),
+        other => ou_resource_policy::describe_target_entry_problem(other, entry),
+    }
+}
+
+/// The UUID an XCP-ng target entry names: `vm/<uuid>` (or `pbd/`, `host/`, `schedule/`, `*/`)
+/// names the object whose UUID it holds, as Node's `matchesBareUuidEntry` and its kind-and-UUID
+/// targets read it; the agent's own rules name an object by its UUID alone.
+fn xcp_ng_entry_id(entry: &str) -> String {
+    let value = ou_resource_policy::core::js_trim(entry);
+    match value.split_once('/') {
+        Some((kind, id))
+            if ["vm", "pbd", "host", "schedule", "*"]
+                .iter()
+                .any(|known| kind.eq_ignore_ascii_case(known)) =>
+        {
+            id.to_string()
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// A word shown inside a message, cut so a huge entry cannot flood it (`shorten`).
+pub(crate) fn shorten(text: &str) -> String {
+    if text.encode_utf16().count() > 80 {
+        format!("{}...", utf16_prefix(text, 77))
+    } else {
+        text.to_string()
+    }
+}
+
+fn is_uuid_any_case(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(part, len)| part.len() == len && part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// XCP-ng's `describeTargetEntryProblem`: a VM's name would never match a target, which is always
+/// a kind and a UUID, so the agent stays read-only until such an entry is fixed rather than leave
+/// that VM unprotected.
+pub fn describe_xcp_ng_target_entry_problem(entry: &str) -> Option<String> {
+    let value = ou_resource_policy::core::js_trim(entry);
+    if value.is_empty() || value == "*" {
+        return None;
+    }
+    // `^(?:(vm|pbd|host|schedule|\*)\/)?([0-9a-f*-]+)$` with the i flag.
+    let id = match value.split_once('/') {
+        Some((kind, id))
+            if ["vm", "pbd", "host", "schedule", "*"]
+                .iter()
+                .any(|known| kind.eq_ignore_ascii_case(known)) =>
+        {
+            id
+        }
+        Some(_) => "",
+        None => value,
+    };
+    let reads = !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '*' || c == '-');
+    if !reads {
+        return Some(format!(
+            "\"{}\" names nothing the XCP-ng AI agent changes: its targets are vm/<uuid>, pbd/<uuid>, host/<uuid> and schedule/<uuid> (or a UUID alone), never a name; * matches any run of characters",
+            shorten(value)
+        ));
+    }
+    if id != "*" && !id.contains('*') && !is_uuid_any_case(id) {
+        return Some(format!(
+            "\"{}\" is not a UUID: write the object's UUID as Xen Orchestra shows it (vm/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c), or a glob of one",
+            shorten(value)
+        ));
+    }
+    None
+}
+
+/// What an agent of this kind still needs before it may write, each in words an operator can act
+/// on (Node's `describeWhatWritesStillNeed`): an entry that can never match reads as protecting
+/// something; an OpenStack agent changes things with a credential of its own or not at all; an
+/// XCP-ng agent with a Xen Orchestra token of its own, never the read-only one.
+pub fn describe_what_writes_still_need(
+    resource_type: AiResourceType,
+    env: &EnvSource,
+    write_targets: &[String],
+    protected_targets: &[String],
+) -> Vec<String> {
+    let mut needs = Vec::new();
+    for (name, list) in [
+        (WRITE_TARGETS_ENV, write_targets),
+        (PROTECTED_TARGETS_ENV, protected_targets),
+    ] {
+        for entry in list {
+            if let Some(problem) = describe_target_entry_problem(resource_type, entry) {
+                needs.push(format!("{name}: {problem}"));
+            }
+        }
+    }
+    if resource_type == AiResourceType::OpenStackCloud
+        && (env
+            .get_non_empty(OPENSTACK_WRITE_CREDENTIAL_ID_ENV)
+            .is_none()
+            || env
+                .get_non_empty(OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV)
+                .is_none())
+    {
+        needs.push(format!(
+            "Changes use a credential of their own: set {OPENSTACK_WRITE_CREDENTIAL_ID_ENV} and {OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV}."
+        ));
+    }
+    if resource_type == AiResourceType::XcpNgPool {
+        // Worded with no colon after a token's name: the output redactor reads "<name>: <value>"
+        // with a credential-like name as a secret.
+        match env.get_non_empty(XO_WRITE_TOKEN_ENV) {
+            None => needs.push(format!(
+                "Changes use a Xen Orchestra token of their own, so set {XO_WRITE_TOKEN_ENV} to a token of a user whose role allows the fixes (the XCP-ng Agent's README lists them)."
+            )),
+            Some(write_token) if Some(&write_token) == env.get_non_empty(XO_READ_TOKEN_ENV).as_ref() => {
+                needs.push(format!(
+                    "{XO_WRITE_TOKEN_ENV} is the read token, which Xen Orchestra keeps read-only, so set it to a token of another user, whose role allows the fixes."
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    needs
 }
 
 /// Incoming command job request from `/resource-ai-agent-ingest/claim-next-job`.
@@ -852,7 +1125,7 @@ impl PrepareGuard {
         }
         if protected_targets.len() > MAX_POSTURE_LIST_ENTRIES {
             return Some(format!(
-                "it protects {} targets, more than the {MAX_POSTURE_LIST_ENTRIES} OneUptime accepts, so it runs no changes. Shorten ONEUPTIME_AI_PROTECTED_TARGETS.",
+                "it protects {} targets, more than the {MAX_POSTURE_LIST_ENTRIES} OneUptime accepts, so it runs no changes. Shorten {PROTECTED_TARGETS_ENV}.",
                 protected_targets.len()
             ));
         }
@@ -863,6 +1136,27 @@ impl PrepareGuard {
                 &config.write_targets,
                 protected_targets,
                 resource_type,
+            );
+        }
+        if resource_type == AiResourceType::OpenStackCloud {
+            return crate::openstack_ai::get_openstack_write_scope_refusal(
+                result,
+                config.allow_writes,
+                &config.write_targets,
+                protected_targets,
+            );
+        }
+        if resource_type == AiResourceType::XcpNgPool {
+            // An entry written as Node's agent reads it, `vm/<uuid>`, names the UUID this agent's
+            // rules name the VM by.
+            let ids = |entries: &[String]| -> Vec<String> {
+                entries.iter().map(|entry| xcp_ng_entry_id(entry)).collect()
+            };
+            return get_write_scope_refusal(
+                result,
+                config.allow_writes,
+                &ids(&config.write_targets),
+                &ids(protected_targets),
             );
         }
         get_write_scope_refusal(
@@ -1127,9 +1421,25 @@ pub fn host_command_environment() -> Vec<(String, String)> {
     .collect()
 }
 
+/// A tool's text with the credentials in it masked before it leaves the agent (Node's
+/// `SpawnSandbox.redactOutput`, which every executor's own `redact` goes through): the program's
+/// own rules for this resource type, then the generic ones, with U+0000 replaced first. Text the
+/// rules cannot read is withheld, never sent unread.
+pub fn redact_output(resource_type: AiResourceType, program: &str, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    redact_resource_command_output(
+        resource_type,
+        program,
+        &spawn_sandbox::replace_nul_characters(text),
+    )
+}
+
 /// What one sandboxed program did, as the job result OneUptime stores: stdout and stderr each
 /// redacted, the exit code, and why it failed (Node's `SpawnSandbox.toExecResult`).
 pub fn exec_result_from_capture(
+    resource_type: AiResourceType,
     program: &str,
     binary: &str,
     timeout: Duration,
@@ -1155,12 +1465,10 @@ pub fn exec_result_from_capture(
             format!("Could not start {program}: {message}")
         });
     }
-    let redacted_stdout = redact_command_output(&captured.stdout, Some(program));
-    let redacted_stderr = redact_command_output(&captured.stderr, Some(program));
-    let (stdout, stdout_capped) =
-        cap_output_bytes(&redacted_stdout.text, MAX_RESOURCE_OUTPUT_BYTES);
-    let (stderr, stderr_capped) =
-        cap_output_bytes(&redacted_stderr.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let redacted_stdout = redact_output(resource_type, program, &captured.stdout);
+    let redacted_stderr = redact_output(resource_type, program, &captured.stderr);
+    let (stdout, stdout_capped) = cap_output_bytes(&redacted_stdout, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, stderr_capped) = cap_output_bytes(&redacted_stderr, MAX_RESOURCE_OUTPUT_BYTES);
     let truncated =
         captured.stdout_truncated || captured.stderr_truncated || stdout_capped || stderr_capped;
     let produced_output = !stdout.trim().is_empty() || !stderr.trim().is_empty();
@@ -1213,8 +1521,10 @@ pub fn exec_result_from_capture(
 
 /// Run `binary` with `args` in the sandbox (Node's `SpawnSandbox.run`): the environment exactly
 /// as `build_env` builds it for this one command, a private job directory, no stdin, capped
-/// output, and the whole process group killed at the timeout. Output redacted as `program`'s.
+/// output, and the whole process group killed at the timeout. Output redacted as `program`'s on
+/// a `resource_type`.
 pub async fn run_sandboxed(
+    resource_type: AiResourceType,
     program: &str,
     binary: &str,
     args: &[String],
@@ -1230,7 +1540,7 @@ pub async fn run_sandboxed(
         max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
     };
     let captured = spawn_sandbox::capture(&request, build_env).await;
-    exec_result_from_capture(program, binary, timeout, captured)
+    exec_result_from_capture(resource_type, program, binary, timeout, captured)
 }
 
 /// Execute a verified `GuardedCommand` directly (no shell) in the sandbox, with a host's closed
@@ -1241,9 +1551,15 @@ pub async fn execute_guarded_command(
 ) -> ResourceCommandExecutionResult {
     let binary = program_override.unwrap_or(cmd.program.as_str());
     let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    run_sandboxed(&cmd.program, binary, &cmd.args, &[], timeout, |_| {
-        host_command_environment()
-    })
+    run_sandboxed(
+        cmd.resource_type,
+        &cmd.program,
+        binary,
+        &cmd.args,
+        &[],
+        timeout,
+        |_| host_command_environment(),
+    )
     .await
 }
 
@@ -2171,7 +2487,11 @@ pub async fn poll_proxmox_guest_power_tasks_round_robin(
 // Native Multi-Resource Executors (All 13 AiResourceType Variants)
 // ---------------------------------------------------------------------------
 
+/// An API executor's answer as the job result OneUptime stores: stdout, stderr and the error
+/// message each redacted as `program`'s on a `resource_type` (the message quotes the API), then
+/// capped (Node's executors' `finish`).
 fn redacted_exec_result(
+    resource_type: AiResourceType,
     program: &str,
     success: bool,
     exit_code: i32,
@@ -2179,17 +2499,17 @@ fn redacted_exec_result(
     raw_stderr: &str,
     error: Option<String>,
 ) -> ResourceCommandExecutionResult {
-    let redacted_stdout = redact_command_output(raw_stdout, Some(program));
-    let redacted_stderr = redact_command_output(raw_stderr, Some(program));
-    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout.text, MAX_RESOURCE_OUTPUT_BYTES);
-    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let redacted_stdout = redact_output(resource_type, program, raw_stdout);
+    let redacted_stderr = redact_output(resource_type, program, raw_stderr);
+    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr, MAX_RESOURCE_OUTPUT_BYTES);
     ResourceCommandExecutionResult {
         success,
         exit_code,
         stdout,
         stderr,
         truncated: out_trunc || err_trunc,
-        error,
+        error: error.map(|message| redact_output(resource_type, program, &message)),
     }
 }
 
@@ -2238,20 +2558,29 @@ const CLOUD_CLI_VARIABLES: &[&str] = &[
 /// Run a CLI in the sandbox with PATH, a private HOME and exactly the variables the executor
 /// names for it (`extra_env`): nothing else of the agent's environment.
 async fn run_command_with_env(
+    resource_type: AiResourceType,
     bin: &str,
     args: &[String],
     extra_env: &[(String, String)],
     timeout: Duration,
     redaction_program: &str,
 ) -> ResourceCommandExecutionResult {
-    run_sandboxed(redaction_program, bin, args, &[], timeout, |paths| {
-        let mut env = vec![
-            ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
-            ("HOME".to_string(), paths.job.home().display().to_string()),
-        ];
-        env.extend(extra_env.iter().cloned());
-        env
-    })
+    run_sandboxed(
+        resource_type,
+        redaction_program,
+        bin,
+        args,
+        &[],
+        timeout,
+        |paths| {
+            let mut env = vec![
+                ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
+                ("HOME".to_string(), paths.job.home().display().to_string()),
+            ];
+            env.extend(extra_env.iter().cloned());
+            env
+        },
+    )
     .await
 }
 
@@ -2386,9 +2715,10 @@ pub async fn execute_proxmox_api_command(
             } else {
                 serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string())
             };
-            redacted_exec_result("pvesh", true, 0, &text, "", None)
+            redacted_exec_result(cmd.resource_type, "pvesh", true, 0, &text, "", None)
         }
         Err(err) => redacted_exec_result(
+            cmd.resource_type,
             "pvesh",
             false,
             1,
@@ -2418,13 +2748,26 @@ pub async fn execute_xcpng_api_command(
         };
     };
     let is_write = cmd.tier != ResourceCommandTier::Read;
+    // A change runs with the write token alone, never the read-only one (Node's XcpNgExecutor):
+    // without it the agent is read-only (`describe_what_writes_still_need`), and a change that
+    // still reaches this point is refused rather than sent with the read token.
     let token = if is_write {
-        env.get_non_empty("ONEUPTIME_AI_XO_WRITE_TOKEN")
-            .or_else(|| env.get_non_empty("ONEUPTIME_AI_XO_TOKEN"))
-            .or_else(|| env.get_non_empty("XO_TOKEN"))
+        let Some(write_token) = env.get_non_empty(XO_WRITE_TOKEN_ENV) else {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!(
+                    "{}: changes use a Xen Orchestra token of their own, and {XO_WRITE_TOKEN_ENV} is not set.",
+                    refusal_prefix(Some(AiResourceType::XcpNgPool))
+                )),
+            };
+        };
+        Some(write_token)
     } else {
-        env.get_non_empty("ONEUPTIME_AI_XO_TOKEN")
-            .or_else(|| env.get_non_empty("XO_TOKEN"))
+        xo_read_token(env)
     };
     let ca_file = env
         .get_non_empty("ONEUPTIME_AI_XO_CA_FILE")
@@ -2514,13 +2857,14 @@ pub async fn execute_xcpng_api_command(
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if status.is_success() {
-                redacted_exec_result("xo-cli", true, 0, &text, "", None)
+                redacted_exec_result(cmd.resource_type, "xo-cli", true, 0, &text, "", None)
             } else {
                 let err = format!("Xen Orchestra HTTP {}", status.as_u16());
-                redacted_exec_result("xo-cli", false, 1, "", &text, Some(err))
+                redacted_exec_result(cmd.resource_type, "xo-cli", false, 1, "", &text, Some(err))
             }
         }
         Err(err) => redacted_exec_result(
+            cmd.resource_type,
             "xo-cli",
             false,
             1,
@@ -2623,7 +2967,15 @@ pub async fn execute_database_command(
             extra_env.push(("PGSSLROOTCERT".to_string(), ca));
         }
         let args = vec!["-X".to_string(), "-c".to_string(), sql.to_string()];
-        return run_command_with_env("psql", &args, &extra_env, timeout, "db").await;
+        return run_command_with_env(
+            AiResourceType::DatabaseServer,
+            "psql",
+            &args,
+            &extra_env,
+            timeout,
+            "db",
+        )
+        .await;
     }
 
     if matches!(engine.as_str(), "mysql" | "mariadb" | "percona") {
@@ -2651,7 +3003,15 @@ pub async fn execute_database_command(
         if !password.is_empty() {
             extra_env.push(("MYSQL_PWD".to_string(), password));
         }
-        return run_command_with_env("mysql", &args, &extra_env, timeout, "db").await;
+        return run_command_with_env(
+            AiResourceType::DatabaseServer,
+            "mysql",
+            &args,
+            &extra_env,
+            timeout,
+            "db",
+        )
+        .await;
     }
 
     if matches!(engine.as_str(), "mongodb" | "mongo") {
@@ -2679,7 +3039,15 @@ pub async fn execute_database_command(
             args.push("--tlsCAFile".to_string());
             args.push(ca);
         }
-        return run_command_with_env("mongosh", &args, &[], timeout, "db").await;
+        return run_command_with_env(
+            AiResourceType::DatabaseServer,
+            "mongosh",
+            &args,
+            &[],
+            timeout,
+            "db",
+        )
+        .await;
     }
 
     ResourceCommandExecutionResult {
@@ -2747,10 +3115,26 @@ async fn execute_redis_resp_command(
     .await;
 
     match res {
-        Ok(Ok(text)) => redacted_exec_result("db", true, 0, &text, "", None),
+        Ok(Ok(text)) => redacted_exec_result(
+            AiResourceType::DatabaseServer,
+            "db",
+            true,
+            0,
+            &text,
+            "",
+            None,
+        ),
         Ok(Err(err)) => {
             let err_copy = err.clone();
-            redacted_exec_result("db", false, 1, "", &err_copy, Some(err))
+            redacted_exec_result(
+                AiResourceType::DatabaseServer,
+                "db",
+                false,
+                1,
+                "",
+                &err_copy,
+                Some(err),
+            )
         }
         Err(_) => ResourceCommandExecutionResult {
             success: false,
@@ -2817,9 +3201,15 @@ pub async fn execute_resource_guarded_command(
                     guarded.program.clone(),
                 ];
                 ns_args.extend(guarded.args.iter().cloned());
-                run_sandboxed(&guarded.program, "nsenter", &ns_args, &[], timeout, |_| {
-                    host_command_environment()
-                })
+                run_sandboxed(
+                    guarded.resource_type,
+                    &guarded.program,
+                    "nsenter",
+                    &ns_args,
+                    &[],
+                    timeout,
+                    |_| host_command_environment(),
+                )
                 .await
             } else {
                 execute_guarded_command(guarded, program_override).await
@@ -2841,6 +3231,7 @@ pub async fn execute_resource_guarded_command(
                 };
             }
             run_sandboxed(
+                guarded.resource_type,
                 "govc",
                 binary,
                 &guarded.args,
@@ -2870,7 +3261,7 @@ pub async fn execute_resource_guarded_command(
                 args.push(cid);
             }
             args.extend(guarded.args.iter().cloned());
-            run_command_with_env(binary, &args, &[], timeout, "ceph").await
+            run_command_with_env(guarded.resource_type, binary, &args, &[], timeout, "ceph").await
         }
         AiResourceType::DockerHost
         | AiResourceType::PodmanHost
@@ -2915,6 +3306,7 @@ pub async fn execute_resource_guarded_command(
                 });
             let api_version = env.get_non_empty("DOCKER_API_VERSION");
             run_sandboxed(
+                guarded.resource_type,
                 &guarded.program,
                 binary,
                 &guarded.args,
@@ -2985,7 +3377,7 @@ pub async fn execute_resource_guarded_command(
                     extra.push(((*key).to_string(), value));
                 }
             }
-            run_command_with_env(bin, &args, &extra, timeout, bin).await
+            run_command_with_env(guarded.resource_type, bin, &args, &extra, timeout, bin).await
         }
     }
 }
@@ -5784,6 +6176,172 @@ mod tests {
         Ok(())
     }
 
+    /// A program that prints `stdout` and `stderr` exactly and exits with `exit_code`.
+    #[cfg(unix)]
+    fn printing_canary(
+        dir: &Path,
+        name: &str,
+        stdout: &str,
+        stderr: &str,
+        exit_code: i32,
+    ) -> Result<String, std::io::Error> {
+        use std::os::unix::fs::PermissionsExt;
+        let printed = dir.join(format!("{name}.stdout"));
+        let complained = dir.join(format!("{name}.stderr"));
+        fs::write(&printed, stdout)?;
+        fs::write(&complained, stderr)?;
+        let canary = dir.join(name);
+        fs::write(
+            &canary,
+            format!(
+                "#!/bin/sh\ncat '{}'\ncat '{}' >&2\nexit {exit_code}\n",
+                printed.display(),
+                complained.display()
+            ),
+        )?;
+        fs::set_permissions(&canary, fs::Permissions::from_mode(0o755))?;
+        Ok(canary.to_string_lossy().to_string())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let (base, results) = result_recording_server().await?;
+        let client = ResourceAiIngestClient::new(
+            &base,
+            "ingestion-key",
+            build_http_client(None, Duration::from_secs(5), true)?,
+        );
+        let agent_env = EnvSource::from_pairs([
+            ("VCENTER_ENDPOINT", "vcsa.example.com"),
+            ("VCENTER_USERNAME", "reader@vsphere.local"),
+            ("VCENTER_PASSWORD", "vcenter-password-value"),
+            ("ONEUPTIME_HOST_NSENTER", "false"),
+        ]);
+        // What each program printed, and what Node's ResourceOutputRedactor made of it: each
+        // program's own rules mask what the generic rules alone leave (a container's whole Env
+        // list, a process's user:password argument) or mark differently (a Ceph key, guest info).
+        struct Case {
+            resource_type: &'static str,
+            identifier: &'static str,
+            command: &'static str,
+            stdout: &'static str,
+            sent_stdout: &'static str,
+            stderr: &'static str,
+            sent_stderr: &'static str,
+            sent_error: Option<&'static str>,
+        }
+        let cases = [
+            Case {
+                resource_type: "DockerHost",
+                identifier: "docker-01",
+                command: "docker ps",
+                stdout: r#"[{"Id":"4f1c","Config":{"Env":["POSTGRES_PASSWORD=hunter2","APP_MODE=prod"],"Image":"postgres:16"}}]"#,
+                sent_stdout: r#"[{"Id":"4f1c","Config":{"Env":["POSTGRES_PASSWORD=[redacted]","APP_MODE=[redacted]"],"Image":"postgres:16"}}]"#,
+                stderr: "Error: login failed --password hunter2\n",
+                sent_stderr: "Error: login failed --password [redacted]\n",
+                sent_error: Some("Exit code 1: Error: login failed --password [redacted]"),
+            },
+            Case {
+                resource_type: "Host",
+                identifier: "web-01",
+                command: "ps aux",
+                stdout: "root 1 app --user bob:pw -u 1000:1000 PASSWORD=y sshpass -p hunter2 ssh x\n",
+                sent_stdout: "root 1 app --user bob:[redacted] -u 1000:1000 PASSWORD=[redacted] sshpass -p [redacted] ssh x\n",
+                stderr: "",
+                sent_stderr: "",
+                sent_error: None,
+            },
+            Case {
+                resource_type: "CephCluster",
+                identifier: "ceph-prod",
+                command: "ceph status",
+                stdout: "[client.admin]\n\tkey = AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA==\n\tcaps mon = \"allow *\"\n",
+                sent_stdout: "[client.admin]\n\tkey = [redacted]\n\tcaps mon = \"allow *\"\n",
+                stderr: "",
+                sent_stderr: "",
+                sent_error: None,
+            },
+            Case {
+                resource_type: "VMwareVCenter",
+                identifier: "vcenter-prod",
+                command: "govc about",
+                stdout: "Name: web-1\n  guestinfo.userdata:  I2Nsb3VkLWNvbmZpZw==\n  Power state: poweredOn\n",
+                sent_stdout: "Name: web-1\n  guestinfo.userdata:  [redacted]\n  Power state: poweredOn\n",
+                stderr: "",
+                sent_stderr: "",
+                sent_error: None,
+            },
+        ];
+        for (index, case) in cases.iter().enumerate() {
+            let Some(parsed) = AiResourceType::parse(case.resource_type) else {
+                return Err(format!("{} is not a resource type", case.resource_type).into());
+            };
+            let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(parsed));
+            cfg.resource_identifier = case.identifier.to_string();
+            cfg.agent_id = "agent-1".to_string();
+            let exit_code = if case.sent_error.is_some() { 1 } else { 0 };
+            let canary = printing_canary(
+                dir.path(),
+                &format!("program-{index}"),
+                case.stdout,
+                case.stderr,
+                exit_code,
+            )?;
+            let job_id = format!("print-{}", case.resource_type);
+            let job = resource_job(
+                &job_id,
+                "AiInvestigation",
+                case.resource_type,
+                case.identifier,
+                case.command,
+                "Read",
+            )?;
+            handle_resource_command_job_with_env(
+                &cfg,
+                &agent_env,
+                &client,
+                &job,
+                None,
+                &[],
+                Some(&canary),
+                Duration::from_secs(10),
+            )
+            .await?;
+            let sent = results
+                .lock()
+                .iter()
+                .find(|(id, _)| *id == job_id)
+                .map(|(_, body)| body.clone())
+                .ok_or_else(|| format!("{}: no result was sent", case.resource_type))?;
+            assert_eq!(sent["stdout"], case.sent_stdout, "{}", case.resource_type);
+            assert_eq!(sent["stderr"], case.sent_stderr, "{}", case.resource_type);
+            assert_eq!(
+                sent["errorMessage"].as_str(),
+                case.sent_error,
+                "{}",
+                case.resource_type
+            );
+            let everything = sent.to_string();
+            for secret in [
+                "hunter2",
+                "bob:pw",
+                "APP_MODE=prod",
+                "AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA",
+                "I2Nsb3VkLWNvbmZpZw",
+            ] {
+                assert!(
+                    !everything.contains(secret),
+                    "{}: {secret} left the agent in {everything}",
+                    case.resource_type
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Each request a fake Proxmox VE API was sent: method, path with its query, and body.
     type SeenPveRequests = Arc<Mutex<Vec<(String, String, String)>>>;
 
@@ -5971,6 +6529,259 @@ mod tests {
             "{}",
             policy.reason
         );
+    }
+
+    #[test]
+    fn a_target_list_reads_as_node_read_it_and_never_quietly_drops_an_entry() {
+        let read = parse_target_list(Some(" web-* , ,Web-*,web-*,api-1 "), WRITE_TARGETS_ENV);
+        assert_eq!(read.targets, vec!["web-*", "Web-*", "api-1"]);
+        assert_eq!(read.problem, None);
+        assert_eq!(
+            parse_target_list(None, WRITE_TARGETS_ENV),
+            ParsedTargetList::default()
+        );
+
+        let many: Vec<String> = (0..=MAX_POSTURE_LIST_ENTRIES)
+            .map(|i| format!("t-{i}"))
+            .collect();
+        let read = parse_target_list(Some(&many.join(",")), PROTECTED_TARGETS_ENV);
+        assert_eq!(read.targets.len(), MAX_POSTURE_LIST_ENTRIES);
+        assert_eq!(
+            read.problem.as_deref(),
+            Some("ONEUPTIME_AI_PROTECTED_TARGETS has 65 entries; at most 64 are allowed.")
+        );
+
+        let long = format!("vm-{}", "x".repeat(MAX_POSTURE_STRING_LENGTH));
+        let read = parse_target_list(Some(&format!("web-1,{long}")), WRITE_TARGETS_ENV);
+        assert_eq!(read.targets, vec!["web-1"]);
+        assert_eq!(
+            read.problem,
+            Some(format!(
+                "ONEUPTIME_AI_WRITE_TARGETS has an entry longer than 256 characters (\"vm-{}...\").",
+                "x".repeat(37)
+            ))
+        );
+    }
+
+    #[test]
+    fn a_target_list_over_the_posture_bounds_keeps_the_agent_read_only() -> Result<(), String> {
+        let many: Vec<String> = (0..=MAX_POSTURE_LIST_ENTRIES)
+            .map(|i| format!("t-{i}"))
+            .collect();
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+            ("ONEUPTIME_AI_PROTECTED_TARGETS", many.join(",").as_str()),
+        ]);
+        let mut cfg = ResourceAiConfig::from_env(&env, Some(AiResourceType::DockerHost));
+        assert!(!cfg.allow_writes);
+        cfg.resource_identifier = "docker-01".to_string();
+        let restart = ResourceCommandJob {
+            job_id: "w".into(),
+            origin: "AiRemediation".into(),
+            timeout_in_ms: None,
+            payload: json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "docker-01",
+                "program": "docker",
+                "args": ["restart", "web-1"],
+                "tier": "SafeWrite",
+            }),
+        };
+        let refused = match PrepareGuard::check(&cfg, &restart, None, &[]) {
+            Ok(_) => return Err("a change ran with a protected list over the bounds".to_string()),
+            Err(refusal) => refusal,
+        };
+        assert!(refused.contains("read-only"), "{refused}");
+
+        // Within the bounds the same switch lets the change through.
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+            ("ONEUPTIME_AI_PROTECTED_TARGETS", "db-*"),
+        ]);
+        let cfg = ResourceAiConfig::from_env(&env, Some(AiResourceType::DockerHost));
+        assert!(cfg.allow_writes);
+        assert_eq!(cfg.protected_targets, vec!["db-*"]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_xcp_ng_agent_writes_only_with_a_token_of_its_own_and_uuid_entries() {
+        let read_token = "AbCdEf0123456789AbCdEf0123456789AbCdEf0123";
+        let config = |pairs: &[(&str, &str)]| {
+            let mut all = vec![
+                ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+                ("ONEUPTIME_AI_XO_READ_TOKEN", read_token),
+            ];
+            all.extend_from_slice(pairs);
+            ResourceAiConfig::from_env(&EnvSource::from_pairs(all), Some(AiResourceType::XcpNgPool))
+        };
+        let no_write_token = config(&[]);
+        assert!(!no_write_token.allow_writes);
+        assert_eq!(
+            no_write_token.writes_off_reason.as_deref(),
+            Some("Changes use a Xen Orchestra token of their own, so set ONEUPTIME_AI_XO_WRITE_TOKEN to a token of a user whose role allows the fixes (the XCP-ng Agent's README lists them).")
+        );
+        let read_token_again = config(&[("ONEUPTIME_AI_XO_WRITE_TOKEN", read_token)]);
+        assert!(!read_token_again.allow_writes);
+        assert!(read_token_again.writes_off_reason.as_deref().is_some_and(
+            |reason| reason.starts_with("ONEUPTIME_AI_XO_WRITE_TOKEN is the read token")
+        ));
+        let own_token = config(&[(
+            "ONEUPTIME_AI_XO_WRITE_TOKEN",
+            "ZyXw9876543210ZyXw9876543210ZyXw9876543210",
+        )]);
+        assert!(own_token.allow_writes, "{:?}", own_token.writes_off_reason);
+        assert_eq!(own_token.writes_off_reason, None);
+
+        // An entry that names a VM by its name would never match: read-only until it is fixed.
+        let named = config(&[
+            (
+                "ONEUPTIME_AI_XO_WRITE_TOKEN",
+                "ZyXw9876543210ZyXw9876543210ZyXw9876543210",
+            ),
+            ("ONEUPTIME_AI_PROTECTED_TARGETS", "xo-appliance"),
+        ]);
+        assert!(!named.allow_writes);
+        assert!(named.writes_off_reason.as_deref().is_some_and(|reason| reason.starts_with(
+            "ONEUPTIME_AI_PROTECTED_TARGETS: \"xo-appliance\" names nothing the XCP-ng AI agent changes"
+        )));
+        assert_eq!(
+            describe_xcp_ng_target_entry_problem("vm/abc"),
+            Some("\"vm/abc\" is not a UUID: write the object's UUID as Xen Orchestra shows it (vm/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c), or a glob of one".to_string())
+        );
+        for fine in [
+            "",
+            "*",
+            "vm/*",
+            "E8A5B2C1-3D4E-4F5A-8B6C-7D8E9F0A1B2C",
+            "VM/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c",
+            "schedule/e8a5*",
+        ] {
+            assert_eq!(describe_xcp_ng_target_entry_problem(fine), None, "{fine}");
+        }
+
+        // A protected entry written as Node's agent reads it protects the VM this agent's rules
+        // name by its UUID.
+        let vm = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+        let mut protected = config(&[(
+            "ONEUPTIME_AI_XO_WRITE_TOKEN",
+            "ZyXw9876543210ZyXw9876543210ZyXw9876543210",
+        )]);
+        protected.protected_targets = vec![format!("vm/{vm}")];
+        let stop = evaluate_resource_argv(
+            AiResourceType::XcpNgPool,
+            &["xo-cli".to_string(), "vm.stop".to_string(), vm.to_string()],
+        );
+        let refusal = PrepareGuard::describe_write_refusal(
+            &protected,
+            &stop,
+            &protected.protected_targets.clone(),
+            AiResourceType::XcpNgPool,
+        );
+        assert!(
+            refusal.as_deref().is_some_and(|r| r.contains("protected")),
+            "{refusal:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_xcp_ng_change_is_never_sent_with_the_read_token(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let api = Router::new()
+            .fallback(
+                |State(seen): State<Arc<Mutex<Vec<String>>>>, uri: axum::http::Uri| async move {
+                    seen.lock().push(uri.to_string());
+                    Json(json!({}))
+                },
+            )
+            .with_state(Arc::clone(&seen));
+        let base = serve(api).await?;
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_AI_XO_URL", base.as_str()),
+            (
+                "ONEUPTIME_AI_XO_READ_TOKEN",
+                "AbCdEf0123456789AbCdEf0123456789AbCdEf0123",
+            ),
+        ]);
+        let vm = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+        let argv = vec!["xo-cli".to_string(), "vm.start".to_string(), vm.to_string()];
+        let policy = evaluate_resource_argv(AiResourceType::XcpNgPool, &argv);
+        let start = GuardedCommand {
+            resource_type: AiResourceType::XcpNgPool,
+            program: "xo-cli".to_string(),
+            args: argv[1..].to_vec(),
+            argv: argv.clone(),
+            tier: policy.tier,
+            display_command: policy.display_command.clone(),
+            policy,
+            timeout_in_ms: 5_000,
+        };
+        assert_ne!(start.tier, ResourceCommandTier::Read);
+        let outcome = execute_xcpng_api_command(&env, &start).await;
+        assert!(!outcome.success);
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("ONEUPTIME_AI_XO_WRITE_TOKEN is not set")),
+            "{outcome:?}"
+        );
+        assert!(
+            seen.lock().is_empty(),
+            "requests were sent: {:?}",
+            seen.lock()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_openstack_agent_needs_its_own_write_credential_and_a_named_fix_mode() {
+        let credential = [
+            (
+                "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID",
+                "app-cred-id",
+            ),
+            (
+                "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET",
+                "app-cred-secret",
+            ),
+        ];
+        let config = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("ONEUPTIME_AI_ALLOW_WRITES", "true")];
+            all.extend_from_slice(pairs);
+            ResourceAiConfig::from_env(
+                &EnvSource::from_pairs(all),
+                Some(AiResourceType::OpenStackCloud),
+            )
+        };
+        let no_credential = config(&[]);
+        assert!(!no_credential.allow_writes);
+        assert_eq!(
+            no_credential.writes_off_reason.as_deref(),
+            Some("Changes use a credential of their own: set ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID and ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET.")
+        );
+        assert!(!config(&credential[..1]).allow_writes);
+        assert!(config(&credential).allow_writes);
+
+        // With its AI settings in the .env, an OpenStack agent changes nothing until
+        // ONEUPTIME_AI_FIXES names a mode: the write switch alone is not that choice.
+        let mut settings_without_a_mode = credential.to_vec();
+        settings_without_a_mode.push(("ONEUPTIME_AI_INVESTIGATION", "true"));
+        assert!(!config(&settings_without_a_mode).allow_writes);
+        let mut with_a_mode = settings_without_a_mode.clone();
+        with_a_mode.push(("ONEUPTIME_AI_FIXES", "ask-for-approval"));
+        assert!(config(&with_a_mode).allow_writes);
+
+        // Not an OpenStack agent: the write switch alone is enough.
+        let docker = ResourceAiConfig::from_env(
+            &EnvSource::from_pairs([
+                ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+                ("ONEUPTIME_AI_INVESTIGATION", "true"),
+            ]),
+            Some(AiResourceType::DockerHost),
+        );
+        assert!(docker.allow_writes);
     }
 
     #[test]

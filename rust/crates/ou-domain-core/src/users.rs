@@ -43,7 +43,7 @@ use ou_config::EnvSource;
 use ou_crypto::{
     encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
 };
-use ou_db_pg::enterprise_features::custom_channels_are_active;
+use ou_db_pg::enterprise_features::{custom_channels_are_active, custom_channels_are_available};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
@@ -3274,6 +3274,16 @@ async fn custom_channel_available(
     Ok(Json(json!({ "channels": channels })))
 }
 
+/// Refuses a custom channel's test send while custom channels may not be used: an Enterprise
+/// feature, refused saying so without a license for it - on the Community Edition that it is an
+/// Enterprise Edition feature, on an Enterprise server that it needs a license that includes it
+/// (`402`, Node's `CustomChannelEdition.assertAvailable`). Asked once who is asking is settled,
+/// before anything is read or sent.
+fn assert_custom_channels_available(state: &CoreDomainState) -> Result<(), DomainError> {
+    custom_channels_are_available(state.enterprise_features.as_ref())
+        .map_err(|refusal| DomainError::PaymentRequired(refusal.message().to_string()))
+}
+
 async fn custom_channel_test(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3290,6 +3300,7 @@ async fn custom_channel_test(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can test custom notification channels.",
     )?;
+    assert_custom_channels_available(&state)?;
     let channel_id = payload
         .get("customNotificationChannelId")
         .or_else(|| payload.get("channelId"))
@@ -3383,6 +3394,7 @@ async fn custom_channel_instance_test(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
+    assert_custom_channels_available(&state)?;
     let explicit_url = payload
         .get("url")
         .or_else(|| payload.get("webhookUrl"))
