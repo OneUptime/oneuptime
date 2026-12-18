@@ -304,6 +304,33 @@ impl GitLabApi {
         }
     }
 
+    /// Whether `containing` holds `commit` - is it, or descends from it (`containsCommit`):
+    /// GitLab's compare from `containing` to `commit` lists no commit then. A commit the
+    /// project does not have, or two with no history in common, is a `NotFound` error.
+    pub async fn contains_commit(
+        &self,
+        project: &str,
+        commit: &str,
+        containing: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/repository/compare", project_path(project)),
+                vec![
+                    ("from", Some(containing.into())),
+                    ("to", Some(commit.into())),
+                ],
+            )
+            .await?;
+        let compare = as_object(answer.json.as_ref(), "how the two commits compare")?;
+        compare
+            .get("commits")
+            .and_then(Value::as_array)
+            .map(Vec::is_empty)
+            .ok_or_else(|| bad_answer("how the two commits compare"))
+    }
+
     /// Every file in the project at `reference`, by its path (`getTreePaths`), read a page at
     /// a time: each page names the next. Cut at [`MAX_TREE_PAGES`].
     pub async fn tree_paths(
@@ -1151,5 +1178,85 @@ mod tests {
             "/projects/acme%2Fbackend%2Fapi"
         );
         assert_eq!(project_path("42"), "/projects/42");
+    }
+
+    /// Answers each request by the first rule whose text its address holds, and keeps the
+    /// addresses asked.
+    #[derive(Debug, Default)]
+    struct ByAddress {
+        rules: Vec<(&'static str, u16, &'static str)>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl CodeHostTransport for ByAddress {
+        async fn send(
+            &self,
+            request: super::super::http::CodeHostHttpRequest,
+        ) -> Result<super::super::http::CodeHostHttpResponse, CodeHostHttpError> {
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.push(request.url.clone());
+            }
+            let (status, body) = self
+                .rules
+                .iter()
+                .find(|(part, _, _)| request.url.contains(part))
+                .map_or((404, "{}"), |(_, status, body)| (*status, *body));
+            Ok(super::super::http::CodeHostHttpResponse::new(
+                status,
+                body.to_string(),
+                std::collections::BTreeMap::new(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_is_contained_where_gitlabs_compare_to_it_lists_no_commit(
+    ) -> Result<(), CodeHostHttpError> {
+        let transport = Arc::new(ByAddress {
+            rules: vec![
+                (
+                    "from=deploy01&to=fix0001",
+                    200,
+                    r#"{"commits": [], "diffs": []}"#,
+                ),
+                (
+                    "from=deploy02&to=fix0001",
+                    200,
+                    r#"{"commits": [{"id": "fix0001"}]}"#,
+                ),
+                ("from=deploy03&to=fix0001", 200, r#"{"diffs": []}"#),
+            ],
+            ..ByAddress::default()
+        });
+        let gitlab = GitLabApi::new("https://gitlab.example.com", "glpat-x", transport.clone());
+        assert!(gitlab.contains_commit("42", "fix0001", "deploy01").await?);
+        assert!(!gitlab.contains_commit("42", "fix0001", "deploy02").await?);
+        // An answer that lists no commits is not one.
+        assert_eq!(
+            gitlab
+                .contains_commit("42", "fix0001", "deploy03")
+                .await
+                .map_err(|error| error.kind),
+            Err(CodeHostHttpErrorKind::BadResponse)
+        );
+        // A commit the project does not have.
+        assert_eq!(
+            gitlab
+                .contains_commit("42", "fix0001", "unknown1")
+                .await
+                .map_err(|error| error.kind),
+            Err(CodeHostHttpErrorKind::NotFound)
+        );
+        let asked = transport
+            .asked
+            .lock()
+            .map(|asked| asked.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            asked.first().map(String::as_str),
+            Some("https://gitlab.example.com/api/v4/projects/42/repository/compare?from=deploy01&to=fix0001")
+        );
+        Ok(())
     }
 }

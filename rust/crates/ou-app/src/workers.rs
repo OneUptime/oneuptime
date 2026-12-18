@@ -28,6 +28,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_admin::scheduled_jobs::ScheduledJobsSource;
 use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::fix_production::verifier::{
+    FixProductionVerifier, VERIFY_FIXES_IN_PRODUCTION_JOB_NAME,
+};
 use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
@@ -497,6 +500,14 @@ pub async fn start_with_auth(
     executors.register_job(LLM_CONNECTION_PULL_DUE_JOB, Arc::clone(&llm_reads));
     executors.register_job(LLM_CONNECTION_PULL_JOB, llm_reads);
     let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
+    // A merged fix is followed to production: its deploy found among the recorded changes
+    // (a later commit by its code host's compare), what it was for watched there.
+    executors.register_job(
+        VERIFY_FIXES_IN_PRODUCTION_JOB_NAME,
+        Arc::new(VerifyFixesInProductionExecutor {
+            verifier: fix_production_verifier(composition, code_hosts.clone()),
+        }),
+    );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
     // started on another host, in its conversation, as the connection's account.
     let dashboard_url = format!("{}/dashboard", composition.config.base_url());
@@ -1393,6 +1404,55 @@ fn pull_request_sync(
         sync = sync.with_github_app(github_app);
     }
     sync
+}
+
+/// The production checks of merged AI fixes, comparing commits on GitHub as the OneUptime
+/// GitHub App and on the other hosts through `code_hosts`, announcing a decided fix where MCP
+/// is served.
+fn fix_production_verifier(
+    composition: &Composition,
+    code_hosts: CodeHosts,
+) -> FixProductionVerifier {
+    let mut verifier = FixProductionVerifier::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+        composition.datastores.clickhouse.clone(),
+    )
+    .with_code_hosts(code_hosts)
+    .with_publisher(crate::ai_events::publisher_for_jobs(
+        &composition.config,
+        &composition.datastores,
+    ));
+    if let Some(github_app) = crate::features::github_app(&composition.env) {
+        verifier = verifier.with_github_app(Arc::new(github_app));
+    }
+    verifier
+}
+
+/// `AIAgent:VerifyFixesInProduction`: whether merged AI fixes worked in production
+/// ([`ou_ai::code_fix::fix_production::verifier`]).
+#[derive(Debug)]
+struct VerifyFixesInProductionExecutor {
+    verifier: FixProductionVerifier,
+}
+
+#[async_trait]
+impl DomainJobExecutor for VerifyFixesInProductionExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let report = self
+            .verifier
+            .verify_all(&|| ctx.deadline.has_passed())
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(report.checked).unwrap_or(u64::MAX),
+            summary: report.summary(),
+        })
+    }
 }
 
 /// `AIAgent:SyncPullRequestStates`: OneUptime AI's pull requests followed on their hosts
