@@ -1317,17 +1317,13 @@ MQTT_INGEST_ENABLED=false
 
 ## محدودیت‌های حافظه
 
-روی سروری که Docker در آن کمتر از ۱۶ GB حافظه دارد، `npm start` به هر سرویس محدودیت حافظهٔ خودش را می‌دهد و آن را در `config.env` می‌نویسد. آن‌گاه در یک لحظهٔ پرکار، یک سرویس درون محدودیت خودش کار می‌کند، به جای اینکه حافظهٔ کل سرور را تمام کند. همراه با بافرهای مشترک PostgreSQL، این محدودیت‌ها روی هم حدود چهار پنجم حافظه می‌شوند، و `npm start` آنچه را تنظیم کرده نشان می‌دهد.
+روی سروری که Docker در آن کمتر از ۱۶ GB حافظه دارد، `npm start` به ClickHouse، Valkey و `probe-1` محدودیت حافظهٔ خودشان را می‌دهد و آن را در `config.env` می‌نویسد. سرویس‌های خود OneUptime دیگر Node.js اجرا نمی‌کنند و محدودیتی برای تنظیم ندارند: `npm start` به‌جای آن برای هر کدام سهمی از حافظه کنار می‌گذارد، به اندازهٔ هیپ Node.js آن. آن‌گاه در یک لحظهٔ پرکار، یک سرویس درون محدودیت خودش کار می‌کند، به جای اینکه حافظهٔ کل سرور را تمام کند. همراه با بافرهای مشترک PostgreSQL و سهم‌های کنار گذاشته، این محدودیت‌ها روی هم حدود چهار پنجم حافظه می‌شوند، و `npm start` آنچه را تنظیم کرده نشان می‌دهد.
 
 | تنظیم | چه چیزی را محدود می‌کند | سهم از حافظه | دست‌کم |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `app`، بر حسب MB | ۱/۴ | ۱۵۳۶ MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse، بر حسب بایت | ۱/۳ | ۱۰۲۴ MB |
 | `VALKEY_MAX_MEMORY` | Valkey | ۱/۱۶ | ۲۵۶ MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `probe-1`، بر حسب MB | ۱/۱۶ | ۳۸۴ MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: فرایند Node.js آن و مرورگرهای اجراهای مصنوعی‌اش | — | ۲۰۴۸ MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `ingress`، بر حسب MB | ۱/۲۰ | ۳۸۴ MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `global-runner`، بر حسب MB | ۱/۲۰ | ۳۸۴ MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | — | ۲۰۴۸ MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` روی هر سروری که تنظیم شود ۲۰۴۸ MB است: جا برای پراب و یک اجرای مصنوعی تا ۱٫۵ GiB، پس `probe-1` اجراهای مصنوعی‌اش را یکی‌یکی انجام می‌دهد، و لاگ آن هنگام راه‌اندازی همین را می‌گوید. این محدودیت جزو آن چهار پنجم نیست، چون مرورگر هر اجرا، معمولاً ۶۰۰ تا ۹۰۰ MiB، فقط تا وقتی اجرا ادامه دارد حافظه می‌گیرد. تا وقتی `config.env` مقدار `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` یا `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` را تعیین کند، `npm start` هیچ محدودیتی به `probe-1` نمی‌دهد و در هر راه‌اندازی همین را می‌گوید: یک `config.env` از نسخهٔ 18.3.0 یا قدیمی‌تر آن‌ها را `4` و `1610612736` می‌گذارد، یعنی چهار اجرای همزمان هر کدام تا ۱٫۵ GiB، که در ۲۰۴۸ MB جا نمی‌شود. هر دو را خالی کنید تا محدودیت تنظیم شود.
 
@@ -1335,21 +1331,14 @@ MQTT_INGEST_ENABLED=false
 
 `npm start` همچنین حافظه‌ای را که محدودیت‌ها را بر اساس آن محاسبه کرده، به‌صورت `ONEUPTIME_MEMORY_SIZED_FOR` در `config.env` می‌نویسد. وقتی حافظهٔ Docker بیش از ۵٪ تغییر کند، مثلاً وقتی اندازهٔ سرور را تغییر می‌دهید، هر محدودیتی را که هنوز همان مقدار نوشته‌شده را دارد دوباره محاسبه می‌کند. با ۱۶ GB یا بیشتر، و بدون هم‌پوشان مقیاس، آن‌ها را خالی می‌کند تا هر سرویس دوباره پیش‌فرض خودش را بگیرد. هر محدودیتی را که تغییر داده چاپ می‌کند. محدودیتی که خودتان تغییر داده‌اید همان‌طور که گذاشته‌اید می‌ماند؛ وقتی کمتر از نصف مقداری باشد که `npm start` به آن می‌داد، `npm start` در هر راه‌اندازی این را می‌گوید.
 
-سرویس Node.js که به بیش از محدودیتش نیاز داشته باشد، با `JavaScript heap out of memory` در لاگ‌هایش متوقف می‌شود و دوباره راه می‌افتد. اگر پیوسته دوباره راه‌اندازی شود، `npm run doctor` تنظیمی را که باید بالا ببرید نام می‌برد. ClickHouse پرس‌وجویی را که آن را از محدودیتش فراتر ببرد رد می‌کند، و Valkey پر نوشتن‌ها را رد می‌کند که فرستندگان تله‌متری دوباره امتحانشان می‌کنند. `probe-2` از `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` استفاده می‌کند که `npm start` آن را به خودتان می‌سپارد.
+ClickHouse پرس‌وجویی را که آن را از محدودیتش فراتر ببرد رد می‌کند، و Valkey پر نوشتن‌ها را رد می‌کند که فرستندگان تله‌متری دوباره امتحانشان می‌کنند. یک `config.env` از پیش از نسخهٔ 18.8.0 ممکن است هنوز هیپ‌های Node.js را که `npm start` نوشته بود داشته باشد، مانند `APP_NODE_MAX_HEAP_MB`: `npm start` هر کدام را که هنوز همان مقداری است که خودش نوشته بود خالی می‌کند، چون دیگر چیزی آن‌ها را نمی‌خواند، و سرور تنظیمی را که خودتان گذاشته‌اید نام می‌برد.
 
-با هم‌پوشان مقیاس، `npm start` محدودیت‌ها را روی هر سروری، ۱۶ GB یا بیشتر هم، محاسبه می‌کند، و همراه آن‌ها هیپ‌های سرویس‌های `worker`، `critical-worker` و `telemetry-writer` این هم‌پوشان را. Valkey این هم‌پوشان، به‌جای `VALKEY_MAX_MEMORY`، `SCALE_VALKEY_MAX_MEMORY` را می‌گیرد، که اگر خالی باشد ۴ GB است، و PostgreSQL آن ۱ GB برای بافرهای مشترک. پس بقیه سهم‌های کوچک‌تری می‌گیرند، هیپ هر رونوشت جداگانه حساب می‌شود، و ClickHouse باقی‌ماندهٔ ۸۵٪ حافظه را می‌گیرد. هیچ هیپی بیش از ۸۰۹۶ MB نمی‌گیرد، که پیش‌فرض خود ایمیج‌هاست.
+با هم‌پوشان مقیاس، `npm start` محدودیت‌ها را روی هر سروری، ۱۶ GB یا بیشتر هم، محاسبه می‌کند، و برای هر رونوشت سرویس‌های `worker`، `critical-worker` و `telemetry-writer` این هم‌پوشان سهمی کنار می‌گذارد. Valkey این هم‌پوشان، به‌جای `VALKEY_MAX_MEMORY`، `SCALE_VALKEY_MAX_MEMORY` را می‌گیرد، که اگر خالی باشد ۴ GB است، و PostgreSQL آن ۱ GB برای بافرهای مشترک. پس سهم سرویس‌ها کوچک‌تر است، و ClickHouse باقی‌ماندهٔ ۸۵٪ حافظه را می‌گیرد. برای هیچ سرویسی بیش از ۸۰۹۶ MB کنار گذاشته نمی‌شود.
 
 | تنظیم | چه چیزی را محدود می‌کند | سهم از حافظه | دست‌کم |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | هیپ Node.js در `app`، بر حسب MB | ۱/۸ | ۱۵۳۶ MB |
-| `WORKER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `worker`، بر حسب MB | ۱/۲۸ | ۵۱۲ MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `critical-worker`، بر حسب MB | ۱/۲۸ | ۵۱۲ MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `telemetry-writer`، بر حسب MB | ۱/۴۰ | ۳۸۴ MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse، بر حسب بایت | باقی‌ماندهٔ ۸۵٪ | ۱۰۲۴ MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | هیپ Node.js در `probe-1`، بر حسب MB | ۱/۳۲ | ۳۸۴ MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: فرایند Node.js آن و مرورگرهای اجراهای مصنوعی‌اش | ۱/۸ | ۲۰۴۸ MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | هیپ Node.js در `ingress`، بر حسب MB | ۱/۴۰ | ۳۸۴ MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `global-runner`، بر حسب MB | ۱/۴۰ | ۳۸۴ MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | ۱/۸ | ۲۰۴۸ MB |
 
 روی سروری با ۱۶ GB که هر لایه با دو رونوشت خود اجرا می‌شود، محدودیت‌ها روی هم ۸۵٪ حافظه می‌شوند. `probe-1` روی سرور ۱۶ GB هر بار یک اجرای مصنوعی انجام می‌دهد، روی ۳۲ GB دو تا هم‌زمان، و روی ۶۴ GB چهار تا. وقتی `WORKER_REPLICAS`، `CRITICAL_WORKER_REPLICAS` یا `TELEMETRY_WRITER_REPLICAS` رونوشت‌های بیشتری اجرا کند و محدودیت‌ها را از نه‌دهم حافظه فراتر ببرد، `npm start` تنظیمی را که باید پایین بیاورید نام می‌برد. اگر روی سروری با ۱۶ GB یا بیشتر هم‌پوشان را بردارید، `npm start` محدودیت‌هایی را که نوشته بود خالی می‌کند.
 
@@ -1403,7 +1392,7 @@ DATABASE_PORT=6432
 
 کانتینرهای `worker` فقط کارگرهای صف را راه‌اندازی می‌کنند (`APP_ROLE=worker`) و کانتینرهای `telemetry-writer` فقط نقاط پایانی تله‌متری را (`APP_ROLE=telemetry-writer`): هیچ‌کدام API، رابط کاربری یا مستندات را ارائه نمی‌دهند و به OTLP روی gRPC یا MQTT گوش نمی‌دهند. برای اینکه یکی از آن‌ها API، رابط کاربری و مستندات را هم راه‌اندازی کند، `WORKER_APP_ROLE=all` یا `TELEMETRY_WRITER_APP_ROLE=all` را در `config.env` بگذارید. کانتینرهای `critical-worker` فقط کارگرهای صف‌های بحرانی را راه‌اندازی می‌کنند (`APP_ROLE=critical-worker`، `WORKER_QUEUES=critical`)، هر چه `WORKER_QUEUES` در `config.env` به بقیه بدهد.
 
-با این هم‌پوشان، `npm start` محدودیت حافظهٔ هر سرویس را متناسب با سرور تعیین می‌کند، هیپ‌های `worker` و `telemetry-writer` هم، همان‌طور که بخش محدودیت‌های حافظه در بالا می‌گوید.
+با این هم‌پوشان، `npm start` محدودیت‌های حافظه را متناسب با سرور تعیین می‌کند و برای هر `worker`، `critical-worker` و `telemetry-writer` سهمی از حافظه کنار می‌گذارد، همان‌طور که بخش محدودیت‌های حافظه در بالا می‌گوید.
 
 همچنین می‌توانید محدودیت‌های پایگاه‌های داده را مستقیماً در `config.env` با `POSTGRES_SHARED_BUFFERS`، `POSTGRES_EFFECTIVE_CACHE_SIZE`، `POSTGRES_MAX_CONNECTIONS`، `POSTGRES_WORK_MEM`، `POSTGRES_MAINTENANCE_WORK_MEM`، `POSTGRES_AUTOVACUUM_WORK_MEM`، `POSTGRES_AUTOVACUUM_MAX_WORKERS`، `CLICKHOUSE_MAX_CONCURRENT_QUERIES`، `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`، `CLICKHOUSE_MARK_CACHE_SIZE`، `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` و حافظهٔ Valkey تنظیم دقیق کنید: زیر این هم‌پوشان، حافظهٔ Valkey همان `SCALE_VALKEY_MAX_MEMORY` است (اگر خالی باشد `4gb`)، نه `VALKEY_MAX_MEMORY`.
 
