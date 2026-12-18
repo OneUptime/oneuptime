@@ -29,6 +29,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{
     create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GRAY_500, GREEN_500,
 };
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
 use sqlx::types::{JsonValue, Uuid};
@@ -967,6 +968,15 @@ async fn create_row(
     }
     if created_here {
         write_created_feed(deps, &row, &database_identifier, &formatted).await;
+        // And its project's label and owner rules, as `runCreatedSideEffects` applied them to
+        // the row that won its endpoint.
+        apply_rules_to_discovered_resource(
+            &deps.pool,
+            "DatabaseServer",
+            &project_id.to_string(),
+            &row.id.to_string(),
+        )
+        .await;
     } else {
         restore_if_auto_archived(deps, &row).await;
     }

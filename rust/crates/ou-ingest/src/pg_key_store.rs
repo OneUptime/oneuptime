@@ -24,6 +24,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{
     InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -1180,8 +1181,11 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
             ))
             .fetch_one(self.keys.pool())
             .await?;
-        // Its feed says how it came, as `ServiceService` wrote it for a connection's service.
+        // Its feed says how it came, as `ServiceService` wrote it for a connection's service,
+        // and its project's label and owner rules are applied (`onCreateSuccess`).
         write_discovered_line_in(self.keys.pool(), "Service", &service_id).await;
+        apply_rules_to_discovered_resource(self.keys.pool(), "Service", &project_id, &service_id)
+            .await;
         sqlx::query(LINK_CONNECTION_SERVICE_SQL)
             .bind(&service_id)
             .bind(connection_id)

@@ -14,6 +14,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -654,8 +655,17 @@ async fn upsert_discovered_database_workload(
 
     if written == Some(id) {
         budget.created(project_id);
-        // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered.
-        write_discovered_line_in(pool, "DatabaseServer", &id.to_string()).await;
+        // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered,
+        // and its project's label and owner rules are applied (`runCreatedSideEffects`).
+        let record = id.to_string();
+        write_discovered_line_in(pool, "DatabaseServer", &record).await;
+        apply_rules_to_discovered_resource(
+            pool,
+            "DatabaseServer",
+            &project_id.to_string(),
+            &record,
+        )
+        .await;
     }
     Ok(u64::from(written.is_some()))
 }

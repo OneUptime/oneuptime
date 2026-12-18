@@ -60,7 +60,11 @@ async fn database() -> TestResult<Option<(TestPgDatabase, PgPool)>> {
         )
         .await?;
     }
-    for (user, name) in [(ADA, "Ada Lovelace"), (BO, "Bo Owner"), (CAL, "Cal Stranger")] {
+    for (user, name) in [
+        (ADA, "Ada Lovelace"),
+        (BO, "Bo Owner"),
+        (CAL, "Cal Stranger"),
+    ] {
         let first = name.split(' ').next().unwrap_or(name).to_lowercase();
         let row = json!({ "_id": user, "name": name, "email": format!("{first}@example.com"), "slug": first });
         seed_in(&pool, "User", None, row).await?;
@@ -347,7 +351,12 @@ async fn every_kind_takes_its_projects_rules_when_it_is_created() -> TestResult 
         return Ok(());
     };
     let service = service(&pool)?;
-    let label = seed(&pool, "Label", json!({ "name": "Auto", "color": "#000000" })).await?;
+    let label = seed(
+        &pool,
+        "Label",
+        json!({ "name": "Auto", "color": "#000000" }),
+    )
+    .await?;
     let off = seed(&pool, "Label", json!({ "name": "Off", "color": "#000000" })).await?;
     let elsewhere = seed_in(
         &pool,
@@ -403,7 +412,12 @@ async fn every_kind_takes_its_projects_rules_when_it_is_created() -> TestResult 
             kind.table
         );
         let teams = owners_of(&pool, kind, "teamId", &id).await?;
-        assert_eq!(teams, vec![(TEAM.to_string(), false, None)], "{}", kind.table);
+        assert_eq!(
+            teams,
+            vec![(TEAM.to_string(), false, None)],
+            "{}",
+            kind.table
+        );
     }
     Ok(())
 }
@@ -523,7 +537,12 @@ async fn a_monitors_feed_says_what_its_rules_did() -> TestResult {
         return Ok(());
     };
     let service = service(&pool)?;
-    let prod = seed(&pool, "Label", json!({ "name": "Prod", "color": "#000000" })).await?;
+    let prod = seed(
+        &pool,
+        "Label",
+        json!({ "name": "Prod", "color": "#000000" }),
+    )
+    .await?;
     let web = seed(&pool, "Label", json!({ "name": "Web", "color": "#000000" })).await?;
     Rule::new(json!({ "name": "Checkout", "monitorNamePattern": "checkout", "createdAt": "2026-01-03T00:00:00Z" }))
         .labels(&[prod.as_str()])
@@ -548,13 +567,7 @@ async fn a_monitors_feed_says_what_its_rules_did() -> TestResult {
 
     let monitor = kind("Monitor")?;
     let misc = object(json!({ "ownerUsers": [BO] }));
-    let id = create_with(
-        &service,
-        "Monitor",
-        row_of(monitor, "Checkout API"),
-        misc,
-    )
-    .await?;
+    let id = create_with(&service, "Monitor", row_of(monitor, "Checkout API"), misc).await?;
 
     let mut expected = vec![prod.clone(), web.clone()];
     expected.sort();
@@ -595,7 +608,12 @@ async fn databases_and_queues_record_what_their_rules_add() -> TestResult {
         return Ok(());
     };
     let service = service(&pool)?;
-    let prod = seed(&pool, "Label", json!({ "name": "Prod", "color": "#000000" })).await?;
+    let prod = seed(
+        &pool,
+        "Label",
+        json!({ "name": "Prod", "color": "#000000" }),
+    )
+    .await?;
     for (kind_name, matching) in [
         (
             "DatabaseServer",
@@ -617,7 +635,8 @@ async fn databases_and_queues_record_what_their_rules_add() -> TestResult {
             .await?;
         let id = create(&service, kind_name, row_of(kind, "orders")).await?;
         assert_eq!(labels_of(&pool, kind, &id).await?, vec![prod.clone()]);
-        let sql = format!(r#"SELECT "automaticAssignments" FROM "{kind_name}" WHERE "_id" = $1::uuid"#);
+        let sql =
+            format!(r#"SELECT "automaticAssignments" FROM "{kind_name}" WHERE "_id" = $1::uuid"#);
         let assigned: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(&id)
             .fetch_one(&pool)
@@ -638,11 +657,18 @@ async fn an_slos_feed_credits_every_rule_that_matched() -> TestResult {
         return Ok(());
     };
     let service = service(&pool)?;
-    let prod = seed(&pool, "Label", json!({ "name": "Prod", "color": "#000000" })).await?;
-    Rule::new(json!({ "name": "Checkout *SLOs*", "serviceLevelObjectiveNamePattern": "checkout-*" }))
-        .labels(&[prod.as_str()])
-        .seed(&pool, "ServiceLevelObjectiveLabelRule")
-        .await?;
+    let prod = seed(
+        &pool,
+        "Label",
+        json!({ "name": "Prod", "color": "#000000" }),
+    )
+    .await?;
+    Rule::new(
+        json!({ "name": "Checkout *SLOs*", "serviceLevelObjectiveNamePattern": "checkout-*" }),
+    )
+    .labels(&[prod.as_str()])
+    .seed(&pool, "ServiceLevelObjectiveLabelRule")
+    .await?;
     Rule::new(json!({ "name": "First", "createdAt": "2026-01-02T00:00:00Z" }))
         .owners(&[ADA], &[])
         .seed(&pool, "ServiceLevelObjectiveOwnerRule")
@@ -653,7 +679,12 @@ async fn an_slos_feed_credits_every_rule_that_matched() -> TestResult {
         .await?;
 
     let slo = kind("ServiceLevelObjective")?;
-    let id = create(&service, "ServiceLevelObjective", row_of(slo, "checkout-api")).await?;
+    let id = create(
+        &service,
+        "ServiceLevelObjective",
+        row_of(slo, "checkout-api"),
+    )
+    .await?;
 
     assert_eq!(labels_of(&pool, slo, &id).await?, vec![prod.clone()]);
     assert_eq!(
@@ -669,7 +700,10 @@ async fn an_slos_feed_credits_every_rule_that_matched() -> TestResult {
     let [(info, more, _)] = labelled.as_slice() else {
         return Err(format!("one label feed item, not {labelled:?}").into());
     };
-    assert!(info.starts_with("🏷️ 1 label(s) were attached to "), "{info}");
+    assert!(
+        info.starts_with("🏷️ 1 label(s) were attached to "),
+        "{info}"
+    );
     assert!(info.ends_with(" by label rule."), "{info}");
     assert_eq!(
         more.as_deref(),
@@ -695,8 +729,18 @@ async fn cloud_and_open_stack_rules_are_for_what_they_name() -> TestResult {
         return Ok(());
     };
     let service = service(&pool)?;
-    let prod = seed(&pool, "Label", json!({ "name": "Prod", "color": "#000000" })).await?;
-    let scoped = seed(&pool, "Label", json!({ "name": "Scoped", "color": "#000000" })).await?;
+    let prod = seed(
+        &pool,
+        "Label",
+        json!({ "name": "Prod", "color": "#000000" }),
+    )
+    .await?;
+    let scoped = seed(
+        &pool,
+        "Label",
+        json!({ "name": "Scoped", "color": "#000000" }),
+    )
+    .await?;
     Rule::new(json!({ "name": "Prod resources", "cloudResourceKind": "resource", "cloudTagPattern": "^env=prod$" }))
         .labels(&[prod.as_str()])
         .seed(&pool, "CloudResourceLabelRule")
@@ -734,6 +778,9 @@ async fn cloud_and_open_stack_rules_are_for_what_they_name() -> TestResult {
 
     let open_stack = kind("OpenStackCloud")?;
     let east = create(&service, "OpenStackCloud", json!({ "name": "east" })).await?;
-    assert_eq!(labels_of(&pool, open_stack, &east).await?, vec![prod.clone()]);
+    assert_eq!(
+        labels_of(&pool, open_stack, &east).await?,
+        vec![prod.clone()]
+    );
     Ok(())
 }

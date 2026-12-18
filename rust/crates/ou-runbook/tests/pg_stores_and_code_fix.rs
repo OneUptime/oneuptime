@@ -16,6 +16,7 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
@@ -1597,6 +1598,31 @@ async fn a_cluster_a_runner_names_first_is_added_once_and_told_on_its_feed() -> 
                 && line.starts_with("🤖 [Kubernetes Cluster prod-eu](")
                 && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
         "{told:?}"
+    );
+    Ok(())
+}
+
+/// A cluster a runner names first takes its project's label and owner rules as it is made, as
+/// `KubernetesClusterService.onCreateSuccess` applied them (#14664).
+#[tokio::test]
+async fn a_cluster_a_runner_names_first_takes_its_projects_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
+    )
+    .bind(format!("clusters-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let rules = rules_for_every_new(&pool, &project_id.to_string(), "KubernetesCluster").await?;
+
+    let id = store
+        .ensure_kubernetes_cluster(project_id, "prod-eu")
+        .await?;
+
+    assert_eq!(
+        ruled(&pool, "KubernetesCluster", &id.to_string()).await?,
+        took(&rules)
     );
     Ok(())
 }

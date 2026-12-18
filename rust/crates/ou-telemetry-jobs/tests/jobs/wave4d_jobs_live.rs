@@ -20,6 +20,7 @@ use ou_telemetry_jobs::liveness_sweeps::{
     CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
     MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
@@ -380,6 +381,65 @@ async fn live_sync_inventory_entities_and_prune_stale_entities() -> TestResult {
     assert!(reg
         .job_overrides()
         .contains(&COMPUTE_SERVICE_DEPENDENCIES_JOB));
+    Ok(())
+}
+
+/// A database the discovery of containers makes takes its project's label and owner rules, as
+/// `DatabaseServerService.runCreatedSideEffects` applied them (#14664).
+#[tokio::test]
+async fn a_database_container_discovery_adds_takes_its_projects_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let rules = rules_for_every_new(&pool, &pid.to_string(), "DatabaseServer").await?;
+    let d = deps(&pool);
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &d);
+    let docker_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DockerHost" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'docker-db-host', 'docker-db-host', 'docker-db-host', $3, NOW())"#,
+    )
+    .bind(docker_id)
+    .bind(pid)
+    .bind(STATUS_CONNECTED)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DockerResource" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "dockerHostId",
+               "kind", "name", "containerId", "imageName", "state", "lastSeenAt"
+           ) VALUES (
+               $1, NOW(), NOW(), 1, $2, $3,
+               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(pid)
+    .bind(docker_id)
+    .execute(&pool)
+    .await?;
+
+    run_registered(&reg, DISCOVER_CONTAINER_DATABASES_JOB).await?;
+
+    let database: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DatabaseServer" WHERE "projectId" = $1 AND "dockerHostId" = $2"#,
+    )
+    .bind(pid)
+    .bind(docker_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ruled(&pool, "DatabaseServer", &database.to_string()).await?,
+        took(&rules)
+    );
+    // Found again by the next run: not ruled again, nor made again.
+    run_registered(&reg, DISCOVER_CONTAINER_DATABASES_JOB).await?;
+    let databases: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#)
+            .bind(pid)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(databases, 1);
     Ok(())
 }
 

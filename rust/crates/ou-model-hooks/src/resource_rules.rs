@@ -44,6 +44,7 @@ use crate::rule_patterns;
 use crate::slo_owners::slo_markdown_link;
 use crate::{DashboardUrl, ModelHookDeps};
 use async_trait::async_trait;
+use ou_config::EnvSource;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{
     find_relation, find_table, join_table_columns, DbError, HookContext, HookRegistryError,
@@ -54,8 +55,11 @@ use ou_wire::LIMIT_PER_PROJECT;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use uuid::Uuid;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 /// The resources one pass evaluates (`RULE_RUN_RESOURCES_PER_PASS`).
 pub const RESOURCES_PER_PASS: usize = 200;
@@ -1598,8 +1602,10 @@ async fn apply_owner_rules(
     if matched.is_empty() {
         return Ok(Applied::ALREADY_APPLIED);
     }
-    let mut users_left = owners_not_yet_assigned(service, scope, id, "userId", &named.users).await?;
-    let mut teams_left = owners_not_yet_assigned(service, scope, id, "teamId", &named.teams).await?;
+    let mut users_left =
+        owners_not_yet_assigned(service, scope, id, "userId", &named.users).await?;
+    let mut teams_left =
+        owners_not_yet_assigned(service, scope, id, "teamId", &named.teams).await?;
     let mut outcome = OwnersAdded::default();
     for (notify, (users, teams)) in [(true, &named.told), (false, &named.untold)] {
         let users: Vec<String> = users
@@ -1614,8 +1620,7 @@ async fn apply_owner_rules(
             .collect();
         // `addOwners` adds a resource's teams first; the engines of the others add its people
         // first.
-        let order: [(&'static str, &[String]); 2] = if kind.owner_writes == OwnerWrites::AddOwners
-        {
+        let order: [(&'static str, &[String]); 2] = if kind.owner_writes == OwnerWrites::AddOwners {
             [("teamId", teams.as_slice()), ("userId", users.as_slice())]
         } else {
             [("userId", users.as_slice()), ("teamId", teams.as_slice())]
@@ -1706,7 +1711,15 @@ async fn apply_owner_rules(
             .map(rule_name)
             .collect(),
     };
-    write_rule_feed(pool, service, scope, id, &credited, RuleDid::Owned(&outcome)).await;
+    write_rule_feed(
+        pool,
+        service,
+        scope,
+        id,
+        &credited,
+        RuleDid::Owned(&outcome),
+    )
+    .await;
     Ok(outcome.result())
 }
 
@@ -2297,7 +2310,11 @@ impl ModelHooks for NewResourceRuleHooks {
         let (Some(project_id), Some(id)) = (read("projectId"), read("_id")) else {
             return Ok(created);
         };
-        match self.postgres.as_ref().or_else(|| ctx.service.primary_pool()) {
+        match self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
             Some(pool) => {
                 apply_rules_to_new_resource(
                     pool,
@@ -2320,13 +2337,171 @@ impl ModelHooks for NewResourceRuleHooks {
     }
 }
 
-/// Registers [`NewResourceRuleHooks`] for every kind of [`kinds_ruled_on_create`], after the
-/// hooks each table has of its own.
+/// What applies its project's rules to a resource ingest or discovery creates with SQL of its
+/// own, where no hook runs - where Node created it through its service, whose `onCreateSuccess`
+/// applied them, or created it without hooks and then ran its `runCreatedSideEffects`
+/// ([`apply_rules_to_new_resource`]). The owners the rules add are written through the tables
+/// of `service`: the server's own service, whose hooks every crate registers and whose writes
+/// the audit log records; or, where a process has none, one with this crate's hooks
+/// ([`NewResourceRules::over`]), the owners' feed entries among them.
+#[derive(Clone)]
+pub struct NewResourceRules {
+    service: Arc<PgService>,
+    dashboard_url: DashboardUrl,
+}
+
+impl std::fmt::Debug for NewResourceRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewResourceRules").finish_non_exhaustive()
+    }
+}
+
+impl NewResourceRules {
+    /// The rules, written through `service`, their feed items linking to `dashboard_url`.
+    pub fn new(service: Arc<PgService>, dashboard_url: DashboardUrl) -> Self {
+        Self {
+            service,
+            dashboard_url,
+        }
+    }
+
+    /// The rules over `pool`, written through a service with this crate's model hooks, for a
+    /// process that has no service of the server's to hand: what they add is applied the same,
+    /// and the owners' own feed entries are written, but not the hooks of other crates nor the
+    /// audit log.
+    pub fn over(pool: PgPool, dashboard_url: DashboardUrl) -> Self {
+        let mut hooks = PgHookRegistry::new();
+        let deps = ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_dashboard_url(dashboard_url.clone());
+        if let Err(error) = crate::register_model_hooks(&mut hooks, &deps) {
+            tracing::error!("The model hooks the rules write through were not registered: {error}");
+        }
+        let service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+            ou_db_pg::PgServiceConfig {
+                hooks,
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        Self::new(Arc::new(service), dashboard_url)
+    }
+
+    /// Applies its project's rules to the row `id` of `table` just created in `project_id`,
+    /// when `table` keeps a kind whose rules this engine applies. Never fails: what goes wrong
+    /// is logged.
+    pub async fn apply(&self, table: &str, project_id: &str, id: &str) {
+        let Some(kind) = kinds_ruled_on_create().find(|kind| kind.table == table) else {
+            return;
+        };
+        let (Ok(project_id), Ok(id)) = (Uuid::try_parse(project_id), Uuid::try_parse(id)) else {
+            tracing::error!(
+                project_id,
+                resource_id = id,
+                "Error applying {} rules: the resource is not named by its id",
+                kind.noun,
+            );
+            return;
+        };
+        match self.service.primary_pool() {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    &self.service,
+                    &self.dashboard_url,
+                    kind,
+                    project_id,
+                    id,
+                )
+                .await;
+            }
+            None => tracing::error!(
+                %project_id,
+                resource_id = %id,
+                "Error applying {} rules: the database is not reachable from this process",
+                kind.noun,
+            ),
+        }
+    }
+}
+
+/// The rules the server applies to what ingest and discovery create, written through its own
+/// service ([`install_new_resource_rules`]).
+static INSTALLED_RULES: RwLock<Option<NewResourceRules>> = RwLock::new(None);
+
+/// Has [`apply_rules_to_discovered_resource`] write what the rules add through `rules`: the
+/// server installs its own service once it has built it, as it configures the rest of what
+/// ingest shares. The last installed is used.
+pub fn install_new_resource_rules(rules: NewResourceRules) {
+    match INSTALLED_RULES.write() {
+        Ok(mut installed) => *installed = Some(rules),
+        Err(poisoned) => *poisoned.into_inner() = Some(rules),
+    }
+}
+
+/// The rules installed, if any.
+fn installed_rules() -> Option<NewResourceRules> {
+    match INSTALLED_RULES.read() {
+        Ok(installed) => installed.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// Applies its project's rules to the row `id` of `table` that ingest or discovery has just
+/// created in `project_id` with SQL of its own: through the server's service where it was
+/// installed ([`install_new_resource_rules`]), else through rules over `pool`
+/// ([`NewResourceRules::over`]). A table whose rules this engine does not apply is passed over.
+/// Never fails the ingest: what goes wrong is logged.
+pub async fn apply_rules_to_discovered_resource(
+    pool: &PgPool,
+    table: &str,
+    project_id: &str,
+    id: &str,
+) {
+    if !kinds_ruled_on_create().any(|kind| kind.table == table) {
+        return;
+    }
+    match installed_rules() {
+        Some(rules) => rules.apply(table, project_id, id).await,
+        None => {
+            let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
+            NewResourceRules::over(pool.clone(), DashboardUrl::from_env(&env))
+                .apply(table, project_id, id)
+                .await;
+        }
+    }
+}
+
+/// The kinds whose rules run before the other hooks of a create that read their labels: a
+/// monitor's, before its SLOs' and status pages' monitor rules place it
+/// ([`crate::monitor_rules`]), as `MonitorService.onCreateSuccess` applied its label rules first
+/// so a monitor given labels only by a rule still lands where they say. The rules of the other
+/// kinds run after their feed says how they came ([`crate::resource_feeds`]).
+pub const RULED_BEFORE_WHAT_READS_THEIR_LABELS: [&str; 1] = ["Monitor"];
+
+/// When [`register_new_resource_rule_hooks`] registers the hooks of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleHooksTurn {
+    /// Before the hooks that read what labels a new resource has: the kinds of
+    /// [`RULED_BEFORE_WHAT_READS_THEIR_LABELS`].
+    BeforeWhatReadsLabels,
+    /// After the hooks that tell of a new resource: every other kind.
+    AfterWhatTellsOfIt,
+}
+
+/// Registers [`NewResourceRuleHooks`] for the kinds of [`kinds_ruled_on_create`] whose `turn`
+/// it is, after the hooks each table has of its own and after the additional hooks registered
+/// before them.
 pub fn register_new_resource_rule_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
+    turn: RuleHooksTurn,
 ) -> Result<(), HookRegistryError> {
     for kind in kinds_ruled_on_create() {
+        let early = RULED_BEFORE_WHAT_READS_THEIR_LABELS.contains(&kind.table);
+        if early != (turn == RuleHooksTurn::BeforeWhatReadsLabels) {
+            continue;
+        }
         registry.register_additional(
             kind.table,
             Arc::new(NewResourceRuleHooks {
@@ -2569,6 +2744,60 @@ mod tests {
             executed_line("🏷️", "Monitor Label Rule", &names).as_str(),
             "🏷️ **Monitor Label Rule executed:** **Prod \\*web\\***"
         );
+    }
+
+    /// The rules applied as a resource is created are this engine's for every kind but the
+    /// three whose own hooks apply theirs, and a monitor's run before what reads its labels.
+    #[test]
+    fn every_kind_but_three_is_ruled_on_create_by_this_engine() {
+        let ruled: Vec<&str> = kinds_ruled_on_create().map(|kind| kind.table).collect();
+        assert_eq!(ruled.len(), RULED_RESOURCES.len() - 3);
+        for own in RULES_APPLIED_BY_THEIR_OWN_HOOKS {
+            assert!(ruled_resource(own).is_some(), "{own}");
+            assert!(!ruled.contains(&own), "{own}");
+        }
+        for early in RULED_BEFORE_WHAT_READS_THEIR_LABELS {
+            assert!(ruled.contains(&early), "{early}");
+        }
+        assert!(ruled_resource("Incident").is_none());
+    }
+
+    /// A resource's feed credits the rules that brought an owner who was added: several rules
+    /// naming one owner each, and none whose owners were all skipped or there already.
+    #[test]
+    fn the_rules_credited_are_those_that_added_an_owner() {
+        let ada = row(json!({ "name": "Ada", "ownerUsers": [{ "_id": "AAA" }] }));
+        let also_ada = row(json!({ "name": "Also Ada", "ownerUsers": [{ "_id": "aaa" }], "ownerTeams": [{ "_id": "t-2" }] }));
+        let team = row(json!({ "name": "Team", "ownerTeams": [{ "_id": "t-1" }] }));
+        let skipped = row(json!({ "name": "Bob", "ownerUsers": [{ "_id": "bbb" }] }));
+        let outcome = OwnersAdded {
+            user_ids: vec!["aaa".to_string()],
+            team_ids: vec!["T-1".to_string()],
+            not_added: vec![OwnerNotAdded {
+                column: "userId",
+                id: "bbb".to_string(),
+                refusal: None,
+            }],
+        };
+        let matched = [&ada, &also_ada, &team, &skipped];
+        let credited: Vec<String> = rules_that_added(&matched, &outcome)
+            .into_iter()
+            .map(rule_name)
+            .collect();
+        assert_eq!(credited, ["Ada", "Also Ada", "Team"]);
+    }
+
+    /// An owner is taken once from what is left to add, whatever its case.
+    #[test]
+    fn an_owner_left_to_add_is_taken_once() {
+        let mut left = vec!["AAA".to_string(), "bbb".to_string()];
+        assert!(take(&mut left, "aaa"));
+        assert!(!take(&mut left, "aaa"));
+        assert_eq!(left, ["bbb"]);
+        let mut ids = vec!["a".to_string()];
+        push_once(&mut ids, "a");
+        push_once(&mut ids, "b");
+        assert_eq!(ids, ["a", "b"]);
     }
 
     #[test]
