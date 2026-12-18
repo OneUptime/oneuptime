@@ -302,12 +302,7 @@ pub fn find_card_number_ranges(text: JsStr<'_>, hinted: bool) -> Vec<TextRange> 
     if text.is_empty() || !has_enough_digits_or_special(text, 12) {
         return Vec::new();
     }
-    find_number_ranges(
-        text,
-        CREDIT_CARD_PATTERN.as_ref(),
-        CREDIT_CARD_NUMBER,
-        hinted,
-    )
+    find_number_ranges(text, &CREDIT_CARD_PATTERN, CREDIT_CARD_NUMBER, hinted)
 }
 
 /// Where a Phone Number rule's matches are (`findPhoneNumberRanges`): its pattern's in every
