@@ -573,7 +573,7 @@ pub struct CompiledDropFilter {
 
 const OPENSTACK_DEFAULT_QUERIES: &[&str] = &[
     "openstack.log.level = 'DEBUG'",
-    "openstack.log.noise = 'health_check'",
+    "openstack.log.noise = 'health-check'",
     "openstack.event.importance = 'routine'",
 ];
 

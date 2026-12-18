@@ -118,11 +118,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE",
-      why: "OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "DATABASE_QUERY_TIMEOUT_MS",
       why: "OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).",
       lastShippedIn: "18.7.0",

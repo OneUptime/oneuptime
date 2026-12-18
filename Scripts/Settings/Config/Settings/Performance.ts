@@ -578,6 +578,14 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 100,
     },
     {
+      name: "COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE",
+      type: SettingType.Integer,
+      description:
+        "How many Prometheus- and Loki-compatible queries one project may send a minute, to each API; it may send ten times as many requests. A query over it is answered 429 until the minute ends.",
+      defaultValue: "1200",
+      min: 1,
+    },
+    {
       name: "GRPC_MAX_CONCURRENT_STREAMS",
       type: SettingType.Integer,
       description:

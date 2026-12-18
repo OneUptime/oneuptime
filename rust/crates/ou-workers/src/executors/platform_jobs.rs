@@ -1000,6 +1000,8 @@ pub async fn evaluate_clickhouse_pruning(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
+    // The primary's disks and partitions are the ones it frees (#14692).
+    let ch = &ch.reading_from_primary();
 
     let cfg: Option<(Option<bool>, Option<i32>, Option<i32>)> = sqlx::query_as(
         r#"SELECT "clickhouseDataPruningEnabled",

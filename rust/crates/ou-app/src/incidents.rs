@@ -22,12 +22,17 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::InteractionProps;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
+use ou_domain_incidents::incidents_api::{
+    read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest,
+};
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
@@ -43,9 +48,11 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_mcp::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
+use serde_json::Value;
 
 use crate::features::{Context, WiredParts};
 use crate::keys;
@@ -76,7 +83,7 @@ pub fn router(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     ai_service: Arc<AiService>,
-) -> Result<(Router, WiredParts), DomainError> {
+) -> Result<(Router, WiredParts, Arc<dyn McpAiOutcomes>), DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.previous_encryption_secret();
@@ -234,8 +241,56 @@ pub fn router(
         cache: Some(context.datastores.cache_backend()),
     });
     let wiring = state.wiring();
+    // The MCP server's get_ai_outcomes reads AI Results through the readers of its routes.
+    let ai_outcomes: Arc<dyn McpAiOutcomes> = Arc::new(DomainAiOutcomes(Arc::clone(&state)));
     Ok((
         Router::new().nest("/api", ou_domain_incidents::build_router(state)),
         wiring,
+        ai_outcomes,
     ))
+}
+
+/// AI Results as the MCP server's `get_ai_outcomes` reads them: through the readers of the
+/// incidents domain's own AI Results routes (`read_ai_outcomes`, `read_ai_outcome_records`), as
+/// the tool's caller - an API key too, as Node's tool read them.
+#[derive(Debug, Clone)]
+pub struct DomainAiOutcomes(pub Arc<IncidentsDomainState>);
+
+/// What a refused or failed read of AI Results tells the tool: the route's status and words.
+fn ai_outcomes_read_error(error: DomainError) -> AiOutcomesReadError {
+    AiOutcomesReadError {
+        status: error.status_code().as_u16(),
+        message: error.to_string(),
+    }
+}
+
+#[async_trait]
+impl McpAiOutcomes for DomainAiOutcomes {
+    async fn outcomes(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+    ) -> Result<Value, AiOutcomesReadError> {
+        read_ai_outcomes(&self.0, props, project_id)
+            .await
+            .map_err(ai_outcomes_read_error)
+    }
+
+    async fn records(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+        ask: &AiOutcomeRecordsAsk,
+    ) -> Result<Value, AiOutcomesReadError> {
+        let request = AiOutcomeRecordsRequest {
+            part: ask.part.clone(),
+            outcome: ask.outcome.clone(),
+            window_end: None,
+            skip: ask.skip,
+            page_size: ask.page_size,
+        };
+        read_ai_outcome_records(&self.0, props, project_id, &request)
+            .await
+            .map_err(ai_outcomes_read_error)
+    }
 }
