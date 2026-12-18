@@ -251,6 +251,12 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     let edition = edition::decide(inputs.env, inputs.enterprise)?;
     apply_process_settings(inputs.env);
     let datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
+    // How the server's own Slack and Microsoft Teams apps fare, as the code
+    // that uses them tells it, is written down for OneUptime Health (#12944).
+    ou_notifications::workspace_app_recorder::start_recording_outcomes(
+        datastores.postgres.clone(),
+        |name| inputs.env.get(name).map(str::to_string),
+    );
     let database = database::AppDatabase::with_enterprise_env(
         inputs.env,
         &inputs.env_names,
