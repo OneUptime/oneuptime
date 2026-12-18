@@ -1915,7 +1915,7 @@ Hvis det skjer igjen, sjekker du at autovacuum er på, for PostgreSQL og for den
 
 PostgreSQL kan svare mens OneUptimes spørringer feiler: Alle tilkoblingene i OneUptimes egen pool er opptatt, av trege eller blokkerte spørringer, så hver spørring venter på en og feiler. OneUptime-tilstand åpner da én egen tilkobling, utenfor poolen, og sier at poolen er full mens PostgreSQL svarer. Låseventingene og de lange transaksjonene i PostgreSQL nevner øktene som står i veien: Avslutt dem først. En pool som var full da sjekken begynte og da den sluttet, med spørringer som ventet, er verdt en titt selv om spørringene fortsatt kommer gjennom.
 
-Poolen i hver container har `DATABASE_MAX_OPEN_CONNECTIONS` tilkoblinger, 20 som standard. Trenger OneUptime flere, øker du den i `config.env` innenfor PostgreSQLs `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 som standard), med plass til poolen i hver container, og kjører deretter `npm start`.
+Poolen i hver container har `DATABASE_MAX_OPEN_CONNECTIONS` tilkoblinger, 50 som standard. Trenger OneUptime flere, øker du den i `config.env` innenfor PostgreSQLs `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 som standard), med plass til poolen i hver container, og kjører deretter `npm start`.
 :::
 
 :::details Disken til PostgreSQL fylles opp

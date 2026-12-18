@@ -1915,7 +1915,7 @@ echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/Wit
 
 PostgreSQL 可能有回應，但 OneUptime 的查詢卻失敗：OneUptime 自己的連線集區中的每條連線都被緩慢或遭封鎖的查詢占用，因此每個查詢都在等待連線，然後失敗。這時 OneUptime 健康狀態會在連線集區之外自行開啟一條連線，並說明 PostgreSQL 有回應但連線集區已滿。它的 PostgreSQL 鎖定等待和長時間交易項目會指出造成阻礙的工作階段：請先結束這些工作階段。檢查開始時和結束時連線集區都已滿、且有查詢在等待時，即使查詢仍能通過，也值得查看。
 
-每個容器的連線集區有 `DATABASE_MAX_OPEN_CONNECTIONS` 條連線，預設為 20。如果 OneUptime 需要更多，請在 `config.env` 中調高它，但不要超過 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`，預設為 500），並為每個容器的連線集區留出空間，然後執行 `npm start`。
+每個容器的連線集區有 `DATABASE_MAX_OPEN_CONNECTIONS` 條連線，預設為 50。如果 OneUptime 需要更多，請在 `config.env` 中調高它，但不要超過 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`，預設為 500），並為每個容器的連線集區留出空間，然後執行 `npm start`。
 :::
 
 :::details PostgreSQL 的磁碟快滿了

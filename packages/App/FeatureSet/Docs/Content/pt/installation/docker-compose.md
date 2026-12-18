@@ -1915,7 +1915,7 @@ Se acontecer de novo, verifique se o autovacuum está ativado, no PostgreSQL e n
 
 O PostgreSQL pode responder enquanto as consultas do OneUptime falham: todas as conexões do pool do próprio OneUptime estão ocupadas, por consultas lentas ou bloqueadas, então cada consulta espera por uma e falha. A Integridade do OneUptime então abre uma conexão própria, fora do pool, e diz que o pool está cheio enquanto o PostgreSQL responde. As esperas por bloqueio e as transações longas do PostgreSQL que ela mostra indicam as sessões que atrapalham: encerre essas primeiro. Um pool que estava cheio quando a verificação começou e quando terminou, com consultas esperando, merece atenção mesmo enquanto as consultas dele ainda passam.
 
-O pool de cada contêiner tem `DATABASE_MAX_OPEN_CONNECTIONS` conexões, 20 por padrão. Se o OneUptime precisar de mais, aumente-o no `config.env` dentro do `max_connections` do PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, 500 por padrão), com espaço para o pool de cada contêiner, depois execute `npm start`.
+O pool de cada contêiner tem `DATABASE_MAX_OPEN_CONNECTIONS` conexões, 50 por padrão. Se o OneUptime precisar de mais, aumente-o no `config.env` dentro do `max_connections` do PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, 500 por padrão), com espaço para o pool de cada contêiner, depois execute `npm start`.
 :::
 
 :::details O disco do PostgreSQL está enchendo
