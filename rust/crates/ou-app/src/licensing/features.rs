@@ -114,6 +114,11 @@ impl EnterpriseFeatures for LicensedFeatures {
             Err(FeatureUnavailable::LicenseRequired)
         }
     }
+
+    /// Made only where the Enterprise Edition is loaded ([`server_features`]).
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -220,6 +225,9 @@ mod tests {
         assert!(
             server_features(true, true, LicensingRelay::new()).is_feature_active(custom_channels)
         );
+        // Whether the Enterprise Edition is loaded, whatever its license covers.
+        assert!(server_features(true, false, LicensingRelay::new()).is_enterprise_edition());
+        assert!(!server_features(false, false, LicensingRelay::new()).is_enterprise_edition());
     }
 
     /// A license provider whose last read license is `0`.

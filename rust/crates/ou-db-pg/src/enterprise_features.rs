@@ -71,6 +71,13 @@ pub trait EnterpriseFeatures: Send + Sync + Debug {
             Err(FeatureUnavailable::LicenseRequired)
         }
     }
+
+    /// Whether the Enterprise Edition is loaded at all (Node's
+    /// `EnterpriseEdition.isLoaded`), whatever its license covers: no on the
+    /// Community Edition.
+    fn is_enterprise_edition(&self) -> bool {
+        false
+    }
 }
 
 /// The Community Edition's features: no Enterprise feature works.
@@ -123,6 +130,9 @@ mod tests {
             "custom-notification-channels"
         )));
         assert!(!custom_channels_are_active(&Covering("help-and-support")));
+        // Neither is the Enterprise Edition, unless it says so.
+        assert!(!CommunityEditionFeatures.is_enterprise_edition());
+        assert!(!Covering("help-and-support").is_enterprise_edition());
     }
 
     #[test]
