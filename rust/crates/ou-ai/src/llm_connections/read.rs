@@ -13,9 +13,9 @@
 //! A failure never escapes as anything but a recorded outcome, and the bookkeeping write is
 //! guarded, so one connection's trouble never stops the others.
 //!
-//! OpenAI and Anthropic accounts, Azure OpenAI and Foundry subscriptions and Google Vertex AI
-//! projects are read. A connection of a provider whose connector is not ported records, as
-//! before, a failed read that says nothing was imported (#14466).
+//! OpenAI and Anthropic accounts, Azure OpenAI and Foundry subscriptions, Google Vertex AI
+//! projects and Amazon Bedrock Regions are read. A connection of a provider whose connector is
+//! not ported records, as before, a failed read that says nothing was imported (#14466).
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::error::{FailureKind, LlmProviderError};
 use super::usage::{days_between, next_window, start_of_utc_day, UsageFetch, UsageWindow};
 use super::writer::{write, WriteStores, WriteSummary, WriteTarget};
-use super::{anthropic, azure, openai, vertex, Settings, TestedProvider};
+use super::{anthropic, azure, bedrock, openai, vertex, Settings, TestedProvider};
 
 /// The job that reads one connection (`LLM_CONNECTION_PULL_JOB`).
 pub const LLM_CONNECTION_PULL_JOB: &str = "LlmObservability:PullConnection";
@@ -60,14 +60,22 @@ impl TestedProvider {
     /// How often it is read (`pullIntervalInMinutes`).
     pub const fn pull_interval_minutes(self) -> i64 {
         match self {
-            Self::OpenAi | Self::Anthropic | Self::AzureOpenAi | Self::GoogleVertexAi => 15,
+            Self::OpenAi
+            | Self::Anthropic
+            | Self::AzureOpenAi
+            | Self::GoogleVertexAi
+            | Self::AwsBedrock => 15,
         }
     }
 
     /// How far back the first read goes (`backfillDays`).
     pub const fn backfill_days(self) -> i64 {
         match self {
-            Self::OpenAi | Self::Anthropic | Self::AzureOpenAi | Self::GoogleVertexAi => 30,
+            Self::OpenAi
+            | Self::Anthropic
+            | Self::AzureOpenAi
+            | Self::GoogleVertexAi
+            | Self::AwsBedrock => 30,
         }
     }
 
@@ -78,6 +86,7 @@ impl TestedProvider {
             Self::Anthropic => "anthropic",
             Self::AzureOpenAi => "azure.ai.openai",
             Self::GoogleVertexAi => "gcp.vertex_ai",
+            Self::AwsBedrock => "aws.bedrock",
         }
     }
 
@@ -88,6 +97,7 @@ impl TestedProvider {
             Self::Anthropic => "Anthropic",
             Self::AzureOpenAi => "Azure OpenAI",
             Self::GoogleVertexAi => "Google Vertex AI",
+            Self::AwsBedrock => "Amazon Bedrock",
         }
     }
 }
@@ -765,6 +775,9 @@ async fn read_usage(
                     LlmProviderError::new(&message, FailureKind::Settings, &secrets)
                 })?;
             vertex::fetch_usage(&mut client, window, now).await?
+        }
+        TestedProvider::AwsBedrock => {
+            bedrock::fetch_usage(stores.transport, settings, window, None, now).await?
         }
     };
     let clickhouse = stores.clickhouse.ok_or_else(|| {
