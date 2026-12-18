@@ -23,9 +23,11 @@ mod azure_metrics;
 mod baseline;
 mod changes;
 mod citation;
+mod containers;
 mod context;
 mod error;
 mod exceptions;
+mod insights;
 mod logs;
 mod meaning;
 mod metrics;
@@ -34,6 +36,7 @@ mod on_call;
 mod profile_kinds;
 mod profiles;
 mod read;
+mod resources;
 mod responses;
 mod rum;
 mod runbooks;
@@ -96,6 +99,21 @@ macro_rules! telemetry_readers {
     };
 }
 
+/// The permissions that read each kind of telemetry.
+const TRACE_READERS: &[&str] = telemetry_readers!("ReadTelemetryServiceTraces");
+const LOG_READERS: &[&str] = telemetry_readers!("ReadTelemetryServiceLog");
+const METRIC_READERS: &[&str] = telemetry_readers!("ReadTelemetryServiceMetrics");
+const PROFILE_READERS: &[&str] = telemetry_readers!("ReadTelemetryServiceProfiles");
+
+/// The permissions that read each kind of telemetry of one resource: the same, and the one that
+/// reads every operational resource.
+const RESOURCE_TRACE_READERS: &[&str] =
+    telemetry_readers!("ReadTelemetryServiceTraces", "ReadAllOperationalResources");
+const RESOURCE_LOG_READERS: &[&str] =
+    telemetry_readers!("ReadTelemetryServiceLog", "ReadAllOperationalResources");
+const RESOURCE_METRIC_READERS: &[&str] =
+    telemetry_readers!("ReadTelemetryServiceMetrics", "ReadAllOperationalResources");
+
 /// The permissions that read security events.
 const SECURITY_READERS: &[&str] = &[
     "ProjectOwner",
@@ -138,26 +156,45 @@ enum Gate {
     ReadsTable(&'static str),
     /// Whoever both open (`getRequiredPermissionGroups`): a tool that reads two kinds of thing.
     Both(&'static [Gate; 2]),
+    /// Whoever all of these open, which the tool's arguments name: what it reads is one of
+    /// several kinds of thing, each with readers of its own.
+    Asked(fn(&Args<'_>) -> Result<Vec<Gate>, ToolError>),
 }
 
 impl Gate {
     /// Whether `props` open it (`HeldPermissionsUtil.holdsAnyOf` with `labelledBlocksRefuse`): the
     /// caller holds one of the permissions, and no team of theirs blocks any of them, even on
     /// some labels. Coarser than a record's own check, so that a tool which sums a project up
-    /// never counts what a block keeps from its caller.
-    fn admits(self, props: &InteractionProps) -> bool {
+    /// never counts what a block keeps from its caller. Arguments that name nothing it reads are
+    /// refused in words of their own.
+    fn admits(self, props: &InteractionProps, args: &Args<'_>) -> Result<bool, ToolError> {
         let permissions = match self {
             Self::AnyOf(permissions) => permissions,
             Self::ReadsTable(table) => {
                 ou_db_pg::find_table(table).map_or(&[][..], |table| table.read_permissions())
             }
-            Self::Both(gates) => return gates.iter().all(|gate| gate.admits(props)),
+            Self::Both(gates) => return Self::all_admit(gates, props, args),
+            Self::Asked(gates) => return Self::all_admit(&gates(args)?, props, args),
         };
         let held = RbacEngine::held_permissions_for(props, props.tenant_id.as_deref());
         let blocked = permissions.iter().any(|permission| {
             held.blocked.contains(*permission) || held.blocked_for_some_labels.contains(*permission)
         });
-        !blocked && held.is_granted_any(permissions, None)
+        Ok(!blocked && held.is_granted_any(permissions, None))
+    }
+
+    /// Whether `props` open every one of `gates`; not when there are none.
+    fn all_admit(
+        gates: &[Self],
+        props: &InteractionProps,
+        args: &Args<'_>,
+    ) -> Result<bool, ToolError> {
+        for gate in gates {
+            if !gate.admits(props, args)? {
+                return Ok(false);
+            }
+        }
+        Ok(!gates.is_empty())
     }
 }
 
@@ -176,28 +213,28 @@ struct Tool {
 static TOOLS: &[Tool] = &[
     Tool {
         name: "get_trace",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceTraces")),
+        gate: Gate::AnyOf(TRACE_READERS),
         products: &[ProductKey::Traces],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(traces::get_trace(read, args)),
     },
     Tool {
         name: "query_traces",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceTraces")),
+        gate: Gate::AnyOf(TRACE_READERS),
         products: &[ProductKey::Traces],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(traces::query_traces(read, args)),
     },
     Tool {
         name: "log_histogram",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceLog")),
+        gate: Gate::AnyOf(LOG_READERS),
         products: &[ProductKey::Logs],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(logs::log_histogram(read, args)),
     },
     Tool {
         name: "search_logs",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceLog")),
+        gate: Gate::AnyOf(LOG_READERS),
         products: &[ProductKey::Logs],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(logs::search_logs(read, args)),
@@ -211,7 +248,7 @@ static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "query_metrics",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceMetrics")),
+        gate: Gate::AnyOf(METRIC_READERS),
         products: &[ProductKey::Metrics],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(metrics::query_metrics(read, args)),
@@ -267,28 +304,28 @@ static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "baseline_anomaly",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceMetrics")),
+        gate: Gate::AnyOf(METRIC_READERS),
         products: &[ProductKey::Metrics],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(baseline::baseline_anomaly(read, args)),
     },
     Tool {
         name: "get_profile_hotspots",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceProfiles")),
+        gate: Gate::AnyOf(PROFILE_READERS),
         products: &[ProductKey::Profiles],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(profiles::get_profile_hotspots(read, args)),
     },
     Tool {
         name: "compare_profiles",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceProfiles")),
+        gate: Gate::AnyOf(PROFILE_READERS),
         products: &[ProductKey::Profiles],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(profiles::compare_profiles(read, args)),
     },
     Tool {
         name: "get_profile_function",
-        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceProfiles")),
+        gate: Gate::AnyOf(PROFILE_READERS),
         products: &[ProductKey::Profiles],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(profiles::get_profile_function(read, args)),
@@ -353,11 +390,39 @@ static TOOLS: &[Tool] = &[
         name: "query_rum_web_vitals",
         gate: Gate::Both(&[
             Gate::ReadsTable("RumApplication"),
-            Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceMetrics")),
+            Gate::AnyOf(METRIC_READERS),
         ]),
         products: &[ProductKey::Rum],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(rum::query_rum_web_vitals(read, args)),
+    },
+    Tool {
+        name: "query_ai_insights",
+        gate: Gate::ReadsTable("AIInsight"),
+        products: &[ProductKey::AIInsights],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(insights::query_ai_insights(read, args)),
+    },
+    Tool {
+        name: "query_telemetry_resources",
+        gate: Gate::Asked(resources::inventory_gates),
+        products: &[],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(resources::query_telemetry_resources(read, args)),
+    },
+    Tool {
+        name: "query_resource_telemetry",
+        gate: Gate::Asked(resources::telemetry_gates),
+        products: &[],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(resources::query_resource_telemetry(read, args)),
+    },
+    Tool {
+        name: "query_containers",
+        gate: Gate::Asked(containers::gates),
+        products: &[],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(containers::query_containers(read, args)),
     },
     Tool {
         name: "search_security_events",
@@ -476,8 +541,10 @@ impl Toolbox<'_> {
             return Err(McpToolFailure::from(not_run_message(tool.name)));
         };
         let caller = resolve_caller(auth, ctx, FAMILY).await?;
+        let taken = taken_arguments(definition, arguments);
+        let args = Args::new(&taken, Utc::now());
         // `refuseByGates`, then `refuseProductsOffOnServer`.
-        if !tool.gate.admits(&caller.props) {
+        if !tool.gate.admits(&caller.props, &args)? {
             return Err(ToolError::not_allowed(format!(
                 "Permission denied for tool: {}",
                 tool.name
@@ -490,7 +557,6 @@ impl Toolbox<'_> {
             }
         }
 
-        let taken = taken_arguments(definition, arguments);
         let reader = Reader {
             service: self.service,
             api,
@@ -499,7 +565,7 @@ impl Toolbox<'_> {
         };
         let output = tokio::time::timeout(
             TOOL_EXECUTION_TIMEOUT,
-            (tool.run)(reader, Args::new(&taken, Utc::now())),
+            (tool.run)(reader, args),
         )
         .await
         .unwrap_or_else(|_| Err(ToolError::bad_data("Tool execution timed out.")))
@@ -623,20 +689,67 @@ mod tests {
             ..UserPermission::allow(permission.to_owned())
         };
         let member = || UserPermission::allow("ProjectMember".to_owned());
-        assert!(gate.admits(&caller_with(vec![member()])));
-        assert!(!gate.admits(&caller_with(vec![UserPermission::allow(
-            "ReadProjectIncident".to_owned()
-        )])));
-        assert!(!gate.admits(&caller_with(Vec::new())));
+        let admits = |gate: Gate, permissions: Vec<UserPermission>| {
+            let none = Map::new();
+            gate.admits(&caller_with(permissions), &Args::new(&none, Utc::now()))
+                .unwrap_or_default()
+        };
+        assert!(admits(gate, vec![member()]));
+        assert!(!admits(
+            gate,
+            vec![UserPermission::allow("ReadProjectIncident".to_owned())]
+        ));
+        assert!(!admits(gate, Vec::new()));
         // A team's block on a permission the caller does not use, even on one label, refuses it.
-        assert!(!gate.admits(&caller_with(vec![
-            member(),
-            block("ReadTelemetryServiceLog", Vec::new()),
-        ])));
-        assert!(!gate.admits(&caller_with(vec![
-            member(),
-            block("ReadTelemetryServiceLog", vec![PROJECT.to_owned()]),
-        ])));
+        assert!(!admits(
+            gate,
+            vec![member(), block("ReadTelemetryServiceLog", Vec::new())]
+        ));
+        assert!(!admits(
+            gate,
+            vec![
+                member(),
+                block("ReadTelemetryServiceLog", vec![PROJECT.to_owned()]),
+            ]
+        ));
+        // A gate the arguments name none of admits nobody.
+        assert!(!admits(Gate::Asked(|_| Ok(Vec::new())), vec![member()]));
+    }
+
+    #[test]
+    fn a_resource_is_read_by_whoever_reads_its_kind_and_what_it_sent() {
+        let gate = Gate::Asked(resources::telemetry_gates);
+        let opens = |permissions: &[&str], arguments: Value| {
+            let held = permissions
+                .iter()
+                .map(|permission| UserPermission::allow((*permission).to_owned()))
+                .collect();
+            let arguments = arguments.as_object().cloned().unwrap_or_default();
+            gate.admits(&caller_with(held), &Args::new(&arguments, Utc::now()))
+                .map_err(|error| error.message)
+        };
+        let host_logs = json!({ "resourceType": "Host", "signal": "logs" });
+        for (permissions, opened) in [
+            (&["ProjectMember"][..], true),
+            (&["ReadHost", "ReadTelemetryServiceLog"][..], true),
+            (&["ReadHost", "ReadAllOperationalResources"][..], true),
+            // Whoever reads all telemetry reads no host for it.
+            (&["ReadAllOperationalResources"][..], false),
+            (&["ReadHost"][..], false),
+            (&["ReadTelemetryServiceLog"][..], false),
+            (&["ReadHost", "ReadTelemetryServiceMetrics"][..], false),
+            (&["ReadDockerHost", "ReadTelemetryServiceLog"][..], false),
+        ] {
+            assert_eq!(
+                opens(permissions, host_logs.clone()),
+                Ok(opened),
+                "{permissions:?}"
+            );
+        }
+        assert_eq!(
+            opens(&["ProjectMember"], json!({ "resourceType": "Host" })),
+            Err("signal must be metrics, logs or traces.".to_owned())
+        );
     }
 
     #[test]

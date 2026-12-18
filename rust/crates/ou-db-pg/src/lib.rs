@@ -13,12 +13,14 @@ pub mod encrypted_json;
 pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
+mod kept_columns;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod monitor_metric_retention;
+pub mod named_records;
 pub mod owned_scope;
 mod parent_write;
 pub mod permission_refresh;
@@ -31,6 +33,7 @@ pub mod query;
 pub mod rbac;
 pub mod record_privacy;
 pub mod rehash_on_use;
+mod related_columns;
 pub mod relation_id;
 pub mod schema_migrations;
 pub mod server_products;
@@ -90,7 +93,7 @@ pub use metadata::{
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
+    holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 pub use query::{
@@ -99,7 +102,7 @@ pub use query::{
     compile_paged_find_with_sort_keys, compile_sort, compile_sort_with_order, compile_update,
     decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
     escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, pg_table_sql_name, quote_ident, quote_table_ident, sanitize_retired_query,
+    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
     sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
     single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
     FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,
@@ -124,8 +127,9 @@ pub use service::{
     PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
     PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
     RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingRealtimeEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    RecordingRealtimeEmitter, RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug,
+    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

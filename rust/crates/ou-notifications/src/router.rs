@@ -61,9 +61,11 @@ mod answers;
 pub mod auth;
 pub mod call_keypad;
 pub mod incoming_call;
+pub mod project_test_sends;
 mod push_relay;
 pub mod stores;
 pub mod user_routes;
+mod whatsapp_admin;
 mod workspace_handlers;
 
 pub use admin_email::{
@@ -214,6 +216,8 @@ pub struct NotificationRouterState {
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
+    /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
+    pub server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck,
 }
 
 impl std::fmt::Debug for NotificationRouterState {
@@ -315,6 +319,7 @@ impl Default for NotificationRouterState {
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
         }
     }
 }
@@ -630,8 +635,13 @@ fn core_notification_routes(
             post(incoming_call::handle_incoming_call_dial_status_query),
         )
         .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
+        // Send Test SMS and Send Test Call on a project's own configuration.
+        .route("/sms/test", post(project_test_sends::handle_sms_test))
+        .route("/call/test", post(project_test_sends::handle_call_test))
         .route("/telegram/webhook", post(handle_telegram_webhook))
         .route("/telegram/connect", post(handle_telegram_connect))
+        // Master admins only, never a key: which AWS identity the server signs in as.
+        .route("/server-aws-identity", get(handle_server_aws_identity))
         .route("/telegram/verify-bot", post(handle_telegram_verify_bot))
         .route(
             "/telegram/register-webhook",
@@ -643,6 +653,21 @@ fn core_notification_routes(
             "/whatsapp/webhook",
             get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
         )
+        // Settings > WhatsApp in the Admin Dashboard, for master admins.
+        .route("/whatsapp/connect", post(whatsapp_admin::handle_connect))
+        .route(
+            "/whatsapp/verify-connection",
+            post(whatsapp_admin::handle_verify_connection),
+        )
+        .route(
+            "/whatsapp/generate-webhook-token",
+            post(whatsapp_admin::handle_generate_webhook_token),
+        )
+        .route(
+            "/whatsapp/templates-status",
+            post(whatsapp_admin::handle_templates_status),
+        )
+        .route("/whatsapp/test", post(whatsapp_admin::handle_test))
         // User- and project-member-authenticated routes (#13924).
         .route(
             "/smtp-config/aws-role-setup",
@@ -3095,6 +3120,25 @@ fn telegram_client_for_state(state: &NotificationRouterState) -> TelegramClient 
         .as_deref()
         .cloned()
         .unwrap_or_default()
+}
+
+/// `GET /server-aws-identity?region=` (Node's `ServerAwsIdentity` route): which AWS identity
+/// this server signs in as, for the Admin Dashboard's Amazon SES card. Master admins only, and
+/// never a key: the answer names the server's AWS account and role, and asking it runs the
+/// server's own sign-in.
+async fn handle_server_aws_identity(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let region =
+        crate::server_aws_identity::read_identity_region(query.get("region").map(String::as_str));
+    let answer = state.server_aws_identity.check(region.as_deref()).await;
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 /// `POST /telegram/connect` (Master Admin, `#14451` Finding 2):

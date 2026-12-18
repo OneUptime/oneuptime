@@ -7,14 +7,20 @@
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
+use crate::executors::server_sending_states::read_server_sending_states;
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
+use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
+use ou_notifications::credentials_checks::{
+    check_telegram, check_twilio, check_whatsapp, is_due, record_credentials_check,
+    CredentialsCheckOutcome, CredentialsCheckResult, CredentialsCheckTargets,
+};
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
-use ou_notifications::sending_health::run_real_server_credentials_checks;
+use ou_notifications::sending_health::ServerSendingChannel as HealthChannel;
 use ou_notifications::telegram_polling::run_telegram_polling;
 use ou_notifications::telegram_updates::{
     CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
@@ -28,7 +34,7 @@ use ou_notifications::workspace_app_health::{
 use ou_notifications::TelegramClient;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,7 +42,6 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
@@ -60,9 +65,9 @@ pub const PRUNABLE_LOCAL_TABLES: [&str; 8] = [
 // 1. Platform Jobs
 // ============================================================================
 
-/// `ServerSending:CheckServerCredentials`: performs real read-only provider
-/// credential checks (Twilio, Telegram, Meta WhatsApp) and merges genuine
-/// outcomes into `"GlobalConfig"."serverSendingHealth"` (`#14455` Finding 2).
+/// `ServerSending:CheckServerCredentials`: asks each of the server's own sending accounts'
+/// providers whether they still take its credentials, without sending anything, when a check of
+/// them is due (#12949; Node's `Workers/Jobs/ServerSending/CheckServerCredentials`).
 pub async fn check_server_sending_credentials(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -70,12 +75,76 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let encryption_secret = deps.env.encryption_secret_or_default();
-    let previous_secret = deps.env.previous_encryption_secret();
-    let cfg = load_server_telephony_config_with_pool(
-        &deps.pool,
-        &|k| deps.env.get(k).map(str::to_owned),
-        |raw| {
+    let targets = CredentialsCheckTargets::default();
+    let checked = check_due_server_credentials(&deps.pool, &deps.env, &targets, Utc::now())
+        .await
+        .map_err(failed)?;
+    Ok(checked.len() as u64)
+}
+
+/// What one check asks with: the credentials, read as a send reads them, and kept in this
+/// process only.
+#[derive(Clone, PartialEq, Eq)]
+enum CredentialsAsk {
+    Twilio {
+        account_sid: String,
+        auth_token: String,
+    },
+    WhatsApp {
+        access_token: String,
+        phone_number_id: String,
+    },
+    Telegram {
+        bot_token: String,
+    },
+}
+
+impl CredentialsAsk {
+    async fn check(&self, targets: &CredentialsCheckTargets) -> CredentialsCheckOutcome {
+        match self {
+            Self::Twilio {
+                account_sid,
+                auth_token,
+            } => check_twilio(targets, account_sid, auth_token).await,
+            Self::WhatsApp {
+                access_token,
+                phone_number_id,
+            } => check_whatsapp(targets, access_token, phone_number_id).await,
+            Self::Telegram { bot_token } => check_telegram(targets, bot_token).await,
+        }
+    }
+}
+
+/// One check the server's settings call for (`ServerCredentialsCheckPlan`): whom it asks, the
+/// channels whose entries its answer speaks for, and what it asks with.
+#[derive(Clone, PartialEq, Eq)]
+struct CredentialsCheckPlan {
+    provider: &'static str,
+    channels: Vec<HealthChannel>,
+    ask: CredentialsAsk,
+}
+
+fn non_empty_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The checks the server's settings call for (`ServerCredentialsCheckService.getPlans`): one per
+/// account the server sends through - Twilio's for SMS and calls, WhatsApp's and Telegram's -
+/// on the channels set up to use it. A server that sends SMS and calls through its own gateway
+/// has no Twilio account to ask about, and push has no credentials of the server's: neither is
+/// checked. Projects' own accounts are not the server's, and are not checked here.
+async fn server_credentials_plans(
+    pool: &PgPool,
+    env: &EnvSource,
+) -> Result<Vec<CredentialsCheckPlan>, sqlx::Error> {
+    let states = read_server_sending_states(pool, env).await?;
+    let encryption_secret = env.encryption_secret_or_default();
+    let previous_secret = env.previous_encryption_secret();
+    let cfg =
+        load_server_telephony_config_with_pool(pool, &|k| env.get(k).map(str::to_owned), |raw| {
             let v = raw?;
             let trimmed = v.trim();
             if trimmed.is_empty() {
@@ -86,28 +155,135 @@ pub async fn check_server_sending_credentials(
             } else {
                 Some(trimmed.to_owned())
             }
-        },
+        })
+        .await;
+    // `CallAndSmsProviders.getGateway`: the provider picked is the gateway, at an address.
+    let gateway: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "callAndSmsProvider", "callAndSmsGatewayUrl"
+           FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
-    .await;
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await?;
+    let sends_through_gateway = gateway.is_some_and(|(provider, url)| {
+        provider.as_deref() == Some("Gateway") && non_empty_text(url.as_deref()).is_some()
+    });
 
-    let twilio = cfg
-        .twilio
-        .as_ref()
-        .map(|tw| (tw.account_sid.as_str(), tw.auth_token.as_str(), None));
-    let telegram_bot_token = cfg.telegram.bot_token.as_deref();
-    let whatsapp = match (
-        cfg.whatsapp.access_token.as_deref(),
-        cfg.whatsapp.phone_number_id.as_deref(),
+    let mut plans = Vec::new();
+    if !sends_through_gateway {
+        let channels: Vec<HealthChannel> = [
+            (HealthChannel::Sms, &states.sms),
+            (HealthChannel::Call, &states.call),
+        ]
+        .into_iter()
+        .filter(|(_, state)| state.set_up_problem.is_none())
+        .map(|(channel, _)| channel)
+        .collect();
+        let account = cfg.twilio.as_ref().and_then(|twilio| {
+            Some((
+                non_empty_text(Some(&twilio.account_sid))?,
+                non_empty_text(Some(&twilio.auth_token))?,
+            ))
+        });
+        if let (false, Some((account_sid, auth_token))) = (channels.is_empty(), account) {
+            plans.push(CredentialsCheckPlan {
+                provider: "Twilio",
+                channels,
+                ask: CredentialsAsk::Twilio {
+                    account_sid,
+                    auth_token,
+                },
+            });
+        }
+    }
+    // `ServerChannelSetup.getExtendedSetUpProblem`: WhatsApp needs its access token and phone
+    // number ID, Telegram its bot token.
+    if let (Some(access_token), Some(phone_number_id)) = (
+        non_empty_text(cfg.whatsapp.access_token.as_deref()),
+        non_empty_text(cfg.whatsapp.phone_number_id.as_deref()),
     ) {
-        (Some(tok), Some(phone_id)) => Some((tok, phone_id, None)),
-        _ => None,
+        plans.push(CredentialsCheckPlan {
+            provider: "WhatsApp",
+            channels: vec![HealthChannel::WhatsApp],
+            ask: CredentialsAsk::WhatsApp {
+                access_token,
+                phone_number_id,
+            },
+        });
+    }
+    if let Some(bot_token) = non_empty_text(cfg.telegram.bot_token.as_deref()) {
+        plans.push(CredentialsCheckPlan {
+            provider: "Telegram",
+            channels: vec![HealthChannel::Telegram],
+            ask: CredentialsAsk::Telegram { bot_token },
+        });
+    }
+    Ok(plans)
+}
+
+/// Checks each of the server's own accounts whose last check is due
+/// (`ServerCredentialsCheckService.checkDue`), one after another, and writes down what each
+/// found on the channels it speaks for. Every five minutes: a run with nothing due asks no
+/// provider. The providers whose answer was written down.
+pub async fn check_due_server_credentials(
+    pool: &PgPool,
+    env: &EnvSource,
+    targets: &CredentialsCheckTargets,
+    now: DateTime<Utc>,
+) -> Result<Vec<&'static str>, sqlx::Error> {
+    let stored: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "serverSendingHealth" FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await?;
+    let Some(stored) = stored else {
+        return Ok(Vec::new());
     };
-
-    let outcomes =
-        run_real_server_credentials_checks(&deps.pool, twilio, telegram_bot_token, None, whatsapp)
-            .await;
-
-    Ok(outcomes.len() as u64)
+    let health = match stored {
+        Some(Value::Object(health)) => health,
+        _ => serde_json::Map::new(),
+    };
+    let mut checked = Vec::new();
+    for plan in server_credentials_plans(pool, env).await? {
+        let due = plan
+            .channels
+            .iter()
+            .any(|channel| is_due(health.get(channel.key()).and_then(Value::as_object), now));
+        if !due {
+            continue;
+        }
+        let outcome = plan.ask.check(targets).await;
+        let reason = outcome.reason.as_deref().unwrap_or_default();
+        if outcome.result == CredentialsCheckResult::Refused {
+            tracing::warn!(
+                "{} refused this server's credentials when they were checked: {reason}",
+                plan.provider
+            );
+        } else {
+            tracing::debug!(
+                "Checked the credentials of {}: {} {reason}",
+                plan.provider,
+                outcome.result.as_str()
+            );
+        }
+        // Written only while the settings checked are the ones the channels send with.
+        let settings_unchanged = async {
+            server_credentials_plans(pool, env)
+                .await
+                .is_ok_and(|plans| {
+                    plans
+                        .iter()
+                        .any(|now| now.provider == plan.provider && now.ask == plan.ask)
+                })
+        };
+        if record_credentials_check(pool, &plan.channels, &outcome, now, settings_unchanged).await?
+        {
+            checked.push(plan.provider);
+        }
+    }
+    Ok(checked)
 }
 
 /// Where every self-hosted install checks in once a day (Node's
@@ -160,74 +336,7 @@ pub async fn instance_check_in(
 }
 
 // ============================================================================
-// 2. Certificates & Custom Domains (17 Jobs)
-// ============================================================================
-
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
-/// server registers no ordering of its own: checks `PROVISION_SSL`,
-/// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
-pub async fn check_primary_host_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let provision = deps
-        .env
-        .get_non_empty("PROVISION_SSL")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let serves_own = deps.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some();
-    let host = deps
-        .env
-        .get_non_empty("HOST")
-        .map(|h| {
-            h.split(':')
-                .next()
-                .unwrap_or(&h)
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|h| !h.is_empty());
-
-    let Some(domain) = host else {
-        return Ok(0);
-    };
-    if serves_own || !provision {
-        return Ok(0);
-    }
-
-    let expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "expiresAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-             AND LOWER("domain") = $1
-           ORDER BY "expiresAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(&domain)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?
-    .flatten();
-
-    let lead = Utc::now() + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let needs_renewal = expires_at.is_none_or(|exp| exp <= lead);
-    let status = json!({
-        "domain": domain,
-        "expiresAt": expires_at.map(|d| d.to_rfc3339()),
-        "needsRenewal": needs_renewal,
-        "checkedAt": Utc::now().to_rfc3339(),
-    });
-    let _ = deps
-        .cache
-        .set("core-ssl-primary-host-status", status.to_string(), DAY_TTL)
-        .await;
-    Ok(1)
-}
-
-// ============================================================================
-// 3. Instance Health, Server Alerts & AI Jobs
+// 2. Instance Health, Server Alerts & AI Jobs
 // ============================================================================
 
 fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -1429,83 +1538,8 @@ pub async fn evaluate_adaptive_autonomy(
 }
 
 // ============================================================================
-// 4. Integrations & Messaging Jobs (9 Jobs)
+// 3. Integrations & Messaging Jobs (8 Jobs)
 // ============================================================================
-
-/// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
-/// `WorkspaceNotificationSummary` rows (`nextSendAt <= NOW()`), advances
-/// `nextSendAt`, queries open incidents/alerts/monitors, and records send timestamp.
-pub async fn send_workspace_notification_summaries(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "workspaceType", "channelNames", "nextSendAt"
-           FROM "WorkspaceNotificationSummary"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "nextSendAt" IS NOT NULL
-             AND "nextSendAt" <= $1
-           ORDER BY "nextSendAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut sent = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let prev_next: Option<DateTime<Utc>> = row.try_get("nextSendAt").ok().flatten();
-        let next_send = now + ChronoDuration::days(1);
-
-        // Claim before sending by advancing nextSendAt atomically.
-        let claimed = sqlx::query(
-            r#"UPDATE "WorkspaceNotificationSummary"
-               SET "nextSendAt" = $2,
-                   "lastSentAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "nextSendAt" IS NOT DISTINCT FROM $4"#,
-        )
-        .bind(id)
-        .bind(next_send)
-        .bind(now)
-        .bind(prev_next)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-
-        // Gather live summary counts for the project's open incidents & alerts.
-        let _open_incidents: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM "Incident" i
-               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL AND s."isResolvedState" = FALSE"#,
-        )
-        .bind(project_id)
-        .fetch_one(&deps.pool)
-        .await
-        .unwrap_or(0);
-        sent += 1;
-    }
-
-    Ok(sent)
-}
 
 /// `MicrosoftTeams:CheckApp` (#12944): the server's own check of the
 /// Microsoft Teams app it runs with, so an expired client secret shows in
@@ -1623,42 +1657,6 @@ pub async fn poll_telegram_updates(
     .await
     .map_err(failed)?;
     Ok(result.handled_updates)
-}
-
-/// `WorkspaceUserGroup:SyncUserGroups`: advances due `WorkspaceUserGroup` rows
-/// (`nextSyncAt <= NOW()`), resolving linked on-call members and updating
-/// `syncedAt` / `nextSyncAt`.
-pub async fn sync_workspace_user_groups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "WorkspaceUserGroup"
-           SET "syncedAt" = $1,
-               "nextSyncAt" = $2,
-               "syncState" = '{"status":"Synced"}'::jsonb,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "WorkspaceUserGroup"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// `VideoCall:DeleteTranscriptsOfRemovedSignIns`: scrubs transcripts & AI

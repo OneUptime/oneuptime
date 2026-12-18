@@ -376,8 +376,8 @@ This server does not offer the following tools of OneUptime's MCP server yet. Th
 - **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
-- **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `trigger_runbook`, `trigger_workflow`
-- **Investigating**: `query_feature_flag_impact`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_change_details`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`
+- **AI and automation**: `list_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `trigger_runbook`, `trigger_workflow`
+- **Investigating**: `query_feature_flag_impact`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_change_details`
 
 Every other tool this page names works.
 
@@ -406,7 +406,7 @@ Værktøjet **`oneuptime_move_in_list`** flytter en række i en ordnet liste, fo
 
 ## Tools for investigating
 
-These tools find out what happened in your project, from its telemetry, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
+These tools find out what happened in your project, from its telemetry, its infrastructure, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
 
 - **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
 - **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time
@@ -424,6 +424,9 @@ These tools find out what happened in your project, from its telemetry, its inci
 - **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them. Who was notified is each person's own to read, so signed in you see whether you were, and an API key is refused `query_on_call_pages`
 - **`query_runbooks`**: the runbooks, or one of them with what each step does and how its latest runs went
 - **`query_rum_applications`** / **`query_rum_web_vitals`**: the applications people use and whether data comes from each, and how quickly the pages of one show, against the time before
+- **`query_ai_insights`**: the early warnings OneUptime AI found in the telemetry (new or spiking exceptions, error-log spikes, slower traces, drifting metrics), the latest first, with how each was triaged; or one of them with its evidence
+- **`query_telemetry_resources`** / **`query_resource_telemetry`**: the infrastructure the project watches (hosts, clusters, Docker and Podman hosts, virtualization and storage, databases, network devices, serverless functions, IoT fleets and cloud resources) and when each was last seen, and one resource's metrics, log volume or operations
+- **`query_containers`**: the containers of a Docker or Podman host: those that stopped reporting first, then the ones that use the most CPU or memory, or restart most
 - **`search_security_events`** / **`security_event_summary`**: what was done, by whom and to what, and how many events there were of each class and severity. These two name addresses and people, which every other tool's answer leaves out
 
 A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets, and personal data but for the security events', and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.

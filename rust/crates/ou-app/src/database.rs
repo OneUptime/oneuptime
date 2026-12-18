@@ -45,9 +45,16 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
+use ou_domain_incidents::policy_runs::undelivered_level::{
+    UndeliveredLevels, UndeliveredLevelsRelay,
+};
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
     validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
@@ -1176,7 +1183,12 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
 /// resource retention validation hooks via `register_additional` (`#14435` / `#14439`).
 pub fn register_telemetry_validation_hooks(
     registry: &mut PgHookRegistry,
+    pool: Option<PgPool>,
 ) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "TelemetryIngestionTeamLabelBudget",
+        Arc::new(TeamLabelBudgetHooks::new(pool)),
+    )?;
     registry.register_additional(
         "LogScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),
@@ -1230,8 +1242,20 @@ pub fn register_model_hooks(
         ProjectBillingConfig::default(),
         (keys::DEFAULT_ENCRYPTION_SECRET, None),
         MonitorPlanCheck::off(),
-        &ProjectLlmRelay::new(),
+        &HookRelays::default(),
     )
+}
+
+/// What the incidents' and on-call models' hooks reach that is built after them: the app puts
+/// each here once it has it.
+#[derive(Debug, Clone, Default)]
+struct HookRelays {
+    /// The project's AI service.
+    project_llm: ProjectLlmRelay,
+    /// What tells a change of who is on call at once.
+    schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered.
+    undelivered_levels: UndeliveredLevelsRelay,
 }
 
 fn register_model_hooks_inner(
@@ -1241,7 +1265,7 @@ fn register_model_hooks_inner(
     project_billing: ProjectBillingConfig,
     (encryption_secret, previous_encryption_secret): (&str, Option<String>),
     monitor_plans: MonitorPlanCheck,
-    project_llm: &ProjectLlmRelay,
+    relays: &HookRelays,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
@@ -1249,7 +1273,9 @@ fn register_model_hooks_inner(
         .with_workspace_messaging(deps.workspace_messaging.clone())
         .with_previous_encryption_secret(previous_encryption_secret)
         .with_dashboard_url(deps.dashboard_url.clone())
-        .with_project_llm(project_llm.clone());
+        .with_project_llm(relays.project_llm.clone())
+        .with_schedule_change_teller(relays.schedule_change_teller.clone())
+        .with_undelivered_levels(relays.undelivered_levels.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1295,7 +1321,7 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
-    register_telemetry_validation_hooks(registry)?;
+    register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
@@ -1304,16 +1330,26 @@ fn register_model_hooks_inner(
 /// What the model hooks need beside the service, read from `env` and taken
 /// from `datastores` once, as Node reads its settings when it starts:
 /// whether the server bills its projects (`BILLING_ENABLED`), the app's pool
-/// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), and
-/// the relay the hooks announce access changes through, which the
-/// composition fills with its session checks' resolver
-/// ([`AppDatabase::access_changes`]).
+/// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), what
+/// a source map (`SOURCE_MAP_*`) and a project on the Free plan
+/// (`ALLOWED_*_IN_FREE_PLAN`) are held to, and the relay the hooks announce
+/// access changes through, which the composition fills with its session
+/// checks' resolver ([`AppDatabase::access_changes`]).
 pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
+    let mut warnings = Vec::new();
+    let free_plan = ou_config::FreePlanLimits::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    // The source map upload routes say what is wrong with these settings.
+    let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
     ModelHookDeps::new()
         .with_billing_enabled(crate::billing_enabled(env))
         .with_postgres(datastores.postgres.clone())
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
+        .with_source_map_limits(source_map_limits)
+        .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
@@ -1366,7 +1402,7 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
-    project_llm: ProjectLlmRelay,
+    relays: HookRelays,
 }
 
 impl AppDatabase {
@@ -1425,7 +1461,7 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        let project_llm = ProjectLlmRelay::new();
+        let relays = HookRelays::default();
         register_model_hooks_inner(
             &mut hooks,
             &deps,
@@ -1433,7 +1469,7 @@ impl AppDatabase {
             project_billing,
             (&encryption_secret, previous_encryption_secret.clone()),
             MonitorPlanCheck::from_env(env, billing_enabled),
-            &project_llm,
+            &relays,
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
@@ -1547,7 +1583,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
-            project_llm,
+            relays,
         })
     }
 
@@ -1614,7 +1650,19 @@ impl AppDatabase {
     /// Hands the project's AI service to the model hooks: a new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
-        self.project_llm.set(llm);
+        self.relays.project_llm.set(llm);
+    }
+
+    /// Hands what tells a change of who is on call to the model hooks: a user override's write
+    /// tells through it at once whoever it puts on call.
+    pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
+        self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// Hands what moves an on-call run on from a level whose every page was reported
+    /// undelivered to the model hooks, which ask it as a page's notification fails.
+    pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
+        self.relays.undelivered_levels.fill(levels);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

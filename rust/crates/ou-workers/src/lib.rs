@@ -13,6 +13,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
 pub mod job_failures;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
@@ -24,11 +25,13 @@ mod pg_queue;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
+pub mod rotation;
 pub mod run_history;
 pub mod scheduled_job_records;
 pub mod self_heartbeat;
 pub mod update_check;
 pub mod user_notifications;
+pub mod workspace_summary;
 
 /// The executors of the catalog's jobs, organized by domain under
 /// `src/executors/<domain>.rs`, each registering the jobs it runs in
@@ -36,6 +39,7 @@ pub mod user_notifications;
 /// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
 /// run, whatever is registered for it.
 pub mod executors {
+    pub mod ai_agent_status;
     pub mod ai_and_platform;
     pub mod code_fix_queue;
     pub mod credentials_at_rest;
@@ -73,6 +77,8 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_summaries;
+    pub mod workspace_user_groups;
 }
 
 pub use crate::backlog::{

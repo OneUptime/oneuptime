@@ -318,6 +318,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "TableView",
             "TeamMember",
             "TeamPermission",
+            "User",
             "VideoCallConnection",
             "XcpNgConnection",
         ]

@@ -14,23 +14,29 @@
 //!
 //! Secrets never leave a connector: not in an error, a check or a log line ([`redaction`]).
 
+pub mod aws_security_hub;
 pub mod catalog;
 pub mod crowdstrike_falcon;
+pub mod elastic_security;
+mod google;
+pub mod google_workspace;
 mod microsoft;
 pub mod microsoft_defender_xdr;
+pub mod microsoft_entra_id;
 pub mod microsoft_sentinel;
 pub mod okta;
 mod ordered_read;
 pub mod redaction;
 pub mod response_http;
 pub mod settings;
+pub mod splunk;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod transport;
 mod types;
 
 pub use catalog::{ConnectorDefinition, Provider};
-pub use transport::{ConnectorTransport, HttpRequest, HttpResponse, TransportError};
+pub use transport::{ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError};
 pub use types::*;
 
 use std::sync::Arc;
@@ -42,7 +48,12 @@ pub const fn is_read_by_this_server(provider: Provider) -> bool {
         provider,
         Provider::OktaSystemLog
             | Provider::CrowdStrikeFalcon
+            | Provider::SplunkEnterpriseSecurity
+            | Provider::ElasticSecurity
+            | Provider::AwsSecurityHub
+            | Provider::GoogleWorkspace
             | Provider::MicrosoftDefenderXdr
+            | Provider::MicrosoftEntraId
             | Provider::MicrosoftSentinel
     )
 }
@@ -62,9 +73,18 @@ pub fn connector(
         Provider::CrowdStrikeFalcon => {
             Arc::new(crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport))
         }
+        Provider::SplunkEnterpriseSecurity => Arc::new(splunk::SplunkConnector::new(transport)),
+        Provider::ElasticSecurity => {
+            Arc::new(elastic_security::ElasticSecurityConnector::new(transport))
+        }
+        Provider::AwsSecurityHub => Arc::new(aws_security_hub::AwsSecurityHubConnector::new(transport)),
+        Provider::GoogleWorkspace => Arc::new(google_workspace::GoogleWorkspaceConnector::new(transport)),
         Provider::MicrosoftDefenderXdr => Arc::new(
             microsoft_defender_xdr::MicrosoftDefenderXdrConnector::new(transport),
         ),
+        Provider::MicrosoftEntraId => {
+            Arc::new(microsoft_entra_id::MicrosoftEntraIdConnector::new(transport))
+        }
         Provider::MicrosoftSentinel => {
             Arc::new(microsoft_sentinel::MicrosoftSentinelConnector::new(transport))
         }

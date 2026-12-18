@@ -118,11 +118,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
-    partial(
-        "AIAgent:UpdateConnectionStatus",
-        14464,
-        "Flips agents connected or disconnected, but tells no owner, and does not allow for gaps in receiving as Node did.",
-    ),
     not_run(
         "AIAgent:VerifyFixesInProduction",
         14464,
@@ -139,11 +134,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
-        "AutoRemediation:SettleStrandedSuggestions",
-        14507,
-        "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Settles verifications from execution only; no rollback on failure, no GitOps fix on success, and no telemetry or SLO recovery check.",
@@ -155,12 +145,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:CleanupStaleResources",
-        14468,
-        "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
+        14927,
+        "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
-        14468,
+        14927,
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
@@ -170,17 +160,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "CloudConnection:Read",
-        14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
+        14927,
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
-        14468,
+        14928,
         "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
     ),
     not_run(
         "CloudStream:ReadEventHubs",
-        14468,
+        14928,
         "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
     ),
     not_run(
@@ -388,11 +378,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
-    not_run(
-        "Marketplace:VercelBilling",
-        14512,
-        "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
-    ),
     partial(
         "Measurement:Backfill",
         14513,
@@ -449,11 +434,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
-        "OnCallDutyPolicy:WeeklyReadinessDigest",
-        14513,
-        "Tells owners only about responders with no verified contact method; Node also reported partly ready responders, non-members and undelivered methods.",
-    ),
-    partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
         "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
@@ -477,11 +457,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Probe:NotifyMajorReleaseBehind",
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
-    partial(
-        "ScheduledMaintenance:RefreshExternalCalendars",
-        14514,
-        "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
     ),
     partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
@@ -581,12 +556,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR and Microsoft Sentinel only; a poll of Microsoft Entra ID, Splunk, Elastic Security, AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub and Google Workspace only; a poll of Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR or Microsoft Sentinel connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub or Google Workspace connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -636,7 +611,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerSending:CheckServerCredentials",
         14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
+        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
     ),
     partial(
         "Slo:EvaluateSlos",
@@ -654,11 +629,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
     ),
     partial(
-        "TelemetryUsage:PublishTelemetryUsageMetrics",
-        14517,
-        "Posts per-project estimates for logs, traces and metrics; Node posted usage per resource from the ingest counters.",
-    ),
-    partial(
         "ThreatIntel:MatchThreatIntelIndicators",
         14511,
         "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
@@ -669,16 +639,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
     partial(
-        "ToolImport:RunToolImport",
-        14473,
-        "Reads PagerDuty, Opsgenie, incident.io, Splunk On-Call and Grafana OnCall only; Node also read UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
-    ),
-    partial(
-        "UserOnCallLogTimeline:SettleStuckNotifications",
-        14513,
-        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
-    ),
-    partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",
         14510,
         "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",
@@ -687,16 +647,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "VideoCall:GetIncidentCallTranscripts",
         14510,
         "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
-    ),
-    partial(
-        "WorkspaceNotificationSummary:SendSummary",
-        14510,
-        "Posts a count of incidents and alerts; Node built the summary its type, items and filters asked for, on its schedule, to Slack and Teams channels.",
-    ),
-    partial(
-        "WorkspaceUserGroup:SyncUserGroups",
-        14510,
-        "Syncs Slack user groups only; Teams tags are not synced, empty groups are not deleted, and its sync state is not in Node's shape.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",

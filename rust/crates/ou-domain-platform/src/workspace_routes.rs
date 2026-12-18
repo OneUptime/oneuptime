@@ -1,7 +1,8 @@
 //! The Dashboard's workspace routes beside the CRUD of the workspace models
 //! (#14411), as Node's `WorkspaceChannelLinkAPI`, `WorkspaceNotificationRuleAPI`,
 //! `WorkspaceNotificationSummaryAPI`, `WorkspaceAskToConnectAPI`,
-//! `WorkspaceChannelMembersAPI` and `WorkspaceUserGroupAPI` served them:
+//! and `WorkspaceChannelMembersAPI` served them (the on-call schedules' user
+//! groups are [`crate::workspace_user_group_routes`]'s):
 //!
 //! - `GET /workspace-channel-link/:recordType/:recordId`: the links behind
 //!   a record's "Open in Slack", "Open in Microsoft Teams", "Open in
@@ -12,13 +13,14 @@
 //!   project has, how many connected their Slack or Microsoft Teams
 //!   account, and how the last ask of them all went (`WorkspaceAskToConnect`);
 //! - `POST /workspace-ask-to-connect/:workspaceType`: asks every member who
-//!   has not connected to connect, by a direct message from the bot.
+//!   has not connected to connect, by a direct message from the bot;
+//! - `POST /workspace-notification-summary/test/:id` ("Send Test Now"):
+//!   posts a summary in its channels at once ([`SummarySender`]).
 //!
 //! The rest of these routes are not served yet. Each refuses first as
 //! Node's route refuses a caller it would not let through, then says it is
-//! not served ([`crate::unserved`]): testing a rule or a summary, who is in
-//! a record's channels and adding people to them, and the on-call
-//! schedules' user groups in Slack and Microsoft Teams.
+//! not served ([`crate::unserved`]): testing a rule, and who is in a
+//! record's channels and adding people to them.
 
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
@@ -27,6 +29,7 @@ use crate::unserved::{first_refusal, refusing, Check, Envelope, Permissions, Uns
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::Router;
@@ -35,7 +38,9 @@ use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, PlanType};
 use ou_notifications::teams::MicrosoftTeamsCloud;
 use ou_notifications::workspace_ask_to_connect::{AskError, AskWorkspace, WorkspaceAskToConnect};
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_wire::ExceptionCode;
+use ou_workers::workspace_summary::{SummarySendError, SummarySender};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -61,7 +66,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/workspace-notification-summary/test/{workspaceNotificationSummaryId}",
-            refusing(MethodFilter::POST, &SUMMARY_TEST),
+            post(summary_test),
         )
         .route(
             "/workspace-ask-to-connect/{workspaceType}",
@@ -74,26 +79,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/workspace-channel-members/{recordType}/{recordId}/add",
             post(channel_members_add),
-        )
-        .route(
-            "/workspace-user-group/schedule/{scheduleId}",
-            refusing(MethodFilter::GET, &USER_GROUPS_OF_SCHEDULE),
-        )
-        .route(
-            "/workspace-user-group/available",
-            refusing(MethodFilter::GET, &USER_GROUPS_AVAILABLE),
-        )
-        .route(
-            "/workspace-user-group/connect",
-            refusing(MethodFilter::POST, &USER_GROUP_CHANGE),
-        )
-        .route(
-            "/workspace-user-group/disconnect",
-            refusing(MethodFilter::POST, &USER_GROUP_CHANGE),
-        )
-        .route(
-            "/workspace-user-group/sync/{workspaceUserGroupId}",
-            refusing(MethodFilter::POST, &USER_GROUP_CHANGE),
         )
 }
 
@@ -1088,11 +1073,12 @@ async fn ask_to_connect_start(
         Arc::clone(&state.workspace_cache),
         Arc::clone(&state.workspace_lock_cache),
     )
-    .with_dashboard_url(Some(format!(
-        "{}://{}/dashboard",
-        state.config.http_protocol.trim_end_matches("://"),
-        state.config.host.trim().trim_end_matches('/')
-    )));
+    .with_dashboard_url(Some(dashboard_address(&state)));
+    // The installation's own name, when it goes by one.
+    let asker = match &state.workspace_user_groups {
+        Some(engine) => asker.with_product_name(engine.product_name().await),
+        None => asker,
+    };
     // The run goes on after the answer: its handle is let go.
     match asker.start(project_id, workspace, user_id).await {
         Ok((status, _run)) => no_cache_json(status.to_json()),
@@ -1465,20 +1451,160 @@ async fn channel_members_add(
 }
 
 // ============================================================================
+// POST /workspace-notification-summary/test/:id
+// ============================================================================
+
+/// `TestSendAccess.assertMaySendTest` of a summary, before the summary is
+/// read: a member, on a credential that may make changes, on the plan
+/// summaries are sold on, who could create one.
+static SUMMARY_TEST_CHECKS: &[Check] = &[
+    Check::Member,
+    Check::CanWrite,
+    Check::OnPlan(PlanType::Growth),
+    Check::CanCreate("WorkspaceNotificationSummary", TEST_NOTIFICATION_REFUSED),
+];
+
+/// `CommonAPI.assertResourceBelongsToProject`'s refusal: the record is of
+/// another project, or there is none.
+const NOT_OF_PROJECT: &str = "You are not authorized to access this project's data.";
+
+/// Who sends a test, and the record tested, read with the caller's own
+/// permissions in the one project they are a member of
+/// (`TestSendAccess.assertMaySendTest`'s last step): one of another project
+/// and one that does not exist are answered alike.
+struct TestSend<'a> {
+    pool: &'a PgPool,
+    record_id: Uuid,
+    /// The person sending the test, for its Notification Logs.
+    user_id: Option<Uuid>,
+}
+
+async fn read_tested_record<'a>(
+    state: &'a PlatformDomainState,
+    headers: &RequestHeaders,
+    table_name: &'static str,
+    record_id: &str,
+) -> Result<TestSend<'a>, Response> {
+    let not_of_project = || thrown(ExceptionCode::NotAuthorizedException, NOT_OF_PROJECT);
+    let props = headers
+        .props()
+        .map_err(IntoResponse::into_response)?
+        .clone();
+    let id_of = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let (Some(pool), Some(table), Some(project_id), true) = (
+        state.store.pg_pool(),
+        find_table(table_name),
+        id_of(props.tenant_id.as_deref()),
+        is_object_id(record_id),
+    ) else {
+        return Err(not_of_project());
+    };
+    let Some(record_id) = id_of(Some(record_id)) else {
+        return Err(not_of_project());
+    };
+    let select = Map::from_iter([("projectId".to_string(), Value::Bool(true))]);
+    let record = dashboard_pg_service(pool, state)
+        .find_one_by_id(table, record_id, Some(&select), &props)
+        .await
+        .map_err(|err| thrown(err.exception_code(), err.to_string()))?;
+    let of_project = record
+        .as_ref()
+        .and_then(|row| row.get("projectId"))
+        .and_then(ou_db_pg::relation_id::read);
+    if id_of(of_project.as_deref()) != Some(project_id) {
+        return Err(not_of_project());
+    }
+    Ok(TestSend {
+        pool,
+        record_id,
+        user_id: id_of(props.user_id.as_deref()),
+    })
+}
+
+/// What posts as projects' bots: the server's, else one of the store's database.
+fn bot_posts(state: &PlatformDomainState, pool: &PgPool) -> WorkspaceBotPosts {
+    state.workspace_bot_posts.clone().unwrap_or_else(|| {
+        WorkspaceBotPosts::new(pool.clone(), Arc::new(dashboard_pg_service(pool, state)))
+    })
+}
+
+/// The Dashboard's address, `<protocol>://<host>/dashboard`.
+fn dashboard_address(state: &PlatformDomainState) -> String {
+    format!(
+        "{}://{}/dashboard",
+        state.config.http_protocol.trim_end_matches("://"),
+        state.config.host.trim().trim_end_matches('/')
+    )
+}
+
+/// "Send Test Now" of a summary (`testSummary`): posts it in its channels at
+/// once, and answers nothing more. A test a channel did not get is a 400
+/// whose message says so in English, and whose `channels` say what became of
+/// it in each channel - posted, or not with why - for the Dashboard to list
+/// in the reader's language.
+async fn summary_test(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(summary_id): Path<String>,
+) -> Response {
+    let no_params = HashMap::new();
+    if let Some(refused) = first_refusal(
+        SUMMARY_TEST_CHECKS,
+        Envelope::Thrown,
+        &state,
+        &headers,
+        &no_params,
+        &Value::Null,
+    )
+    .await
+    {
+        return refused;
+    }
+    let tested = match read_tested_record(
+        &state,
+        &headers,
+        "WorkspaceNotificationSummary",
+        &summary_id,
+    )
+    .await
+    {
+        Ok(tested) => tested,
+        Err(refused) => return refused,
+    };
+    let service = state
+        .hooked_service
+        .clone()
+        .unwrap_or_else(|| Arc::new(dashboard_pg_service(tested.pool, &state)));
+    let sender = SummarySender::new(
+        tested.pool.clone(),
+        service,
+        bot_posts(&state, tested.pool),
+        dashboard_address(&state),
+    );
+    match sender
+        .send_summary(tested.record_id, tested.user_id, true, chrono::Utc::now())
+        .await
+    {
+        Ok(_) => no_cache_json(json!({})),
+        Err(SummarySendError::TestNotPosted { message, channels }) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({ "message": message, "channels": channels })),
+        )
+            .into_response(),
+        Err(err @ (SummarySendError::NotFound | SummarySendError::NotSendable(_))) => {
+            thrown(ExceptionCode::BadDataException, err.to_string())
+        }
+        Err(SummarySendError::Failed(reason)) => PlatformError::Internal(reason).into_response(),
+    }
+}
+
+// ============================================================================
 // Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
 // ============================================================================
 
 /// `TestSendAccess`'s `TEST_NOTIFICATION_PERMISSION_MESSAGE`.
 const TEST_NOTIFICATION_REFUSED: &str =
     "You do not have permission to send test notifications in this project.";
-
-/// `WorkspaceUserGroupAPI`'s `USER_GROUP_PERMISSION_MESSAGE`.
-pub const USER_GROUP_PERMISSION_MESSAGE: &str =
-    "You do not have permission to change the user groups of this project's on-call schedules.";
-
-/// What the on-call user group routes are refused with here.
-pub const USER_GROUPS_NOT_SERVED: &str =
-    "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.";
 
 /// `POST /workspace-notification-rule/test/:id` ("Test Rule"):
 /// `TestSendAccess.assertMaySendTest` of a rule.
@@ -1490,49 +1616,6 @@ static RULE_TEST: Unserved = Unserved::thrown(
         Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
     ],
     "Testing a workspace notification rule is not served by this OneUptime server yet.",
-);
-
-/// `POST /workspace-notification-summary/test/:id` ("Send Test Now"):
-/// `TestSendAccess.assertMaySendTest` of a summary.
-static SUMMARY_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::Member,
-        Check::CanWrite,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceNotificationSummary", TEST_NOTIFICATION_REFUSED),
-    ],
-    "Testing a workspace summary is not served by this OneUptime server yet.",
-);
-
-/// `GET /workspace-user-group/schedule/:scheduleId`: a member of the
-/// project or one of its API keys.
-static USER_GROUPS_OF_SCHEDULE: Unserved =
-    Unserved::thrown(&[Check::SignedIn, Check::Principal], USER_GROUPS_NOT_SERVED);
-
-/// `GET /workspace-user-group/available`: whoever could create a group, on
-/// the plan groups are sold on (`assertMayChange`).
-static USER_GROUPS_AVAILABLE: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Principal,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceUserGroup", USER_GROUP_PERMISSION_MESSAGE),
-    ],
-    USER_GROUPS_NOT_SERVED,
-);
-
-/// `POST /workspace-user-group/connect`, `/disconnect` and
-/// `/sync/:workspaceUserGroupId`: refused while On-Call is switched off,
-/// then as `/available`.
-static USER_GROUP_CHANGE: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::OnCall),
-        Check::Principal,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceUserGroup", USER_GROUP_PERMISSION_MESSAGE),
-    ],
-    USER_GROUPS_NOT_SERVED,
 );
 
 #[cfg(test)]

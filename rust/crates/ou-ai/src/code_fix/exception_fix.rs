@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
-use super::on_its_way::{is_on_its_way, lock_project, RunFacts};
+use super::on_its_way::{is_on_its_way, RunFacts};
 use crate::code_task::access::{table, Access};
 use crate::code_task::readiness::CodeFixReadiness;
 use crate::code_task::reads::Runs;
@@ -108,8 +108,9 @@ fn failed(error: sqlx::Error) -> DbError {
     ))
 }
 
-/// What a second task of the same exception and recipe is told (`CodeFixOnItsWay.getRefusal`).
-fn on_its_way_message(task_type: CodeFixTaskType) -> &'static str {
+/// What a second task of the same exception and recipe is told (`CodeFixOnItsWay.getRefusal`),
+/// here and by the hooks of `AIRun`.
+pub(crate) fn on_its_way_message(task_type: CodeFixTaskType) -> &'static str {
     match task_type {
         CodeFixTaskType::WriteRegressionTest => "OneUptime AI is already writing a regression test for this exception. Follow it in Code.",
         CodeFixTaskType::ImproveExceptionHandling => "OneUptime AI is already improving how this exception is handled. Follow it in Code.",
@@ -257,9 +258,10 @@ impl ExceptionFixes {
         }
 
         // The checks and the row are one step for the project: of two asked at the same
-        // moment, the second sees the first.
+        // moment, the second sees the first. A lock of the exceptions' own: the run is written
+        // through the model service, whose hooks take the project's fixes' lock themselves.
         let mut transaction = self.pool.begin().await.map_err(failed)?;
-        lock_project(&mut transaction, project_id)
+        lock_exception_fixes(&mut transaction, project_id)
             .await
             .map_err(failed)?;
         assert_not_on_its_way(&mut transaction, exception, task_type).await?;
@@ -398,6 +400,22 @@ impl ExceptionFixes {
             .collect::<Result<HashMap<_, _>, _>>()
             .map_err(failed)
     }
+}
+
+/// Holds the exception fixes of `project_id` still until `connection`'s transaction ends (the
+/// per-project mutex of `createCodeFixRunForException`): of two similar exceptions asked at the
+/// same moment, the second sees the first's run.
+async fn lock_exception_fixes(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "TelemetryExceptionService.createCodeFixRunForException:{project_id}"
+        ))
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 /// No task of the exception and the recipe is on its way (`validateNoActiveCodeFixRunExists`).

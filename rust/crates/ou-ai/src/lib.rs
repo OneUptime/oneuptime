@@ -15,6 +15,8 @@
 //!   model is given, each a note saying what it was, and a field held to its length.
 //! - `external_mcp_tools`: an external MCP server's tools as its row keeps them, and whether
 //!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
+//! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
+//!   the background jobs: a fix its run left undone is settled, saying why.
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
@@ -25,6 +27,8 @@
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
 //!   over them, and the AI models' hooks.
+//! - `command_switches`: whether a cluster's or a resource's own AI settings let OneUptime AI
+//!   run a command there, asked each time one is queued for its agent.
 //! - `import_query`: one query of an imported dashboard or alert rule converted to PromQL by
 //!   OneUptime AI, its answer checked and sent back once (Node's `ImportQueryConversion`).
 //! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
@@ -37,12 +41,14 @@ pub mod ai_rules;
 pub mod api;
 pub mod ask_ai;
 pub mod ask_ai_ratings;
+pub mod auto_remediation;
 pub mod billing;
 pub mod closed_loop;
 pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
 pub mod code_webhooks;
+mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
 pub mod external_mcp;
@@ -57,6 +63,7 @@ pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
 pub(crate) mod investigation_engine;
+pub mod investigation_fix;
 pub mod investigation_impact;
 pub mod investigation_references;
 pub mod investigation_report;
@@ -67,6 +74,7 @@ pub mod notifications;
 pub mod pipelines;
 pub mod project_llm_backend;
 pub mod prompt_text;
+pub mod provider_exchanges;
 pub mod provider_test;
 pub mod redaction;
 pub mod rejected_parameter;

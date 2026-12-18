@@ -44,6 +44,7 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
@@ -57,9 +58,6 @@ use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_p
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
 use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
-use ou_frontend_host::acme::{
-    AcmeOrderOptions, EnsureCertificateOutcome, DEFAULT_RENEWAL_LEAD_DAYS,
-};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -80,15 +78,11 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::video_calls::{
     fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
 };
-use ou_notifications::workspace_messaging::{
-    send_workspace_notification_summary, sync_microsoft_teams_reaction_notes,
-    sync_workspace_user_group,
-};
+use ou_notifications::workspace_messaging::sync_microsoft_teams_reaction_notes;
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -371,6 +365,9 @@ pub async fn start_with_auth(
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
     );
+    composition
+        .database
+        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -395,6 +392,7 @@ pub async fn start_with_auth(
             cache: Arc::clone(&cache),
         }),
     );
+    crate::remediation_jobs::register_executors(&mut executors, &deps);
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),
@@ -549,6 +547,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );
@@ -670,6 +671,12 @@ fn executor_deps_watching(
                 &composition.env,
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_license_source(Some(Arc::new(
+            crate::licensing::health::HealthLicense::new(
+                composition.database.licensing(),
+                crate::billing_enabled(&composition.env),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
@@ -691,6 +698,16 @@ fn executor_deps_watching(
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
+    // One engine for the on-call user groups, which keeps the Microsoft Teams
+    // tokens it reads between the job's runs.
+    let workspace_user_groups =
+        ou_workers::executors::workspace_user_groups::workspace_user_groups_of(&deps);
+    // And one poster as projects' bots, which keeps the Microsoft Teams bot's token.
+    let workspace_bot_posts =
+        ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
+    deps = deps
+        .with_workspace_user_groups(Arc::new(workspace_user_groups))
+        .with_workspace_bot_posts(workspace_bot_posts);
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -2469,46 +2486,35 @@ fn register_wave4_executors(
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 
-    // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
+    // 2. Teams reaction notes (#14450). Workspace summaries and on-call user groups
+    // are ou-workers' own executors'.
     let teams_cloud =
         MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
             .unwrap_or(MicrosoftTeamsCloud::Commercial);
     let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
         pool: pool.clone(),
         service,
-        slack: SlackClient::default(),
         teams: MicrosoftTeamsClient::new(teams_cloud, true),
     });
-    for job_name in [
-        "WorkspaceNotificationSummary:SendSummary",
-        "WorkspaceUserGroup:SyncUserGroups",
+    executors.register_job(
         "MicrosoftTeams:SyncReactionNotes",
-    ] {
-        executors.register_job(job_name, Arc::clone(&workspace_executor));
-    }
+        Arc::clone(&workspace_executor),
+    );
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
-    let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
-        pool: pool.clone(),
-        env: env.clone(),
-    });
+    let video_call_executor: Arc<dyn DomainJobExecutor> =
+        Arc::new(VideoCallJobExecutor { pool, env });
     for job_name in [
         "VideoCall:KeepVideoCallSignInsAlive",
         "VideoCall:GetIncidentCallTranscripts",
     ] {
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
-
-    // 4. ACME SSL primary host (#14444); the custom domains' certificate jobs are
-    // `crate::custom_domain_certificates`' (#14509).
-    let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
-    executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
 }
 
 struct WorkspaceMessagingJobExecutor {
     pool: PgPool,
     service: Arc<PgService>,
-    slack: SlackClient,
     teams: MicrosoftTeamsClient,
 }
 
@@ -2532,103 +2538,7 @@ impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
                 summary: format!("{} skipped: deadline exceeded", spec.name),
             });
         }
-        let now = Utc::now();
         let records_processed = match spec.name {
-            "WorkspaceNotificationSummary:SendSummary" => {
-                let ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceNotificationSummary"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND "nextSendAt" IS NOT NULL
-                         AND "nextSendAt" <= $1
-                       ORDER BY "nextSendAt" ASC
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut sent = 0u64;
-                for summary_id in ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    match send_workspace_notification_summary(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &self.teams,
-                        &summary_id.to_string(),
-                    )
-                    .await
-                    {
-                        Ok(count) => sent += count as u64,
-                        Err(err) => {
-                            tracing::warn!(
-                                %summary_id,
-                                error = %err,
-                                "WorkspaceNotificationSummary:SendSummary failed for summary"
-                            );
-                        }
-                    }
-                }
-                sent
-            }
-            "WorkspaceUserGroup:SyncUserGroups" => {
-                let group_ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceUserGroup"
-                       WHERE "deletedAt" IS NULL
-                         AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-                       ORDER BY "nextSyncAt" ASC NULLS FIRST
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut synced = 0u64;
-                for group_id in group_ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    let on_call_users: Vec<Uuid> = sqlx::query_scalar(
-                        r#"SELECT DISTINCT s."currentUserIdOnRoster"
-                           FROM "WorkspaceUserGroupOnCallDutyPolicySchedule" AS j
-                           JOIN "OnCallDutyPolicySchedule" AS s
-                             ON s."_id" = j."onCallDutyPolicyScheduleId"
-                           WHERE j."workspaceUserGroupId" = $1
-                             AND s."deletedAt" IS NULL
-                             AND s."currentUserIdOnRoster" IS NOT NULL"#,
-                    )
-                    .bind(group_id)
-                    .fetch_all(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                    let user_ids: Vec<String> =
-                        on_call_users.into_iter().map(|id| id.to_string()).collect();
-                    match sync_workspace_user_group(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &group_id.to_string(),
-                        &user_ids,
-                    )
-                    .await
-                    {
-                        Ok(_) => synced += 1,
-                        Err(err) => {
-                            tracing::warn!(
-                                %group_id,
-                                error = %err,
-                                "WorkspaceUserGroup:SyncUserGroups failed for group"
-                            );
-                        }
-                    }
-                }
-                synced
-            }
             "MicrosoftTeams:SyncReactionNotes" => {
                 sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
                     as u64
@@ -2884,83 +2794,6 @@ impl DomainJobExecutor for VideoCallJobExecutor {
         Ok(JobExecutionResult {
             records_processed,
             summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-struct AcmeSslJobExecutor {
-    pool: PgPool,
-    env: EnvSource,
-}
-
-impl AcmeSslJobExecutor {
-    async fn ensure_primary_host_certificate(&self) -> Result<u64, HandlerError> {
-        let provision_ssl = self
-            .env
-            .parse_bool("PROVISION_SSL", false, false, &mut Vec::new());
-        if !provision_ssl || self.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some() {
-            return Ok(0);
-        }
-        let Some(host) = self
-            .env
-            .get_non_empty("HOST")
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty() && h != "localhost" && h != "127.0.0.1")
-        else {
-            return Ok(0);
-        };
-        let executor =
-            core_domain::build_acme_executor(&self.env, true).map_err(HandlerError::Failed)?;
-        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
-        let options = AcmeOrderOptions {
-            is_primary_host: true,
-            ..AcmeOrderOptions::default()
-        };
-        let outcome = executor
-            .ensure_certificate_for_domain(
-                &host,
-                &storage,
-                ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                false,
-                Utc::now(),
-                &options,
-            )
-            .await
-            .map_err(|err| HandlerError::Failed(err.real_reason()))?;
-        Ok(match outcome {
-            EnsureCertificateOutcome::StillValid(_) => 0,
-            EnsureCertificateOutcome::Issued(_) | EnsureCertificateOutcome::Renewed(_) => 1,
-        })
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AcmeSslJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "CoreSSL:EnsurePrimaryHostCertificate" => {
-                self.ensure_primary_host_certificate().await?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected ACME SSL job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} certificates", spec.name),
         })
     }
 }

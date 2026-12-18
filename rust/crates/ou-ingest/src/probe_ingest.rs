@@ -12,8 +12,9 @@ use crate::probe_scheduling::{
 pub use crate::probe_scheduling::{
     ProbeSchedulingLane, ProbeSchedulingLimiter, ProbeSchedulingReconnect, SchedulingSlot,
 };
+use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
-    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_CLAIM,
+    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
     GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
@@ -57,6 +58,7 @@ use ou_monitor::probe_store::{
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_security::ClientIpResolver;
+use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -432,10 +434,15 @@ pub struct ProbeIngestState {
     pub work_store: Option<Arc<PgProbeWorkStore>>,
     /// Optional direct ClickHouse client for `NetworkFlowV1` & `LogItemV3` inserts (#14428).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
+    /// The ingestion budgets the syslog a probe forwards counts against.
+    pub budget_gate: Option<Arc<dyn IngestionBudgetGate>>,
     /// Whether hosted billing is enabled (used for billing-aware flow device attribution).
     pub is_billing_enabled: bool,
     /// Rolling scheduling metrics recorder (#14055).
     pub scheduling_metrics: Arc<ProbeSchedulingMetrics>,
+    /// The most network devices one fetch hands a probe, and what a probe
+    /// that asks for no number is handed (`NETWORK_DEVICE_POLL_FETCH_LIMIT`).
+    pub network_device_poll_fetch_limit: i64,
     /// Each probe's last pending count (`ProbePendingCount`).
     pub pending_counts: PendingCounts,
 }
@@ -539,8 +546,10 @@ impl ProbeIngestState {
             heartbeat_stores: ProbeHeartbeatStores::default(),
             work_store: None,
             clickhouse: None,
+            budget_gate: None,
             is_billing_enabled: false,
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
+            network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
             pending_counts: PendingCounts::default(),
         }
         .observing_scheduling_lanes()
@@ -599,6 +608,12 @@ impl ProbeIngestState {
         self
     }
 
+    /// Counts the syslog a probe forwards against its projects' ingestion budgets.
+    pub fn with_budget_gate(mut self, gate: Arc<dyn IngestionBudgetGate>) -> Self {
+        self.budget_gate = Some(gate);
+        self
+    }
+
     /// Configures whether hosted billing is enabled for flow attribution.
     pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
         self.is_billing_enabled = enabled;
@@ -609,6 +624,13 @@ impl ProbeIngestState {
     pub fn with_scheduling_metrics(mut self, metrics: ProbeSchedulingMetrics) -> Self {
         self.scheduling_metrics = Arc::new(metrics);
         self.observing_scheduling_lanes()
+    }
+
+    /// Hands a probe at most `limit` network devices a fetch, and that many
+    /// to a probe that asks for none (`NETWORK_DEVICE_POLL_FETCH_LIMIT`).
+    pub fn with_network_device_poll_fetch_limit(mut self, limit: i64) -> Self {
+        self.network_device_poll_fetch_limit = limit.max(1);
+        self
     }
 
     /// Holds the probes' requests for work to `limiter`, whose lanes are then read as
@@ -1102,6 +1124,26 @@ fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
         Arc::downgrade(limiter),
         ProbeSchedulingLimiter::waiting_count,
     ));
+}
+
+/// How many network devices one fetch may hand a probe
+/// (`getDevicePollRequestLimit`): what it asked for, whole, never more than
+/// `fetch_limit`; `fetch_limit` when it asked for no number of 1 or more, as
+/// a probe from before #9499 does.
+fn network_device_poll_request_limit(requested: Option<&Value>, fetch_limit: i64) -> i64 {
+    let fetch_limit = fetch_limit.max(1);
+    let Some(asked) = requested
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 1.0)
+    else {
+        return fetch_limit;
+    };
+    let whole = asked.floor();
+    if whole >= fetch_limit as f64 {
+        fetch_limit
+    } else {
+        whole as i64
+    }
 }
 
 /// A slot in the lane for the probe `probe_id` (`ProbeSchedulingMiddleware.limit`), once one
@@ -1939,11 +1981,8 @@ async fn network_device_list(
         )
             .into_response());
     };
-    let requested_limit = data
-        .get("limit")
-        .and_then(Value::as_i64)
-        .filter(|&n| n > 0)
-        .unwrap_or(DEFAULT_NETWORK_DEVICE_POLL_CLAIM);
+    let requested_limit =
+        network_device_poll_request_limit(data.get("limit"), state.network_device_poll_fetch_limit);
     let supports_v3_ctx = probe_has_capability(&data, "snmp-v3-context")
         || probe_has_capability(&data, "SnmpV3Context");
     let poll_started_at = Utc::now();
@@ -1951,6 +1990,18 @@ async fn network_device_list(
         .claim_network_devices(&probe.id, requested_limit, supports_v3_ctx, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
+    // A full batch to a probe from before #9499, which asks once a minute:
+    // the fetch limit, not the devices' own intervals, decides how often its
+    // fleet is polled. A probe that asks again while devices are due is
+    // handed full batches as it catches up: nothing to say.
+    let asks_again_while_due = data.get("limit").is_some_and(Value::is_number);
+    if is_full_batch && !asks_again_while_due {
+        tracing::warn!(
+            probe_id = %probe.id,
+            "Probe {} claimed a full batch of {requested_limit} network device(s) and asks for devices only once a minute: more devices are due than one fetch can hand out, so this fleet is polling slower than its configured intervals. Update the probe: one of this release asks again while devices are due, polling up to its PROBE_NETWORK_DEVICE_POLL_CONCURRENCY at once. Or raise NETWORK_DEVICE_POLL_FETCH_LIMIT, or spread the devices across more probes.",
+            probe.id
+        );
+    }
 
     if devices.is_empty() {
         let next_due = work
@@ -2629,6 +2680,14 @@ async fn probe_syslog(
         }
     }
 
+    // Each project's share, held to its budgets.
+    let mut held = None;
+    if let Some(gate) = state.budget_gate.as_deref() {
+        let mut batch = HeldBatch::of(gate, rows).await;
+        rows = std::mem::take(&mut batch.rows);
+        held = Some(batch);
+    }
+
     let insert_result = if let Some(ch) = &state.clickhouse {
         insert_syslog_rows_clickhouse(ch, &rows)
             .await
@@ -2639,6 +2698,9 @@ async fn probe_syslog(
             .await
             .map_err(|_| ())
     };
+    if let Some(batch) = held {
+        batch.settle(insert_result.is_ok()).await;
+    }
     if insert_result.is_err() {
         return Err(json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3360,5 +3422,44 @@ mod tests {
         let cfg_dbg = format!("{email_cfg:?}");
         assert!(cfg_dbg.contains("[REDACTED]"));
         assert!(!cfg_dbg.contains("sendgrid-secret-xyz"));
+    }
+
+    #[test]
+    fn network_device_poll_fetch_limit_bounds_each_fetch_and_feeds_older_probes() {
+        let read = |value: Option<&str>| {
+            let env = ou_config::EnvSource::from_pairs(
+                value.map(|value| ("NETWORK_DEVICE_POLL_FETCH_LIMIT", value)),
+            );
+            let mut warnings = Vec::new();
+            let limit = crate::probe_work::network_device_poll_fetch_limit(&env, &mut warnings);
+            (limit, warnings.len())
+        };
+        assert_eq!(read(None), (250, 0));
+        assert_eq!(read(Some("")), (250, 0));
+        assert_eq!(read(Some("1000")), (1000, 0));
+        assert_eq!(read(Some("0")), (250, 1));
+        assert_eq!(read(Some("lots")), (250, 1));
+
+        // What a probe asks for, whole, never more than the limit.
+        let asked = |limit: Value, fetch_limit| {
+            network_device_poll_request_limit(Some(&limit), fetch_limit)
+        };
+        assert_eq!(asked(json!(100), 250), 100);
+        assert_eq!(asked(json!(12.7), 250), 12);
+        assert_eq!(asked(json!(400), 250), 250);
+        // Above Node's old 250 once the setting raises it.
+        assert_eq!(asked(json!(600), 1000), 600);
+        // A probe from before #9499 asks for no number: it is handed the limit.
+        assert_eq!(network_device_poll_request_limit(None, 250), 250);
+        assert_eq!(network_device_poll_request_limit(None, 1000), 1000);
+        for nothing in [json!(0), json!(-5), json!("50"), json!(null)] {
+            assert_eq!(asked(nothing.clone(), 250), 250, "{nothing}");
+        }
+
+        // The state hands it on.
+        let (state, _, _) = ProbeIngestState::in_memory();
+        assert_eq!(state.network_device_poll_fetch_limit, 250);
+        let state = state.with_network_device_poll_fetch_limit(0);
+        assert_eq!(state.network_device_poll_fetch_limit, 1);
     }
 }
