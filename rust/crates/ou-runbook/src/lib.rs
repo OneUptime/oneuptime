@@ -17,6 +17,8 @@ pub mod engine;
 pub mod git_command_error;
 pub mod git_host_guard;
 pub mod governance;
+#[cfg(unix)]
+pub mod js_step_process;
 pub mod kubectl_step;
 mod kubernetes_action;
 mod linked_records;
@@ -139,11 +141,11 @@ pub use server_api::{
     build_router, inflate_ingest_json_body, DatabaseAgentDataObservability,
     ExternalMcpServerConfig, RegisteredKubernetesAiAgent, RegisteredResourceAiAgent,
     RegisteredRunner, RegistrationSurface, RunbookServerState, RunnerCapabilitySet,
-    ServerSecurityConfig, TelemetryIngestKeyRecord, WrongComponentKeyLimit,
-    DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER,
-    MAX_INGEST_DECOMPRESSED_BODY_BYTES, RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE,
-    RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE, RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
-    RUNBOOK_WEBHOOK_RUNS_PER_MINUTE, SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
+    ServerSecurityConfig, TelemetryIngestKeyRecord, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE,
+    KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER, MAX_INGEST_DECOMPRESSED_BODY_BYTES,
+    RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE, RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
+    RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS, RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
+    SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
 pub use ssh_step::{
     host_key_mismatch_message, host_key_type_mismatch_message, read_pinned_ssh_host_keys,

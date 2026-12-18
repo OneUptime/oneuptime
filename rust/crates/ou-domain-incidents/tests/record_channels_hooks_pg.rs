@@ -1157,6 +1157,11 @@ async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResul
 
 const INCIDENT_FEED: (&str, &str, &str) = ("IncidentFeed", "incidentId", "incidentFeedEventType");
 const MONITOR_FEED: (&str, &str, &str) = ("MonitorFeed", "monitorId", "monitorFeedEventType");
+const POLICY_FEED: (&str, &str, &str) = (
+    "OnCallDutyPolicyFeed",
+    "onCallDutyPolicyId",
+    "onCallDutyPolicyFeedEventType",
+);
 const ALERT_FEED: (&str, &str, &str) = ("AlertFeed", "alertId", "alertFeedEventType");
 
 /// An alert linked to an incident, then unlinked, is told in Node's words on both records'
@@ -1594,6 +1599,153 @@ async fn an_on_call_policys_rules_are_applied_before_it_is_announced() -> TestRe
     .await?;
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(&label_name), "{said:?}");
+    Ok(())
+}
+
+/// Somebody and a team added to an on-call policy's escalation rule, and somebody taken off it
+/// again, are told in the policy's feed in Node's words, which keep the rule and its order, and in
+/// its channel, which hears who or what and the policy, opening with who made the change
+/// (`OnCallDutyPolicyEscalationRuleUserService`, `OnCallDutyPolicyEscalationRuleTeamService`).
+#[tokio::test]
+async fn who_is_added_to_and_taken_off_an_escalation_rule_is_told_in_the_policys_channel(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary" }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&policy).await?;
+    let rule = world
+        .create(
+            "OnCallDutyPolicyEscalationRule",
+            json!({
+                "projectId": world.project, "onCallDutyPolicyId": policy, "name": "Level 1",
+                "order": 1, "escalateAfterInMinutes": 30,
+            }),
+            json!({}),
+        )
+        .await?;
+    let link = format!(
+        "https://ou.test/dashboard/{}/on-call-duty/policies/{policy}",
+        world.project
+    );
+    let lines = |posts: &[Value]| -> Vec<String> {
+        posts
+            .iter()
+            .map(words)
+            .filter(|said| said.contains("on-call policy"))
+            .collect()
+    };
+
+    // Ana puts Bob on the rule.
+    let row = world
+        .create_as(
+            "OnCallDutyPolicyEscalationRuleUser",
+            json!({
+                "projectId": world.project, "onCallDutyPolicyId": policy,
+                "onCallDutyPolicyEscalationRuleId": rule, "userId": bob,
+            }),
+            ana,
+        )
+        .await?;
+    let said = world.entries(POLICY_FEED, &policy, "UserAdded").await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (entry, color) = &said[0];
+    assert!(entry.starts_with("👨🏻‍💻 Added **[bob]("), "{entry}");
+    assert!(
+        entry.ends_with(&format!(
+            ")** to the [On-Call Policy Payments primary]({link}) escalation rule **Level 1** with order **1**."
+        )),
+        "{entry}"
+    );
+    assert_eq!(color, "#6b7280");
+    let posts = world.sent_soon("chat.postMessage", 2).await;
+    let told = lines(&posts);
+    assert_eq!(told.len(), 1, "{posts:?}");
+    assert!(
+        told[0].contains("added")
+            && told[0].contains("bob")
+            && told[0].contains("Payments primary"),
+        "{told:?}"
+    );
+    assert!(
+        !told[0].contains("Level 1"),
+        "the channel hears no rule: {told:?}"
+    );
+
+    // Ana puts a team on it.
+    let team = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{team}', 1, '{}', 'SRE', '{team}')"#,
+            world.project
+        ))
+        .await?;
+    world
+        .create_as(
+            "OnCallDutyPolicyEscalationRuleTeam",
+            json!({
+                "projectId": world.project, "onCallDutyPolicyId": policy,
+                "onCallDutyPolicyEscalationRuleId": rule, "teamId": team,
+            }),
+            ana,
+        )
+        .await?;
+    let said = world.entries(POLICY_FEED, &policy, "TeamAdded").await?;
+    assert_eq!(
+        said,
+        [(
+            format!("👨🏻‍👩🏻‍👦🏻 Added team **SRE** from the [On-Call Policy Payments primary]({link}) escalation rule **Level 1** with order **1**."),
+            "#6b7280".to_string(),
+        )]
+    );
+    let posts = world.sent_soon("chat.postMessage", posts.len() + 1).await;
+    assert!(
+        lines(&posts)
+            .iter()
+            .any(|said| said.contains("added team") && said.contains("SRE")),
+        "{posts:?}"
+    );
+
+    // Ana takes Bob off it.
+    let before = posts.len();
+    world
+        .delete_as("OnCallDutyPolicyEscalationRuleUser", &row, ana)
+        .await?;
+    let said = world.entries(POLICY_FEED, &policy, "UserRemoved").await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (entry, color) = &said[0];
+    assert!(
+        entry.starts_with("👨🏻‍💻 Removed **[bob](")
+            && entry.ends_with(&format!(
+                ")** from the [On-Call Policy Payments primary]({link}) for escalation rule Level 1 with order 1."
+            )),
+        "{entry}"
+    );
+    assert_eq!(color, "#ef4444");
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        lines(&posts[before..])
+            .iter()
+            .any(|said| said.contains("removed") && said.contains("bob")),
+        "{posts:?}"
+    );
     Ok(())
 }
 

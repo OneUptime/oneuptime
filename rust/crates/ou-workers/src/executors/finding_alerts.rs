@@ -33,7 +33,7 @@
 //!
 //! Before the findings, the server's own subjects are told
 //! (`server_alert_subjects`): its email, SMS, calls, push, WhatsApp and
-//! Telegram, its custom channels, its Microsoft Teams app, its global
+//! Telegram, its custom channels, its Slack and Microsoft Teams apps, its global
 //! probes - none reporting, one behind, or one stopped while another
 //! reports - and global Runners, its background work, Valkey, PostgreSQL's
 //! connections, ClickHouse's insert backpressure and its disk. Node's other
@@ -105,16 +105,14 @@ const SETUP_FINDING_PREFIX: &str = "setup-";
 
 /// The kinds of finding a subject of its own tells (`ServerAlerts`,
 /// `server_alert_subjects`), or that are of no use to tell
-/// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told more kinds by their subjects,
-/// which are not told here yet: the Slack app, and the App replicas refusing
-/// probe work. Their findings are told as findings until they are. So is
-/// `workspace-app-failing`, of both the Slack and the Teams app, which Node
-/// left to their subjects: the Slack app's is not told here.
-pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 15] = [
+/// (`FINDING_KINDS_TOLD_ELSEWHERE`).
+pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 17] = [
     // WhatsApp and Telegram (`ServerAlertSubject::WhatsApp`, `Telegram`).
     "extended-sending-channel-failing",
     // `ServerAlertSubject::CustomChannels`.
     "custom-channel-failing",
+    // `ServerAlertSubject::SlackApp` and `MicrosoftTeamsApp` (#13056).
+    "workspace-app-failing",
     // `ServerAlertSubject::GlobalProbesBehind` (#9500).
     "global-probe-behind",
     "global-probe-devices-behind",
@@ -122,6 +120,8 @@ pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 15] = [
     "global-probe-disconnected",
     // `ServerAlertSubject::GlobalRunners` (#12963).
     "global-runner-silent",
+    // `ServerAlertSubject::ProbeWorkRefused`.
+    "probe-work-refused",
     // The background work.
     "no-queue-workers",
     "scheduled-jobs-overdue",

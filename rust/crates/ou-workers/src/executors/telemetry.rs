@@ -2226,6 +2226,8 @@ async fn enforce_product_analytics_retention(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
+    // It acts on what it reads, so it reads the primary (#14692).
+    let ch = &ch.reading_from_primary();
 
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
@@ -3125,6 +3127,8 @@ async fn materialize_pinned_sessions(
         // Never stamp materializedAt without actually copying rows in ClickHouse.
         return Ok(0);
     };
+    // It acts on what it reads, so it reads the primary (#14692).
+    let ch = &ch.reading_from_primary();
 
     type PendingPinRow = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
     let pins: Vec<PendingPinRow> = sqlx::query_as(
@@ -3342,6 +3346,8 @@ async fn reconcile_pinned_copies(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(reconciled);
     };
+    // It acts on what it reads, so it reads the primary (#14692).
+    let ch = &ch.reading_from_primary();
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
 
