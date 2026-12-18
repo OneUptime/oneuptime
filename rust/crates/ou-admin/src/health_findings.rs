@@ -52,6 +52,7 @@ use crate::custom_channels::{
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
+use crate::datastore_versions::{datastore_version_findings, read_clickhouse_version, versions_of};
 use crate::delivery_ledger::{
     facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
     NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING,
@@ -157,6 +158,12 @@ const QUEUE_PRIORITY_ORDER: &[&str] = &[
     "MonitorIngest",
 ];
 
+/// The audit log's queue (`AUDIT_LOG_WRITE_QUEUE_NAME`): its failed jobs hold
+/// entries ClickHouse never stored, kept nowhere else.
+const AUDIT_LOG_WRITE_QUEUE: &str = "AuditLogWrite";
+/// Audit log entries ClickHouse did not store (`AuditLogEntriesNotStored`).
+pub const AUDIT_LOG_ENTRIES_NOT_STORED: &str = "audit-log-entries-not-stored";
+
 /// The longest reason of a failed job a finding quotes.
 const MAX_REASON_LENGTH: usize = 300;
 
@@ -230,6 +237,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (UPGRADE_STUCK, "migrations"),
     (CLICKHOUSE_SCHEMA_DRIFT, "migrations"),
     ("queue-backlog", "queues"),
+    (AUDIT_LOG_ENTRIES_NOT_STORED, "queues"),
     ("background-jobs-failing", "queue-job-failures"),
     ("no-queue-workers", "queue-workers"),
     ("scheduled-jobs-overdue", "queue-workers"),
@@ -702,6 +710,7 @@ pub struct PgInstallationHealthFindings {
     telemetry_refusals_keys: TelemetryRefusalsKeys,
     realtime_connections_keys: RealtimeConnectionsKeys,
     network_check: Option<NetworkCheckStore>,
+    datastore_versions_read_on: Option<chrono::NaiveDate>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -754,7 +763,15 @@ impl PgInstallationHealthFindings {
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
             realtime_connections_keys: RealtimeConnectionsKeys::default(),
             network_check: None,
+            datastore_versions_read_on: None,
         }
+    }
+
+    /// The day the datastores' versions are judged on, for their end of
+    /// life: today, unless a test says otherwise.
+    pub fn with_datastore_versions_read_on(mut self, day: chrono::NaiveDate) -> Self {
+        self.datastore_versions_read_on = Some(day);
+        self
     }
 
     /// Where the last Network check is kept: Valkey, and the process that
@@ -1084,6 +1101,7 @@ impl PgInstallationHealthFindings {
             telemetry_refusals,
             realtime_connections,
             network_check,
+            clickhouse_version,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1265,9 +1283,36 @@ impl PgInstallationHealthFindings {
                     .unwrap_or_else(|| NetworkCheckStore::new(self.cache.clone()));
                 within_deadline(store.read(Utc::now())).await.ok().flatten()
             }),
+            // What ClickHouse says it runs (#12893): a fact read beside the
+            // checks, within the deadline, and none when it does not say.
+            Box::pin(async {
+                let client = self
+                    .clickhouse
+                    .as_deref()
+                    .filter(|_| clickhouse.reachable)?;
+                within_deadline(read_clickhouse_version(client))
+                    .await
+                    .ok()
+                    .flatten()
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // The datastores' versions against those OneUptime runs on (#12893):
+        // Valkey's from the INFO its health was read from.
+        let valkey_version = match &valkey_health {
+            Some(Ok(Ok((info, _)))) => info.valkey_version.clone(),
+            _ => None,
+        };
+        let versions = versions_of(
+            postgres.server_version.as_deref(),
+            clickhouse_version.as_deref(),
+            valkey_version.as_deref(),
+            self.datastore_versions_read_on,
+        );
+        for found in datastore_version_findings(&versions, self.install_kind) {
+            checks.push(found);
+        }
         // Health's own reading of Valkey's memory, which the telemetry refusals read too.
         let own_valkey_memory = match &valkey_health {
             Some(Ok(Ok((info, _)))) => Some(TelemetryQueueValkeyMemory {
@@ -2537,8 +2582,39 @@ impl PgInstallationHealthFindings {
         if let Some(found) = failing {
             checks.push(found);
         }
+        if let Some(found) = self.audit_log_entries_finding().await {
+            checks.push(found);
+        }
 
         status
+    }
+
+    /// Audit log entries ClickHouse did not store (#12933,
+    /// `auditLogEntryFindings`): while the audit log's queue keeps failed
+    /// jobs, each holding one entry or more that is stored nowhere else.
+    /// Worth a look: OneUptime works, but the audit log misses them until a
+    /// master admin retries them. Nothing is said where the count was not
+    /// read.
+    async fn audit_log_entries_finding(&self) -> Option<HealthFinding> {
+        let kept: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
+                .bind(AUDIT_LOG_WRITE_QUEUE)
+                .fetch_one(&self.pool)
+                .await
+                .ok()?;
+        let kept = u64::try_from(kept).ok().filter(|kept| *kept > 0)?;
+        let catalogue = catalogue();
+        Some(
+            finding(
+                AUDIT_LOG_ENTRIES_NOT_STORED,
+                InstallationHealthLevel::Warn,
+                self.install_kind,
+            )
+            .plural("entries", catalogue.plural("auditLogEntries", kept))
+            .admin_path(self.queues_admin_path(catalogue.admin_path("overview")))
+            .guide_path(catalogue.guide("auditLogEntriesNotStored"))
+            .build(),
+        )
     }
 
     /// Background Queues, on the Enterprise Edition; the page of every
