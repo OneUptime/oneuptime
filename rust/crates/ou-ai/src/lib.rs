@@ -303,6 +303,14 @@ pub enum AiError {
     /// HTTP 429 Too Many Requests.
     #[error("{0}")]
     TooManyRequests(String),
+    /// HTTP 429 Too Many Requests, with when to try again in `Retry-After`.
+    #[error("{message}")]
+    TooManyRequestsRetryAfter {
+        /// What the caller is told.
+        message: String,
+        /// Seconds until the caller may try again (`>= 1`).
+        retry_after_seconds: u64,
+    },
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -318,7 +326,9 @@ impl AiError {
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
-            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::TooManyRequests(_) | Self::TooManyRequestsRetryAfter { .. } => {
+                ExceptionCode::TooManyRequestsException
+            }
             Self::Internal(_) => ExceptionCode::ServerException,
         }
     }
@@ -384,7 +394,18 @@ impl IntoResponse for AiError {
         );
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(Value::Object(envelope.body))).into_response()
+        let mut response = (status, Json(Value::Object(envelope.body))).into_response();
+        if let Self::TooManyRequestsRetryAfter {
+            retry_after_seconds,
+            ..
+        } = self
+        {
+            response.headers_mut().insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from(retry_after_seconds.max(1)),
+            );
+        }
+        response
     }
 }
 

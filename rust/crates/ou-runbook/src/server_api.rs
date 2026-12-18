@@ -45,7 +45,8 @@ use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
-    seconds_until_window_end, window_index_for, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+    seconds_until_window_end, window_index_for, ComponentKeyKind, RateLimitStore,
+    WrongComponentKeyLimit, WrongKeyRefusal, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -68,10 +69,6 @@ pub const RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE: usize = 120;
 pub const RUNBOOK_WEBHOOK_RUNS_PER_MINUTE: usize = 30;
 /// Default concurrent active webhook-started executions per runbook.
 pub const RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS: usize = 10;
-/// Default consecutive wrong-key attempts before `WrongComponentKeyLimit` lockout.
-pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
-/// Default `WrongComponentKeyLimit` lockout duration in seconds.
-pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
 /// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
 pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
 /// Maximum decompressed JSON body size accepted on Runner and AI agent ingest routes (50 MiB,
@@ -487,10 +484,6 @@ pub struct ServerSecurityConfig {
     pub webhook_runbook_per_minute: usize,
     /// Max concurrent active webhook-started runs per runbook.
     pub webhook_max_active_runs: usize,
-    /// Max consecutive wrong component key attempts before lockout.
-    pub wrong_key_max_attempts: usize,
-    /// Lockout duration in seconds.
-    pub wrong_key_lockout_secs: i64,
     /// Reverse proxies in front of the server that append to `X-Forwarded-For`
     /// (Node's `TRUSTED_PROXY_HOPS`); `0` reads only the connection's peer.
     pub trusted_proxy_hops: usize,
@@ -502,56 +495,8 @@ impl Default for ServerSecurityConfig {
             webhook_ip_per_minute: RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE,
             webhook_runbook_per_minute: RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
             webhook_max_active_runs: RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
-            wrong_key_max_attempts: DEFAULT_WRONG_KEY_MAX_ATTEMPTS,
-            wrong_key_lockout_secs: DEFAULT_WRONG_KEY_LOCKOUT_SECS,
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         }
-    }
-}
-
-type LockoutBucketMap = HashMap<String, (usize, Option<DateTime<Utc>>)>;
-
-/// Brute-force lockout tracker (`WrongComponentKeyLimit`).
-#[derive(Debug, Default)]
-pub struct WrongComponentKeyLimit {
-    failures: RwLock<LockoutBucketMap>,
-}
-
-impl WrongComponentKeyLimit {
-    /// Checks whether `bucket` is currently locked out; returns remaining seconds if locked.
-    pub fn check_locked(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
-        let mut guard = self.failures.write();
-        if let Some((_, Some(until))) = guard.get(bucket).copied() {
-            if now < until {
-                return Some((until - now).num_seconds().max(1) as u64);
-            }
-            guard.remove(bucket);
-        }
-        None
-    }
-
-    /// Records a failed key attempt and locks out once `max_attempts` is reached.
-    pub fn record_failure(
-        &self,
-        bucket: &str,
-        max_attempts: usize,
-        lockout_secs: i64,
-        now: DateTime<Utc>,
-    ) -> Option<u64> {
-        let mut guard = self.failures.write();
-        let entry = guard.entry(bucket.to_string()).or_insert((0, None));
-        entry.0 += 1;
-        if entry.0 >= max_attempts {
-            let until = now + ChronoDuration::seconds(lockout_secs);
-            entry.1 = Some(until);
-            return Some(lockout_secs.max(1) as u64);
-        }
-        None
-    }
-
-    /// Clears failure counter on successful authentication.
-    pub fn record_success(&self, bucket: &str) {
-        self.failures.write().remove(bucket);
     }
 }
 
@@ -618,8 +563,9 @@ pub struct RunbookServerState {
     legacy_agents_seen: RwLock<HashSet<String>>,
     /// Webhook IP & per-runbook rate limiter.
     pub webhook_limiter: SlidingMinuteLimiter,
-    /// Brute-force lockout tracker for component keys.
-    pub key_lockout: WrongComponentKeyLimit,
+    /// The different wrong Runner keys each client sent (`WrongComponentKeyLimit`): in the
+    /// counter every server shares, once the server hands it over.
+    wrong_keys: RwLock<Arc<WrongComponentKeyLimit>>,
     /// Optional PostgreSQL persistence store for production durability.
     pg_store: Option<Arc<PgRunbookStore>>,
     /// With `pg_store`: who may start and move along a run about an incident or an alert.
@@ -689,7 +635,7 @@ impl RunbookServerState {
             raised_log_levels: None,
             legacy_agents_seen: RwLock::new(HashSet::new()),
             webhook_limiter: SlidingMinuteLimiter::default(),
-            key_lockout: WrongComponentKeyLimit::default(),
+            wrong_keys: RwLock::new(Arc::new(WrongComponentKeyLimit::in_memory())),
             pg_store: None,
             linked_records: None,
             auth_resolver: None,
@@ -697,6 +643,18 @@ impl RunbookServerState {
             rate_limit_prefix: "runbook:".to_string(),
             data_observability: RwLock::new(None),
         }
+    }
+
+    /// Counts the different wrong Runner keys each client sends in `limit` (the counter every
+    /// server shares, in production), as every other route that takes a Runner's or an AI
+    /// agent's key counts them.
+    pub fn set_wrong_component_keys(&self, limit: Arc<WrongComponentKeyLimit>) {
+        *self.wrong_keys.write() = limit;
+    }
+
+    /// Where the different wrong Runner keys each client sent are counted.
+    pub fn wrong_component_keys(&self) -> Arc<WrongComponentKeyLimit> {
+        Arc::clone(&self.wrong_keys.read())
     }
 
     /// Serves a Database Agent's Data Observability conversation with `desk`.
@@ -1226,62 +1184,6 @@ impl RunbookServerState {
         }
         self.webhook_limiter
             .try_consume(&bucket, usize::try_from(limit).unwrap_or(usize::MAX), now)
-    }
-
-    /// Checks whether a component-key bucket is currently locked out (checking shared
-    /// `RateLimitStore` when configured, falling back to local `WrongComponentKeyLimit`).
-    async fn check_key_locked(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
-        if let Some(ref store) = self.rate_limit_store {
-            let lock_key = format!("{}wrong-key-lock:{bucket}", self.rate_limit_prefix);
-            match store.get_count(&lock_key).await {
-                Ok(count) if count > 0 => {
-                    return Some(self.security.wrong_key_lockout_secs.max(1) as u64);
-                }
-                Ok(_) => return None,
-                Err(err) => {
-                    tracing::warn!("Runbook wrong-key lockout store check failed: {err}");
-                }
-            }
-        }
-        self.key_lockout.check_locked(bucket, now)
-    }
-
-    /// Records a failed component-key attempt in the shared `RateLimitStore` (if configured)
-    /// and local tracker; returns lockout seconds if threshold reached.
-    async fn record_key_failure(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
-        if let Some(ref store) = self.rate_limit_store {
-            let ttl = self.security.wrong_key_lockout_secs.max(1) as u64;
-            let tries_key = format!("{}wrong-key-tries:{bucket}", self.rate_limit_prefix);
-            match store.increment_by(&tries_key, 1, ttl).await {
-                Ok(count) => {
-                    if count >= u64::try_from(self.security.wrong_key_max_attempts).unwrap_or(5) {
-                        let lock_key = format!("{}wrong-key-lock:{bucket}", self.rate_limit_prefix);
-                        let _ = store.increment_by(&lock_key, 1, ttl).await;
-                        return Some(ttl);
-                    }
-                    return None;
-                }
-                Err(err) => {
-                    tracing::warn!("Runbook wrong-key failure store update failed: {err}");
-                }
-            }
-        }
-        self.key_lockout.record_failure(
-            bucket,
-            self.security.wrong_key_max_attempts,
-            self.security.wrong_key_lockout_secs,
-            now,
-        )
-    }
-
-    /// Clears local failure state on successful authentication.
-    async fn record_key_success(&self, bucket: &str) {
-        self.key_lockout.record_success(bucket);
-        if let Some(ref store) = self.rate_limit_store {
-            let ttl = self.security.wrong_key_lockout_secs.max(1) as u64;
-            let tries_key = format!("{}wrong-key-tries:{bucket}", self.rate_limit_prefix);
-            let _ = store.decrement_by(&tries_key, u64::MAX / 2, ttl).await;
-        }
     }
 }
 
@@ -2642,23 +2544,22 @@ fn record_legacy_agent_if_needed(
     }
 }
 
-/// What a caller locked out for its wrong keys is told (Node's
-/// `WRONG_AGENT_KEYS_MESSAGE`, WrongComponentKeyLimit.ts).
-const WRONG_AGENT_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this Runner, so its requests for this Runner are refused for now. Wait for the time in the Retry-After header, then send the key the Runner has in OneUptime.";
-
-fn wrong_agent_keys_refusal(retry_after_secs: u64) -> Response {
+/// A caller refused for the different wrong keys it sent for one Runner: 429, when it may try
+/// again in `Retry-After`, and what to do (`WrongComponentKeyLimit.answerRefusal`).
+fn wrong_agent_keys_refusal(refusal: &WrongKeyRefusal) -> Response {
     json_error_with_retry_after(
         StatusCode::TOO_MANY_REQUESTS,
-        json!({ "message": WRONG_AGENT_KEYS_MESSAGE }),
-        retry_after_secs,
+        json!({ "message": ComponentKeyKind::Agent.refusal_message() }),
+        refusal.retry_after_seconds,
     )
 }
 
-/// Node's `RunnerAuthorization.isAuthorizedAgent`: the Runner's id and key,
-/// each refused with a 400 that says what was wrong, and a caller that sent
-/// too many wrong keys for one Runner refused before its key is looked at
-/// (`WrongComponentKeyLimit`). An id no Runner has lets nothing in, so it is
-/// never counted.
+/// Node's `RunnerAuthorization.isAuthorizedAgent`: the Runner's id and key, each refused with
+/// a 400 that says what was wrong. A caller may present only so many different wrong keys for
+/// one Runner (`WrongComponentKeyLimit`): after that, its requests for that Runner are refused
+/// until its window ends, whichever key they carry, before the key is looked up. A Runner that
+/// still holds the key it had before a reset sends that one key, so it is never refused for
+/// it, and an id no Runner has lets nothing in, so nothing is counted for it.
 async fn authenticate_runner(
     state: &RunbookServerState,
     client: &ClientAddress,
@@ -2682,23 +2583,26 @@ async fn authenticate_runner(
         ));
     };
 
-    let now = Utc::now();
-    let bucket = format!("runner:{}:{id}", client.key());
-    if let Some(retry_after) = state.check_key_locked(&bucket, now).await {
-        return Err(wrong_agent_keys_refusal(retry_after));
-    }
+    let wrong_keys = state.wrong_component_keys();
+    let check = wrong_keys
+        .check_before_lookup(ComponentKeyKind::Agent, &client.key(), &id.to_string())
+        .await
+        .map_err(|refusal| wrong_agent_keys_refusal(&refusal))?;
     let found = state.load_runner(id).await;
-    match found {
-        Some(runner) if timing_safe_equal(&key, &runner.key) => {
-            state.record_key_success(&bucket).await;
-            Ok(runner)
-        }
-        Some(_) => match state.record_key_failure(&bucket, now).await {
-            Some(retry_after) => Err(wrong_agent_keys_refusal(retry_after)),
-            None => Err(invalid_runner_credentials()),
-        },
-        None => Err(invalid_runner_credentials()),
+    let exists = found.is_some();
+    let runner = found.filter(|runner| timing_safe_equal(&key, &runner.key));
+    if let Some(refusal) = wrong_keys
+        .check_component_key(
+            &check,
+            Some(&key),
+            runner.is_some(),
+            || async move { exists },
+        )
+        .await
+    {
+        return Err(wrong_agent_keys_refusal(&refusal));
     }
+    runner.ok_or_else(invalid_runner_credentials)
 }
 
 fn invalid_runner_credentials() -> Response {

@@ -15,6 +15,7 @@ mod folds;
 pub mod instances;
 pub mod large_clouds;
 pub mod links;
+pub mod notifications;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -199,7 +200,7 @@ pub(super) fn regional(region: Option<&str>, id: &str) -> String {
 }
 
 /// `getOpenStackShortHostName`: a host by its first label; an address is its own name.
-pub(super) fn short_host_name(host: &str) -> &str {
+pub(crate) fn short_host_name(host: &str) -> &str {
     let name = crate::pipelines::trim_js(host);
     let is_ipv4 = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     if is_ipv4 || name.contains(':') {
