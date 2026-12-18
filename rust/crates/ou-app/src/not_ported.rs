@@ -345,13 +345,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Retrying a fix that did not work in production is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-agent-task-pull-request/retry-regressed-fix",
-        ],
-        issue: 14464,
-    },
-    NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/detection-rule/retrohunt",
