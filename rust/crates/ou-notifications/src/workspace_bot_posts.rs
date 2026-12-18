@@ -1532,14 +1532,9 @@ impl WorkspaceBotPosts {
     pub(crate) async fn bot_token(&self) -> Result<String, TeamsError> {
         let app = &self.teams_app;
         let text = |value: &Option<String>| value.as_deref().unwrap_or_default().trim().to_string();
-        let tenant = text(&app.tenant_id);
         self.teams
             .get_bot_access_token(
-                if tenant.is_empty() {
-                    "botframework.com"
-                } else {
-                    &tenant
-                },
+                app.bot_tenant(),
                 &text(&app.client_id),
                 &text(&app.client_secret),
             )

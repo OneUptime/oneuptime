@@ -79,8 +79,8 @@ const MAX_JOIN_BUTTONS: usize = 3;
 const ADD_NOTE_BUTTON_TITLE: &str = "📄 Add Note";
 /// `VIEW_INCIDENT_BUTTON_TITLE`.
 const VIEW_INCIDENT_BUTTON_TITLE: &str = "🔗 View Incident";
-/// What a press of Add Note asks of OneUptime in Slack: the note dialog (Node's
-/// `ViewAddIncidentNote`).
+/// What a press of Add Note asks of OneUptime: the note dialog in Slack, the note card in
+/// Microsoft Teams (Node's `ViewAddIncidentNote`).
 const ADD_INCIDENT_NOTE_ACTION: &str = "AddIncidentNote";
 
 /// The reminder columns a move writes, which the workflows watching a record's reminders are
@@ -1290,8 +1290,8 @@ async fn incident_card(
 
 /// The buttons under an incident's reminder card (`IncidentReminderMessage.getActionBlocks`): a
 /// Join call for each of its first three bridges with a link, the first of them the card's main
-/// action; Add Note; and View Incident. Add Note is drawn in Slack only, whose press opens the
-/// note dialog: Microsoft Teams answers no press of it yet.
+/// action; Add Note, whose press opens the note dialog in Slack and the note card in Microsoft
+/// Teams; and View Incident.
 fn incident_card_buttons(
     incident_id: Uuid,
     link: &str,
@@ -1319,7 +1319,7 @@ fn incident_card_buttons(
         action_id: ADD_INCIDENT_NOTE_ACTION.to_owned(),
         value: incident_id.clone(),
         is_primary: false,
-        workspaces: vec![WorkspaceType::Slack],
+        workspaces: both.clone(),
     });
     if is_link(link) {
         buttons.push(WorkspaceButton {

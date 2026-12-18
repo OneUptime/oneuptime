@@ -5273,8 +5273,13 @@ async fn start_saml_redirect(
         });
     }
 
-    let request_id = force_authn
-        .then(|| create_saml_sign_in_again_request_id(&state.config.token_signing_key, Utc::now()));
+    let request_id = force_authn.then(|| {
+        create_saml_sign_in_again_request_id(
+            &state.config.token_signing_key,
+            &provider.id,
+            Utc::now(),
+        )
+    });
     let url = create_saml_request_url(
         &provider.sign_on_url,
         &sp.reply_url,
@@ -5527,7 +5532,9 @@ async fn handle_project_saml_acs(
     let sign_in_again = verified
         .in_response_to
         .as_deref()
-        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .and_then(|id| {
+            read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
+        })
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_project_sso_login(
         &state,
@@ -5684,7 +5691,9 @@ async fn handle_global_saml_acs(
     let sign_in_again = verified
         .in_response_to
         .as_deref()
-        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .and_then(|id| {
+            read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
+        })
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_global_sso_login(
         &state,

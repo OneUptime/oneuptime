@@ -268,8 +268,10 @@ fn master_admin_session(project_id: &'static str) -> TestResult<Vec<(&'static st
 }
 
 /// `DashboardAPI`, `MattermostAPI`, `VideoCallConnectionAPI`, `TopologyAPI`
-/// and the rule-run route beside it. The Service Map's details and the
-/// receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
+/// and the rule-run route beside it, which a server with no engines to run
+/// rules answers as Node's `RuleRunner` answered a kind of rule it had no
+/// engine for (`tests/rule_run.rs` runs them). The Service Map's details
+/// and the receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
 /// holds them to Node's answers.
 #[tokio::test]
 async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_not_served(
@@ -343,12 +345,12 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             not_a_member(),
         ),
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
-            not_served("Running a rule of this kind is not served by this OneUptime server yet."),
+            thrown(StatusCode::BAD_REQUEST, "This rule cannot be run."),
             credentials_required(),
             not_authorized(
                 "You do not have permission to edit this rule, which running it requires.",
             ),
-            not_served("Running a rule of this kind is not served by this OneUptime server yet."),
+            thrown(StatusCode::BAD_REQUEST, "This rule cannot be run."),
         ),
     ];
     for uri in [
