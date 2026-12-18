@@ -41,6 +41,7 @@ use crate::code_fix::runner_token::{
 };
 use crate::code_fix::subject_task_details;
 use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_task::readiness::ExceptionTrace;
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
@@ -4667,7 +4668,7 @@ async fn trace_task_details(
             .readiness()
             .resolve_for_run_with_evidence(
                 project_id,
-                brief.stack_trace.as_deref(),
+                ExceptionTrace::reported(brief.stack_trace.as_deref()),
                 brief.service_name.as_deref(),
                 &allowance,
             )
@@ -4714,7 +4715,12 @@ async fn service_task_details(
     let resolution = match state.suggested_fixes() {
         Some(fixes) => fixes
             .readiness()
-            .resolve_for_run_with_evidence(project_id, None, service_name, &allowance)
+            .resolve_for_run_with_evidence(
+                project_id,
+                ExceptionTrace::default(),
+                service_name,
+                &allowance,
+            )
             .await?
             .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
         None => None,

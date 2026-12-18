@@ -16,7 +16,9 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
-use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
+use ou_ai::code_task::readiness::{
+    CodeFixReadiness, ExceptionTrace, REPOSITORY_FILES_NOT_READ_DETAIL,
+};
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState, RepositoryReaders,
@@ -453,7 +455,7 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     let trace = "Error: boom\n    at parse (/app/src/orders/parser.ts:14:2)\n    at run (/app/node_modules/express/index.js:3:1)";
     let repository_of = |readiness: CodeFixReadiness, trace: &'static str| async move {
         let (readiness, repository) = readiness
-            .exception_readiness_and_repository(project, Some(trace), None)
+            .exception_readiness_and_repository(project, ExceptionTrace::reported(Some(trace)))
             .await?;
         let check = readiness
             .checks
@@ -476,6 +478,99 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     let (repository, title, _) =
         repository_of(reads, "Error: boom\n    at /app/src/gone.ts:1:1").await?;
     assert_eq!((repository, title.as_str()), (None, "Repository resolved"));
+    drop(h);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_minified_exceptions_repository_is_the_one_its_source_maps_name() -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a121";
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let mut made = None;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            made = Some((service, pool));
+            state
+        })
+        .await?
+    );
+    let (service, pool) = made.ok_or("the harness has a database")?;
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'shop', 'shop-maps')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&pool)
+    .await?;
+    // Release 3.0.0's map: the bundle's line 1 is line 14 of src/orders/parser.ts.
+    let map = json!({
+        "version": 3,
+        "names": [],
+        "sources": ["webpack://shop/./src/orders/parser.ts"],
+        "mappings": "AAaA",
+    })
+    .to_string();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, '3.0.0', 'assets/main.abc123.js', $3, $4)"#,
+    )
+    .bind(PROJ)
+    .bind(SERVICE)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let readiness = CodeFixReadiness::new(
+        Arc::clone(&service),
+        pool,
+        store.clone(),
+        store.clone(),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        false,
+    )
+    .with_readers(RepositoryReaders::new(service).with_github_app(app));
+    let project = Uuid::parse_str(PROJ)?;
+    let service_id = Uuid::parse_str(SERVICE)?;
+    let minified =
+        "TypeError: x is undefined\n    at e (https://shop.example.com/assets/main.abc123.js:1:5)";
+    let repository_of = |trace: ExceptionTrace<'static>| {
+        let readiness = readiness.clone();
+        async move {
+            let (_, repository) = readiness
+                .exception_readiness_and_repository(project, trace)
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(repository)
+        }
+    };
+    // As reported, the bundle is in no repository.
+    assert_eq!(
+        repository_of(ExceptionTrace::reported(Some(minified))).await?,
+        None
+    );
+    // Through the map of the release it was seen in: the repository holding its source.
+    let seen_in = |last: &'static str, first: Option<&'static str>| ExceptionTrace {
+        stack_trace: Some(minified),
+        service_id: Some(service_id),
+        last_seen_in_release: Some(last),
+        first_seen_in_release: first,
+    };
+    assert_eq!(
+        repository_of(seen_in("3.0.0", None)).await?,
+        Some(Uuid::parse_str(REPO_WEB)?)
+    );
+    // The release it was first seen in, when the last has no maps.
+    assert_eq!(
+        repository_of(seen_in("3.0.1", Some("3.0.0"))).await?,
+        Some(Uuid::parse_str(REPO_WEB)?)
+    );
+    // No release with maps: as reported.
+    assert_eq!(repository_of(seen_in("3.0.1", None)).await?, None);
     drop(h);
     Ok(())
 }

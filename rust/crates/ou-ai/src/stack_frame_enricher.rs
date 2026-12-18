@@ -37,9 +37,8 @@ pub const MAX_ENRICHED_FRAMES: usize = 100;
 pub const MAX_STACK_TRACE_INPUT_LENGTH: usize = 64 * 1024;
 /// How long a resolve may take (`DEFAULT_ENRICH_TIMEOUT_MS`).
 pub const ENRICH_TIMEOUT: Duration = Duration::from_millis(3_000);
-/// How many snippets of source are shown by default, how many lines of each, and how long a
-/// line (`DEFAULT_MAX_SNIPPETS`, `DEFAULT_MAX_SNIPPET_LINES`, `DEFAULT_MAX_SNIPPET_LINE_LENGTH`).
-const DEFAULT_MAX_SNIPPETS: usize = 3;
+/// How many lines of each snippet of source are shown, and how long a line
+/// (`DEFAULT_MAX_SNIPPET_LINES`, `DEFAULT_MAX_SNIPPET_LINE_LENGTH`).
 const DEFAULT_MAX_SNIPPET_LINES: usize = 7;
 const DEFAULT_MAX_SNIPPET_LINE_LENGTH: usize = 240;
 /// The releases tried: the one last seen in, then the one first seen in.
@@ -719,7 +718,7 @@ mod tests {
             "src/greet.ts:6 (onSelect)\n  5 | \n> 6 | export function onSelect(item) {\n  7 |   return greet(item.owner);"
         );
         assert_eq!(
-            format_source_snippets(&[library.clone()], 0)
+            format_source_snippets(std::slice::from_ref(&library), 0)
                 .lines()
                 .count(),
             4
