@@ -481,9 +481,11 @@ served, to a master admin either: only the server reads it.
   served by the Rust server yet (#15042). A project connected,
   disconnected or deployed gets no monitor: its webhook is acknowledged,
   so Vercel does not send it again, and answered that the monitors are not
-  served. Open in OneUptime signs nobody in and says so: the team signs in
-  with the email address of their Vercel account. Both are listed in the
-  not-ported register (`rust/crates/ou-app/src/not_ported.rs`).
+  served. Open in OneUptime signs nobody in and says so: the person who
+  added the resource owns its project and signs in with the email address
+  of their Vercel account, and invites the rest of the team from the
+  project. Both are listed in the not-ported register
+  (`rust/crates/ou-app/src/not_ported.rs`).
 - **Checks API / deployment checks** are not built: OneUptime could run its
   monitor against a preview deployment and block a bad one.
 - **Refunds** are not automated: refund through Vercel (partner support, or
