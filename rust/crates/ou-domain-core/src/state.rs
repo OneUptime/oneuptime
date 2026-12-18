@@ -28,7 +28,8 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
-    InMemoryRateLimitStore, SystemClock,
+    InMemoryRateLimitStore, SystemClock, VerificationCodeRateLimit,
+    VerificationCodeRateLimitConfig,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -6650,6 +6651,9 @@ pub struct CoreDomainState {
     pub reauthentication: Arc<dyn ReauthenticationStore>,
     /// The identity routes' attempt limits (Node's `IdentityRateLimit`).
     pub identity_rate_limit: Arc<IdentityRateLimit>,
+    /// How many codes a person may try, and ask for, for their notification methods
+    /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
+    pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6723,6 +6727,10 @@ impl CoreDomainState {
             identity_rate_limit: Arc::new(IdentityRateLimit::new(
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 IdentityRateLimitConfig::default(),
+            )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                VerificationCodeRateLimitConfig::default(),
             )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
@@ -6884,6 +6892,10 @@ impl CoreDomainState {
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 IdentityRateLimitConfig::from_env(env),
             )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                VerificationCodeRateLimitConfig::from_env(env),
+            )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
             clouds,
@@ -6946,6 +6958,10 @@ impl CoreDomainState {
         self.identity_rate_limit = Arc::new(IdentityRateLimit::new(
             Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
             IdentityRateLimitConfig::default(),
+        ));
+        self.verification_rate_limit = Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+            VerificationCodeRateLimitConfig::default(),
         ));
         self.clock = clock;
     }
