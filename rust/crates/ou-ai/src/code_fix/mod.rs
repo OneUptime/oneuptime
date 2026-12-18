@@ -10,6 +10,8 @@
 //! - [`fix_from_incident`]: the fix pull request of an incident's or alert's investigation,
 //!   asked by a person or opened on its own, and what its card says of it
 //!   (`FixFromIncidentTaskTrigger`).
+//! - [`instrumentation_fix`]: the instrumentation fix OneUptime AI opens on its own when an
+//!   investigation of an incident or an alert ends inconclusive (`InstrumentationTaskTrigger`).
 //! - [`fix_performance`]: a trace's performance fix, and what the trace page offers of it
 //!   (`FixPerformanceTaskTrigger`, `TracePerformanceFixSuggestion`), grounded in
 //!   [`span_tree`]: the performance patterns of a trace's spans (`SpanTreeAnalyzer`).
@@ -79,6 +81,7 @@ pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
+pub mod instrumentation_fix;
 pub mod live;
 pub mod on_its_way;
 pub mod profile_evidence;

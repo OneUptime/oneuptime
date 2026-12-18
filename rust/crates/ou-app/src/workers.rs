@@ -39,14 +39,12 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
-use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
-use ou_domain_incidents::state::{
-    CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
-};
+use ou_domain_incidents::state::DomainError;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
     ClickHouseMetricRowsWriter, MetricCatalog,
@@ -54,7 +52,6 @@ use ou_domain_platform::data_observability::metric_rows::{
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
-use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -74,9 +71,6 @@ use ou_monitor::telemetry_monitor::{
     register_telemetry_monitor_evaluation, register_telemetry_monitor_executor,
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
-};
-use ou_notifications::video_calls::{
-    fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
 };
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
@@ -375,7 +369,18 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
-    register_wave4_executors(&mut executors, pool.clone(), env.clone());
+    register_wave4_executors(
+        &mut executors,
+        pool.clone(),
+        env.clone(),
+        crate::call_transcripts::call_transcripts(
+            &pool,
+            &composition.database.service(),
+            env,
+            Arc::clone(&ai_service),
+            Arc::new(composition.database.workspace_messaging()),
+        ),
+    );
     crate::remediation_jobs::register_executors(
         &mut executors,
         &deps,
@@ -2345,224 +2350,37 @@ pub async fn requeue_waiting_workflows_on_boot(
 /// Registers Wave 4 live domain job executors overriding base placeholders on
 /// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
-fn register_wave4_executors(executors: &mut DomainExecutorRegistry, pool: PgPool, env: EnvSource) {
+fn register_wave4_executors(
+    executors: &mut DomainExecutorRegistry,
+    pool: PgPool,
+    env: EnvSource,
+    transcripts: CallTranscripts,
+) {
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 
-    // 3. Video call OAuth keepalive & incident transcript polling (#14449)
-    let video_call_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(VideoCallJobExecutor { pool, env });
+    // 2. Video call sign-ins kept alive (#14449), and incidents' call transcripts (#14510).
+    let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
+        pool,
+        env,
+        transcripts,
+    });
     for job_name in [
         "VideoCall:KeepVideoCallSignInsAlive",
         "VideoCall:GetIncidentCallTranscripts",
+        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
     ] {
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
 }
 
-#[derive(Debug, Clone)]
+/// The video call jobs: the sign-ins kept alive, and the incidents' calls' transcripts got and
+/// taken back ([`CallTranscripts`]).
+#[derive(Debug)]
 struct VideoCallJobExecutor {
     pool: PgPool,
     env: EnvSource,
-}
-
-impl VideoCallJobExecutor {
-    fn token_store(&self) -> VideoCallOAuthTokenStore {
-        let oauth = LiveVideoCallOAuthProvider::from_env(&self.env);
-        VideoCallOAuthTokenStore::new(
-            oauth,
-            crate::keys::encryption_secret(&self.env),
-            self.env.previous_encryption_secret(),
-        )
-    }
-
-    async fn poll_incident_call_transcripts(
-        &self,
-        ctx: &WorkerJobContext,
-    ) -> Result<u64, HandlerError> {
-        let now = Utc::now();
-        let next_attempt = now + ChronoDuration::minutes(15);
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "incidentId", "provider", "title",
-                      "videoCallConnectionId", "externalMeetingId"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptFetchStatus" = 'Waiting'
-                 AND "transcriptSignInRemovedAt" IS NULL
-                 AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
-               ORDER BY "transcriptFetchNextAttemptAt" ASC NULLS FIRST, "createdAt" ASC
-               LIMIT 25"#,
-        )
-        .bind(now)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|err| HandlerError::Failed(err.to_string()))?;
-
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let token_store = self.token_store();
-        let endpoints = VideoCallProviderEndpoints::from_env();
-        let transcript_provider = PgTranscriptProvider::new(
-            self.pool.clone(),
-            crate::keys::encryption_secret(&self.env),
-            self.env.previous_encryption_secret(),
-        );
-
-        let mut fetched = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let call_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let project_id: Uuid = row
-                .try_get("projectId")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
-            let provider: String = row.try_get("provider").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let connection_id: Option<Uuid> = row.try_get("videoCallConnectionId").ok().flatten();
-            let external_meeting_id: Option<String> = row
-                .try_get::<Option<String>, _>("externalMeetingId")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-
-            let normalized_provider = provider
-                .trim()
-                .to_ascii_lowercase()
-                .replace([' ', '-', '_'], "");
-
-            // Refresh OAuth access token when a connection is linked so provider
-            // API calls (Google Meet, Zoom, Microsoft Teams) always use a fresh token.
-            let resolved_token = if let Some(conn_id) = connection_id {
-                match token_store.get_access_token(&self.pool, conn_id, now).await {
-                    Ok(token) => Some(token),
-                    Err(err) => {
-                        tracing::warn!(
-                            %call_id,
-                            %conn_id,
-                            error = %err,
-                            "VideoCall:GetIncidentCallTranscripts token refresh failed"
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let connected_account_id = resolved_token
-                .as_ref()
-                .and_then(|token| token.connected_account_id.clone());
-
-            let fetched_outcome: Result<Option<String>, String> =
-                if matches!(normalized_provider.as_str(), "googlemeet" | "meet") {
-                    match (resolved_token.as_ref(), external_meeting_id.as_deref()) {
-                        (Some(token), Some(space_or_conference)) => {
-                            fetch_google_meet_transcript_text(
-                                &endpoints,
-                                &token.access_token,
-                                space_or_conference,
-                            )
-                            .await
-                        }
-                        _ => Ok(None),
-                    }
-                } else {
-                    let record = IncidentVideoCallRecord {
-                        id: call_id.to_string(),
-                        project_id: project_id.to_string(),
-                        incident_id: incident_id.map(|id| id.to_string()).unwrap_or_default(),
-                        provider: provider.clone(),
-                        title,
-                        transcript: None,
-                        transcript_source: None,
-                        call_summary_status: CallSummaryStatus::NotStarted,
-                        call_summary: None,
-                        call_summary_text: None,
-                        suggested_root_cause: None,
-                        root_cause_suggestion_status: None,
-                        root_cause_suggestion_reviewed_at: None,
-                        root_cause_suggestion_reviewed_by_user_id: None,
-                        posted_channel_names: Vec::new(),
-                        undeletable_channel_names: Vec::new(),
-                    };
-                    match transcript_provider
-                        .fetch_from_provider(&project_id.to_string(), &record)
-                        .await
-                    {
-                        Ok(ProviderTranscriptResult::Found { text, .. }) => Ok(Some(text)),
-                        Ok(ProviderTranscriptResult::Unavailable { reason, .. }) => Err(reason),
-                        Err(err) => Err(err.to_string()),
-                    }
-                };
-
-            match fetched_outcome {
-                Ok(Some(text)) if !text.trim().is_empty() => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcript" = $2,
-                               "transcriptSource" = 'Provider',
-                               "transcriptAddedAt" = $3,
-                               "transcriptFetchStatus" = NULL,
-                               "transcriptFetchReason" = NULL,
-                               "transcriptFetchCheckedAt" = $3,
-                               "transcriptFetchNextAttemptAt" = NULL,
-                               "transcriptSignInAccountId" = COALESCE("transcriptSignInAccountId", $4),
-                               "updatedAt" = $3,
-                               "version" = "version" + 1
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(&text)
-                    .bind(now)
-                    .bind(connected_account_id.as_deref())
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                    fetched += 1;
-                }
-                Ok(_) => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcriptFetchCheckedAt" = $2,
-                               "transcriptFetchNextAttemptAt" = $3,
-                               "transcriptFetchReason" = 'NotReady',
-                               "updatedAt" = $2
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(now)
-                    .bind(next_attempt)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                }
-                Err(reason) => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcriptFetchCheckedAt" = $2,
-                               "transcriptFetchNextAttemptAt" = $3,
-                               "transcriptFetchReason" = $4,
-                               "updatedAt" = $2
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(now)
-                    .bind(next_attempt)
-                    .bind(reason)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                }
-            }
-        }
-        Ok(fetched)
-    }
+    transcripts: CallTranscripts,
 }
 
 #[async_trait]
@@ -2578,17 +2396,29 @@ impl DomainJobExecutor for VideoCallJobExecutor {
                 summary: format!("{} skipped: deadline exceeded", spec.name),
             });
         }
+        let has_time_left = || !ctx.deadline.has_passed();
+        let failed = |error: DomainError| HandlerError::Failed(error.to_string());
         let records_processed = match spec.name {
             "VideoCall:KeepVideoCallSignInsAlive" => {
                 const KEEP_ALIVE_IDLE_DAYS: i64 = 7;
-                self.token_store()
+                crate::call_transcripts::video_call_sign_ins(&self.env)
                     .keep_sign_ins_alive(&self.pool, KEEP_ALIVE_IDLE_DAYS, Utc::now())
                     .await
                     .map_err(HandlerError::Failed)?
             }
             "VideoCall:GetIncidentCallTranscripts" => {
-                self.poll_incident_call_transcripts(ctx).await?
+                let asked = self
+                    .transcripts
+                    .fetch_due(Utc::now(), has_time_left)
+                    .await
+                    .map_err(failed)?;
+                asked.len() as u64
             }
+            "VideoCall:DeleteTranscriptsOfRemovedSignIns" => self
+                .transcripts
+                .remove_for_removed_sign_ins(has_time_left)
+                .await
+                .map_err(failed)?,
             other => {
                 return Err(HandlerError::Failed(format!(
                     "Unexpected video call job '{other}'"
