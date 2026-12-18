@@ -73,7 +73,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
     ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
-    ("ANY", "/api/service-knowledge/{}", "#14411"),
     ("POST", "/api/telemetry-ai/fix", "#14411"),
     ("POST", "/api/telemetry-ai/fix-suggestion", "#14411"),
     ("POST", "/api/telemetry-ai/logs", "#14411"),

@@ -329,7 +329,7 @@ fn wire(answer: WireErrorResponse) -> Response {
 }
 
 /// The express error handler's answer (`next(err)`): the reason in `error`.
-fn next_err(error: &DbError, props: &InteractionProps) -> Response {
+pub(crate) fn next_err(error: &DbError, props: &InteractionProps) -> Response {
     if let DbError::Database(detail) = error {
         tracing::error!(error = %detail, "a Code route failed");
     }
@@ -366,7 +366,7 @@ async fn caller(
 
 /// [`caller`], told apart by `resolver`: for the routes of this module with a state of their
 /// own.
-async fn resolve(
+pub(crate) async fn resolve(
     resolver: &dyn AuthResolver,
     headers: HeaderMap,
     path_params: HashMap<String, String>,
@@ -395,7 +395,7 @@ async fn resolve(
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
     if props.is_anonymous() {
         return Err(DbError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
