@@ -61,8 +61,6 @@ PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT	18.7.0	OneUp
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP	18.7.0	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT	18.7.0	OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP	18.7.0	OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT	18.7.0	OneUptime does not limit the invitation emails one address receives yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT	18.7.0	OneUptime does not limit the invitation emails one address receives yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP	18.7.0	OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689).
 PUBSUB_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.
 RECORDING_RULE_CONCURRENCY	18.7.0	OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693).
