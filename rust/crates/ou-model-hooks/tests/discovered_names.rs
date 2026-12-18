@@ -487,9 +487,10 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
     Ok(())
 }
 
-/// Two resources that already share the value their telemetry is matched on - rows from before
-/// it was held unique, or made by OneUptime itself - can each still be saved from their Settings
-/// page with the value sent back unchanged, and renamed apart, as Node saved them (#15149). A
+/// Two resources whose matched values differ only in case - which the database's index lets
+/// through, and OneUptime itself may write - can each still be saved from their Settings page
+/// with the value sent back unchanged, and renamed apart, as Node saved them (#15149): the
+/// generic check of an update compares values whatever their case, and refused the save. A
 /// rename onto another's value is refused once, in the hook's words.
 #[tokio::test]
 async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_only_a_change(
@@ -498,41 +499,43 @@ async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_onl
         return Ok(());
     };
     let service = service(&pool)?;
-    let web = added(
+    let prod = added(
         &service,
-        "Host",
-        json!({"hostIdentifier": "web-01", "name": "Web"}),
+        "KubernetesCluster",
+        json!({"clusterIdentifier": "prod-k8s", "name": "Production"}),
         &bo(),
     )
     .await?;
     let twin = added(
         &service,
-        "Host",
-        json!({"hostIdentifier": "web-02", "name": "Web twin"}),
+        "KubernetesCluster",
+        json!({"clusterIdentifier": "staging-k8s", "name": "Staging"}),
         &bo(),
     )
     .await?;
     let other = added(
         &service,
-        "Host",
-        json!({"hostIdentifier": "db-01", "name": "Database"}),
+        "KubernetesCluster",
+        json!({"clusterIdentifier": "dev-k8s", "name": "Development"}),
         &bo(),
     )
     .await?;
-    // OneUptime gave the twin the same host name, as discovery may.
+    // OneUptime gave the twin the same cluster name in capitals, as an agent may report it.
     execute(
         &pool,
-        &format!("UPDATE \"Host\" SET \"hostIdentifier\" = 'web-01' WHERE _id = '{twin}'"),
+        &format!(
+            "UPDATE \"KubernetesCluster\" SET \"clusterIdentifier\" = 'PROD-K8S' WHERE _id = '{twin}'"
+        ),
     )
     .await?;
 
-    // Saved with its own value again, whatever its case: no change, never refused.
-    for (id, sent) in [(&web, "web-01"), (&twin, " WEB-01 ")] {
+    // Saved with its own value again: no change, never refused.
+    for (id, sent) in [(&prod, "prod-k8s"), (&twin, "PROD-K8S")] {
         change(
             &service,
-            "Host",
+            "KubernetesCluster",
             id,
-            json!({"hostIdentifier": sent, "description": "Saved"}),
+            json!({"clusterIdentifier": sent, "description": "Saved"}),
             &bo(),
         )
         .await?
@@ -541,9 +544,9 @@ async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_onl
     // Renamed apart.
     change(
         &service,
-        "Host",
+        "KubernetesCluster",
         &twin,
-        json!({"hostIdentifier": "web-02"}),
+        json!({"clusterIdentifier": "staging-k8s"}),
         &bo(),
     )
     .await?
@@ -551,21 +554,21 @@ async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_onl
     // Onto another's value: refused once, in the hook's words.
     let Err(taken) = change(
         &service,
-        "Host",
+        "KubernetesCluster",
         &other,
-        json!({"hostIdentifier": "web-01"}),
+        json!({"clusterIdentifier": "Prod-K8s"}),
         &bo(),
     )
     .await?
     else {
-        return Err("another host's host name was saved".into());
+        return Err("another cluster's cluster name was saved".into());
     };
     assert_eq!(
         answer(&taken),
         (
-            "A host with the host name \"web-01\" already exists.".to_string(),
+            "A Kubernetes cluster with the cluster name \"Prod-K8s\" already exists.".to_string(),
             Some("value_taken".to_string()),
-            Some("hostIdentifier".to_string())
+            Some("clusterIdentifier".to_string())
         )
     );
     Ok(())
