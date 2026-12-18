@@ -36,7 +36,6 @@ use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -85,11 +84,9 @@ pub const OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV: &str =
     "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET";
 
 /// An XCP-ng AI agent's Xen Orchestra tokens: every read uses the first, a fix only the second
-/// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`). The read token's older
-/// names still read.
+/// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`).
 pub const XO_READ_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_READ_TOKEN";
 pub const XO_WRITE_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_WRITE_TOKEN";
-const XO_READ_TOKEN_LEGACY_ENVS: [&str; 2] = ["ONEUPTIME_AI_XO_TOKEN", "XO_TOKEN"];
 
 /// Minimum payload size before compressing job results with gzip.
 pub const RESULT_GZIP_THRESHOLD_BYTES: usize = 1024;
@@ -372,29 +369,21 @@ pub fn evaluate_resource_argv(
             &["terminate_backend", "vacuum"],
             &["terminate_backend"],
         ),
+        // Node's Cloud AI agent ran only its closed catalog of cloud operations
+        // (`cloud <operation> [RESOURCE] [--flag value]...`, CloudOperationCatalog), never an
+        // aws, az or gcloud command, and that catalog is not in this build: every command is
+        // refused, as Node refused one for a type it had no policy for.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => evaluate_simple_catalog(
-            argv,
-            &["describe", "list", "get", "status", "metrics", "logs"],
-            &["restart", "start", "scale"],
-            &["stop", "reboot", "terminate"],
-            &["terminate"],
-        ),
+        | AiResourceType::GoogleCloudProject => {
+            ou_resource_policy::evaluate_argv(resource_type, argv)
+        }
         AiResourceType::OpenStackCloud => crate::openstack_ai::evaluate_openstack_argv(argv),
-        AiResourceType::XcpNgPool => evaluate_simple_catalog(
-            argv,
-            &[
-                "list-commands",
-                "xo.getAllObjects",
-                "vm.get",
-                "host.get",
-                "sr.get",
-            ],
-            &["vm.start", "vm.restart"],
-            &["vm.stop", "vm.migrate"],
-            &["vm.migrate"],
-        ),
+        // Node's XCP-ng AI agent ran only `xo-cli rest get <path>` and `xo-cli rest post
+        // <collection>/<uuid>/actions/<action>` as its policy read them (XcpNgCommandPolicy), on
+        // paths it built itself; that policy and executor are not in this build, so every command
+        // is refused, as Node refused one for a type it had no policy for.
+        AiResourceType::XcpNgPool => ou_resource_policy::evaluate_argv(resource_type, argv),
     }
 }
 
@@ -917,13 +906,6 @@ fn utf16_prefix(text: &str, units: usize) -> &str {
 /// a mode that is not Off (`FIXES_NEED_A_SECOND_OPT_IN_AI_RESOURCE_TYPES`).
 pub fn fixes_need_a_second_opt_in(resource_type: AiResourceType) -> bool {
     resource_type == AiResourceType::OpenStackCloud
-}
-
-/// The Xen Orchestra token every read uses (`ONEUPTIME_AI_XO_READ_TOKEN`, or an older name).
-pub fn xo_read_token(env: &EnvSource) -> Option<String> {
-    std::iter::once(XO_READ_TOKEN_ENV)
-        .chain(XO_READ_TOKEN_LEGACY_ENVS)
-        .find_map(|name| env.get_non_empty(name))
 }
 
 /// Why an entry of the write or protected targets means nothing to this type's tool, or `None`
@@ -2513,48 +2495,6 @@ fn redacted_exec_result(
     }
 }
 
-/// The variables the aws, az and gcloud CLIs find their account, region and credentials by (and
-/// HOME, for their own configuration directories): what a cloud command is given of the agent's
-/// environment, and nothing else.
-const CLOUD_CLI_VARIABLES: &[&str] = &[
-    "HOME",
-    "ONEUPTIME_AI_CLOUD_REGION",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_REGION",
-    "AWS_DEFAULT_REGION",
-    "AWS_PROFILE",
-    "AWS_ROLE_ARN",
-    "AWS_ROLE_SESSION_NAME",
-    "AWS_WEB_IDENTITY_TOKEN_FILE",
-    "AWS_CONFIG_FILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-    "AWS_STS_REGIONAL_ENDPOINTS",
-    "AWS_CA_BUNDLE",
-    "AZURE_SUBSCRIPTION_ID",
-    "AZURE_CLIENT_ID",
-    "AZURE_CLIENT_SECRET",
-    "AZURE_TENANT_ID",
-    "AZURE_FEDERATED_TOKEN_FILE",
-    "AZURE_AUTHORITY_HOST",
-    "AZURE_CONFIG_DIR",
-    "IDENTITY_ENDPOINT",
-    "IDENTITY_HEADER",
-    "MSI_ENDPOINT",
-    "MSI_SECRET",
-    "GOOGLE_CLOUD_PROJECT",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "CLOUDSDK_CORE_PROJECT",
-    "CLOUDSDK_CONFIG",
-    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
-    "CLOUDSDK_COMPUTE_REGION",
-    "CLOUDSDK_COMPUTE_ZONE",
-];
-
 /// Run a CLI in the sandbox with PATH, a private HOME and exactly the variables the executor
 /// names for it (`extra_env`): nothing else of the agent's environment.
 async fn run_command_with_env(
@@ -2729,149 +2669,24 @@ pub async fn execute_proxmox_api_command(
     }
 }
 
-/// Executes Xen Orchestra `/rest/v0` REST calls natively for `XcpNgPool` without needing `xo-cli`.
+/// What the XCP-ng AI agent does with a command: nothing yet. Node's agent sent Xen Orchestra
+/// only the request its policy built from `xo-cli rest get|post`, every read with a token it had
+/// checked was read-only and every change with a token of its own; until that policy and executor
+/// are ported, no request is made.
 pub async fn execute_xcpng_api_command(
-    env: &EnvSource,
+    _env: &EnvSource,
     cmd: &GuardedCommand,
 ) -> ResourceCommandExecutionResult {
-    let Some(base_url) = env
-        .get_non_empty("ONEUPTIME_AI_XO_URL")
-        .or_else(|| env.get_non_empty("XO_URL"))
-    else {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some("XO_URL / ONEUPTIME_AI_XO_URL is not configured for XcpNgPool".to_string()),
-        };
-    };
-    let is_write = cmd.tier != ResourceCommandTier::Read;
-    // A change runs with the write token alone, never the read-only one (Node's XcpNgExecutor):
-    // without it the agent is read-only (`describe_what_writes_still_need`), and a change that
-    // still reaches this point is refused rather than sent with the read token.
-    let token = if is_write {
-        let Some(write_token) = env.get_non_empty(XO_WRITE_TOKEN_ENV) else {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(format!(
-                    "{}: changes use a Xen Orchestra token of their own, and {XO_WRITE_TOKEN_ENV} is not set.",
-                    refusal_prefix(Some(AiResourceType::XcpNgPool))
-                )),
-            };
-        };
-        Some(write_token)
-    } else {
-        xo_read_token(env)
-    };
-    let ca_file = env
-        .get_non_empty("ONEUPTIME_AI_XO_CA_FILE")
-        .or_else(|| env.get_non_empty("XO_CA_FILE"));
-    let verify_tls = env
-        .get_non_empty("XO_VERIFY_SSL")
-        .is_none_or(|v| !v.eq_ignore_ascii_case("false"));
-    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    let mut builder = Client::builder().timeout(timeout);
-    if let Some(ca_path) = ca_file.as_deref() {
-        match fs::read(ca_path)
-            .ok()
-            .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
-        {
-            Some(certs) => {
-                for c in certs {
-                    builder = builder.add_root_certificate(c);
-                }
-            }
-            None => {
-                return ResourceCommandExecutionResult {
-                    success: false,
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    error: Some(format!("failed to load XO CA file '{ca_path}'")),
-                };
-            }
-        }
-    } else {
-        builder = builder.danger_accept_invalid_certs(!verify_tls);
-    }
-    let Ok(http) = builder.build() else {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some("failed to initialize Xen Orchestra HTTP client".to_string()),
-        };
-    };
-
-    // Map `xo-cli rest <method> <path>` or `xo-cli <action>` to `/rest/v0/...`.
-    let (method, rel_path) = match (
-        cmd.args.first().map(String::as_str),
-        cmd.args.get(1).map(String::as_str),
-        cmd.args.get(2).map(String::as_str),
-    ) {
-        (Some("rest"), Some(m), Some(p)) => {
-            let meth = match m.to_ascii_lowercase().as_str() {
-                "post" => Method::POST,
-                "put" => Method::PUT,
-                "delete" => Method::DELETE,
-                _ => Method::GET,
-            };
-            (meth, p.to_string())
-        }
-        (Some("list-objects"), _, _) => (Method::GET, "/rest/v0/vms?fields=*".to_string()),
-        (Some(action), target, _) => {
-            let path = if action.starts_with('/') {
-                action.to_string()
-            } else if let Some(t) = target {
-                format!("/rest/v0/{}/{}", action.replace('.', "/"), t)
-            } else {
-                format!("/rest/v0/{}", action.replace('.', "/"))
-            };
-            (if is_write { Method::POST } else { Method::GET }, path)
-        }
-        _ => (Method::GET, "/rest/v0/pools".to_string()),
-    };
-    let clean_path = if rel_path.starts_with('/') {
-        rel_path
-    } else {
-        format!("/rest/v0/{rel_path}")
-    };
-    let url = format!("{}{clean_path}", base_url.trim_end_matches('/'));
-    let mut req = http
-        .request(method, &url)
-        .header("Accept", "application/json");
-    if let Some(tok) = token {
-        req = req.header("Cookie", format!("authenticationToken={tok}"));
-    }
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.is_success() {
-                redacted_exec_result(cmd.resource_type, "xo-cli", true, 0, &text, "", None)
-            } else {
-                let err = format!("Xen Orchestra HTTP {}", status.as_u16());
-                redacted_exec_result(cmd.resource_type, "xo-cli", false, 1, "", &text, Some(err))
-            }
-        }
-        Err(err) => redacted_exec_result(
-            cmd.resource_type,
-            "xo-cli",
-            false,
-            1,
-            "",
-            &err.to_string(),
-            Some(err.to_string()),
-        ),
+    ResourceCommandExecutionResult {
+        success: false,
+        exit_code: -1,
+        stdout: String::new(),
+        stderr: String::new(),
+        truncated: false,
+        error: Some(format!(
+            "{}: it runs only the xo-cli rest commands its policy reads, and this agent does not carry that policy yet, so it runs no command.",
+            refusal_prefix(Some(cmd.resource_type))
+        )),
     }
 }
 
@@ -3331,54 +3146,21 @@ pub async fn execute_resource_guarded_command(
             )
             .await
         }
+        // Never a free-form aws, az or gcloud command: the policy refuses every cloud command
+        // until Node's operation catalog is ported, and so does the executor.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => {
-            let (bin, args): (&str, Vec<String>) = match guarded.resource_type {
-                AiResourceType::AwsAccount => {
-                    let trimmed = if guarded.args.first().is_some_and(|a| a == "aws") {
-                        guarded.args[1..].to_vec()
-                    } else {
-                        guarded.args.clone()
-                    };
-                    ("aws", trimmed)
-                }
-                AiResourceType::AzureSubscription => {
-                    let trimmed = if guarded
-                        .args
-                        .first()
-                        .is_some_and(|a| a == "az" || a == "azure")
-                    {
-                        guarded.args[1..].to_vec()
-                    } else {
-                        guarded.args.clone()
-                    };
-                    ("az", trimmed)
-                }
-                AiResourceType::GoogleCloudProject => {
-                    let trimmed = if guarded
-                        .args
-                        .first()
-                        .is_some_and(|a| a == "gcloud" || a == "gcp")
-                    {
-                        guarded.args[1..].to_vec()
-                    } else {
-                        guarded.args.clone()
-                    };
-                    ("gcloud", trimmed)
-                }
-                _ => (guarded.program.as_str(), guarded.args.clone()),
-            };
-            // The cloud CLIs find their credentials through their own variables and their own
-            // configuration under HOME: those, and nothing else of the agent's environment.
-            let mut extra = Vec::new();
-            for key in CLOUD_CLI_VARIABLES {
-                if let Some(value) = env.get_non_empty(key) {
-                    extra.push(((*key).to_string(), value));
-                }
-            }
-            run_command_with_env(guarded.resource_type, bin, &args, &extra, timeout, bin).await
-        }
+        | AiResourceType::GoogleCloudProject => ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some(format!(
+                "{}: it runs only its catalog of cloud operations, and this agent does not carry it yet, so it runs no command.",
+                refusal_prefix(Some(guarded.resource_type))
+            )),
+        },
     }
 }
 
@@ -3903,6 +3685,7 @@ mod tests {
     use axum::{Json, Router};
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
+    use std::fs;
     use std::future::IntoFuture;
     use std::io::Read;
     use tokio::net::TcpListener;
@@ -4235,7 +4018,7 @@ mod tests {
                 &["cloud".into(), "describe".into()],
             )
             .tier,
-            ResourceCommandTier::Read
+            ResourceCommandTier::Denied
         );
         assert_eq!(
             evaluate_resource_argv(
@@ -4257,7 +4040,7 @@ mod tests {
                 &["xo-cli".into(), "vm.stop".into(), "vm-1".into()],
             )
             .tier,
-            ResourceCommandTier::RiskyWrite
+            ResourceCommandTier::Denied
         );
     }
 
@@ -5714,6 +5497,61 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_cloud_agent_never_runs_a_cloud_cli_command() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let (canary, mark) = canary_program(dir.path(), "aws")?;
+        let (base, _results) = result_recording_server().await?;
+        let client = ResourceAiIngestClient::new(
+            &base,
+            "ingestion-key",
+            build_http_client(None, Duration::from_secs(5), true)?,
+        );
+        for (resource_type, identifier) in [
+            ("AwsAccount", "123456789012"),
+            ("AzureSubscription", "00000000-0000-4000-8000-000000000001"),
+            ("GoogleCloudProject", "prod-project"),
+        ] {
+            let Some(parsed) = AiResourceType::parse(resource_type) else {
+                return Err(format!("{resource_type} is not a resource type").into());
+            };
+            let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(parsed));
+            cfg.resource_identifier = identifier.to_string();
+            cfg.agent_id = "agent-1".to_string();
+            assert_investigations_refused(
+                &cfg,
+                &client,
+                resource_type,
+                identifier,
+                "Cloud AI agent",
+                &canary,
+                &[
+                    // What the cloud CLI would read as a change, sent as a read.
+                    (
+                        "cloud logs delete-log-group --log-group-name prod",
+                        "has no command policy",
+                    ),
+                    (
+                        "cloud logs create-export-task --log-group-name prod --destination other-bucket",
+                        "has no command policy",
+                    ),
+                    ("cloud describe instances", "has no command policy"),
+                    ("cloud whoami", "has no command policy"),
+                    ("aws s3 ls", "is not a program the Cloud AI agent runs"),
+                ],
+            )
+            .await?;
+        }
+        assert!(
+            !mark.exists(),
+            "a cloud CLI ran: {:?}",
+            fs::read_to_string(&mark)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
@@ -6668,9 +6506,15 @@ mod tests {
             "ZyXw9876543210ZyXw9876543210ZyXw9876543210",
         )]);
         protected.protected_targets = vec![format!("vm/{vm}")];
-        let stop = evaluate_resource_argv(
-            AiResourceType::XcpNgPool,
-            &["xo-cli".to_string(), "vm.stop".to_string(), vm.to_string()],
+        // A change on the VM as the agent's rules name it, by its UUID alone.
+        let argv = ["xo-cli".to_string(), "vm.stop".to_string(), vm.to_string()];
+        let stop = allowed_policy(
+            ResourceCommandTier::RiskyWrite,
+            &argv,
+            "vm.stop",
+            "stops one VM".to_string(),
+            vec![vm.to_string()],
+            false,
         );
         let refusal = PrepareGuard::describe_write_refusal(
             &protected,
@@ -6685,7 +6529,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_xcp_ng_change_is_never_sent_with_the_read_token(
+    async fn the_xcp_ng_agent_sends_xen_orchestra_nothing_until_its_policy_is_ported(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let api = Router::new()
@@ -6705,28 +6549,45 @@ mod tests {
             ),
         ]);
         let vm = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
-        let argv = vec!["xo-cli".to_string(), "vm.start".to_string(), vm.to_string()];
-        let policy = evaluate_resource_argv(AiResourceType::XcpNgPool, &argv);
-        let start = GuardedCommand {
-            resource_type: AiResourceType::XcpNgPool,
-            program: "xo-cli".to_string(),
-            args: argv[1..].to_vec(),
-            argv: argv.clone(),
-            tier: policy.tier,
-            display_command: policy.display_command.clone(),
-            policy,
-            timeout_in_ms: 5_000,
-        };
-        assert_ne!(start.tier, ResourceCommandTier::Read);
-        let outcome = execute_xcpng_api_command(&env, &start).await;
-        assert!(!outcome.success);
-        assert!(
-            outcome
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("ONEUPTIME_AI_XO_WRITE_TOKEN is not set")),
-            "{outcome:?}"
-        );
+        for (words, tier) in [
+            (vec!["vm.start", vm], ResourceCommandTier::SafeWrite),
+            (vec!["vm.get", vm], ResourceCommandTier::Read),
+            (
+                vec!["rest", "get", "/rest/v0/pools"],
+                ResourceCommandTier::Read,
+            ),
+        ] {
+            let argv: Vec<String> = std::iter::once("xo-cli")
+                .chain(words)
+                .map(str::to_string)
+                .collect();
+            let policy = evaluate_resource_argv(AiResourceType::XcpNgPool, &argv);
+            assert_eq!(policy.tier, ResourceCommandTier::Denied, "{argv:?}");
+            assert!(
+                policy.reason.contains("has no command policy"),
+                "{argv:?}: {}",
+                policy.reason
+            );
+            // Even a command that reached the executor is sent nowhere.
+            let command = GuardedCommand {
+                resource_type: AiResourceType::XcpNgPool,
+                program: "xo-cli".to_string(),
+                args: argv[1..].to_vec(),
+                argv: argv.clone(),
+                tier,
+                display_command: policy.display_command.clone(),
+                policy,
+                timeout_in_ms: 5_000,
+            };
+            let outcome = execute_xcpng_api_command(&env, &command).await;
+            assert!(!outcome.success, "{argv:?}");
+            assert!(
+                outcome.error.as_deref().is_some_and(|error| error
+                    .starts_with("Refused by the XCP-ng AI agent: ")
+                    && error.ends_with("so it runs no command.")),
+                "{outcome:?}"
+            );
+        }
         assert!(
             seen.lock().is_empty(),
             "requests were sent: {:?}",
@@ -7671,7 +7532,7 @@ mod tests {
         assert!(pve_res.success, "{pve_res:?}");
         assert!(pve_res.stdout.contains("pve1"));
 
-        // 5. Native Xen Orchestra REST API executor works without `xo-cli` binary!
+        // 5. Xen Orchestra: refused, no request made.
         let xo_env = EnvSource::from_pairs([
             ("ONEUPTIME_AI_XO_URL", base.as_str()),
             ("ONEUPTIME_AI_XO_TOKEN", "xo-tok"),
@@ -7703,9 +7564,10 @@ mod tests {
             ),
             timeout_in_ms: 5_000,
         };
+        // The Xen Orchestra executor sends nothing until Node's XCP-ng policy is ported.
         let xo_res = execute_xcpng_api_command(&xo_env, &xo_cmd).await;
-        assert!(xo_res.success, "{xo_res:?}");
-        assert!(xo_res.stdout.contains("pool-1"));
+        assert!(!xo_res.success, "{xo_res:?}");
+        assert!(xo_res.stdout.is_empty());
         Ok(())
     }
 }
