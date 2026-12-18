@@ -6,19 +6,19 @@
 //! are refused by ([`crate::unserved`]), so a route that starts being served goes on refusing the
 //! same callers in the same words.
 
-use crate::dashboards_integrations::map_db_error;
+use crate::service_map_details::{request_id_of, wire_answer};
 use crate::state::{CallerPrincipal, PlatformDomainState};
 use crate::unserved::Unserved;
-use crate::{PlatformError, RequestHeaders};
+use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use ou_base_api::router::route_error_answer;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{assert_may_use, TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
-use ou_wire::ExceptionCode;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -79,7 +79,10 @@ impl Call {
             .normalized_tenant_id()
             .and_then(|id| Uuid::parse_str(&id).ok());
         let (Some(project_id), Some(principal)) = (project_id, headers.principal()) else {
-            return Err(failed(DbError::BadData("ProjectID not found.".to_string())));
+            return Err(failed(
+                DbError::BadData("ProjectID not found.".to_string()),
+                request_id_of(headers),
+            ));
         };
         Ok(Self {
             service,
@@ -150,24 +153,19 @@ impl Call {
     }
 }
 
-/// An error as Node's route answers it; a trial without a card refused what it is held back from
-/// answers 402, as the API's other refusals of it do.
-pub(crate) fn failed(error: DbError) -> Response {
-    match error {
-        DbError::PaymentRequired(message) => PlatformError::Thrown {
-            code: ExceptionCode::PaymentRequiredException,
-            message,
-        }
-        .into_response(),
-        error => map_db_error(error).into_response(),
-    }
+/// An error as Node's route answers it: handed to Express's error handler (`next(err)`), which
+/// answers the reason in `error` at its status - a trial without a card refused what it is held
+/// back from is 402, as the API's other refusals of it are - and a failure of the database as one
+/// it cannot explain, its detail kept in the log under the request's reference.
+pub(crate) fn failed(error: DbError, request_id: Option<&str>) -> Response {
+    wire_answer(route_error_answer(&error, request_id))
 }
 
 /// An answer, or the error its work ended with.
-pub(crate) fn answer(result: Result<Value, DbError>) -> Response {
+pub(crate) fn answer(result: Result<Value, DbError>, request_id: Option<&str>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
-        Err(error) => failed(error),
+        Err(error) => failed(error, request_id),
     }
 }
 
@@ -192,7 +190,10 @@ macro_rules! route {
                 Ok(call) => call,
                 Err(refused) => return refused,
             };
-            $crate::served_route::answer(async { $work }.await)
+            $crate::served_route::answer(
+                async { $work }.await,
+                $crate::service_map_details::request_id_of(&headers),
+            )
         }
     };
 }

@@ -37,9 +37,12 @@ use crate::data_observability::table_health_ingest::{
 use crate::data_observability::table_reads::{
     late_tables_of_ai_apps, spend_summary, table_dashboards, table_errors, table_sensitivity,
 };
-use crate::security_data::{DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY};
+use crate::security_data::{
+    DATA_PRODUCT_BADGE_NOT_SERVED, DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY,
+};
 use crate::security_data_hooks::data_store::normalized_watched_paths;
 use crate::served_route::{failed, route, Call};
+use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
 use crate::unserved::Unserved;
 use crate::RequestHeaders;
@@ -738,7 +741,7 @@ async fn ask_circuit_breaker(
             (StatusCode::PRECONDITION_FAILED, Json(answer)).into_response()
         }
         Ok((answer, _)) => Json(answer).into_response(),
-        Err(error) => failed(error),
+        Err(error) => failed(error, request_id_of(&headers)),
     }
 }
 
@@ -773,14 +776,27 @@ async fn product_badge(
     Path(params): Path<HashMap<String, String>>,
     Query(asked): Query<HashMap<String, String>>,
 ) -> Response {
+    // A server without its database reads no badge: refused, in plain text, as before it served
+    // them.
+    let Some(pool) = state.store.pg_pool() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            )],
+            DATA_PRODUCT_BADGE_NOT_SERVED,
+        )
+            .into_response();
+    };
     let token = asked.get("token").map(String::as_str).unwrap_or_default();
     let id = params
         .get("id")
         .filter(|id| is_js_uuid(id) && !token.is_empty())
         .and_then(|id| Uuid::parse_str(id).ok());
     type Product = (Option<String>, Option<String>, Option<DateTime<Utc>>);
-    let product: Result<Option<Product>, sqlx::Error> = match (id, state.store.pg_pool()) {
-        (Some(id), Some(pool)) => {
+    let product: Result<Option<Product>, sqlx::Error> = match id {
+        Some(id) => {
             sqlx::query_as(
                 r#"SELECT "badgeToken", "status", "dataAsOf" FROM "DataProduct"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -789,7 +805,7 @@ async fn product_badge(
             .fetch_optional(pool)
             .await
         }
-        _ => Ok(None),
+        None => Ok(None),
     };
     let product = match product {
         Ok(product) => product,
