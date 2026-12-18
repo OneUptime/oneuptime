@@ -112,7 +112,7 @@ impl SyncResult {
 }
 
 fn failed(error: impl std::fmt::Display) -> DbError {
-    DbError::Internal(error.to_string())
+    DbError::Database(error.to_string())
 }
 
 /// Every live resource row linked to the connection, a page at a time by id (`loadHeld`).

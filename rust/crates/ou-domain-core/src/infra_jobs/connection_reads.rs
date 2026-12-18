@@ -686,7 +686,6 @@ struct AwsRead {
 /// reads the same window again.
 async fn run_aws_read(
     pool: &PgPool,
-    reading: &CloudReading,
     clouds: &Clouds,
     importer: &dyn ou_workers::TelemetryImporter,
     connection: CloudReadConnection<'_>,
@@ -777,9 +776,7 @@ async fn read_aws_connection(
         connection.encryption_secret,
         previous_secret.as_deref(),
     ) {
-        Ok(settings) => {
-            run_aws_read(pool, reading, clouds, importer, connection, &settings, now).await
-        }
+        Ok(settings) => run_aws_read(pool, clouds, importer, connection, &settings, now).await,
         Err(error) => Err(error),
     };
     let AwsRead { read, synced } = match outcome {

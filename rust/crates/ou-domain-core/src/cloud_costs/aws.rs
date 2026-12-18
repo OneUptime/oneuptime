@@ -974,6 +974,7 @@ mod tests {
         let other = ReadError::Cloud(CloudError::settings("x".repeat(600)));
         assert_eq!(describe_cost_failure(&other).1.len(), 500);
         let classified = classify(
+            "AWS",
             "cost request",
             400,
             r#"{"__type":"com.amazon#UnrecognizedClientException","message":"bad"}"#,

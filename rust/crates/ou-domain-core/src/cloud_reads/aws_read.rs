@@ -308,8 +308,11 @@ impl Reader<'_> {
         if self.has_resources(region, first).await? {
             active.push(pair_key(region, &first.namespace));
         }
-        let outcomes: Vec<Result<bool, ReadError>> = stream::iter(rest.iter())
+        let asks: Vec<_> = rest
+            .iter()
             .map(|namespace| self.has_resources(region, namespace))
+            .collect();
+        let outcomes: Vec<Result<bool, ReadError>> = stream::iter(asks)
             .buffered(NAMESPACE_CONCURRENCY)
             .collect()
             .await;
@@ -328,11 +331,12 @@ impl Reader<'_> {
     /// sweep, and so does a spent budget; when not one Region answered, its error is the
     /// read's.
     async fn sweep(&self, regions: &[String]) -> Result<Swept, ReadError> {
-        let outcomes: Vec<Result<Vec<String>, ReadError>> = stream::iter(regions.iter())
+        let asks: Vec<_> = regions
+            .iter()
             .map(|region| self.sweep_region(region))
-            .buffered(CONCURRENCY)
-            .collect()
-            .await;
+            .collect();
+        let outcomes: Vec<Result<Vec<String>, ReadError>> =
+            stream::iter(asks).buffered(CONCURRENCY).collect().await;
         let mut swept = Swept::default();
         let mut reached = 0usize;
         let mut first_error: Option<ReadError> = None;
@@ -669,11 +673,12 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
             Some((region.to_string(), entry))
         })
         .collect();
-    let listed: Vec<Result<Vec<Series>, ReadError>> = stream::iter(pairs.iter())
+    let asks: Vec<_> = pairs
+        .iter()
         .map(|(region, namespace)| reader.list_series(region, *namespace, &account_id))
-        .buffered(CONCURRENCY)
-        .collect()
-        .await;
+        .collect();
+    let listed: Vec<Result<Vec<Series>, ReadError>> =
+        stream::iter(asks).buffered(CONCURRENCY).collect().await;
     let mut series: Vec<Series> = Vec::new();
     for ((region, namespace), outcome) in pairs.iter().zip(listed) {
         match outcome {
@@ -734,7 +739,8 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
             cursors.insert(cursor_key, json!(iso(window.end)));
             continue;
         }
-        let read: Vec<Result<Vec<MetricResult>, ReadError>> = stream::iter(regions.iter())
+        let asks: Vec<_> = regions
+            .iter()
             .map(|region| {
                 let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
                 let queries: Vec<MetricQuery> = of_region
@@ -757,9 +763,9 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                         .await
                 }
             })
-            .buffered(CONCURRENCY)
-            .collect()
-            .await;
+            .collect();
+        let read: Vec<Result<Vec<MetricResult>, ReadError>> =
+            stream::iter(asks).buffered(CONCURRENCY).collect().await;
         // The window moves on only when every Region was read: a partial window is dropped
         // whole and read again, or a Region that worked would be written twice.
         if read.iter().any(Result::is_err) {
@@ -825,11 +831,12 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                 regions.push(entry.resource.region.clone());
             }
         }
-        let tagged: Vec<Result<HashMap<String, String>, ReadError>> = stream::iter(regions.iter())
+        let asks: Vec<_> = regions
+            .iter()
             .map(|region| reader.name_tags(region))
-            .buffered(CONCURRENCY)
-            .collect()
-            .await;
+            .collect();
+        let tagged: Vec<Result<HashMap<String, String>, ReadError>> =
+            stream::iter(asks).buffered(CONCURRENCY).collect().await;
         let mut refused_names = false;
         for outcome in tagged {
             match outcome {
