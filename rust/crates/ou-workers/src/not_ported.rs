@@ -438,11 +438,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14998,
         "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
     ),
-    partial(
-        "TelemetryEntity:ComputeServiceDependencies",
-        14440,
-        "Builds the service map's edges and finds the database servers and message queues services use; Node keyed and described the edges' database and remote service nodes as ServiceDependencyDiscovery does (db.system.name, db.namespace, peer.service), where the edges here key them their own way.",
-    ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,

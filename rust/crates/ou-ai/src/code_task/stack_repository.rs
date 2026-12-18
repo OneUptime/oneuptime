@@ -256,6 +256,18 @@ impl IndexedFiles {
         Self { by_name }
     }
 
+    /// The files that end with the longest end of `path` found here, whether that end has two
+    /// segments or more, and whether the file's name is found here once (`matchPathInTree`).
+    pub(crate) fn tree_match(&self, path: &str) -> Option<(Vec<String>, bool, bool)> {
+        let found = self.longest_match(path)?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        Some((
+            found.files.iter().map(ToString::to_string).collect(),
+            found.segments >= STRONG_MATCH_MIN_SEGMENTS,
+            self.count_named(name) == 1,
+        ))
+    }
+
     fn count_named(&self, name: &str) -> usize {
         self.by_name.get(name).map_or(0, Vec::len)
     }

@@ -606,6 +606,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     let val_server_url = format!("http://{val_addr}");
     client_store.configure_from_env(&EnvSource::from_pairs([
         ("ENTERPRISE_LICENSE_SERVER_URL", val_server_url.as_str()),
+        ("ENVIRONMENT", "test"),
         ("ENCRYPTION_SECRET", "license-enc-secret-test"),
         ("HOST", "selfhosted.example"),
         ("APP_VERSION", "18.7.0"),
@@ -894,6 +895,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     // Restore online config with key rotation test (previous secret decrypts old ciphertext!).
     client_store.configure_from_env(&EnvSource::from_pairs([
         ("ENTERPRISE_LICENSE_SERVER_URL", val_server_url.as_str()),
+        ("ENVIRONMENT", "test"),
         ("ENCRYPTION_SECRET", "rotated-new-secret"),
         ("ENCRYPTION_SECRET_PREVIOUS", "license-enc-secret-test"),
     ]));
@@ -1641,6 +1643,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
             format!("http://{addr}/ok").as_str(),
         ),
+        ("ENVIRONMENT", "test"),
         ("HOST", "selfhosted.example"),
         ("APP_VERSION", "18.7.0"),
     ]);
@@ -1648,10 +1651,13 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     assert!(out.reported);
     assert_eq!(out.aggregated_user_count, Some(7));
 
-    let fail_env = EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
-        format!("http://{addr}/fail").as_str(),
-    )]);
+    let fail_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{addr}/fail").as_str(),
+        ),
+        ("ENVIRONMENT", "test"),
+    ]);
     assert!(
         run_report_user_count(&client_store, &client_provider, &fail_env, now)
             .await
@@ -2023,6 +2029,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         &EnvSource::from_pairs([
             ("ENTERPRISE_MARKETPLACE", "aws"),
             ("ENTERPRISE_LICENSE_VALIDATION_URL", "http://127.0.0.1:9/v"),
+            ("ENVIRONMENT", "test"),
         ]),
     ));
     assert_eq!(store.validation_url(), "http://127.0.0.1:9/v");
@@ -2143,10 +2150,13 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     let out = run_report_user_count(
         &store,
         &provider,
-        &EnvSource::from_pairs([(
-            "ENTERPRISE_LICENSE_SERVER_URL",
-            format!("http://{r_addr}").as_str(),
-        )]),
+        &EnvSource::from_pairs([
+            (
+                "ENTERPRISE_LICENSE_SERVER_URL",
+                format!("http://{r_addr}").as_str(),
+            ),
+            ("ENVIRONMENT", "test"),
+        ]),
         now,
     )
     .await?;
@@ -2216,10 +2226,13 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         Arc::new(LocalCacheBackend::new(64)),
         &EnvSource::new(),
     ));
-    store.configure_from_env(&EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_VALIDATION_URL",
-        format!("http://{m_addr}/api/enterprise-license/validate").as_str(),
-    )]));
+    store.configure_from_env(&EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_VALIDATION_URL",
+            format!("http://{m_addr}/api/enterprise-license/validate").as_str(),
+        ),
+        ("ENVIRONMENT", "test"),
+    ]));
     let client_app = build_pg_license_client_router(
         Arc::new(PgLicenseApiState {
             is_billing_enabled: false,
@@ -2254,10 +2267,13 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     m_srv.abort();
 
     // Unreachable validation server on refresh covers send error (1533-1538) + refresh Err return (1802).
-    store.configure_from_env(&EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_VALIDATION_URL",
-        "http://127.0.0.1:1/api/enterprise-license/validate",
-    )]));
+    store.configure_from_env(&EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_VALIDATION_URL",
+            "http://127.0.0.1:1/api/enterprise-license/validate",
+        ),
+        ("ENVIRONMENT", "test"),
+    ]));
     assert_eq!(
         send(
             &client_app,
@@ -2698,10 +2714,13 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     let srv_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, mock_lic_srv).await;
     });
-    let report_env = EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
-        format!("http://{addr}/api/enterprise-license/report-user-count"),
-    )]);
+    let report_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{addr}/api/enterprise-license/report-user-count"),
+        ),
+        ("ENVIRONMENT", "test".to_string()),
+    ]);
     let reported = run_report_user_count(&store, &provider, &report_env, now).await?;
     assert!(reported.reported);
     srv_handle.abort();

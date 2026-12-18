@@ -150,10 +150,8 @@ describe("the Profiler's AI section", () => {
 
     expect(find!.title).toBe("Find slow code");
     expect(find!.description).toContain("Changes no code.");
-    // The server's scan does not look for slow code yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look through profiles for slow code yet.",
-    );
+    // The server's scan looks for slow code once an hour.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.title).toBe("Fix slow code with pull requests");
     expect(fix!.description).toContain("pull request");
