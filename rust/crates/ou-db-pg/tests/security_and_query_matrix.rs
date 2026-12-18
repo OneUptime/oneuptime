@@ -1980,7 +1980,9 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
     let sp_stored_pw = sp.record["masterPassword"].as_str().ok_or("pw")?;
     assert_ne!(sp_stored_pw, "s3cr3t-password");
     assert!(sp_stored_pw.starts_with("scrypt$"), "{sp_stored_pw}");
-    assert!(sp.record["masterPasswordSalt"].as_str().is_some_and(|salt| !salt.is_empty()));
+    assert!(sp.record["masterPasswordSalt"]
+        .as_str()
+        .is_some_and(|salt| !salt.is_empty()));
 
     // Plaintext (non-U2FsdGVkX1) stored in encrypted column passes through decrypt_row unchanged
     let plain_secret_id = Uuid::new_v4();
