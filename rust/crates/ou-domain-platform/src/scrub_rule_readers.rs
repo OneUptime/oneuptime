@@ -41,9 +41,9 @@ use ou_security::log_parsers::client_address_trust::{
     CLIENT_ADDRESS_FORWARDED_KEYS, CLIENT_ADDRESS_PEER_KEYS,
 };
 use ou_telemetry::pipelines::{
-    compile_scrub_rules, does_scrub_rule_find, is_sensitive_attribute_key, trim_js,
-    CompiledScrubRule, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
-    ScrubRuleKeyMatcher,
+    compile_scrub_rules, does_scrub_rule_find, does_scrub_rule_find_under_key,
+    is_sensitive_attribute_key, trim_js, CompiledScrubRule, ScrubActionType, ScrubFieldsTarget,
+    ScrubPatternType, ScrubRule, ScrubRuleKeyMatcher,
 };
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use ou_wire::ExceptionCode;
@@ -499,10 +499,11 @@ pub fn does_scrub_rule_take_from(
         }
     }
     let values = &reference.values;
-    // It looks for a value the rule hides: no record holds that value now.
+    // It looks for a value the rule hides, read under its key as ingest reads it (#11383): no
+    // record holds that value now.
     if values
         .iter()
-        .any(|value| does_scrub_rule_find(pattern, value))
+        .any(|value| does_scrub_rule_find_under_key(pattern, key, value))
     {
         return true;
     }
