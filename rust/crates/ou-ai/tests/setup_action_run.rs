@@ -119,7 +119,7 @@ async fn fixture(pool: PgPool, server_products: Option<&str>) -> Result<Fixture,
     );
     resolver.add_project_api_key(
         Uuid::parse_str(API_KEY)?,
-        &project.to_string(),
+        project.to_string(),
         Uuid::new_v4().to_string(),
         "Agent",
         access("ProjectOwner"),
