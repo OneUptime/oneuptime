@@ -29,6 +29,9 @@
 //! - `production_review`: production reviews of pull requests, ported a piece at a time ahead
 //!   of the reviews themselves: what a pull request changes, in the terms production can be
 //!   asked about (Node's `ProductionReviewDiff`).
+//! - `slo_budget`: what the SLOs of a change's services say about shipping it now - frozen, or
+//!   burning fast - and whether the change is a fix a freeze lets through (Node's
+//!   `SloBudgetPolicyCheck`), for the policy gateway and production reviews.
 //! - `store`, `tokens`, `daily_limits`, `daily_usage`, `usage`, `billing`, `api`, `hooks`: the
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
@@ -87,6 +90,7 @@ pub mod llm_provider_choice;
 pub mod meaning;
 pub mod notifications;
 pub mod pipelines;
+pub mod policy_gateway;
 pub mod postmortem_memory;
 pub mod production_review;
 pub mod project_llm_backend;
@@ -103,6 +107,7 @@ pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
+pub mod slo_budget;
 pub mod stack_frame_enricher;
 pub mod store;
 pub mod suspect_commits;

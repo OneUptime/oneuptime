@@ -17,13 +17,16 @@ use crate::code_task::readiness::CodeFixReadiness;
 use crate::code_task::reads::Runs;
 use crate::code_task::telemetry::TelemetryReads;
 use crate::code_task::CodeTaskApiState;
+use crate::policy_gateway::PolicyGateway;
+use crate::production_review::scope::ProductionReviewScope;
 
-/// What the offered fixes read: Code's state, and the readiness checks that resolve a fix's
-/// repository.
+/// What the offered fixes read: Code's state, the readiness checks that resolve a fix's
+/// repository, and the policy gateway a fix is asked of before it starts.
 #[derive(Clone)]
 pub struct SuggestedFixes {
     code: Arc<CodeTaskApiState>,
     readiness: Arc<CodeFixReadiness>,
+    policy: Arc<PolicyGateway>,
 }
 
 /// Nothing of the stores is printed.
@@ -36,9 +39,17 @@ impl fmt::Debug for SuggestedFixes {
 }
 
 impl SuggestedFixes {
-    /// The fixes read through Code's `code` state, their repositories resolved by `readiness`.
+    /// The fixes read through Code's `code` state, their repositories resolved by `readiness`,
+    /// each asked of the policy gateway (one for these fixes, keeping their decisions).
     pub fn new(code: Arc<CodeTaskApiState>, readiness: Arc<CodeFixReadiness>) -> Self {
-        Self { code, readiness }
+        let scope = Arc::new(ProductionReviewScope::new(Arc::new(code.telemetry_scope())));
+        let policy =
+            Arc::new(PolicyGateway::new(code.pool().clone()).with_production_review_scope(scope));
+        Self {
+            code,
+            readiness,
+            policy,
+        }
     }
 
     /// The records, written through the model service.
@@ -57,6 +68,7 @@ impl SuggestedFixes {
             db: self.code.db(),
             gate: self.code.gate(),
             readiness: &self.readiness,
+            policy: &self.policy,
         }
     }
 

@@ -1298,10 +1298,12 @@ pub fn select_public_resource_widget<'a>(
         }
     };
 
+    // `ObjectID.validateUUID`'s words.
     let Some(requested_uuid) = read_valid_uuid(requested) else {
-        return Err(PlatformError::BadData(
-            "componentId must be a valid UUID.".to_string(),
-        ));
+        return Err(PlatformError::BadData(format!(
+            "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+            crate::public_dashboard_lists::refused_value(requested)
+        )));
     };
     let requested_lower = requested_uuid.to_string();
 
