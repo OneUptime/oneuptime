@@ -13,6 +13,7 @@ use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
+use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
 use crate::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
@@ -856,6 +857,29 @@ pub async fn run_agentic_investigation(
             }
         } else {
             finalize_code_fix_recommendation(pool, run_id, None).await;
+        }
+        // Inconclusive, the telemetry was not enough to diagnose: the instrumentation fix that
+        // adds what it lacked, where the project lets OneUptime AI open it on its own. Only a
+        // positive verdict queues it - no tool read anything, or the classification said so; a
+        // failed classification opens nothing.
+        if matches!(
+            confidence,
+            Some(Confidence::NoEvidence | Confidence::Inconclusive)
+        ) {
+            match &services.model_service {
+                Some(model_service) => {
+                    enqueue_for_inconclusive_investigation(
+                        model_service,
+                        pool,
+                        project_id,
+                        fix_subject,
+                    )
+                    .await;
+                }
+                None => {
+                    tracing::debug!(%run_id, "AI: no model service to queue an inconclusive investigation's instrumentation fix with.")
+                }
+            }
         }
     }
     let ruled_out_causes = extract_ruled_out_causes(&report, 5);
