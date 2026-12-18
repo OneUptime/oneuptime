@@ -115,6 +115,14 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       RUSTFLAGS: "-D warnings"
+      # No line tables in the workspace's crates either (rust/Cargo.toml keeps
+      # them for backtraces): the instrumented build of every test binary is
+      # this job's disk. On 2026-12-17 its 678 binaries took 80 GB of the 129
+      # GB the cleanup leaves; by 2026-12-18 the workspace had a third more,
+      # and run 50349318935 filled the disk during the tests, taking the
+      # runner and the job's log with it. A panic still names its file and
+      # line, which come from the panic's location, not from debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
       # The servers the tests run against (rust/crates/ou-testkit), started
       # below. OU_TEST_REQUIRE_SERVICES fails a test whose server is missing
       # instead of letting it skip, so a suite that needs one never passes
@@ -242,13 +250,34 @@ jobs:
       # profile of everything its binary holds: 11,342 of them. With no %p in
       # the name, the processes of one binary add to four files between them
       # (%4m, one for each CPU), and the report is the same.
+      #
+      # A run that fills the disk takes the runner down, and the job's log
+      # with it (run 50349318935 ended so, with nothing to say what filled
+      # it). So the free space is watched: under 3 GB the tests are stopped,
+      # and the step says so and what holds the disk, while there is room to.
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
         env:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
         run: |
+          (
+            while sleep 20; do
+              free_kb="$(df --output=avail -k / | tail -n 1 | tr -d '[:space:]')"
+              if [ "$free_kb" -lt 3145728 ]; then
+                echo "::error title=Out of disk::Only $((free_kb / 1024)) MB left on /, so the tests were stopped."
+                df -h /
+                sudo du -sh target/llvm-cov-target /var/lib/docker /tmp 2>/dev/null || true
+                pkill -f cargo-nextest || true
+                break
+              fi
+            done
+          ) &
+          watcher=$!
           cargo llvm-cov clean --workspace
-          cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
+          status=0
+          cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only || status=$?
+          kill "$watcher" 2>/dev/null || true
+          exit "$status"
 
       # What the step above left of the disk, so that a run says how close it
       # came before one runs out again.

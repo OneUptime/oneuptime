@@ -2109,3 +2109,162 @@ async fn a_mattermost_message_goes_to_the_address_its_server_was_checked_at() ->
     assert_eq!(received.lock().len(), 2);
     Ok(())
 }
+
+// ============================================================================
+// #15426: a status page's subscriber is texted through the page's own Call & SMS config or
+//   the server's - never through the project's default config, which on-call texts take
+// ============================================================================
+
+/// A project with a default SMS config and another config a status page names: a text to the
+/// page's subscriber goes out on the page's config, or - for a page without one - on the
+/// server's account, charged; a team member's text on the project's default config, free.
+/// Each is in the project's SMS log on the account it went out on, and Twilio was asked on it.
+#[tokio::test]
+async fn a_status_page_subscriber_is_texted_through_the_page_s_config_or_the_server_s() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _owner_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Subscriber SMS Proj",
+        "subscriber-sms-owner@acme.test",
+        "Subscriber SMS Owner",
+        None,
+        None,
+    )
+    .await?;
+    let page_config_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig"
+           ("_id", "projectId", "name", "slug", "twilioAccountSID", "twilioAuthToken",
+            "twilioPrimaryPhoneNumber", "usedFor", "isProjectDefaultForSms", "isProjectDefaultForCalls",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'StatusPageTexts', 'status-page-texts', 'ACstatuspage', 'tok1', '+15550001111', 'SMS only', FALSE, FALSE, NOW(), NOW(), 1),
+                  ($3, $2, 'ProjectDefault', 'project-default', 'ACprojectdefault', 'tok2', '+15550002222', 'Calls and SMS', TRUE, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(page_config_id)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSmsNotifications" = TRUE, "smsOrCallCurrentBalanceInUSDCents" = 100
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (twilio, asked) =
+        start_recording_http_server(StatusCode::CREATED, r#"{"sid":"SM_subscriber_1"}"#).await?;
+    let env = EnvSource::from_pairs([
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "ACserver"),
+        ("GLOBAL_TWILIO_AUTH_TOKEN", "server-tok"),
+        ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15559998888"),
+        ("SMS_DEFAULT_COST_IN_CENTS", "10"),
+    ]);
+    let dispatcher =
+        ChannelDispatcher::new(pool.clone(), None, &env, true, "https://app.example.com")
+            .with_twilio_base_url(twilio);
+    // The status page the texts are about: the SMS log names it.
+    let page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Acme Status', $3, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("status-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+    let subscriber = |config: Option<Uuid>| NotificationAbout {
+        project_id: Some(project_id),
+        status_page_id: Some(page_id),
+        project_call_sms_config_id: config,
+        is_to_status_page_subscriber: true,
+        ..NotificationAbout::default()
+    };
+
+    let on_page = dispatcher
+        .send_sms("+14155550101", "Confirm", &subscriber(Some(page_config_id)))
+        .await;
+    let on_server = dispatcher
+        .send_sms("+14155550102", "Confirm", &subscriber(None))
+        .await;
+    // A team member's text takes the project's default config, as before.
+    let on_default = dispatcher
+        .send_sms(
+            "+14155550103",
+            "Incident",
+            &NotificationAbout {
+                project_id: Some(project_id),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(on_page.sent && on_server.sent && on_default.sent);
+    assert_eq!(
+        (
+            on_page.cost_cents,
+            on_server.cost_cents,
+            on_default.cost_cents
+        ),
+        (0, 10, 0)
+    );
+    let accounts: Vec<String> = asked.lock().iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(
+        accounts,
+        vec![
+            "/2010-04-01/Accounts/ACstatuspage/Messages.json".to_string(),
+            "/2010-04-01/Accounts/ACserver/Messages.json".to_string(),
+            "/2010-04-01/Accounts/ACprojectdefault/Messages.json".to_string(),
+        ]
+    );
+    let logged: Vec<(String, Option<String>, Option<Uuid>, i32)> = sqlx::query(
+        r#"SELECT "toNumber", "fromNumber", "statusPageId", "smsCostInUSDCents"
+           FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sent' ORDER BY "toNumber""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get("toNumber")?,
+            row.try_get("fromNumber")?,
+            row.try_get("statusPageId")?,
+            row.try_get("smsCostInUSDCents")?,
+        ))
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
+    assert_eq!(
+        logged,
+        vec![
+            (
+                "+14155550101".to_string(),
+                Some("+15550001111".to_string()),
+                Some(page_id),
+                0
+            ),
+            (
+                "+14155550102".to_string(),
+                Some("+15559998888".to_string()),
+                Some(page_id),
+                10
+            ),
+            (
+                "+14155550103".to_string(),
+                Some("+15550002222".to_string()),
+                None,
+                0
+            ),
+        ]
+    );
+    let balance: i32 = sqlx::query_scalar(
+        r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(balance, 90);
+    Ok(())
+}

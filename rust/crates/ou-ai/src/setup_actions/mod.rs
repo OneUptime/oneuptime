@@ -17,7 +17,10 @@
 pub mod monitor;
 pub mod monitor_records;
 pub mod reads;
+pub mod service_monitor;
+pub mod service_recommendations;
 pub mod slo;
+pub mod status_page;
 pub mod website;
 pub mod words;
 
@@ -58,6 +61,8 @@ pub struct SetupActionContext {
     pub billing_enabled: bool,
     /// The products the server switched off; none means every product is on.
     pub products: Option<ServerProducts>,
+    /// Where the server is reached (`<protocol>://<host>`), for the link of what it publishes.
+    pub public_origin: Option<String>,
 }
 
 impl std::fmt::Debug for SetupActionContext {
@@ -262,10 +267,12 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
 }
 
 /// The setup actions this server runs, in the toolbox's order.
-pub static SETUP_ACTIONS: [&dyn SetupAction; 3] = [
+pub static SETUP_ACTIONS: [&dyn SetupAction; 5] = [
     &website::SetUpWebsiteMonitoring,
     &monitor::SetUpMonitor,
+    &service_monitor::SetUpServiceMonitor,
     &slo::SetUpSlo,
+    &status_page::PublishStatusPage,
 ];
 
 /// The setup action of this name.

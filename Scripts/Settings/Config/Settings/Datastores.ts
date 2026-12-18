@@ -788,7 +788,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes.",
+        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again; 0 waits as long as it takes. Keep it below DATABASE_LOCK_TIMEOUT_MS, so the server's queries queued behind a migration are delayed, not failed.",
+      defaultValue: "2000",
       min: 0,
     },
     {
@@ -857,7 +858,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_STATEMENT_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit.",
+        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout); 0 runs it as long as it takes. Migrations and backups run on connections of their own, without it.",
+      defaultValue: "30000",
       min: 0,
     },
     {
