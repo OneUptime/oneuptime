@@ -641,7 +641,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
     },
     NotPortedHook {
         table: "Monitor",
