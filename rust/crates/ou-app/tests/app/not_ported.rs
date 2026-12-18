@@ -129,9 +129,8 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
 
 /// The refusals only the enterprise module (`ee/Rust/ou-ee`) answers, whose
 /// source this test, of the Community Edition, does not read: the module's own
-/// tests check it answers each as the register says.
-const ANSWERED_IN_THE_ENTERPRISE_MODULE: &[&str] =
-    &["Signing in from Vercel is not served by this OneUptime server yet."];
+/// tests check it answers each as the register says. None today.
+const ANSWERED_IN_THE_ENTERPRISE_MODULE: &[&str] = &[];
 
 /// The tables whose Node hooks the enterprise module ports
 /// (`ee/Rust/ou-ee`), which this test, of the Community Edition, does not

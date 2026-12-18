@@ -5182,6 +5182,142 @@ async fn finish_social_provider_sign_in(
     redirect_with_cookies(&to, &cookies)
 }
 
+// ============================================================================
+// A sign-in a marketplace vouches for (Sign in from Vercel)
+// ============================================================================
+
+/// The account a sign-in a cloud marketplace vouches for signs in as (`VercelSignIn`'s
+/// `findOrCreateUser`), or why there is none.
+#[derive(Clone)]
+pub enum MarketplaceAccount {
+    /// The account at the address the marketplace verified, or a new one there.
+    Found(UserRecord),
+    /// No account to sign in: the page's title and words, which say why.
+    Refused {
+        /// The page's title.
+        title: String,
+        /// What it says.
+        message: String,
+    },
+}
+
+/// Never prints the account's password hash.
+impl std::fmt::Debug for MarketplaceAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Found(user) => f.debug_tuple("Found").field(&user.id).finish(),
+            Self::Refused { title, .. } => f.debug_struct("Refused").field("title", title).finish_non_exhaustive(),
+        }
+    }
+}
+
+impl MarketplaceAccount {
+    fn refused(title: &str, message: impl Into<String>) -> Self {
+        Self::Refused {
+            title: title.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+/// What a sign-in a cloud marketplace vouches for asks of the identity routes (the Enterprise
+/// Edition's Sign in from Vercel, Node's `ee/Server/CloudMarketplace/API/VercelSignIn.ts`): the
+/// server's sign-in rule, the account at a verified address - a new one where sign-up is open -
+/// and a session. The marketplace's own checks (its token, the person's place in its team) are
+/// the caller's.
+impl IdentityAppState {
+    /// Whether the whole server requires single sign-on (`SsoRequiredSignIn.isSsoRequired`): a
+    /// marketplace's sign-in is not single sign-on, and signs nobody in then.
+    pub async fn is_sso_required(&self) -> Result<bool, AuthError> {
+        Ok(self.store.get_global_settings().await?.is_sso_required)
+    }
+
+    /// The account at `email`, an address the marketplace verified (`findOrCreateUser`): one
+    /// that is blocked is refused; one whose own address was never verified is sent a
+    /// verification link first, as with every other sign-in, as it may have been registered by
+    /// someone other than the address's owner - `then` says what to do once it is verified;
+    /// with none, a new account (its address verified, a random password) where sign-up is open
+    /// and the address's domain is not refused for an account.
+    pub async fn marketplace_account(
+        &self,
+        email: &str,
+        name: Option<&str>,
+        then: &str,
+    ) -> Result<MarketplaceAccount, AuthError> {
+        let settings = self.store.get_global_settings().await?;
+        if let Some(existing) = self.store.find_user_by_email(email).await? {
+            if existing.is_blocked {
+                return Ok(MarketplaceAccount::refused(
+                    "Account blocked.",
+                    "Your account has been blocked. Please contact your administrator.",
+                ));
+            }
+            if !existing.is_email_verified {
+                send_verification_email(self, &existing).await?;
+                return Ok(MarketplaceAccount::refused(
+                    "Email not verified.",
+                    format!("Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam. {then}"),
+                ));
+            }
+            return Ok(MarketplaceAccount::Found(existing));
+        }
+        if settings.disable_signup {
+            return Ok(MarketplaceAccount::refused(
+                "Sign up is disabled.",
+                "Sign up is disabled on this OneUptime server. Please contact your server admin.",
+            ));
+        }
+        if let Some(refusal) = email_domain_blocklist::account_refusal(
+            email,
+            self.config.is_billing_enabled,
+            settings.blocked_email_domains.as_deref(),
+        ) {
+            return Ok(MarketplaceAccount::refused(
+                DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+                refusal,
+            ));
+        }
+        Ok(MarketplaceAccount::Found(
+            create_sso_or_provider_user(self, email, name, None).await?,
+        ))
+    }
+
+    /// Whether `user` signs in with its password - and its second factor where it has one -
+    /// rather than from a marketplace (`user.enableTwoFactorAuth || user.isMasterAdmin`): an
+    /// account with two-factor authentication, or the server's master-admin requirement, and a
+    /// master admin's.
+    pub async fn signs_in_with_password(&self, user: &UserRecord) -> Result<bool, AuthError> {
+        Ok(user.is_master_admin || requires_two_factor(self, user).await?)
+    }
+
+    /// A session for `user`, signed in by `method`, from the request whose `headers`, `uri`
+    /// and `peer` are given (`UserSessionService.createSession`, `CookieUtil.setUserCookie`):
+    /// the redirect to `to` that sets its cookies.
+    pub async fn sign_in_and_redirect(
+        &self,
+        user: &UserRecord,
+        method: SignInMethod,
+        headers: &HeaderMap,
+        uri: &Uri,
+        peer: Option<SocketAddr>,
+        to: &str,
+    ) -> Result<Response, AuthError> {
+        let peer = peer.map(|address| address.ip());
+        let hops = self.attempt_limits.trusted_proxy_hops();
+        let client_ip = self.attempt_limits.resolve_client_ip(headers, peer);
+        let meta = RequestMeta {
+            cookie_protocol: request_cookie_protocol(&self.config, headers, Some(uri), hops),
+            origin: RequestOrigin::from_headers(headers, client_ip.clone(), &self.trusted_geo_headers),
+            client_ip,
+        };
+        let device = extract_device_info(headers, None);
+        let sign_in = SessionSignIn::simple(method);
+        let (_, _, cookies) =
+            issue_user_session(self, user, true, headers, &meta, device, Some(sign_in)).await?;
+        redirect_with_cookies(to, &cookies)
+    }
+}
+
 /// Finishes a mobile sign-in by redirecting to the app's custom-scheme deep link
 /// (`respondToMobileSsoSuccess` in `MobileSso.ts`):
 /// - With a `flow_id`: consumes the flow and issues a one-time PKCE code redirect

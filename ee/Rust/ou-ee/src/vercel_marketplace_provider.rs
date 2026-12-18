@@ -23,7 +23,7 @@ use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::marketplace::verify_vercel_webhook_signature;
 use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::{
-    OidcJwtVerifier, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
+    OidcJwtVerifier, OidcVerifyError, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
 };
 use crate::pg_marketplace::{insert_marketplace_project, MarketplaceProject};
 use crate::server::is_billing_enabled;
@@ -190,15 +190,21 @@ fn names_a_person(subject: &str) -> bool {
 /// The caller an access token's claims name (`readCaller`). A token that names a person but no
 /// role is refused, not read as one Vercel sends on its own, which may do more.
 pub fn read_vercel_caller(claims: &Value) -> Result<VercelCaller, String> {
+    read_vercel_caller_of(claims, "access_token")
+}
+
+/// The caller a token's claims name, for a token of `expected_type` (`readCaller`): an
+/// `access_token` for a call, an `id_token` for a sign-in. An ID token is what a sign-in is
+/// exchanged for, never a call; an access token never signs anyone in.
+pub fn read_vercel_caller_of(claims: &Value, expected_type: &str) -> Result<VercelCaller, String> {
     let text = |key: &str| {
         let value = claims[key].as_str().map(str::trim);
         value.filter(|value| !value.is_empty()).map(str::to_string)
     };
-    // An ID token is what a sign-in is exchanged for: never a call.
     match &claims["type"] {
         Value::Null => {}
-        Value::String(kind) if kind == "access_token" => {}
-        other => return Err(format!("The token is {other}, not access_token.")),
+        Value::String(kind) if kind == expected_type => {}
+        other => return Err(format!("The token is {other}, not {expected_type}.")),
     }
     let mut caller = VercelCaller {
         account_id: text("account_id"),
@@ -531,6 +537,62 @@ impl VercelProvider {
         self.jwks_url = jwks_url.to_string();
         self.api = self.api.with_base_url(api_url);
         self
+    }
+
+    /// Whether this server sells through Vercel (`MarketplaceConfig.isVercelConfigured`).
+    pub fn sells_through_vercel(&self) -> bool {
+        self.client.is_some()
+    }
+
+    /// The server's own address (`MarketplaceConfig.getPublicOrigin`).
+    pub(crate) fn public_origin(&self) -> &str {
+        &self.public_origin
+    }
+
+    /// The database.
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// The server's records, with every table's hooks, when it was given them.
+    pub(crate) fn records(&self) -> Option<&Arc<PgService>> {
+        self.records.as_ref()
+    }
+
+    /// The person a sign-in's one-time `code` is for (`exchangeSsoCode`, then
+    /// `verifyToken(idToken, "id_token")`): the ID token Vercel exchanges the code for, once it
+    /// is known to be Vercel's and for this integration. The error says whether Vercel's
+    /// sign-in could not be checked (`true`, `VercelAuthError`), or Vercel could not be asked.
+    pub(crate) async fn sign_in_caller(
+        &self,
+        code: &str,
+        state: Option<&str>,
+    ) -> Result<VercelCaller, (bool, String)> {
+        let Some(client) = &self.client else {
+            return Err((true, "Vercel Marketplace is not set up on this server.".to_string()));
+        };
+        let id_token = self
+            .api
+            .exchange_sso_code(&client.id, &client.secret, code, state)
+            .await
+            .map_err(|err| (false, err.message))?;
+        let claims = self
+            .verifier
+            .verify_rs256(
+                &id_token,
+                &self.jwks_url,
+                &[VERCEL_MARKETPLACE_ISSUER.to_string()],
+                std::slice::from_ref(&client.id),
+                Utc::now(),
+            )
+            .await
+            .map_err(|err| {
+                (
+                    !matches!(err, OidcVerifyError::FetchFailed),
+                    format!("Vercel's ID token was refused: {err:?}"),
+                )
+            })?;
+        read_vercel_caller_of(&Value::Object(claims), "id_token").map_err(|err| (true, err))
     }
 
     /// What bills this server's Vercel installations.
