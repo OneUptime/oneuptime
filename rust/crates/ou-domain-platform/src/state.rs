@@ -2539,7 +2539,7 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     async fn list_automatic_protections(
         &self,
         _project_id: &str,
-        _props: &InteractionProps,
+        _props: &ou_db_pg::InteractionProps,
     ) -> StoreResult<Option<Vec<crate::security_protected_addresses::ProtectedAddressGroup>>> {
         Ok(None)
     }
