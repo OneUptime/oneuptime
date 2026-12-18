@@ -6,9 +6,7 @@
 //! refused saying why and what to do. What is linked and taken off is on the case's timeline,
 //! and the case's steps are checked at once.
 
-use super::common::{
-    date_text, id_of, now, object, select, table, text_of, SecurityDataHookDeps,
-};
+use super::common::{date_text, id_of, now, object, select, table, text_of, SecurityDataHookDeps};
 use super::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
@@ -305,8 +303,7 @@ impl ModelHooks for SecurityCasePullRequestHooks {
         };
         let name = link.name();
         let repository_name = format!("{}/{}", link.owner, link.repository);
-        let Some(repository) = Self::find_repository(ctx.service, &project_id, &link).await?
-        else {
+        let Some(repository) = Self::find_repository(ctx.service, &project_id, &link).await? else {
             return Err(refuse(not_connected(&repository_name)));
         };
         let props = &create_by.props;

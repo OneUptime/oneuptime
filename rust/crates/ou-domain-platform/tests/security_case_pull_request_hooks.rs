@@ -7,8 +7,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use ou_code_host::linked_pull_requests::{
-    LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates,
-    LinkedRepository,
+    LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates, LinkedRepository,
 };
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::{
@@ -196,8 +195,8 @@ impl Project {
             "securityCaseId": self.case,
             "pullRequestUrl": address,
         }));
-        let table =
-            table("SecurityCasePullRequest").map_err(|error| DbError::Database(error.to_string()))?;
+        let table = table("SecurityCasePullRequest")
+            .map_err(|error| DbError::Database(error.to_string()))?;
         self.service.create(table, data, props, Vec::new()).await
     }
 
@@ -282,7 +281,11 @@ async fn a_link_is_kept_with_what_its_host_said_and_is_on_the_case_s_timeline() 
     );
 
     // Pasted without its scheme, on its Files tab: kept as its page's own address.
-    let github = id_of(&project.link("github.com/Acme/Search/pull/482/files").await?)?;
+    let github = id_of(
+        &project
+            .link("github.com/Acme/Search/pull/482/files")
+            .await?,
+    )?;
     assert_eq!(
         project.row(github).await?,
         json!({
@@ -342,7 +345,8 @@ async fn a_link_is_kept_with_what_its_host_said_and_is_on_the_case_s_timeline() 
             ),
         ]
     );
-    let check = json!({ "projectId": project.id.to_string(), "securityCaseId": project.case.to_string() });
+    let check =
+        json!({ "projectId": project.id.to_string(), "securityCaseId": project.case.to_string() });
     // The case's steps checked at once: one check, however many changes ask for it together.
     assert_eq!(project.step_checks().await?, vec![check.clone()]);
 
@@ -464,7 +468,9 @@ async fn a_link_is_refused_saying_why_and_what_to_do() -> TestResult {
     assert_eq!(project.links().await?, 0);
 
     // Linked once.
-    project.link("https://github.com/acme/search/pull/6").await?;
+    project
+        .link("https://github.com/acme/search/pull/6")
+        .await?;
     assert_eq!(
         refusal(
             project

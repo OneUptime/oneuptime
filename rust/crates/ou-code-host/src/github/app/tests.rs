@@ -145,9 +145,10 @@ impl MockGitHub {
                 answer(200, Value::Array(behavior.already_open.clone()))
             }
             // A pull request a person linked: 41 open, 42 merged, 43 a failing GitHub.
-            ("GET", ["repos", "acme", _, "pulls", "41"]) => {
-                answer(200, json!({ "number": 41, "state": "open", "merged": false }))
-            }
+            ("GET", ["repos", "acme", _, "pulls", "41"]) => answer(
+                200,
+                json!({ "number": 41, "state": "open", "merged": false }),
+            ),
             ("GET", ["repos", "acme", _, "pulls", "42"]) => answer(
                 200,
                 json!({
@@ -714,14 +715,17 @@ async fn a_linked_pull_request_is_read_with_a_token_that_reads_pull_requests_alo
     let base = mock.serve().await?;
     let (app, _) = app_of(&base)?;
     assert_eq!(
-        app.linked_pull_request_merge("4242", "acme", "web", 41).await?,
+        app.linked_pull_request_merge("4242", "acme", "web", 41)
+            .await?,
         LinkedPullRequestMerge::Read(PullRequestMerge {
             state: PullRequestState::Open,
             merge_commit_sha: None,
             merged_at: None,
         })
     );
-    let merged = app.linked_pull_request_merge("4242", "acme", "web", 42).await?;
+    let merged = app
+        .linked_pull_request_merge("4242", "acme", "web", 42)
+        .await?;
     let LinkedPullRequestMerge::Read(merged) = merged else {
         return Err("the merged pull request was not read".into());
     };
@@ -736,11 +740,13 @@ async fn a_linked_pull_request_is_read_with_a_token_that_reads_pull_requests_alo
     );
     // None the installation sees, and a GitHub that fails, are told apart.
     assert_eq!(
-        app.linked_pull_request_merge("4242", "acme", "web", 44).await?,
+        app.linked_pull_request_merge("4242", "acme", "web", 44)
+            .await?,
         LinkedPullRequestMerge::NotFound
     );
     assert!(matches!(
-        app.linked_pull_request_merge("4242", "acme", "web", 43).await,
+        app.linked_pull_request_merge("4242", "acme", "web", 43)
+            .await,
         Err(GitHubAppError::Failed(_))
     ));
 

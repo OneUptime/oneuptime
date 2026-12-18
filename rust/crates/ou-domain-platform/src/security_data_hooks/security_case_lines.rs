@@ -89,7 +89,10 @@ pub fn pull_request_linked(name: &str, url: &str) -> String {
 
 /// `pullRequestUnlinkedMarkdown`.
 pub fn pull_request_unlinked(name: &str) -> String {
-    line(&["🔗 Took the pull request **", "** off this case."], &[name])
+    line(
+        &["🔗 Took the pull request **", "** off this case."],
+        &[name],
+    )
 }
 
 #[cfg(test)]

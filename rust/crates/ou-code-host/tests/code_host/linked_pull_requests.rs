@@ -103,7 +103,12 @@ async fn a_linked_pull_request_is_read_through_its_repositorys_connection() -> T
     );
 
     let forgejo_id = forgejo_repository(&db, &base).await?;
-    let forgejo = linked(forgejo_id, CodeRepositoryType::Forgejo, ("ada", "app"), None);
+    let forgejo = linked(
+        forgejo_id,
+        CodeRepositoryType::Forgejo,
+        ("ada", "app"),
+        None,
+    );
     assert_eq!(
         reader.read_state(&forgejo, 12).await.map(|read| read.state),
         Ok(PullRequestState::Open)
@@ -127,7 +132,12 @@ async fn a_repository_oneuptime_has_no_reader_for_is_not_followed() -> TestResul
     let not_followed = Err(LinkedPullRequestReadProblem::NotFollowed);
 
     // A plain Git server has no pull requests.
-    let git = linked(Uuid::new_v4(), CodeRepositoryType::Git, ("acme", "app"), None);
+    let git = linked(
+        Uuid::new_v4(),
+        CodeRepositoryType::Git,
+        ("acme", "app"),
+        None,
+    );
     assert_eq!(reader.read_state(&git, 1).await, not_followed);
     // A connection only a project's own Runner reaches.
     let unreachable = connection(&db, PROJECT, "GitLab", &base, false).await?;
@@ -149,13 +159,11 @@ async fn a_repository_oneuptime_has_no_reader_for_is_not_followed() -> TestResul
     assert_eq!(reader.read_state(&github, 1).await, not_followed);
     // GitHub, connected through an installation the project is no longer bound to: GitHub is
     // never asked.
-    let with_app = LinkedPullRequestReader::new(
-        db.service.clone(),
-        Arc::new(UnguardedTransportForTests),
-    )
-    .with_github_app(Arc::new(
-        GitHubApp::new("1", "not a key").with_api_base("http://127.0.0.1:9"),
-    ));
+    let with_app =
+        LinkedPullRequestReader::new(db.service.clone(), Arc::new(UnguardedTransportForTests))
+            .with_github_app(Arc::new(
+                GitHubApp::new("1", "not a key").with_api_base("http://127.0.0.1:9"),
+            ));
     let moved = linked(
         Uuid::new_v4(),
         CodeRepositoryType::GitHub,

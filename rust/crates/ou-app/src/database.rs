@@ -33,6 +33,8 @@ use ou_billing::{
     PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_code_host::hosts::http::GuardedTransport;
+use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
@@ -45,8 +47,6 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
-use ou_code_host::hosts::http::GuardedTransport;
-use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -1337,7 +1337,10 @@ fn register_model_hooks_inner(
 /// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
 /// the OneUptime GitHub App, when this server is configured with one; GitLab's, Forgejo's and
 /// Gitea's through each repository's connection and the egress guard (`DataSourceEgressGuard`).
-fn linked_pull_request_reader(env: &EnvSource, service: &Arc<PgService>) -> LinkedPullRequestReader {
+fn linked_pull_request_reader(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+) -> LinkedPullRequestReader {
     let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
     let reader = LinkedPullRequestReader::new(
         Arc::clone(service),

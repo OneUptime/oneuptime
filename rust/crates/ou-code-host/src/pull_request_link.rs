@@ -70,7 +70,9 @@ fn has_scheme(address: &str) -> bool {
         return false;
     };
     let mut chars = scheme.chars();
-    chars.next().is_some_and(|first| first.is_ascii_alphabetic())
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
 }
 
@@ -107,26 +109,27 @@ pub fn parse_pull_request_link(text: Option<&str>) -> Option<PullRequestLink> {
         .map(|part| js::decode_uri_component(part).unwrap_or_else(|| part.to_string()))
         .collect();
     let part = |index: usize| parts.get(index).map(String::as_str);
-    let link = |kind: CodeRepositoryType, owner: String, repository: String, number: i64, path: String| {
-        let owner_path = owner
-            .split('/')
-            .map(js::encode_uri_component)
-            .collect::<Vec<_>>()
-            .join("/");
-        let repository_url = format!(
-            "{host_url}/{owner_path}/{}",
-            js::encode_uri_component(&repository)
-        );
-        PullRequestLink {
-            kind,
-            host_url: host_url.clone(),
-            owner,
-            repository,
-            number,
-            url: format!("{repository_url}/{path}"),
-            repository_url,
-        }
-    };
+    let link =
+        |kind: CodeRepositoryType, owner: String, repository: String, number: i64, path: String| {
+            let owner_path = owner
+                .split('/')
+                .map(js::encode_uri_component)
+                .collect::<Vec<_>>()
+                .join("/");
+            let repository_url = format!(
+                "{host_url}/{owner_path}/{}",
+                js::encode_uri_component(&repository)
+            );
+            PullRequestLink {
+                kind,
+                host_url: host_url.clone(),
+                owner,
+                repository,
+                number,
+                url: format!("{repository_url}/{path}"),
+                repository_url,
+            }
+        };
 
     // GitLab: {group}/{subgroups...}/{project}/-/merge_requests/{number}
     if let Some(dash) = parts.iter().position(|part| part == "-") {
@@ -351,7 +354,10 @@ mod tests {
         ] {
             assert_eq!(repository_address_key(same), key, "{same}");
         }
-        assert_ne!(repository_address_key("https://github.com/acme/searcher"), key);
+        assert_ne!(
+            repository_address_key("https://github.com/acme/searcher"),
+            key
+        );
     }
 
     #[test]
