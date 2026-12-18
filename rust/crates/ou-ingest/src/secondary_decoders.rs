@@ -15,6 +15,7 @@ use crate::otlp_bridge::{
 use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, decode_metrics_protobuf, log_severity_number_from_text,
     AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
@@ -1670,8 +1671,31 @@ pub async fn resolve_kubernetes_cluster_id(
         .bind(&slug)
         .execute(pool)
         .await;
-        if inserted.is_ok() {
-            return new_id.to_string();
+        match inserted {
+            Ok(done) if done.rows_affected() > 0 => {
+                let id = new_id.to_string();
+                // Its feed says how it came, as `KubernetesClusterService` wrote it.
+                write_discovered_line_in(pool, "KubernetesCluster", &id).await;
+                return id;
+            }
+            // Another request added it first: its row is the cluster.
+            Ok(_) => {
+                if let Ok(Some(id)) = sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "_id" FROM "KubernetesCluster"
+                       WHERE "projectId" = $1::uuid
+                         AND LOWER("clusterIdentifier") = LOWER($2)
+                         AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(project_id)
+                .bind(cluster_name)
+                .fetch_optional(pool)
+                .await
+                {
+                    return id.to_string();
+                }
+            }
+            Err(_) => {}
         }
     }
     let mut hasher = Sha256::new();

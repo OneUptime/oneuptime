@@ -23,6 +23,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_security::RateLimitStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1361,6 +1362,9 @@ impl PgRunbookStore {
         .bind(&short_name)
         .execute(&self.pool)
         .await?;
+        // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
+        // registration made one.
+        write_discovered_line_in(&self.pool, "KubernetesCluster", &id.to_string()).await;
         Ok(id)
     }
 

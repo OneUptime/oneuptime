@@ -639,7 +639,12 @@ mod tests {
         // Kept from before, but this release does not tell it: nothing carries it now.
         assert_eq!(row("backups")["told"], "failing");
         assert_eq!(row("backups")["channels"], json!([]));
-        assert_eq!(row("whatsapp")["channels"], json!([]));
+        assert_eq!(row("slackApp")["channels"], json!([]));
+        // Told here: every channel master admins chose carries it.
+        assert_eq!(
+            row("whatsapp")["channels"],
+            json!(["push", "sms", "email", "masterAdmins"])
+        );
         // The findings: the last told of any.
         assert_eq!(row("healthFindings")["told"], "working");
         assert_eq!(row("healthFindings")["toldAt"], "2026-12-02T09:05:00.000Z");

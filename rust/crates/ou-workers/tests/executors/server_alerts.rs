@@ -42,7 +42,9 @@ use ou_workers::executors::server_alert_test::{
     send_server_alert_test, test_answer, ServerAlertTestResult, NOT_AN_EMAIL, NOT_A_NUMBER,
     NO_OWN_EMAIL,
 };
-use ou_workers::executors::server_sending_states::{ServerSendingStates, PUSH_TURNED_OFF};
+use ou_workers::executors::server_sending_states::{
+    read_extended_channel_states, ServerSendingStates, PUSH_TURNED_OFF,
+};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1191,5 +1193,127 @@ async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> 
     assert_eq!(row("backups")["channels"], json!([]));
     assert_eq!(row("sms")["told"], Value::Null);
     assert_eq!(row("healthFindings")["toldAt"], Value::Null);
+    Ok(())
+}
+
+/// Where WhatsApp stands, and a custom channel's deliveries, as the senders keep them.
+async fn set_whatsapp_and_channel(pool: &PgPool, whatsapp: Value, channel: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverSendingHealth" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(json!({ "whatsapp": whatsapp }))
+        .execute(pool)
+        .await?;
+    sqlx::query(r#"UPDATE "CustomNotificationChannel" SET "deliveryHealth" = $1"#)
+        .bind(channel)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// One look of the job, WhatsApp, Telegram and the custom channels read from the server.
+async fn tell_with_extended(
+    deps: &ExecutorDeps,
+    senders: &dyn ServerAlertSenders,
+    sender: &ServerAlertDestinationSender,
+    now: chrono::DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let extended = read_extended_channel_states(&deps.pool)
+        .await
+        .map_err(|err| HandlerError::Failed(err.to_string()))?;
+    let channels = ou_admin::custom_channels::read_custom_channels(&deps.pool)
+        .await
+        .map_err(HandlerError::Failed)?;
+    let signals = move |sending: ServerSendingStates| {
+        let mut signals = SubjectSignals::of_sending(sending);
+        signals.extended_channels = Some(extended.clone());
+        signals.custom_channels = Some(channels.clone());
+        signals
+    };
+    finding_alerts::tell_master_admins_as(deps, senders, sender, Some(&signals), now).await
+}
+
+#[tokio::test]
+async fn whatsapp_and_a_custom_channel_that_stop_are_told_to_each_destination() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "serverAlertDestinations" = $2, "metaWhatsAppAccessToken" = 'meta-token',
+               "metaWhatsAppPhoneNumberId" = '1234567890'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(
+        json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+            .to_string(),
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+             ("_id", "version", "name", "webhookUrl", "secret", "isEnabled", "pageEveryoneByDefault")
+           VALUES ($1, 1, 'Company app', 'https://hooks.example.com/page?key=secret', 's', TRUE, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let sender = sender(&deps, &base);
+    let now = Utc::now();
+
+    // Both work at the first look: noted, nothing told.
+    set_whatsapp_and_channel(
+        &pool,
+        json!({"lastSucceededAt": "2026-12-16T09:00:00.000Z"}),
+        json!({"lastSucceededAt": "2026-12-16T09:00:00.000Z"}),
+    )
+    .await?;
+    let senders = KeptSenders::default();
+    assert_eq!(tell_with_extended(&deps, &senders, &sender, now).await?, 0);
+    assert!(receiver.take().is_empty());
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["whatsapp"]["told"], "working", "{state}");
+    assert_eq!(state["customChannels"]["told"], "working", "{state}");
+
+    // Both stop: each is told, in Node's words, by push and to the destination.
+    set_whatsapp_and_channel(
+        &pool,
+        json!({"failingSince": "2026-12-16T09:30:00.000Z", "lastFailure": "Meta refused the message."}),
+        json!({"failingSince": "2026-12-16T09:30:00.000Z", "failure": "http-status", "statusCode": 503, "lastSucceededAt": "2026-12-16T09:00:00.000Z"}),
+    )
+    .await?;
+    let senders = KeptSenders::default();
+    assert_eq!(
+        tell_with_extended(&deps, &senders, &sender, now + Duration::minutes(5)).await?,
+        2
+    );
+    assert_eq!(
+        *senders.pushes.lock(),
+        vec![
+            "WhatsApp messages from status.example.com stopped working".to_string(),
+            "Custom channel Company app of status.example.com stopped delivering pages".to_string(),
+        ]
+    );
+    let mut received = receiver.take();
+    received.sort_by_key(|request| request.body["findingKey"].to_string());
+    assert_eq!(received.len(), 2, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:customChannels");
+    assert_eq!(
+        received[0].body["words"],
+        "Custom channel Company app of status.example.com stopped delivering pages (HTTP 503). It pages everyone, so on-call pages may not reach people. See it in the Admin Dashboard, under Settings > Custom Channels."
+    );
+    // Never the channel's URL, nor what Meta said.
+    assert!(!received[0].body.to_string().contains("hooks.example.com"));
+    assert_eq!(received[1].body["findingKey"], "outage:whatsapp");
+    assert!(received[1].body["words"]
+        .as_str()
+        .is_some_and(|words| words.starts_with("WhatsApp messages from status.example.com have been failing for ")
+            && words.ends_with(", so notifications by WhatsApp do not reach anyone. See why in the Admin Dashboard, under Settings > WhatsApp.")));
+    assert!(!received[1].body.to_string().contains("Meta refused"));
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["whatsapp"]["told"], "failing", "{state}");
+    assert_eq!(state["customChannels"]["told"], "failing", "{state}");
     Ok(())
 }
