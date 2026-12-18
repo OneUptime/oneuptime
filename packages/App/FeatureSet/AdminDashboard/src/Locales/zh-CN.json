@@ -7620,5 +7620,10 @@
   "Grace period ended": "宽限期已结束",
   "Partly sent": "部分已发送",
   "No recipients": "无收件人",
-  "People": "相关人员"
+  "People": "相关人员",
+  "Blocked Email Domains": "已屏蔽的邮箱域名",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "任何人都无法使用这些域名或其子域名下的邮箱地址注册。已有账户仍可登录。",
+  "Edit Blocked Domains": "编辑已屏蔽的域名",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "每行一个域名，例如 example.com。更改从下一次注册起生效。",
+  "No domains are blocked.": "没有屏蔽任何域名。"
 }
