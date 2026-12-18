@@ -259,3 +259,54 @@ async fn each_mqtt_publish_is_a_request_and_each_connected_client_is_counted() -
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn each_post_to_the_telemetry_writer_is_counted_by_its_table_and_outcome() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{
+        WRITER_INFLIGHT, WRITER_REQUEST_COUNT, WRITER_REQUEST_DURATION, WRITER_SHED_COUNT,
+    };
+    let (state, store, _buffer, _, _) = TelemetryState::in_memory();
+    store.set_cluster_key("metrics-cluster-key");
+    let app = secondary::router(state.clone());
+    let post = |body: &'static str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/telemetry-writer/insert")
+            .header("clusterkey", "metrics-cluster-key")
+            .body(Body::from(body))
+    };
+    let counted = |table: &str, outcome: &str| {
+        WRITER_REQUEST_COUNT.sum_of(&[("db.collection.name", table), ("outcome", outcome)])
+    };
+
+    let rows = r#"{"tableName":"LogItemV3","rows":[{"body":"ok"}]}"#;
+    assert_eq!(status_of(&app, post(rows)?).await?, StatusCode::OK);
+    assert_eq!(counted("LogItemV3", "accepted"), 1.0);
+    assert_eq!(
+        WRITER_REQUEST_DURATION
+            .count_of(&[("db.collection.name", "LogItemV3"), ("outcome", "accepted")]),
+        1
+    );
+    // A row that is no object: rejected, under its table.
+    let refused = r#"{"tableName":"LogItemV3","rows":[5]}"#;
+    assert_eq!(
+        status_of(&app, post(refused)?).await?,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(counted("LogItemV3", "rejected"), 1.0);
+    // A post that names no table: rejected, under `unknown`.
+    assert_eq!(status_of(&app, post("{}")?).await?, StatusCode::BAD_REQUEST);
+    assert_eq!(counted("unknown", "rejected"), 1.0);
+    // Nothing held now.
+    assert_eq!(WRITER_INFLIGHT.read_now(), vec![(0.0, Vec::new())]);
+
+    // Full: shed, and counted apart.
+    state.shedding.set_writer_limits(0, 0);
+    assert_eq!(
+        status_of(&app, post(rows)?).await?,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(WRITER_SHED_COUNT.sum_of(&[]), 1.0);
+    assert_eq!(counted("LogItemV3", "accepted"), 1.0);
+    Ok(())
+}

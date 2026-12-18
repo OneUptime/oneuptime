@@ -236,6 +236,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
+    // Each project's Prometheus- and Loki-compatible queries a minute are counted.
+    assert_eq!(
+        has(
+            "ou_analytics_api::analytics_router",
+            "limits_compatible_queries"
+        ),
+        Some(true)
+    );
     // An OAuth 2.0 workflow variable's token is asked of its identity provider, and the
     // workflow routes read the server's product switches for each request, so they are
     // refused while Workflows is switched off.

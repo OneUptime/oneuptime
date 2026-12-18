@@ -1486,41 +1486,28 @@ pub mod telemetry_ingest {
         &USER_VAULT_WRITE_COUNT,
     ];
 
-    /// Those this release does not record: everything past the requests and payloads each
-    /// route and protocol takes in, and the MQTT clients connected.
-    pub static NOT_RECORDED: [&Metric; 32] = [
-        &DECODED_BYTES,
-        &DECODED_SIZE,
-        &RECORDS,
-        &PERSISTED_ROWS,
-        &PERSISTED_BYTES,
+    /// Those this release does not record yet: the requests and batches refused, the
+    /// write-ahead log's own gauges, and the addresses and users kept for Security Events.
+    pub static NOT_RECORDED: [&Metric; 7] = [
         &REJECTED_COUNT,
-        &DROPPED_COUNT,
-        &FANIN_FLUSH_COUNT,
-        &FANIN_FLUSH_DURATION,
-        &FANIN_BATCH_ROWS,
-        &FANIN_BATCH_BYTES,
-        &FANIN_RETRY_COUNT,
-        &FANIN_TOO_MANY_PARTITIONS_ROWS,
         &FANIN_BUFFERED_ROWS,
         &FANIN_PENDING_BYTES,
         &FANIN_ACTIVE_INSERTS,
         &FANIN_CAPACITY_WAITERS,
-        &WRITER_REQUEST_COUNT,
-        &WRITER_REQUEST_DURATION,
-        &WRITER_SHED_COUNT,
-        &WRITER_FORWARD_BYTES,
-        &WRITER_FORWARD_SPLITS_COUNT,
-        &WRITER_INFLIGHT,
-        &WRITER_INFLIGHT_BYTES,
+        &ADDRESS_VAULT_WRITE_COUNT,
+        &USER_VAULT_WRITE_COUNT,
+    ];
+
+    /// Those of Node's queue, which a Rust server does not have: it decodes each payload while
+    /// it answers its request, and keeps none waiting in a queue (Node's `TelemetryBodyStore`
+    /// and `TelemetryDecodeByteBudget`).
+    pub static NO_COUNTERPART: [&Metric; 6] = [
         &BODY_STORE_OPERATION_COUNT,
         &BODY_STORE_OPERATION_DURATION,
         &BODY_STORE_BYTES,
         &DECODE_BUDGET_WAIT_DURATION,
         &DECODE_BUDGET_INFLIGHT_BYTES,
         &DECODE_BUDGET_WAITING,
-        &ADDRESS_VAULT_WRITE_COUNT,
-        &USER_VAULT_WRITE_COUNT,
     ];
 
     /// The signal and surface a route's requests are counted under (Node's
@@ -2267,6 +2254,7 @@ mod tests {
                 let named = note.contains(&format!("`{}`", metric.name));
                 let left_out = telemetry_ingest::NOT_RECORDED
                     .iter()
+                    .chain(telemetry_ingest::NO_COUNTERPART.iter())
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }

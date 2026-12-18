@@ -28,7 +28,7 @@ use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_notifications::workspace_app_health::{
-    MicrosoftTeamsAppSettings, WorkspaceAppProblem, WorkspaceAppState,
+    MicrosoftTeamsAppSettings, SlackAppSettings, WorkspaceAppProblem, WorkspaceAppState,
 };
 use ou_workers::cron::HandlerError;
 use ou_workers::executors::finding_alerts::{
@@ -1931,7 +1931,7 @@ async fn teams_app_entry(pool: &PgPool, env: &EnvSource, entry: Value) -> TestRe
 }
 
 #[tokio::test]
-async fn the_teams_app_is_read_from_its_check_as_far_as_this_release_learns_it() -> TestResult {
+async fn the_apps_are_read_whole_from_the_entries_their_code_writes() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let now = Utc::now();
     let read = |env: EnvSource| {
@@ -1954,8 +1954,7 @@ async fn the_teams_app_is_read_from_its_check_as_far_as_this_release_learns_it()
     let none = read(EnvSource::new()).await.ok_or("read")?;
     assert_eq!(none.state, WorkspaceAppState::NotSetUp);
 
-    // Entra refuses its expired secret; a Node release had noted the Bot
-    // Framework refusing the bot, which nothing here keeps up to date.
+    // Entra refuses its expired secret, and the Bot Framework its bot.
     let env = with_teams_app();
     teams_app_entry(
         &pool,
@@ -1972,7 +1971,7 @@ async fn the_teams_app_is_read_from_its_check_as_far_as_this_release_learns_it()
         }),
     )
     .await?;
-    let failing = read(env).await.ok_or("read")?;
+    let failing = read(env.clone()).await.ok_or("read")?;
     assert_eq!(failing.state, WorkspaceAppState::Failing);
     assert_eq!(
         failing
@@ -1980,7 +1979,53 @@ async fn the_teams_app_is_read_from_its_check_as_far_as_this_release_learns_it()
             .iter()
             .map(|failure| failure.problem)
             .collect::<Vec<_>>(),
-        vec![WorkspaceAppProblem::SecretExpired]
+        vec![
+            WorkspaceAppProblem::SecretExpired,
+            WorkspaceAppProblem::BotRefused
+        ]
+    );
+
+    // The Slack app, from the entry its requests and exchanges write.
+    let slack_env = EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        ("SLACK_APP_CLIENT_ID", "1234.5678"),
+        ("SLACK_APP_CLIENT_SECRET", "a client secret"),
+        ("SLACK_APP_SIGNING_SECRET", "a signing secret"),
+    ]);
+    let slack_settings =
+        SlackAppSettings::from_lookup(|name| slack_env.get(name).map(str::to_string));
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "slackAppHealth" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(json!({
+            "signingSecretFingerprint": slack_settings.signing_secret_fingerprint(),
+            "lastAcceptedAt": "2026-12-14T12:00:00.000Z",
+            "refusedSince": "2026-12-16T10:00:00.000Z",
+            "lastRefusedAt": "2026-12-16T10:30:00.000Z",
+            "refusedCount": 12,
+            "refusalsOfConnectedWorkspaces": true,
+        }))
+        .execute(&pool)
+        .await?;
+    let slack = read_subject_signals(
+        &pool,
+        None,
+        None,
+        &slack_env,
+        &CommunityEditionFeatures,
+        ServerSendingStates::default(),
+        now,
+    )
+    .await
+    .slack_app
+    .ok_or("read")?;
+    assert_eq!(slack.state, WorkspaceAppState::Failing);
+    assert_eq!(
+        slack.failures[0].problem,
+        WorkspaceAppProblem::SigningSecretRefused
+    );
+    assert_eq!(
+        slack.last_worked_at.as_deref(),
+        Some("2026-12-14T12:00:00.000Z")
     );
     assert_eq!(
         failing.last_worked_at.as_deref(),

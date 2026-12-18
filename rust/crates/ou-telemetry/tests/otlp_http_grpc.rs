@@ -2359,3 +2359,66 @@ async fn each_otlp_request_is_counted_under_its_signal_and_surface() -> TestResu
     handle.shutdown().await;
     Ok(())
 }
+
+/// What becomes of an OTLP batch is counted as Node's workers counted it: its size once decoded,
+/// by signal; the records kept (`telemetry.ingest.records`); and each record a project's drop
+/// filter discarded, by the project, the filter and its action. The counters are this process's,
+/// and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn an_otlp_batch_is_counted_decoded_kept_and_dropped_by_its_filter() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{
+        DECODED_BYTES, DECODED_SIZE, DROPPED_COUNT, RECORDS,
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let logs = sample_logs_pb();
+    let send = || {
+        let app = app.clone();
+        let logs = logs.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(logs))?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(app.oneshot(request).await?.status())
+        }
+    };
+    // A filter that drops the batch's one log line.
+    h.pipeline_cfg.set_config(
+        "proj-1",
+        ProjectPipelineConfig {
+            log_drop_filters: vec![ou_telemetry::pipelines::DropFilterRule {
+                id: "drop-errors".into(),
+                name: "drop errors".into(),
+                filter_query: "severityText = 'Error'".into(),
+                action: ou_telemetry::pipelines::DropFilterAction::Drop,
+                sample_percentage: None,
+                sort_order: 1,
+            }],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+    assert_eq!(send().await?, StatusCode::OK);
+    assert_eq!(
+        DROPPED_COUNT.sum_of(&[
+            ("telemetry.signal", "logs"),
+            ("oneuptime.drop_filter.action", "drop"),
+            ("oneuptime.project.id", "proj-1"),
+            ("oneuptime.drop_filter.id", "drop-errors"),
+        ]),
+        1.0
+    );
+    assert_eq!(RECORDS.sum_of(&[("telemetry.signal", "logs")]), 0.0);
+    // Without it, the line is kept.
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+    assert_eq!(send().await?, StatusCode::OK);
+    assert_eq!(RECORDS.sum_of(&[("telemetry.signal", "logs")]), 1.0);
+    // Both were decoded.
+    let decoded = [("telemetry.signal", "logs")];
+    assert_eq!(DECODED_BYTES.sum_of(&decoded), 2.0 * logs.len() as f64);
+    assert_eq!(DECODED_SIZE.count_of(&decoded), 2);
+    Ok(())
+}
