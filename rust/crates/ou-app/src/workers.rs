@@ -43,6 +43,7 @@ use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
+use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::DomainError;
@@ -355,6 +356,9 @@ pub async fn start_with_auth(
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
     );
+    composition
+        .database
+        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -540,6 +544,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );

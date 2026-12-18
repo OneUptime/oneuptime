@@ -1949,6 +1949,12 @@ fn ai(
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry));
     let code_state = Arc::new(code_state);
+    // The fix pull request of an investigation, from the record's AI card: Code's gate,
+    // repositories and runs, its repository resolved as a fix's is.
+    let suggested_fixes = ou_ai::code_fix::suggested_fixes::SuggestedFixes::new(
+        Arc::clone(&code_state),
+        Arc::clone(&code_fix_readiness),
+    );
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
@@ -2054,7 +2060,9 @@ fn ai(
     // Ask AI's routes and the investigation card's buttons refuse while their product is
     // switched off on this server (Admin Dashboard > Settings > Products), as Node's
     // `ServerProductRoutes` refuse them (#14462).
-    state_builder = state_builder.with_server_products(products);
+    state_builder = state_builder
+        .with_server_products(products)
+        .with_suggested_fixes(suggested_fixes);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

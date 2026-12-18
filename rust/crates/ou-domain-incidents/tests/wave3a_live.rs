@@ -790,8 +790,8 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
            INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
            VALUES ('{uocl_id}', '{PROJ}', '{ADA}', '{exec_id}', '{exec_tl_id}', 'Executing', 'Paging', 'Incident Created', 1, now(), now());
            INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "userEmailId", "version", "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Bounce 1', '{email_id}', 1, now() - interval '3 hours', now()),
-                  (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Bounce 2', '{email_id}', 1, now() - interval '2 hours', now());"#
+           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Delivery status: Bounced. Provider error code: 5.1.1.', '{email_id}', 1, now() - interval '3 hours', now()),
+                  (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Delivery status: Bounced. Provider error code: 5.1.1.', '{email_id}', 1, now() - interval '2 hours', now());"#
     )))
     .execute(&pool)
     .await?;
@@ -868,7 +868,7 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     // 3rd consecutive Error -> is_undelivered becomes true!
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "userEmailId", "version", "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Bounce 3', '{email_id}', 1, now() - interval '1 hour', now());"#
+           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Delivery status: Bounced. Provider error code: 5.1.1.', '{email_id}', 1, now() - interval '1 hour', now());"#
     )))
     .execute(&pool)
     .await?;

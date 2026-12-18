@@ -2903,6 +2903,7 @@ dependencies = [
  "ou-domain-platform",
  "ou-frontend-host",
  "ou-http-kit",
+ "ou-notifications",
  "ou-schema-ir",
  "ou-testkit",
  "parking_lot",
@@ -2997,6 +2998,7 @@ dependencies = [
 name = "ou-http-kit"
 version = "18.8.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3248,6 +3250,7 @@ dependencies = [
  "parking_lot",
  "rand 0.8.8",
  "regex-automata",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
@@ -3642,6 +3645,7 @@ name = "ou-security-connectors"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3652,6 +3656,7 @@ dependencies = [
  "ou-security",
  "ou-security-connectors",
  "parking_lot",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror",
