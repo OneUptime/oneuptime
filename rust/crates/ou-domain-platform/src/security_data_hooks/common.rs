@@ -382,7 +382,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\" }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(

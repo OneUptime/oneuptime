@@ -400,10 +400,13 @@ async fn a_link_is_refused_saying_why_and_what_to_do() -> TestResult {
         hosts.answer(number, open());
     }
 
-    // A case that is not there, or not the project's.
+    // A case that is not there, or not the project's: the create refuses the reference as it
+    // refuses one to any record of another project (Node's `ProjectScopedReferenceRefusal`),
+    // before the link's own checks.
+    let missing_case = Uuid::new_v4();
     let mut elsewhere = record(json!({
         "projectId": project.id,
-        "securityCaseId": Uuid::new_v4(),
+        "securityCaseId": missing_case,
         "pullRequestUrl": "https://github.com/acme/search/pull/6",
     }));
     assert_eq!(
@@ -418,8 +421,11 @@ async fn a_link_is_refused_saying_why_and_what_to_do() -> TestResult {
                 )
                 .await
         ),
-        links::CASE_NOT_FOUND
+        format!(
+            "This security case pull request references records that are not in this project: Security Case \"{missing_case}\". Please pick values from this project and try again."
+        )
     );
+    // Without a case named at all, the link's own check refuses it.
     elsewhere.remove("securityCaseId");
     assert_eq!(
         refusal(
