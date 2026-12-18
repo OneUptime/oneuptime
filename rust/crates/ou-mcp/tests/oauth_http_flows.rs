@@ -7,7 +7,7 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt as _;
-use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+use ou_base_api::{InMemoryAuthResolver, SsoEvidence, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::UserPermission;
 use ou_mcp::*;
@@ -483,7 +483,7 @@ async fn issue_code(
     let code = h
         .state
         .oauth
-        .grant_consent(&request, MEMBER, PROJECT, scopes, Utc::now())
+        .grant_consent(&request, MEMBER, PROJECT, scopes, None, Utc::now())
         .await?;
     Ok((code, verifier))
 }
@@ -1018,6 +1018,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
         &self,
         user_id: &str,
         project_id: &str,
+        sso: Option<&SsoEvidence>,
     ) -> Result<Option<LiveUserAccess>, String> {
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("the database could not be reached".to_string());
@@ -1033,7 +1034,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
             let replayed = server.exchange_token(params, None, Utc::now()).await;
             assert!(replayed.is_err(), "the replay itself is refused");
         }
-        self.inner.check_live_access(user_id, project_id).await
+        self.inner.check_live_access(user_id, project_id, sso).await
     }
 }
 

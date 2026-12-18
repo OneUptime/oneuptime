@@ -9,7 +9,9 @@
 mod deliveries;
 pub mod digest;
 
-pub(crate) use deliveries::{refused_by_recipient, SentPage, JUDGED_CHANNELS, PAGES_JUDGED};
+pub(crate) use deliveries::{
+    refused_by_recipient, SentPage, CANNOT_BE_REACHED, JUDGED_CHANNELS, PAGES_JUDGED,
+};
 
 use crate::state::{
     DomainError, OnCallScheduleRecord, OnCallStore, ProjectReadinessSettings,
@@ -168,13 +170,13 @@ const PHONE_CHANNELS: [&str; 3] = ["SMS", "Call", "WhatsApp"];
 
 /// Somebody who left, and is still on a rule, a layer or an override
 /// (`NOT_A_PROJECT_MEMBER_READINESS_REASONS`).
-const NOT_A_MEMBER: [&str; 2] = [
+pub(crate) const NOT_A_MEMBER: [&str; 2] = [
     "No longer a member of this project - cannot be paged",
     "Remove them from this policy's escalation rules, schedules and overrides, or invite them back to the project",
 ];
 
 /// Somebody who has not joined yet (`INVITATION_NOT_ACCEPTED_READINESS_REASONS`).
-const NOT_JOINED: [&str; 2] = [
+pub(crate) const NOT_JOINED: [&str; 2] = [
     "Has not accepted the invitation to this project - cannot be paged",
     "Ask them to accept their invitation, or remove them from this policy's escalation rules, schedules and overrides",
 ];

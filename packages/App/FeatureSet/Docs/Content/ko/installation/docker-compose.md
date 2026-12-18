@@ -1915,7 +1915,7 @@ echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/Wit
 
 OneUptime의 쿼리가 실패하는 동안에도 PostgreSQL은 응답할 수 있습니다. OneUptime 자체 풀의 모든 연결이 느리거나 막힌 쿼리에 붙잡혀 있어, 각 쿼리가 연결을 기다리다 실패하는 경우입니다. 그러면 OneUptime 상태가 풀 밖에서 자체 연결 하나를 열고, PostgreSQL은 응답하지만 풀이 가득 찼다고 알려 줍니다. PostgreSQL 잠금 대기와 긴 트랜잭션 항목이 방해하는 세션을 알려 주므로 그 세션부터 종료하세요. 확인이 시작될 때와 끝날 때 모두 풀이 가득 차 있고 쿼리가 기다리고 있었다면, 쿼리가 아직 처리되고 있더라도 살펴볼 만한 것입니다.
 
-각 컨테이너의 풀은 `DATABASE_MAX_OPEN_CONNECTIONS`개의 연결을 가지며, 기본값은 20입니다. OneUptime에 더 필요하면 모든 컨테이너의 풀이 들어갈 여유를 두고 PostgreSQL의 `max_connections`(`POSTGRES_MAX_CONNECTIONS`, 기본값 500) 범위 안에서 `config.env`의 이 값을 올린 다음 `npm start`를 실행하세요.
+각 컨테이너의 풀은 `DATABASE_MAX_OPEN_CONNECTIONS`개의 연결을 가지며, 기본값은 50입니다. OneUptime에 더 필요하면 모든 컨테이너의 풀이 들어갈 여유를 두고 PostgreSQL의 `max_connections`(`POSTGRES_MAX_CONNECTIONS`, 기본값 500) 범위 안에서 `config.env`의 이 값을 올린 다음 `npm start`를 실행하세요.
 :::
 
 :::details PostgreSQL의 디스크가 차고 있음

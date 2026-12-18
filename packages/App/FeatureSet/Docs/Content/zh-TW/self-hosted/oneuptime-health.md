@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-如果 OneUptime 需要更多連線，請在 `config.env` 中把 `DATABASE_MAX_OPEN_CONNECTIONS` 設得比預設的 20 更高，並讓每個容器的連線集區總和保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之內。然後執行 `npm start`。
+如果 OneUptime 需要更多連線，請在 `config.env` 中把 `DATABASE_MAX_OPEN_CONNECTIONS` 設得比預設的 50 更高，並讓每個容器的連線集區總和保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之內。然後執行 `npm start`。
 @tab Kubernetes
 查看哪些 Pod 持有連線、處於什麼狀態，以及執行最久的查詢：
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 工作階段設定
 
-OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
+設定了 `DATABASE_LOCK_TIMEOUT_MS` 和 `DATABASE_DISABLE_JIT` 時，OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
 
 :::tabs
 @tab Docker Compose
