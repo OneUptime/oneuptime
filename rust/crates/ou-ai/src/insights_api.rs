@@ -147,9 +147,10 @@ pub(crate) async fn find_accessible_insight(
     } else {
         None
     };
+    let access = crate::pipelines::member_or(state, caller, PipelineAccess::Write);
     let Some(insight) = insight else {
         if caller.is_some() {
-            require_authorized_project_id(body, caller, PipelineAccess::Write)?;
+            require_authorized_project_id(body, caller, access)?;
         }
         return Err(not_found());
     };
@@ -162,12 +163,15 @@ pub(crate) async fn find_accessible_insight(
             return Err(not_found());
         }
     }
-    authorize_resource_project(
-        Some(body),
-        caller,
-        &insight.project_id,
-        PipelineAccess::Write,
-    )?;
+    authorize_resource_project(Some(body), caller, &insight.project_id, access)?;
+    // Under the person's own permissions, as Node's `findAccessibleInsight` reads it
+    // (`AIInsightService.findOneById` with their props): labels and blocks hold.
+    if let Some(viewer) = crate::viewer::Viewer::of(state, caller, &insight.project_id) {
+        let id = Uuid::parse_str(&insight.id).map_err(|_| not_found())?;
+        if !viewer.reads("AIInsight", id).await? {
+            return Err(not_found());
+        }
+    }
     Ok(insight)
 }
 

@@ -336,7 +336,7 @@ Ogni attributo assume uno di pochi valori, come il nome di una coda o lo schema 
 
 Una metrica compare quando OneUptime la registra per la prima volta: quella di una sonda solo nelle sonde, e quella di un job quando un job viene eseguito.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### Richieste HTTP
 
@@ -354,7 +354,7 @@ Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un 
 
 ### Job in background e code
 
-I job che OneUptime mette in coda in PostgreSQL ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+I job che OneUptime mette in coda in PostgreSQL ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -571,6 +571,8 @@ Le pagine che le persone tengono aperte seguono i record che mostrano tramite ag
 | `oneuptime.realtime.before_write.decision.skipped.count` | Contatore | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Modifiche per cui non è stato necessario verificare la lettura di nessuno |
 
 ### Flussi di lavoro, runbook, il Runner e l'IA
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |

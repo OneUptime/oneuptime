@@ -44,6 +44,7 @@ use ou_base_api::AuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{holds_project_wide, UserPermission};
 use ou_http_kit::sign_oneuptime_webhook;
+use ou_runtime::app_metrics::automation;
 use ou_security::{
     is_json_body_content_type, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
     JsonElementTally, RequestBodyLimit, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS,
@@ -60,7 +61,7 @@ use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Supported MCP protocol revisions (oldest-first for highest-common-version negotiation).
@@ -2045,6 +2046,50 @@ async fn dispatch_jsonrpc_request(
 /// Node holds a read-only connection's call of a tool that writes a second time here; the gate
 /// before dispatch is the only way to a tool in this port and refuses it, so it is held once.
 async fn call_tool(
+    state: &McpState,
+    name: &str,
+    arguments: &Map<String, Value>,
+    explicit_toolsets: Option<&[&str]>,
+    cred: &McpCredential,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    let answered = call_tool_uncounted(state, name, arguments, explicit_toolsets, cred).await;
+    count_tool_call(state, name, &answered, started);
+    answered
+}
+
+/// Counts a tool call in OneUptime's own metrics, as Node's tool handler counted it
+/// (`recordToolMetric`): by the tool's name, `unknown` for a name no tool has, and by outcome:
+/// `success`, `refused` for an error result the agent reads, `error` for a call that failed.
+fn count_tool_call(
+    state: &McpState,
+    name: &str,
+    answered: &Result<Value, String>,
+    started: Instant,
+) {
+    let is_known = !matches!(
+        state
+            .catalog
+            .resolve_callable_tool(name, None, state.write_policy),
+        Err(ToolCallRefusal::Unknown { .. })
+    );
+    let outcome = match answered {
+        Ok(result) if result.get("isError").and_then(Value::as_bool) == Some(true) => "refused",
+        Ok(_) => "success",
+        Err(_) => "error",
+    };
+    automation::record(
+        &automation::MCP_TOOL_CALL_COUNT,
+        &automation::MCP_TOOL_CALL_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[
+            ("mcp.tool.name", if is_known { name } else { "unknown" }),
+            ("outcome", outcome),
+        ],
+    );
+}
+
+async fn call_tool_uncounted(
     state: &McpState,
     name: &str,
     arguments: &Map<String, Value>,
