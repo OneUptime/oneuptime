@@ -13,7 +13,7 @@
 //! onto one groupable line. No rule masks a quoted span: in JSON and logfmt the message itself
 //! is one.
 
-use ou_db_ch::{ChParamType, Statement};
+use ou_db_ch::{ChParamType, ParamOptions, Statement};
 
 /// One rule of the rewrite (`LogErrorPatternRule`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +191,7 @@ pub fn push_pattern_prefilter(statement: &mut Statement, pattern: &str) -> bool 
             statement.push_sql(" AND ");
         }
         statement.push_sql("position(assumeNotNull(body), ");
-        statement.push_param(ChParamType::String, run.as_str());
+        statement.push_text_param(run, ParamOptions::plain());
         statement.push_sql(") > 0");
     }
     !runs.is_empty()
@@ -209,7 +209,7 @@ pub fn push_pattern_equality(statement: &mut Statement, pattern: &str) {
     statement.push_sql(" AND ");
     push_pattern_expression(statement);
     statement.push_sql(" = ");
-    statement.push_param(ChParamType::String, clamped);
+    statement.push_text_param(&clamped, ParamOptions::plain());
 }
 
 /// `truncateErrorPattern`: a short, single-line label for a pattern, cut by characters with

@@ -24,7 +24,9 @@ use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement, TimeoutOverflowMode};
+use ou_db_ch::{
+    ChParamType, ClickHouseClient, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
+};
 use ou_telemetry::looks_like_stack_trace;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -939,20 +941,11 @@ fn push_error_pattern_scope(
     // attributeKeys' bloom filter answers this without reading the map.
     statement
         .push_sql(" AND NOT hasAny(attributeKeys, ")
-        .push_param(
-            ChParamType::ArrayString,
-            array_literal(&LOG_EXCEPTION_ATTRIBUTE_KEYS),
+        .push_text_array_param(
+            &LOG_EXCEPTION_ATTRIBUTE_KEYS.map(str::to_string),
+            ParamOptions::plain(),
         )
         .push_sql(")");
-}
-
-/// A list as ClickHouse reads an `Array(String)` parameter.
-fn array_literal(values: &[&str]) -> String {
-    let quoted: Vec<String> = values
-        .iter()
-        .map(|value| format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'")))
-        .collect();
-    format!("[{}]", quoted.join(","))
 }
 
 impl ClickHouseLogReads<'_> {
@@ -1088,9 +1081,9 @@ impl LogReads for ClickHouseLogReads<'_> {
         push_pattern_equality(&mut statement, pattern);
         statement
             .push_sql(" AND hasAny(attributeKeys, ")
-            .push_param(
-                ChParamType::ArrayString,
-                array_literal(&LOG_CODE_FILE_ATTRIBUTE_KEYS),
+            .push_text_array_param(
+                &LOG_CODE_FILE_ATTRIBUTE_KEYS.map(str::to_string),
+                ParamOptions::plain(),
             )
             .push_sql(
                 ") GROUP BY filePath, functionName, lineNumber HAVING filePath != '' ORDER BY cnt DESC LIMIT ",
@@ -1179,7 +1172,7 @@ impl LogReads for ClickHouseLogReads<'_> {
             if index > 0 {
                 statement.push_sql(", ");
             }
-            statement.push_param(ChParamType::String, id.as_str());
+            statement.push_text_param(id, ParamOptions::plain());
         }
         statement.push_sql(") AND retentionDate >= now() GROUP BY traceId");
         for row in self.rows(&statement).await? {
