@@ -558,11 +558,12 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) to
-    /// `UserOnCallLogTimeline` - through the records' service, so its hooks draw the run's chat
-    /// message and the step's channel list again - then to `UserOnCallLog` and
-    /// `OnCallDutyPolicyExecutionLog` (used by Sinch `pie`, Azure ACS `RecognizeCompleted`, and
-    /// SIP Voice Gateway DTMF).
+    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) as a key pressed on
+    /// Twilio's call is applied: by the incidents domain once the server has set it
+    /// ([`PgNotificationDataStore::with_keypad_answers`]); else to `UserOnCallLogTimeline`
+    /// through the records' service - so its hooks draw the run's chat message and the step's
+    /// channel list again - then to `UserOnCallLog` and `OnCallDutyPolicyExecutionLog` (used by
+    /// Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
     async fn apply_on_call_keypad_digit(
         &self,
         _timeline_id: &str,
