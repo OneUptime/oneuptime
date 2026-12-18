@@ -785,7 +785,10 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
     auth.insert("workspaceType".to_string(), json!("Slack"));
     auth.insert("workspaceProjectId".to_string(), json!("T_SLO"));
     auth.insert("authToken".to_string(), json!("xoxb-slo-token"));
-    auth.insert("miscData".to_string(), json!({ "botUserId": "U_ONEUPTIME" }));
+    auth.insert(
+        "miscData".to_string(),
+        json!({ "botUserId": "U_ONEUPTIME" }),
+    );
     service
         .create(auth_table, auth, &InteractionProps::root(), Vec::new())
         .await?;
