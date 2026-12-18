@@ -2216,12 +2216,21 @@ pub async fn run_resource_pass(
 
 /// The kinds whose own hooks apply their rules as one is created: a data asset's and a data
 /// store's with an engine of their own (`ou-domain-platform`'s `security_data_hooks`), a data
-/// pipeline's too ([`crate::data_pipeline_owner_rules`]), and an on-call policy's with this one
-/// ([`apply_rules_to_new_resource`]), from its own hooks (`ou-domain-incidents`) between holding
-/// its announcement and writing its "On-Call Policy Created" entry, which names the labels they
-/// add, as `OnCallDutyPolicyService.onCreateSuccess` ran them.
-pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 4] =
-    ["DataAsset", "DataPipeline", "DataStore", "OnCallDutyPolicy"];
+/// pipeline's too ([`crate::data_pipeline_owner_rules`]), and a monitor's and an on-call
+/// policy's with this one ([`apply_rules_to_new_resource`]), from their own hooks between
+/// holding their announcement and writing their Created entry, which names the labels they
+/// add: the owners they add wait for it, and their notification rules match on them, as
+/// `MonitorService.onCreateSuccess` and `OnCallDutyPolicyService.onCreateSuccess` ran them. A
+/// monitor's run before its SLOs' and status pages' monitor rules place it
+/// ([`crate::monitor_rules`]), so a monitor given labels only by a rule still lands where they
+/// say.
+pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 5] = [
+    "DataAsset",
+    "DataPipeline",
+    "DataStore",
+    "Monitor",
+    "OnCallDutyPolicy",
+];
 
 /// The kind of resource kept in `table`, when this engine applies its rules.
 pub fn ruled_resource(table: &str) -> Option<&'static RuledResource> {
@@ -2476,36 +2485,14 @@ pub async fn apply_rules_to_discovered_resource(
     }
 }
 
-/// The kinds whose rules run before the other hooks of a create that read their labels: a
-/// monitor's, before its SLOs' and status pages' monitor rules place it
-/// ([`crate::monitor_rules`]), as `MonitorService.onCreateSuccess` applied its label rules first
-/// so a monitor given labels only by a rule still lands where they say. The rules of the other
-/// kinds run after their feed says how they came ([`crate::resource_feeds`]).
-pub const RULED_BEFORE_WHAT_READS_THEIR_LABELS: [&str; 1] = ["Monitor"];
-
-/// When [`register_new_resource_rule_hooks`] registers the hooks of a kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleHooksTurn {
-    /// Before the hooks that read what labels a new resource has: the kinds of
-    /// [`RULED_BEFORE_WHAT_READS_THEIR_LABELS`].
-    BeforeWhatReadsLabels,
-    /// After the hooks that tell of a new resource: every other kind.
-    AfterWhatTellsOfIt,
-}
-
-/// Registers [`NewResourceRuleHooks`] for the kinds of [`kinds_ruled_on_create`] whose `turn`
-/// it is, after the hooks each table has of its own and after the additional hooks registered
-/// before them.
+/// Registers [`NewResourceRuleHooks`] for the kinds of [`kinds_ruled_on_create`], after the hooks
+/// each table has of its own and after the additional hooks registered before them: their rules
+/// run once their feed says how they came ([`crate::resource_feeds`]).
 pub fn register_new_resource_rule_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
-    turn: RuleHooksTurn,
 ) -> Result<(), HookRegistryError> {
     for kind in kinds_ruled_on_create() {
-        let early = RULED_BEFORE_WHAT_READS_THEIR_LABELS.contains(&kind.table);
-        if early != (turn == RuleHooksTurn::BeforeWhatReadsLabels) {
-            continue;
-        }
         registry.register_additional(
             kind.table,
             Arc::new(NewResourceRuleHooks {
@@ -2751,9 +2738,9 @@ mod tests {
     }
 
     /// The rules applied as a resource is created are this engine's hooks' for every kind but
-    /// those whose own hooks apply theirs, and a monitor's run before what reads its labels.
+    /// those whose own hooks apply theirs.
     #[test]
-    fn every_kind_but_four_is_ruled_on_create_by_these_hooks() {
+    fn every_kind_but_five_is_ruled_on_create_by_these_hooks() {
         let ruled: Vec<&str> = kinds_ruled_on_create().map(|kind| kind.table).collect();
         assert_eq!(
             ruled.len(),
@@ -2762,9 +2749,6 @@ mod tests {
         for own in RULES_APPLIED_BY_THEIR_OWN_HOOKS {
             assert!(ruled_resource(own).is_some(), "{own}");
             assert!(!ruled.contains(&own), "{own}");
-        }
-        for early in RULED_BEFORE_WHAT_READS_THEIR_LABELS {
-            assert!(ruled.contains(&early), "{early}");
         }
         assert!(ruled_resource("Incident").is_none());
     }
