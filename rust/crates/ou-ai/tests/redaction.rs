@@ -492,9 +492,270 @@ fn an_image_is_left_out_first_and_is_no_value_hidden() {
 
 #[test]
 fn a_social_security_number_is_one_with_no_digit_beside_it() {
-    // Standing in for Data Security's detectors, which Node reads it with.
     let redact = |text: &str| ToolResultSerializer::redact(text).text;
-    assert_eq!(redact("x536-22-8731"), "x[redacted-ssn]");
     assert_eq!(redact("1536-22-8731"), "1536-22-8731");
     assert_eq!(redact("536-22-87312"), "536-22-87312");
+}
+
+// ============================================================================
+// What Data Security's detectors find (`SerializerPhoneAndSsn.test.ts`,
+// `SerializerIpAddresses.test.ts`, `SerializerCardNumbers.test.ts`)
+// ============================================================================
+
+#[test]
+fn a_phone_number_data_security_finds_is_hidden() {
+    for (text, expected) in [
+        ("call +44 20 7946 0958 now", "call [redacted-phone] now"),
+        ("dial (+44) 20 7946 0958", "dial ([redacted-phone]"),
+        ("tel +44 (0)20 7946 0958", "tel [redacted-phone]"),
+        ("mobile +49\u{a0}30\u{a0}123456", "mobile [redacted-phone]"),
+        ("ring (415) 555-2671 today", "ring [redacted-phone] today"),
+        ("office 415.555.2671", "office [redacted-phone]"),
+        ("sms 07700 900123 sent", "sms [redacted-phone] sent"),
+        ("tel 02012345678 ok", "tel [redacted-phone] ok"),
+        (
+            r#"{"phone": "0612345678"}"#,
+            r#"{"phone": "[redacted-phone]"}"#,
+        ),
+        (
+            "GET /notify?phone=%2B44%2020%207946%200958",
+            "GET /notify?phone=[redacted-phone]",
+        ),
+        (
+            "GET /c?tel=%2B44+20+7946+0958&x=1",
+            "GET /c?tel=[redacted-phone]&x=1",
+        ),
+        (
+            "電話 ＋８１ ３－１２３４－５６７８",
+            "電話 [redacted-phone]",
+        ),
+        ("هاتف +٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨", "هاتف [redacted-phone]"),
+    ] {
+        assert_eq!(ToolResultSerializer::redact(text).text, expected, "{text}");
+    }
+}
+
+#[test]
+fn a_social_security_number_data_security_finds_is_hidden() {
+    for (text, expected) in [
+        ("applicant 536-22-8731 ok", "applicant [redacted-ssn] ok"),
+        ("ssn 536.22.8731", "ssn [redacted-ssn]"),
+        ("SSN 536 22 8731", "SSN [redacted-ssn]"),
+        ("SSN 536221234 verified", "SSN [redacted-ssn] verified"),
+        (
+            "social security number: 536221234",
+            "social security number: [redacted-ssn]",
+        ),
+        (
+            "GET /apply?social+security+number=536221234",
+            "GET /apply?social+security+number=[redacted-ssn]",
+        ),
+        ("SSN：５３６－２２－８７３１", "SSN：[redacted-ssn]"),
+        ("ssn 536–22–8731", "ssn [redacted-ssn]"),
+        ("ssn ۵۳۶۲۲۱۲۳۴", "ssn [redacted-ssn]"),
+    ] {
+        assert_eq!(ToolResultSerializer::redact(text).text, expected, "{text}");
+    }
+    assert_eq!(
+        ToolResultSerializer::redact("SSN 536221234, then 536-22-8731, then call +44 20 7946 0958")
+            .redaction_count,
+        3
+    );
+}
+
+#[test]
+fn timestamps_and_ids_survive() {
+    for text in [
+        "time=1732752000 level=info",
+        "ts=1732752000123 level=info",
+        "timeUnixNano=1732752000123456789",
+        "durationNano=2012345678",
+        "2026-11-28T10:15:02.123Z INFO started",
+        "traceId=4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId=1234567890123456",
+        "order 2012345678 shipped",
+        "invoice 536221234 paid",
+        "ticket 020123456789 closed",
+        "request_id=7716203944 status=200",
+        "pid 2012345 listening on 5432",
+        "build 20261128.4 deployed",
+        "version 1.23.456",
+        "total 1234567890 bytes in 12 files",
+        "CVE-2026-12345 fixed",
+        "id=550e8400-e29b-41d4-a716-446655440000",
+        "サーバー3台 データ2ー3件",
+    ] {
+        assert_eq!(ToolResultSerializer::redact(text).text, text, "{text}");
+    }
+}
+
+#[test]
+fn a_fields_name_is_the_words_its_value_needs() {
+    let in_field = |field: &str, value: &str| {
+        ToolResultSerializer::redact_in_field(value, RedactionOptions::default(), Some(field)).text
+    };
+    for (field, value) in [
+        ("phone", "02012345678"),
+        ("mobile", "612345678"),
+        ("customer_phone", "447700900123"),
+        ("phoneNumber", "020 1234 5678"),
+        ("msisdn", "447700900123"),
+    ] {
+        assert_eq!(
+            in_field(field, value),
+            "[redacted-phone]",
+            "{field}={value}"
+        );
+    }
+    for (field, value) in [
+        ("ssn", "536221234"),
+        ("social_security_number", "536221234"),
+        ("applicant_ssn", "５３６２２１２３４"),
+    ] {
+        assert_eq!(in_field(field, value), "[redacted-ssn]", "{field}={value}");
+    }
+    for (field, value) in [
+        ("orderId", "02012345678"),
+        ("requestNumber", "612345678"),
+        ("invoice", "536221234"),
+        ("phone_count", "12"),
+        ("phone", "0000000000"),
+        ("ssn", "666221234"),
+    ] {
+        assert_eq!(in_field(field, value), value, "{field}={value}");
+    }
+    // Free text, which no field holds, reads its numbers by the words beside them alone.
+    assert_eq!(
+        ToolResultSerializer::redact("02012345678 and 536221234").text,
+        "02012345678 and 536221234"
+    );
+}
+
+#[test]
+fn a_security_result_keeps_a_phone_number_and_hides_a_social_security_number() {
+    let text = "user +44 20 7946 0958 from 8.8.8.8, SSN 536221234";
+    assert_eq!(
+        ToolResultSerializer::redact_with_options(
+            text,
+            RedactionOptions {
+                keep_security_observables: true
+            }
+        )
+        .text,
+        "user +44 20 7946 0958 from 8.8.8.8, SSN [redacted-ssn]"
+    );
+    assert_eq!(
+        ToolResultSerializer::redact(text).text,
+        "user [redacted-phone] from [redacted-ip], SSN [redacted-ssn]"
+    );
+}
+
+#[test]
+fn an_ip_address_is_hidden_as_an_ip_address_scrub_rule_hides_it() {
+    for address in [
+        "8.8.8.8",
+        "203.0.113.7",
+        "2001:4860:4860::8888",
+        "2001:db8::1",
+        "2001:0db8:0000:0000:0000:0000:0000:0001",
+        "2001:DB8:85A3::8A2E:370:7334",
+        "::ffff:8.8.8.8",
+        "64:ff9b::192.0.2.33",
+        "2001%3Adb8%3A%3A1",
+        "8%2E8%2E8%2E8",
+    ] {
+        let text = format!("from {address} at noon");
+        assert_eq!(
+            ToolResultSerializer::redact(&text).text,
+            "from [redacted-ip] at noon",
+            "{address}"
+        );
+    }
+    for kept in [
+        "10.0.0.12",
+        "192.168.1.20",
+        "127.0.0.1",
+        "169.254.10.3",
+        "::1",
+        "fe80::1",
+        "fd00::12",
+        "::ffff:10.0.0.1",
+        "std::vector<int>::iterator broke",
+        "tokio::runtime::Builder failed",
+    ] {
+        let text = format!("from {kept} at noon");
+        assert_eq!(ToolResultSerializer::redact(&text).text, text, "{kept}");
+    }
+}
+
+#[test]
+fn an_email_address_in_any_script_or_reading_is_hidden() {
+    for (text, expected) in [
+        (
+            "GET /signup?email=jane.doe%40acmecorp.io HTTP/1.1",
+            "GET /signup?email=[redacted-email] HTTP/1.1",
+        ),
+        (
+            "next=%2Fsignup%3Femail%3Djane%2540acmecorp.io&tab=2",
+            "next=%2Fsignup%3Femail%3D[redacted-email]&tab=2",
+        ),
+        (
+            "invite sent to 张伟@acmecorp.io",
+            "invite sent to [redacted-email]",
+        ),
+        (
+            "invite sent to josé@acmecorp.io",
+            "invite sent to [redacted-email]",
+        ),
+        ("почта@пример.рф wrote", "[redacted-email] wrote"),
+        ("user@例え.jp wrote", "[redacted-email] wrote"),
+        ("邮箱jane@acmecorp.io已发送", "邮箱[redacted-email]已发送"),
+    ] {
+        assert_eq!(ToolResultSerializer::redact(text).text, expected, "{text}");
+    }
+}
+
+#[test]
+fn a_card_number_in_any_script_or_reading_is_hidden() {
+    for (text, expected) in [
+        ("charged 4111111111111111 ok", "charged [redacted-card] ok"),
+        (
+            "amex 3782 822463 10005 settled",
+            "amex [redacted-card] settled",
+        ),
+        (
+            "GET /login?next=%2Fpay%3Fcard%3D4111111111111111%26x%3D1",
+            "GET /login?next=%2Fpay%3Fcard%3D[redacted-card]%26x%3D1",
+        ),
+        (
+            "GET /pay?card=4539%201488%200343%206467&step=2",
+            "GET /pay?card=[redacted-card]&step=2",
+        ),
+        (
+            "GET /pay?card=4539+1488+0343+6467&step=2",
+            "GET /pay?card=[redacted-card]&step=2",
+        ),
+        (
+            "q=a+b&return=%2Fpay%3Fcard%3D4539%2B1488%2B0343%2B6467",
+            "q=a+b&return=%2Fpay%3Fcard%3D[redacted-card]",
+        ),
+        (
+            "カード ４１１１１１１１１１１１１１１１ 決済",
+            "カード [redacted-card] 決済",
+        ),
+        ("بطاقة ٤١١١١١١١١١١١١١١١", "بطاقة [redacted-card]"),
+        ("کارت ۴۱۱۱۱۱۱۱۱۱۱۱۱۱۱۱", "کارت [redacted-card]"),
+        (
+            "カード ４１１１－１１１１－１１１１－１１１１ で決済",
+            "カード [redacted-card] で決済",
+        ),
+        ("card 4111–1111–1111–1111 ok", "card [redacted-card] ok"),
+    ] {
+        assert_eq!(ToolResultSerializer::redact(text).text, expected, "{text}");
+    }
+    let both = ToolResultSerializer::redact("card 4111 1111 1111 1111 and 4111111111111111");
+    assert_eq!(
+        (both.text.as_str(), both.redaction_count),
+        ("card [redacted-card] and [redacted-card]", 2)
+    );
 }

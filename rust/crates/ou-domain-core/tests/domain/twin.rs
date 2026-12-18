@@ -824,18 +824,21 @@ async fn seed_global_config(
     let app_health = (
         cfg.slack_app_health.clone(),
         cfg.microsoft_teams_app_health.clone(),
+        cfg.backup_script_last_run.clone(),
     );
     store.set_global_config(cfg).await?;
 
-    // How the Slack and Microsoft Teams apps fare: written by the code that
-    // uses them, never with the settings.
+    // How the Slack and Microsoft Teams apps fare, and the last backup run:
+    // written by the code that learns them, never with the settings.
     sqlx::query(
-        r#"UPDATE "GlobalConfig" SET "slackAppHealth" = $2, "microsoftTeamsAppHealth" = $3
+        r#"UPDATE "GlobalConfig" SET "slackAppHealth" = $2, "microsoftTeamsAppHealth" = $3,
+             "backupScriptLastRun" = $4
            WHERE "_id" = $1"#,
     )
     .bind(Uuid::nil())
     .bind(&app_health.0)
     .bind(&app_health.1)
+    .bind(&app_health.2)
     .execute(store.pool())
     .await
     .map_err(sql)?;
@@ -1447,10 +1450,21 @@ impl ProjectStore for TwinStore {
         }
     }
 
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError> {
         match self.pg().await? {
-            Some(pg) => pg.has_policy_that_pages_someone(project_id).await,
-            None => self.memory.has_policy_that_pages_someone(project_id).await,
+            Some(pg) => {
+                pg.has_policy_that_pages_someone(project_id, custom_channels_are_active)
+                    .await
+            }
+            None => {
+                self.memory
+                    .has_policy_that_pages_someone(project_id, custom_channels_are_active)
+                    .await
+            }
         }
     }
 

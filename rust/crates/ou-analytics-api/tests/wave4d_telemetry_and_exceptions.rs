@@ -243,6 +243,22 @@ async fn session_replay_manifest_gaps_use_bounding_chunk_indexes_and_skip_leadin
 // 2. Live PG + ClickHouse: Issue #14436 (all 8 TelemetryExceptionAPI routes)
 // ============================================================================
 
+/// An exception's timeline, oldest first: each entry's type and the exception it names.
+async fn timeline_of(
+    pool: &sqlx::PgPool,
+    exception_id: &str,
+) -> Result<Vec<(String, Option<String>)>, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "activityType", "relatedTelemetryExceptionId"::text
+           FROM "TelemetryExceptionActivity"
+           WHERE "telemetryExceptionId" = $1::uuid
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(exception_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[tokio::test]
 async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> TestResult {
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -493,6 +509,15 @@ async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> 
     let merge_res: Value = serde_json::from_str(&body)?;
     assert_eq!(merge_res["telemetryExceptionId"], exc_1);
     assert_eq!(merge_res["merged"][0]["outcome"], "merged");
+    // Both timelines say so: the survivor took exc_2 in, exc_2 is merged into the survivor.
+    assert_eq!(
+        timeline_of(&pool, &exc_1).await?,
+        vec![("Merged".to_string(), Some(exc_2.to_string()))]
+    );
+    assert_eq!(
+        timeline_of(&pool, &exc_2).await?,
+        vec![("MergedInto".to_string(), Some(exc_1.to_string()))]
+    );
 
     // 5. POST /telemetry-exception/group-fingerprints (returns both fp_1 and fp_2 after merge!)
     let (st, body) = send_json(
@@ -551,6 +576,16 @@ async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> 
     assert_eq!(st, StatusCode::OK, "unmerge failed: {body}");
     let unmerge_res: Value = serde_json::from_str(&body)?;
     assert_eq!(unmerge_res["outcome"], "unmerged");
+    // Node's words: Unmerged on the one it was merged into, UnmergedFrom on the one taken
+    // out, which is what keeps OneUptime from merging the two back on its own.
+    assert_eq!(
+        timeline_of(&pool, &exc_1).await?.last().cloned(),
+        Some(("Unmerged".to_string(), Some(exc_2.to_string())))
+    );
+    assert_eq!(
+        timeline_of(&pool, &exc_2).await?.last().cloned(),
+        Some(("UnmergedFrom".to_string(), Some(exc_1.to_string())))
+    );
 
     // 8. POST /telemetry-exception/merge-split/{id} (merges exc_3_split back into older exc_1!)
     let (st, body) = send_json(

@@ -224,16 +224,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT",
-      why: "OneUptime does not limit the invitation emails one address receives yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT",
-      why: "OneUptime does not limit the invitation emails one address receives yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP",
       why: "OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689).",
       lastShippedIn: "18.7.0",

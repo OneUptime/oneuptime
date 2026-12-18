@@ -23,6 +23,7 @@ pub mod oidc;
 pub mod passkeys;
 pub mod password_rule;
 pub mod pg_store;
+pub mod private_user_invitations;
 pub mod project_sso_confirmation;
 pub mod reauthentication;
 pub mod request_fields;

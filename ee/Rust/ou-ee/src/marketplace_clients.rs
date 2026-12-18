@@ -3,6 +3,10 @@
 //! account verification), RS256 OIDC JWKS verifier (Azure AD & GCP Pub/Sub), and
 //! Pub/Sub / Vercel webhook event parsers (`#13902`).
 
+use crate::cloud_marketplace_adapters::{
+    azure_subscription_facts, azure_subscription_status, MarketplacePurchaseFacts,
+};
+use crate::cloud_marketplace_apis::{AzureSaasApi, AzureSaasSubscription};
 use crate::marketplace::{
     is_arm_resource_id, CloudMarketplaceKind, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
     ResolvedMarketplacePurchase, SelfHostedMarketplaceConfig, SELF_HOSTED_USAGE_DIMENSION,
@@ -541,8 +545,14 @@ impl HttpMarketplacePurchaseResolver {
         ))?;
         Ok(ResolvedMarketplacePurchase {
             external_subscription_id: license,
-            external_customer_id: Some(customer),
-            external_entitlement_id: read(body.get("Metadata").and_then(|m| m.get("AgreementId"))),
+            facts: MarketplacePurchaseFacts {
+                external_customer_id: Some(customer),
+                external_entitlement_id: read(
+                    body.get("Metadata").and_then(|m| m.get("AgreementId")),
+                ),
+                ..MarketplacePurchaseFacts::default()
+            },
+            status: None,
         })
     }
 
@@ -609,18 +619,15 @@ impl HttpMarketplacePurchaseResolver {
             .json()
             .await
             .map_err(|_| MarketplaceTokenRefusal::Failed)?;
-        let sub_id = body
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                body.get("subscription")
-                    .and_then(|s| s.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .ok_or(MarketplaceTokenRefusal::Failed)?;
-        Ok(ResolvedMarketplacePurchase::new(sub_id))
+        let subscription =
+            resolved_azure_subscription(&body).ok_or(MarketplaceTokenRefusal::Failed)?;
+        // Recorded as Microsoft has it (`resolveLandingToken`): its status, and its plan,
+        // offer, quantity, tenant, purchaser and trial.
+        Ok(ResolvedMarketplacePurchase {
+            external_subscription_id: subscription.id.clone(),
+            facts: azure_subscription_facts(&subscription),
+            status: azure_subscription_status(&subscription.status),
+        })
     }
 
     async fn resolve_gcp(
@@ -675,8 +682,36 @@ impl HttpMarketplacePurchaseResolver {
             }
         }
 
-        Ok(ResolvedMarketplacePurchase::new(account_id))
+        // The procurement account is the purchase, and the buyer (`handleGoogleCloudSignup`).
+        Ok(ResolvedMarketplacePurchase {
+            external_subscription_id: account_id.to_string(),
+            facts: MarketplacePurchaseFacts {
+                external_customer_id: Some(account_id.to_string()),
+                ..MarketplacePurchaseFacts::default()
+            },
+            status: None,
+        })
     }
+}
+
+/// The subscription Microsoft's `resolve` answers (`AzureMarketplaceAPI.resolve`): its ID,
+/// offer, plan and quantity at the top, and the full subscription inside, the same one with
+/// more detail. `None` without an ID.
+pub fn resolved_azure_subscription(body: &Value) -> Option<AzureSaasSubscription> {
+    let mut merged = body
+        .get("subscription")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for key in ["id", "offerId", "planId", "quantity"] {
+        if let Some(outer) = body.get(key).filter(|value| !value.is_null()) {
+            merged.insert(key.to_string(), outer.clone());
+        }
+    }
+    if let Some(name) = body.get("subscriptionName") {
+        merged.insert("subscriptionName".to_string(), name.clone());
+    }
+    AzureSaasApi::parse_subscription(&merged)
 }
 
 #[async_trait]
