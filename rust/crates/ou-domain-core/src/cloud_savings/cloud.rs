@@ -354,6 +354,14 @@ impl Endpoints {
         }
     }
 
+    /// Cloud Monitoring's API: a project's time series.
+    pub fn gcp_monitoring(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-monitoring"),
+            None => "https://monitoring.googleapis.com/v3".to_string(),
+        }
+    }
+
     /// Resource Manager's API (v3), where an organization's projects are searched.
     pub fn gcp_resource_manager(&self) -> String {
         match &self.local_base {

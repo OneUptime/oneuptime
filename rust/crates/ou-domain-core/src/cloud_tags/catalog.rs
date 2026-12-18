@@ -515,6 +515,13 @@ pub fn provider_label(provider: &str) -> String {
     }
 }
 
+/// `getCloudResourceTypeLabel`: the catalog's label of the type, else the type as its cloud spells
+/// it - what says which resource holds an address the blocklist protects.
+pub fn type_label(provider: &str, resource_type: &str) -> String {
+    find_label(TYPES, provider, resource_type)
+        .map_or_else(|| resource_type.trim().to_string(), str::to_string)
+}
+
 /// `getCloudResourceTypeDisplayName`: the catalog's label, a named only type's, else the type
 /// in words.
 pub fn type_display_name(provider: &str, resource_type: &str) -> String {
