@@ -30,9 +30,7 @@ pub use routes::{post_field_choices, post_run, post_test};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_http_kit::outbound_user_agent;
 use ou_security_connectors::transport::GuardedTransport;
-use ou_security_connectors::{
-    connector, ConnectorError, ConnectorTransport, Provider, SecurityEventConnector,
-};
+use ou_security_connectors::{connector, ConnectorTransport, Provider, SecurityEventConnector};
 use ou_workers::ExecutorDeps;
 use std::fmt;
 use std::sync::Arc;
@@ -81,10 +79,7 @@ impl SecurityConnections {
         self
     }
 
-    fn connector(
-        &self,
-        provider: Provider,
-    ) -> Result<Arc<dyn SecurityEventConnector>, ConnectorError> {
+    fn connector(&self, provider: Provider) -> Arc<dyn SecurityEventConnector> {
         connector(provider, Arc::clone(&self.transport))
     }
 

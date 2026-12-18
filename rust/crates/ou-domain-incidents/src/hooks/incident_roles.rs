@@ -7,11 +7,12 @@
 //! to …"). One write that does both reads as the old holder taken off and the new one given the
 //! role. A role handed on or changed is told to the person who holds it now, as a new one is
 //! (`IncidentMember:SendMemberAddedEmail`); they are invited to the incident's channels whose
-//! rules add the people given a role, and the channels' topic is set again.
+//! rules add the people given a role, and the channels' topic is set again. Each entry is posted
+//! in the incident's channels, opening with whoever made the change; a role the incident was
+//! declared with says nothing new where its Created card shows it already.
 //!
 //! What an entry cannot read is logged: the change it is about stands.
 
-use super::feeds::{write_feed_entry, FeedRecordKind};
 use super::role_feed_text::{workflow_of, MadeBy, RoleCause, RoleEntry};
 use super::roles::{
     check_role_change, invite_holder, is_same_id, refresh_topic, RoleChange, RoleTable,
@@ -27,7 +28,9 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::card_facts;
 use ou_model_hooks::feed::{user_markdown, GRAY_500, RED_500};
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -83,6 +86,7 @@ pub(super) fn register(
         Arc::new(IncidentRoleHooks {
             workspace_messaging: deps.workspace_messaging.clone(),
             dashboard_url: deps.dashboard_url.clone(),
+            feeds: deps.feeds(),
         }),
     )
 }
@@ -92,6 +96,8 @@ pub(super) fn register(
 struct IncidentRoleHooks {
     workspace_messaging: WorkspaceMessagingRelay,
     dashboard_url: DashboardUrl,
+    /// What writes the incident's feed and posts each entry in its channels.
+    feeds: RecordFeeds,
 }
 
 /// The role rows a delete removes, read before it.
@@ -118,6 +124,7 @@ fn record_of(project_id: &str, incident_id: &str) -> WorkspaceRecord {
 struct Telling<'a> {
     ctx: HookContext<'a>,
     dashboard_url: &'a DashboardUrl,
+    feeds: &'a RecordFeeds,
     project_id: &'a str,
     incident_id: &'a str,
     incident: MarkdownText,
@@ -131,7 +138,7 @@ impl<'a> Telling<'a> {
     /// itself.
     async fn of(
         ctx: HookContext<'a>,
-        dashboard_url: &'a DashboardUrl,
+        (dashboard_url, feeds): (&'a DashboardUrl, &'a RecordFeeds),
         project_id: &'a str,
         incident_id: &'a str,
         props: &InteractionProps,
@@ -166,6 +173,7 @@ impl<'a> Telling<'a> {
         Ok(Self {
             ctx,
             dashboard_url,
+            feeds,
             project_id,
             incident_id,
             incident: FeedMarkdown::template(
@@ -227,32 +235,50 @@ impl<'a> Telling<'a> {
             .is_some_and(|author| is_same_id(author, user_id))
     }
 
-    async fn write(&self, markdown: MarkdownText, event_type: &str, color: &str) {
-        write_feed_entry(
-            self.ctx.service,
-            FeedRecordKind::Incident,
-            self.project_id,
-            self.incident_id,
-            event_type,
-            markdown.into_string(),
-            None,
-            Some(color.to_string()),
-            &self.author,
-        )
-        .await;
+    /// Writes an entry in the incident's feed and posts it in its channels, opening with whoever
+    /// made the change (`leadWithAuthor`). `card_facts`: what the incident's Created card shows of
+    /// it already, where the entry says nothing new while it waits for the card.
+    async fn write(
+        &self,
+        markdown: MarkdownText,
+        event_type: &'static str,
+        color: &str,
+        card_facts: Vec<String>,
+    ) {
+        let entry = RecordEntry::new(event_type, markdown.into_string())
+            .color(color)
+            .made_by(None, &self.author)
+            .posted_with_author()
+            .shown_on_card_as(card_facts);
+        self.feeds
+            .write(
+                self.ctx.service,
+                &record_of(self.project_id, self.incident_id),
+                entry,
+            )
+            .await;
     }
 
-    /// `user_id` given the role `role_id`, by OneUptime for `cause` when it has one.
+    /// `user_id` given the role `role_id`, by OneUptime for `cause` when it has one. `is_declared`
+    /// for a role the incident's Created card may show already: one given as the row was created
+    /// (`WorkspaceCreatedCardFacts.role`).
     async fn given(
         &self,
         user_id: &str,
         role_id: &str,
         cause: Option<&RoleCause>,
+        is_declared: bool,
     ) -> Result<(), DbError> {
         let role = self.role_name(role_id).await?;
         let person = self.person(user_id).await?;
         let entry = self.entry(&role).added(&person, self.is_by(user_id), cause);
-        self.write(entry, "IncidentMemberAdded", GRAY_500).await;
+        let card_facts = if is_declared && !role_id.is_empty() {
+            vec![card_facts::role(role_id, user_id)]
+        } else {
+            Vec::new()
+        };
+        self.write(entry, "IncidentMemberAdded", GRAY_500, card_facts)
+            .await;
         Ok(())
     }
 
@@ -264,7 +290,8 @@ impl<'a> Telling<'a> {
         }
         let role = self.role_name(role_id).await?;
         let entry = self.entry(&role).removed(&person, self.is_by(user_id));
-        self.write(entry, "IncidentMemberRemoved", RED_500).await;
+        self.write(entry, "IncidentMemberRemoved", RED_500, Vec::new())
+            .await;
         Ok(())
     }
 
@@ -275,7 +302,7 @@ impl<'a> Telling<'a> {
             self.taken_off(&change.from_user_id, &change.from_role_id)
                 .await?;
             if !self.person(&change.to_user_id).await?.is_empty() {
-                self.given(&change.to_user_id, &change.to_role_id, None)
+                self.given(&change.to_user_id, &change.to_role_id, None, false)
                     .await?;
             }
             return Ok(());
@@ -300,7 +327,8 @@ impl<'a> Telling<'a> {
             self.entry(&role)
                 .moved(&to, &from_role, self.is_by(&change.to_user_id))
         };
-        self.write(entry, "IncidentMemberAdded", GRAY_500).await;
+        self.write(entry, "IncidentMemberAdded", GRAY_500, Vec::new())
+            .await;
         Ok(())
     }
 }
@@ -382,14 +410,19 @@ impl ModelHooks for IncidentRoleHooks {
         let said = async {
             Telling::of(
                 ctx,
-                &self.dashboard_url,
+                (&self.dashboard_url, &self.feeds),
                 &project_id,
                 &incident_id,
                 props,
                 made_by,
             )
             .await?
-            .given(&user_id, &id_of(&created, "incidentRoleId"), cause.as_ref())
+            .given(
+                &user_id,
+                &id_of(&created, "incidentRoleId"),
+                cause.as_ref(),
+                true,
+            )
             .await
         }
         .await;
@@ -430,7 +463,7 @@ impl ModelHooks for IncidentRoleHooks {
         let said = async {
             Telling::of(
                 ctx,
-                &self.dashboard_url,
+                (&self.dashboard_url, &self.feeds),
                 &change.project_id,
                 &change.record_id,
                 props,
@@ -497,7 +530,7 @@ impl ModelHooks for IncidentRoleHooks {
             let said = async {
                 Telling::of(
                     ctx,
-                    &self.dashboard_url,
+                    (&self.dashboard_url, &self.feeds),
                     &project_id,
                     &incident_id,
                     props,

@@ -35,7 +35,6 @@ const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
 const KUBERNETES_REFRESH_INTERVALS_KEPT: i32 = 3;
 const CONNECTION_TEST_EXPIRE_MINUTES: i64 = 10;
-const PLAYBOOK_RUN_TIMEOUT_MINUTES: i64 = 30;
 const FEED_FETCH_RETENTION_DAYS: i64 = 30;
 const CAPTURE_RETENTION_DAYS: i64 = 30;
 const NETWORK_POLL_STALE_MINUTES: i64 = 15;
@@ -460,11 +459,15 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_security_cases_job(&self.deps, spec.name, &ctx.deadline).await?
             }
 
-            // SecurityPlaybooks (2)
-            "SecurityPlaybooks:RecoverRuns" => {
-                recover_stuck_security_playbook_runs(&self.deps, &ctx.deadline).await?
+            // SecurityPlaybooks (2): a run takes its steps, and the recovery pass queues lost runs
+            // again and fails those a worker left - `ou_domain_security`'s, which the server
+            // registers over this one.
+            "SecurityPlaybooks:RecoverRuns" | "SecurityPlaybooks:RunPlaybook" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the security playbook executors (ou_domain_security), which this process did not register.",
+                    spec.name
+                )));
             }
-            "SecurityPlaybooks:RunPlaybook" => run_security_playbook(&self.deps, ctx).await?,
 
             // ThreatIntel (2)
             "ThreatIntel:PollThreatIntelFeeds" => {
@@ -2037,72 +2040,6 @@ async fn check_security_case_response_steps(
     .bind(now)
     .bind(next_check)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn recover_stuck_security_playbook_runs(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(PLAYBOOK_RUN_TIMEOUT_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = 'Failed',
-               "completedAt" = $1,
-               "errorMessage" = 'Playbook run timed out and was recovered.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityPlaybookRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND COALESCE("startedAt", "createdAt") < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn run_security_playbook(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let run_id = data
-        .get("securityPlaybookRunId")
-        .or_else(|| data.get("runId"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(id) = run_id else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = 'Completed',
-               "startedAt" = COALESCE("startedAt", $2),
-               "completedAt" = $2,
-               "updatedAt" = $2
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "status" IN ('Pending', 'Queued', 'Running')"#,
-    )
-    .bind(id)
-    .bind(now)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;

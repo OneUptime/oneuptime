@@ -807,6 +807,48 @@ impl ColumnWithholdingPlan {
             && self.owner_only_columns.is_empty()
     }
 
+    /// Adds `other`'s rules to this plan: a column kept back by either is kept back, on the
+    /// labels and owners of both. Labels and teams belong to one project each, so a row of one
+    /// project is weighed by that project's labels and teams alone; a column one project keeps
+    /// and another does not is kept back in both.
+    pub fn merge(&mut self, other: &ColumnWithholdingPlan) {
+        fn add<T: PartialEq + Clone>(into: &mut Vec<T>, from: &[T]) {
+            for item in from {
+                if !into.contains(item) {
+                    into.push(item.clone());
+                }
+            }
+        }
+        for (column, labels) in &other.columns_kept_to_labels {
+            add(
+                self.columns_kept_to_labels
+                    .entry(column.clone())
+                    .or_default(),
+                labels,
+            );
+        }
+        for (column, labels) in &other.columns_blocked_on_labels {
+            add(
+                self.columns_blocked_on_labels
+                    .entry(column.clone())
+                    .or_default(),
+                labels,
+            );
+        }
+        for (column, (user, teams)) in &other.columns_kept_to_owners {
+            let entry = self
+                .columns_kept_to_owners
+                .entry(column.clone())
+                .or_insert((*user, Vec::new()));
+            entry.0 = entry.0.or(*user);
+            add(&mut entry.1, teams);
+        }
+        add(&mut self.owner_only_columns, &other.owner_only_columns);
+        if self.caller_user_id.is_none() {
+            self.caller_user_id.clone_from(&other.caller_user_id);
+        }
+    }
+
     /// Strips withheld columns from `row` given the row's label IDs and owner user/team IDs.
     pub fn apply_to_row(
         &self,
@@ -928,8 +970,121 @@ impl<'a> ColumnReach<'a> {
 pub struct RbacQueryResult {
     /// One or more scoped query branches (multiple for multi-tenant reads, ORed in SQL).
     pub branches: Vec<ScopedQueryBranch>,
-    /// Per-record column withholding plan (populated for reads).
+    /// Per-record column withholding plan (populated for reads). For a read across projects,
+    /// every project's plan at once ([`ColumnWithholdingPlan::merge`]): what a row whose project
+    /// cannot be told is held to.
     pub withholding: ColumnWithholdingPlan,
+    /// For a read across projects, each project's own plan, by project: a row is held to its
+    /// own project's (Node's `getColumnsKeptToLabelsByProject`). A project that keeps no column
+    /// back is not listed.
+    pub withholding_by_tenant: Vec<(Uuid, ColumnWithholdingPlan)>,
+}
+
+impl RbacQueryResult {
+    /// The plan a row of `tenant` is held to: its project's own in a read across projects, else
+    /// the read's.
+    pub fn withholding_of(&self, tenant: Option<Uuid>) -> Option<&ColumnWithholdingPlan> {
+        if self.withholding_by_tenant.is_empty() {
+            return Some(&self.withholding);
+        }
+        match tenant {
+            Some(tenant) => self
+                .withholding_by_tenant
+                .iter()
+                .find(|(id, _)| *id == tenant)
+                .map(|(_, plan)| plan),
+            None => Some(&self.withholding),
+        }
+    }
+}
+
+/// The caller's projects a read across projects asks, of the ones its filter on the tenant
+/// column names (Node's `TenantPermission.getProjectsTheFilterKeeps`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProjectsKept {
+    /// Those of these ids (lower case).
+    Only(HashSet<String>),
+    /// All but these ids (lower case).
+    AllBut(HashSet<String>),
+}
+
+impl ProjectsKept {
+    /// Whether the read asks project `tenant`.
+    fn keeps(&self, tenant: &str) -> bool {
+        let tenant = tenant.trim().to_ascii_lowercase();
+        match self {
+            Self::Only(ids) => ids.contains(&tenant),
+            Self::AllBut(ids) => !ids.contains(&tenant),
+        }
+    }
+}
+
+/// What a read across projects asks of the tenant column, worked out on each project's id as the
+/// database works it out on the column: such a read is answered with a query per project, each
+/// naming its project in that column, which would replace the filter. It only ever narrows: a
+/// read of a project the caller is not in asks no project at all. `IncludesAll` on a column of one
+/// id keeps any of its ids, `EqualToOrNull` its one id, `NotEqualOrNull` every other and
+/// `IncludesNoneOrNull` every one but its ids; no record's tenant column is empty, so the "or
+/// empty" half never adds a project. A filter that cannot be worked out on an id - a text search,
+/// a range - is refused, never dropped.
+fn projects_the_filter_keeps(
+    table: &PgTableDescriptor,
+    filter: &Value,
+) -> Result<ProjectsKept, DbError> {
+    let refusal = || {
+        DbError::BadData(format!(
+            "A read of {} across projects can filter the project only by its ID or a list of IDs. Please pass the project ID in the 'tenantid' header to read one project.",
+            table.plural_name.to_lowercase()
+        ))
+    };
+    // An id as the database compares it: a uuid, whatever its case.
+    let id_of = |value: &Value| -> Option<String> {
+        match value {
+            Value::String(id) => Some(id.trim().to_ascii_lowercase()),
+            Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("ObjectID") => {
+                map.get("value")
+                    .and_then(Value::as_str)
+                    .map(|id| id.trim().to_ascii_lowercase())
+            }
+            _ => None,
+        }
+    };
+    let ids_of = |value: Option<&Value>| -> Result<HashSet<String>, DbError> {
+        match value {
+            Some(Value::Array(values)) => values
+                .iter()
+                .map(|value| id_of(value).ok_or_else(refusal))
+                .collect(),
+            _ => Err(refusal()),
+        }
+    };
+    let operator = match filter {
+        Value::Null => return Ok(ProjectsKept::Only(HashSet::new())),
+        Value::Object(map) => map.get("_type").and_then(Value::as_str),
+        _ => None,
+    };
+    let value = filter.get("value");
+    match operator {
+        None => Ok(ProjectsKept::Only(HashSet::from_iter([
+            id_of(filter).ok_or_else(refusal)?
+        ]))),
+        Some("ObjectID") => Ok(ProjectsKept::Only(HashSet::from_iter([
+            id_of(filter).ok_or_else(refusal)?
+        ]))),
+        Some("NotNull") => Ok(ProjectsKept::AllBut(HashSet::new())),
+        Some("IsNull") => Ok(ProjectsKept::Only(HashSet::new())),
+        Some("EqualTo" | "EqualToOrNull") => Ok(ProjectsKept::Only(HashSet::from_iter([value
+            .and_then(id_of)
+            .ok_or_else(refusal)?]))),
+        Some("NotEqual" | "NotEqualOrNull") => {
+            Ok(ProjectsKept::AllBut(HashSet::from_iter([value
+                .and_then(id_of)
+                .ok_or_else(refusal)?])))
+        }
+        Some("Includes" | "IncludesAll") => Ok(ProjectsKept::Only(ids_of(value)?)),
+        Some("IncludesNone" | "IncludesNoneOrNull") => Ok(ProjectsKept::AllBut(ids_of(value)?)),
+        Some(_) => Err(refusal()),
+    }
 }
 
 /// Result of running `CreatePermission` on an insert payload.
@@ -1398,6 +1553,7 @@ impl RbacEngine {
                     scope_predicates: Vec::new(),
                 }],
                 withholding: ColumnWithholdingPlan::default(),
+                withholding_by_tenant: Vec::new(),
             });
         }
 
@@ -1466,13 +1622,27 @@ impl RbacEngine {
             )));
         }
 
+        // The read's own filter on the tenant column chooses among the caller's projects, and is
+        // then left to each project's query, which names its project in that column (Node's
+        // `TenantPermission.getProjectsTheFilterKeeps`).
+        let mut query = raw_query.clone();
+        let kept = match table.tenant_column.and_then(|tc| query.remove(tc)) {
+            Some(filter) => Some(projects_the_filter_keeps(table, &filter)?),
+            None => None,
+        };
+
         let mut branches = Vec::new();
         let mut combined_withholding = ColumnWithholdingPlan::default();
+        let mut withholding_by_tenant = Vec::new();
+        let mut last_refusal = None;
         let mut tenants: Vec<(&String, &UserTenantAccessPermission)> =
             props.user_tenant_access_permission.iter().collect();
         tenants.sort_by(|a, b| a.0.cmp(b.0));
 
         for (tid, own_access) in tenants {
+            if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
+                continue;
+            }
             // The lookup every check makes; a tenant the caller holds access in always has it.
             let access = props.tenant_access(tid).unwrap_or(own_access);
             // Skip projects awaiting SSO sign-in (except Project table itself so UI can show SSO prompt).
@@ -1480,19 +1650,28 @@ impl RbacEngine {
                 continue;
             }
             let pinned = props.pinned_to_tenant(tid);
-            if let Ok(res) = self.check_single_tenant_query(
+            match self.check_single_tenant_query(
                 table,
-                raw_query,
+                &query,
                 raw_select,
                 raw_sort,
                 &pinned,
                 DatabaseRequestType::Read,
                 None,
             ) {
-                branches.extend(res.branches);
-                if combined_withholding.is_empty() && !res.withholding.is_empty() {
-                    combined_withholding = res.withholding;
+                Ok(res) => {
+                    branches.extend(res.branches);
+                    // Each project's rows are held to its own grants' columns.
+                    if !res.withholding.is_empty() {
+                        combined_withholding.merge(&res.withholding);
+                        if let Ok(tenant) = validate_uuid(tid) {
+                            withholding_by_tenant.push((tenant, res.withholding));
+                        }
+                    }
                 }
+                // A project whose grants refuse the read is left out, as one the caller may not
+                // reach is.
+                Err(refusal) => last_refusal = Some(refusal),
             }
         }
 
@@ -1512,9 +1691,19 @@ impl RbacEngine {
             );
         }
 
+        // No project lets the read through: refused with the last project's reason, as Node's
+        // `TenantPermission.addTenantScopeToQuery` refuses it, never answered with nothing.
+        if branches.is_empty() {
+            return Err(DbError::NotAuthorized(match last_refusal {
+                Some(refusal) => refusal.to_string(),
+                None => format!("Does not have permission to read {}", table.singular_name),
+            }));
+        }
+
         Ok(RbacQueryResult {
             branches,
             withholding: combined_withholding,
+            withholding_by_tenant,
         })
     }
 
@@ -1550,6 +1739,7 @@ impl RbacEngine {
                                     scope_predicates: vec![ScopePredicate::False],
                                 }],
                                 withholding: ColumnWithholdingPlan::default(),
+                                withholding_by_tenant: Vec::new(),
                             });
                         }
                     }
@@ -1641,6 +1831,7 @@ impl RbacEngine {
                 scope_predicates,
             }],
             withholding,
+            withholding_by_tenant: Vec::new(),
         })
     }
 
@@ -2059,17 +2250,7 @@ impl RbacEngine {
                         continue;
                     }
                     "OwnedBy" => {
-                        // A read of the owner table (every one the registry names is a table).
-                        if let Some(ut) = OwnerTableRegistry::get(table.table_name)
-                            .and_then(|entry| find_table(entry.owner_user_table))
-                        {
-                            self.check_table_permission(
-                                ut,
-                                props,
-                                DatabaseRequestType::Read,
-                                held,
-                            )?;
-                        }
+                        self.check_owned_by_filter(table, val, props, held)?;
                         continue;
                     }
                     "LinkedTo" => {
@@ -2142,6 +2323,70 @@ impl RbacEngine {
 
             if find_column(table, key).is_some() {
                 self.check_single_query_column(table, key, props, held)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the owner tables:
+    /// the people's when it names people (by id or as `me`), the teams' when it names teams (by
+    /// id or as `myTeams`, even for somebody in no team), and both when it asks whether a record
+    /// has owners at all. So it is held to what listing those tables by the same owners would be
+    /// held to: the table's read, no block on it, and the read of the two columns it compares, the
+    /// record's key and `userId` or `teamId`. The query compiler keeps it under `owners`, and to
+    /// kinds with owners.
+    fn check_owned_by_filter(
+        &self,
+        table: &PgTableDescriptor,
+        filter: &Value,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let Some(entry) = OwnerTableRegistry::get(table.table_name) else {
+            return Ok(());
+        };
+        let reads_every_owner = matches!(
+            filter.get("match").and_then(Value::as_str),
+            Some("AnyOwner" | "NoOwner")
+        );
+        let names = |as_reader: &str, ids: &str| {
+            filter.get(as_reader).and_then(Value::as_bool) == Some(true)
+                || filter
+                    .get(ids)
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| !ids.is_empty())
+        };
+        let mut tables_read = Vec::new();
+        if reads_every_owner || names("me", "userIds") {
+            tables_read.push((entry.owner_user_table, "userId"));
+        }
+        if reads_every_owner || names("myTeams", "teamIds") {
+            tables_read.push((entry.owner_team_table, "teamId"));
+        }
+        for (owner_table, owner_column) in tables_read {
+            // Every table the registry names is in the schema.
+            let Some(owner_table) = find_table(owner_table) else {
+                continue;
+            };
+            self.check_table_permission(owner_table, props, DatabaseRequestType::Read, held)?;
+            for column in [entry.fk_column, owner_column] {
+                let Some(col) = find_column(owner_table, column) else {
+                    continue;
+                };
+                if !self.can_read_related_column(owner_table, col, held) {
+                    let why = self.none_read_reason_sentence(owner_table, held);
+                    let perms = Self::related_column_filter_permissions(owner_table, col);
+                    return Err(self.deny(
+                        props,
+                        relation_query_refusal(
+                            col.name,
+                            owner_table.singular_name,
+                            "owners",
+                            &perms,
+                            why.as_deref(),
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -3611,6 +3856,226 @@ mod tests {
             result.withholding.columns_kept_to_labels.get("title"),
             Some(&vec![uuid(L1)?])
         );
+        // The plan is P1's own, for P1's rows.
+        assert_eq!(
+            result
+                .withholding_of(Some(uuid(P1)?))
+                .and_then(|plan| plan.columns_kept_to_labels.get("title")),
+            Some(&vec![uuid(L1)?])
+        );
+        assert_eq!(result.withholding_of(Some(uuid(P2)?)), None);
+        Ok(())
+    }
+
+    /// Someone in two projects, reading incidents in both.
+    fn reader_in_both(p1: Vec<UserPermission>, p2: Vec<UserPermission>) -> InteractionProps {
+        let mut props = InteractionProps::for_user(U1, None::<&str>);
+        props.is_multi_tenant_request = true;
+        props.current_plan = Some(PlanType::Enterprise);
+        for (project, permissions) in [(P1, p1), (P2, p2)] {
+            props.user_tenant_access_permission.insert(
+                project.to_string(),
+                UserTenantAccessPermission {
+                    permissions,
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+        }
+        props
+    }
+
+    /// Node's `TenantPermission.getProjectsTheFilterKeeps`: a read across projects asks only the
+    /// projects its filter on the tenant column keeps, each pinned to its own; a filter that
+    /// cannot be worked out on an id is refused, and one that keeps none of the caller's
+    /// projects reads none.
+    #[test]
+    fn a_read_across_projects_asks_only_the_projects_its_filter_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let reads = || vec![UserPermission::allow("ReadProjectIncident")];
+        let props = reader_in_both(reads(), reads());
+        let asked = |query: Value| {
+            rbac.check_query_permissions(
+                incident,
+                &object(query),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .map(|result| {
+                result
+                    .branches
+                    .iter()
+                    .map(|branch| json!(branch.query))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let both = vec![json!({"projectId": P1}), json!({"projectId": P2})];
+        let p1 = vec![json!({"projectId": P1})];
+        let p2 = vec![json!({"projectId": P2})];
+        assert_eq!(asked(json!({}))?, both);
+        assert_eq!(asked(json!({"projectId": {"_type": "NotNull"}}))?, both);
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "Includes", "value": [P1]}}))?,
+            p1
+        );
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "IncludesAll", "value": [P2.to_uppercase()]}}))?,
+            p2
+        );
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "IncludesNone", "value": [P1]}}))?,
+            p2
+        );
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "NotEqualOrNull", "value": P2}}))?,
+            p1
+        );
+        assert_eq!(
+            asked(
+                json!({"projectId": {"_type": "EqualTo", "value": {"_type": "ObjectID", "value": P2}}})
+            )?,
+            p2
+        );
+        assert_eq!(
+            asked(json!({"projectId": P1, "title": "Down"}))?,
+            vec![json!({"projectId": P1, "title": "Down"})]
+        );
+        let refused = "A read of incidents across projects can filter the project only by its ID or a list of IDs. Please pass the project ID in the 'tenantid' header to read one project.";
+        for query in [
+            json!({"projectId": {"_type": "Search", "value": "11"}}),
+            json!({"projectId": {"_type": "Includes", "value": [7]}}),
+            json!({"projectId": {"_type": "Includes", "value": P1}}),
+            json!({"projectId": 7}),
+        ] {
+            assert_eq!(asked(query), Err(DbError::BadData(refused.to_string())));
+        }
+        let none_read =
+            DbError::NotAuthorized("Does not have permission to read Incident".to_string());
+        assert_eq!(asked(json!({"projectId": U1})), Err(none_read.clone()));
+        assert_eq!(asked(json!({"projectId": null})), Err(none_read.clone()));
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "IsNull"}})),
+            Err(none_read)
+        );
+        Ok(())
+    }
+
+    /// A read across projects that no project lets through is refused with the last project's
+    /// reason, never answered with nothing (Node's `TenantPermission.addTenantScopeToQuery`).
+    #[test]
+    fn a_read_across_projects_none_lets_through_is_refused_with_why(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let reads_labels = || vec![UserPermission::allow("ReadProjectLabel")];
+        let props = reader_in_both(reads_labels(), reads_labels());
+        let read = DatabaseRequestType::Read;
+        let refused = rbac
+            .check_query_permissions(incident, &Map::new(), None, None, &props, read, None)
+            .err()
+            .ok_or("a read no project lets through was answered")?;
+        let in_p2 = user_with_perms(P2, reads_labels());
+        let why = rbac
+            .check_query_permissions(incident, &Map::new(), None, None, &in_p2, read, None)
+            .err()
+            .ok_or("a read in P2 was let through")?;
+        assert_eq!(refused, DbError::NotAuthorized(why.to_string()));
+        Ok(())
+    }
+
+    /// Each project of a read across projects holds its rows to its own grants' columns, and a
+    /// row whose project cannot be told to every project's at once.
+    #[test]
+    fn each_project_of_a_read_across_projects_withholds_its_own_columns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let on =
+            |label: &str| vec![UserPermission::allow("ReadProjectIncident").with_labels([label])];
+        let props = reader_in_both(on(L1), on(L2));
+        let select = object(json!({"title": true}));
+        let result = rbac.check_query_permissions(
+            incident,
+            &Map::new(),
+            Some(&select),
+            None,
+            &props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let kept = |plan: Option<&ColumnWithholdingPlan>| {
+            plan.and_then(|plan| plan.columns_kept_to_labels.get("title").cloned())
+        };
+        assert_eq!(
+            kept(result.withholding_of(Some(uuid(P1)?))),
+            Some(vec![uuid(L1)?])
+        );
+        assert_eq!(
+            kept(result.withholding_of(Some(uuid(P2)?))),
+            Some(vec![uuid(L2)?])
+        );
+        assert_eq!(
+            kept(result.withholding_of(None)),
+            Some(vec![uuid(L1)?, uuid(L2)?])
+        );
+        Ok(())
+    }
+
+    /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the people's
+    /// owner table when it names people, the teams' when it names teams, and both when it asks
+    /// whether a record has owners at all.
+    #[test]
+    fn a_filter_by_owners_reads_the_owner_tables_it_names() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let props = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadIncidentOwnerUser"),
+            ],
+        );
+        let filtered = |owners: Value| {
+            rbac.check_query_permissions(
+                incident,
+                &object(json!({"owners": owners})),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .map(|_| ())
+        };
+        filtered(json!({"_type": "OwnedBy", "match": "AnyOf", "me": true}))?;
+        filtered(json!({"_type": "OwnedBy", "match": "NoneOf", "userIds": [U2]}))?;
+        // What a list of the teams' owner rows is refused with.
+        let team_owners = find_table("IncidentOwnerTeam").ok_or("IncidentOwnerTeam")?;
+        let not_read = rbac
+            .check_query_permissions(
+                team_owners,
+                &Map::new(),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("the teams' owner rows were read")?;
+        for owners in [
+            json!({"_type": "OwnedBy", "match": "AnyOf", "myTeams": true}),
+            json!({"_type": "OwnedBy", "match": "AnyOf", "me": true, "teamIds": [T1]}),
+            json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+            json!({"_type": "OwnedBy", "match": "NoOwner"}),
+        ] {
+            assert_eq!(filtered(owners.clone()), Err(not_read.clone()), "{owners}");
+        }
         Ok(())
     }
 
