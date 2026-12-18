@@ -1,4 +1,4 @@
-//! The lines a case's timeline says of its tasks and its evidence
+//! The lines a case's timeline says of its tasks, its evidence and its linked pull requests
 //! (`Utils/SecurityCase/SecurityCaseMarkdown.ts`), with whatever people wrote - a title, a name, an
 //! address - as plain text in them.
 
@@ -72,6 +72,27 @@ pub fn evidence_added(name: &str, sha256: Option<&str>, url: Option<&str>) -> St
 /// `evidenceRemovedMarkdown`.
 pub fn evidence_removed(name: &str) -> String {
     line(&["🗑️ Removed **", "** from the evidence."], &[name])
+}
+
+/// `pullRequestLinkedMarkdown`: the pull request one click away, named as a person names it.
+/// Node's line went on to say OneUptime follows it to its deploy and then checks the attack is
+/// turned away; this server does neither yet (`SecurityCases:FollowLinkedPullRequests` and
+/// `CheckResponseSteps`, #14511), so the line does not say so.
+pub fn pull_request_linked(name: &str, url: &str) -> String {
+    let link = FeedMarkdown::link(MarkdownArg::Text(name), url);
+    FeedMarkdown::template(
+        &["🔗 Linked the pull request ", " as this case's fix."],
+        &[MarkdownArg::Markdown(&link)],
+    )
+    .into_string()
+}
+
+/// `pullRequestUnlinkedMarkdown`.
+pub fn pull_request_unlinked(name: &str) -> String {
+    line(
+        &["🔗 Took the pull request **", "** off this case."],
+        &[name],
+    )
 }
 
 #[cfg(test)]

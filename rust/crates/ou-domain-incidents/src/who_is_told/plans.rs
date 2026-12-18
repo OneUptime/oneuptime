@@ -2,7 +2,7 @@
 //! (`PrivacyRulePlan`, `planRules` of the privacy engines; `LabelRulePlan`, `planRules` of the
 //! label engines), on the record a criteria would open, held in memory.
 
-use super::record_rules::{rule_matches, DraftRecord, InheritSource, RecordRule};
+use super::record_rules::{matching_rules, DraftRecord, InheritSource, RecordRule};
 use crate::state::DomainError;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -12,18 +12,16 @@ use uuid::Uuid;
 /// (`getPrivacyRulesThatApply(planRules(...))`): none when it is private already - its create
 /// asks no rule then - or none matches. A rule whose patterns could not all be read to the end
 /// counts as matching in Node; this server's matcher reads every pattern to its end.
-pub fn privacy_rules_that_apply<'a>(
+pub async fn privacy_rules_that_apply<'a>(
+    pool: &PgPool,
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
     is_private: bool,
-) -> Vec<&'a RecordRule> {
+) -> Result<Vec<&'a RecordRule>, DomainError> {
     if is_private {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    rules
-        .iter()
-        .filter(|rule| rule_matches(rule, record))
-        .collect()
+    matching_rules(pool, rules, record).await
 }
 
 /// What the matched label rules add (`LabelRulePlan`): every label they name or inherit from
@@ -110,8 +108,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_record_private_already_asks_no_privacy_rule() {
+    #[tokio::test]
+    async fn a_record_private_already_asks_no_privacy_rule(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
         let monitor = RuleMonitor::default();
         let record = DraftRecord {
             kind: RecordKind::Incident,
@@ -127,7 +127,11 @@ mod tests {
             columns: RuleColumns::default(),
             ..RecordRule::default()
         }];
-        assert_eq!(privacy_rules_that_apply(&every, &record, false).len(), 1);
-        assert!(privacy_rules_that_apply(&every, &record, true).is_empty());
+        let applying = privacy_rules_that_apply(&pool, &every, &record, false).await?;
+        assert_eq!(applying.len(), 1);
+        assert!(privacy_rules_that_apply(&pool, &every, &record, true)
+            .await?
+            .is_empty());
+        Ok(())
     }
 }
