@@ -492,7 +492,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules or owners changed.",
+        missing: "Said in Node's words, and posted in the Slack, Microsoft Teams, Mattermost and Matrix channels its rules opened, who was added to or removed from its escalation rules.",
     },
     NotPortedHook {
         table: "OpenStackCloud",
