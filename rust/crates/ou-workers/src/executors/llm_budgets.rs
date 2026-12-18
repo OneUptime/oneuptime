@@ -20,8 +20,8 @@
 //! [`LLM_BUDGET_SPEND_METRIC_NAME`] and [`LLM_BUDGET_PERCENT_METRIC_NAME`].
 //!
 //! A budget that counts the connected provider accounts (`spendSource` `providers`) is not
-//! evaluated: this server reads no provider account (#14466), so what they billed is not
-//! known here, and a spend of 0 would be a figure nobody measured.
+//! evaluated yet (#14466): what the accounts billed is not summed here, and a spend of 0 would
+//! be a figure nobody measured.
 
 use std::collections::HashMap;
 
@@ -291,7 +291,7 @@ impl LlmCostBudget {
         self.daily_budget_in_usd != 0.0 && !self.daily_budget_in_usd.is_nan()
     }
 
-    /// Whether it counts the connected provider accounts, which this server does not read.
+    /// Whether it counts the connected provider accounts, which are not evaluated yet.
     pub fn counts_provider_accounts(&self) -> bool {
         self.spend_source == LLM_BUDGET_SPEND_SOURCE_PROVIDERS
     }
@@ -1293,7 +1293,7 @@ pub struct BudgetSweep {
     pub failed: u64,
     /// Budgets not reached before the run's time ran out.
     pub not_reached: u64,
-    /// Budgets that count the connected provider accounts, which this server does not read.
+    /// Budgets that count the connected provider accounts, which are not evaluated yet.
     pub counting_provider_accounts: u64,
     /// The first failure, in its own words.
     pub first_error: Option<String>,
@@ -1318,7 +1318,7 @@ impl BudgetSweep {
         }
         if self.counting_provider_accounts > 0 {
             parts.push(format!(
-                "{} that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)",
+                "{} that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)",
                 self.counting_provider_accounts
             ));
         }
@@ -1721,7 +1721,7 @@ mod tests {
         };
         assert_eq!(
             sweep.summary(),
-            "evaluated 3 LLM cost budget(s); 1 failed (timeout); 2 not reached before the run's time ran out; the next run starts with them; 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
+            "evaluated 3 LLM cost budget(s); 1 failed (timeout); 2 not reached before the run's time ran out; the next run starts with them; 1 that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)"
         );
     }
 }

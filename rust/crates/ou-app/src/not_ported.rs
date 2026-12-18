@@ -341,13 +341,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Reading AI connections is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/llm-observability-connection/:id/read-now",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/read-now",

@@ -472,7 +472,7 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
     assert_eq!(result.records_processed, 3, "{}", result.summary);
     assert_eq!(
         result.summary,
-        "evaluated 3 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
+        "evaluated 3 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)"
     );
 
     // The chat app's calls (0.5 + 1.0 + 0.25) and the laptop's metrics (4.0 + 0.75).
@@ -611,7 +611,7 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
     assert_eq!(result.records_processed, 0);
     assert_eq!(
         result.summary,
-        "evaluated 0 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
+        "evaluated 0 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)"
     );
 
     let everything = seed_budget(

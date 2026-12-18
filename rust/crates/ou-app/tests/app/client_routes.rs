@@ -82,9 +82,9 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/ai-investigation/profile-fix-suggestion", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
+    // #14466: Test connection of the AI provider accounts and company AI tools whose connector
+    // is not ported yet.
     ("POST", "/api/llm-observability-connection/test", "#14466"),
-    ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
     // #14929: Fix in code on a saving.
     ("POST", "/api/cloud-savings/fix-in-code", "#14929"),
     // #15135: Fix with AI on a finding of a telemetry product's AI section.
