@@ -41,6 +41,12 @@ pub struct FakeClickhouse {
     pub url: String,
 }
 
+/// A table and its rows; a view has none.
+pub type Table<'a> = (&'a str, Option<u64>);
+
+/// A database and its tables.
+pub type Database<'a> = (&'a str, &'a [Table<'a>]);
+
 /// A row of `system.backups`.
 pub fn status(status: &str, error: &str, files: u64, bytes: u64) -> Value {
     json!({ "status": status, "error": error, "num_files": files, "total_size": bytes,
@@ -51,7 +57,7 @@ impl FakeClickhouse {
     /// Starts it, holding `databases`; its backups go to `storage`.
     pub async fn start(
         storage: &ObjectStorage,
-        databases: &[(&str, &[(&str, Option<u64>)])],
+        databases: &[Database<'_>],
     ) -> std::io::Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let held = Held {

@@ -219,7 +219,7 @@ pub fn summarize_tool_error(stderr: &str) -> String {
             .filter(|line| !line.is_empty())
     };
     let error = lines().find(|line| line.contains("error:") || line.contains("FATAL:"));
-    let words = error.or_else(|| lines().last()).unwrap_or_default();
+    let words = error.or_else(|| lines().next_back()).unwrap_or_default();
     words.chars().take(2000).collect()
 }
 
