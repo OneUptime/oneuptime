@@ -8,8 +8,15 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::credentials_checks::CredentialsCheckTargets;
+use ou_notifications::email_service::{MailService, ProviderMailTransports};
+use ou_notifications::email_settings::ServerEmailEnvironmentReading;
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::smtp_egress::EgressPolicy;
 use ou_workers::executors::platform_jobs::check_due_server_credentials;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -128,7 +135,7 @@ async fn due_credentials_are_asked_about_and_kept_apart_from_the_sends() -> Test
     let env = EnvSource::new();
     let now = Utc::now();
 
-    let checked = check_due_server_credentials(&pool, &env, &targets(&url), now).await?;
+    let checked = check_due_server_credentials(&pool, &env, &targets(&url), None, now).await?;
     assert_eq!(checked, ["Twilio", "Telegram"]);
     // SMS and calls share the Twilio account: one request, and both refused in Twilio's words.
     assert_eq!(twilio_requests(&asked), 1);
@@ -146,26 +153,32 @@ async fn due_credentials_are_asked_about_and_kept_apart_from_the_sends() -> Test
         stored["telegram"],
         json!({ "credentialsCheckedAt": iso(now) })
     );
-    // Push has no credentials of the server's, and email is not asked about yet.
+    // Push has no credentials of the server's, and email is asked about through the server's
+    // mail service, which this run has none of.
     assert!(stored.get("push").is_none());
     assert!(stored.get("email").is_none());
 
     // Five minutes later nothing is due, and no provider is asked.
     let before = asked.lock().len();
-    let later =
-        check_due_server_credentials(&pool, &env, &targets(&url), now + Duration::minutes(5))
-            .await?;
+    let later = check_due_server_credentials(
+        &pool,
+        &env,
+        &targets(&url),
+        None,
+        now + Duration::minutes(5),
+    )
+    .await?;
     assert!(later.is_empty());
     assert_eq!(asked.lock().len(), before);
     // A refusal is asked about again within the hour; credentials taken, within the day.
     let hour = now + Duration::hours(1);
-    let checked = check_due_server_credentials(&pool, &env, &targets(&url), hour).await?;
+    let checked = check_due_server_credentials(&pool, &env, &targets(&url), None, hour).await?;
     assert_eq!(checked, ["Twilio"]);
     let stored = health(&pool).await?;
     assert_eq!(stored["sms"]["credentialsFailingSince"], iso(now));
     assert_eq!(stored["sms"]["credentialsCheckedAt"], iso(hour));
     let day = now + Duration::hours(23);
-    let checked = check_due_server_credentials(&pool, &env, &targets(&url), day).await?;
+    let checked = check_due_server_credentials(&pool, &env, &targets(&url), None, day).await?;
     assert_eq!(checked, ["Twilio", "Telegram"]);
     Ok(())
 }
@@ -177,7 +190,8 @@ async fn a_check_of_settings_saved_over_while_it_ran_is_not_written() -> TestRes
     seed(&pool, json!({})).await?;
     let env = EnvSource::new();
 
-    let checked = check_due_server_credentials(&pool, &env, &targets(&url), Utc::now()).await?;
+    let checked =
+        check_due_server_credentials(&pool, &env, &targets(&url), None, Utc::now()).await?;
     // Twilio was asked about the settings saved over, which says nothing of the new ones.
     assert_eq!(twilio_requests(&asked), 1);
     assert_eq!(checked, ["Telegram"]);
@@ -204,7 +218,8 @@ async fn sms_and_calls_through_the_servers_own_gateway_have_no_twilio_account_to
     .await?;
 
     let checked =
-        check_due_server_credentials(&pool, &EnvSource::new(), &targets(&url), Utc::now()).await?;
+        check_due_server_credentials(&pool, &EnvSource::new(), &targets(&url), None, Utc::now())
+            .await?;
     assert_eq!(checked, ["Telegram"]);
     assert_eq!(twilio_requests(&asked), 0);
     Ok(())
@@ -218,8 +233,119 @@ async fn a_server_with_no_settings_row_asks_nobody() -> TestResult {
         .execute(&pool)
         .await?;
     let checked =
-        check_due_server_credentials(&pool, &EnvSource::new(), &targets(&url), Utc::now()).await?;
+        check_due_server_credentials(&pool, &EnvSource::new(), &targets(&url), None, Utc::now())
+            .await?;
     assert!(checked.is_empty());
     assert!(asked.lock().is_empty());
+    Ok(())
+}
+
+/// The server's mail service, sending through SendGrid at `sendgrid`, as the server's own.
+fn mail_through(pool: &PgPool, sendgrid: &str) -> MailService {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut transports = ProviderMailTransports::new(
+        Arc::new(LocalCacheBackend::new(16)),
+        EgressPolicy::new(false),
+    );
+    transports.sendgrid_origin = sendgrid.to_owned();
+    MailService::new(
+        Arc::new(PgEmailStore::new(service)),
+        Arc::new(transports),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://localhost/admin".to_owned(),
+    )
+}
+
+/// A SendGrid that refuses every API key, keeping what it was asked.
+async fn refusing_sendgrid() -> Result<(String, Asked), Box<dyn std::error::Error>> {
+    let asked: Asked = Arc::default();
+    let kept = Arc::clone(&asked);
+    let app = Router::new().fallback(move |request: Request| {
+        let kept = Arc::clone(&kept);
+        async move {
+            kept.lock().push(request.uri().path().to_owned());
+            (
+                StatusCode::UNAUTHORIZED,
+                r#"{"errors":[{"field":null,"message":"The provided authorization grant is invalid, expired, or revoked"}]}"#,
+            )
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{addr}"), asked))
+}
+
+#[tokio::test]
+async fn the_servers_email_is_asked_about_through_what_it_is_sent_with() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (sendgrid, asked) = refusing_sendgrid().await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Sendgrid', "sendgridApiKey" = 'SG.sendgrid-secret',
+               "sendgridFromEmail" = 'alerts@acme.test', "sendgridFromName" = 'Acme',
+               "serverSendingHealth" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(
+        json!({ "email": { "status": "working", "lastSucceededAt": "2026-12-01T10:00:00.000Z" } }),
+    )
+    .execute(&pool)
+    .await?;
+    let mail = mail_through(&pool, &sendgrid);
+    let now = Utc::now();
+
+    let checked = check_due_server_credentials(
+        &pool,
+        &EnvSource::new(),
+        &targets("http://127.0.0.1:9"),
+        Some(&mail),
+        now,
+    )
+    .await?;
+    assert_eq!(checked, ["Email"]);
+    // SendGrid is asked about the key's own scopes, and nothing is sent.
+    assert_eq!(asked.lock().clone(), ["/v3/scopes"]);
+    let stored = health(&pool).await?;
+    assert_eq!(
+        stored["email"]["credentialsProblem"],
+        "SendGrid did not accept the API key (HTTP 401): The provided authorization grant is invalid, expired, or revoked"
+    );
+    assert_eq!(stored["email"]["credentialsFailingSince"], iso(now));
+    assert_eq!(
+        stored["email"]["lastSucceededAt"],
+        "2026-12-01T10:00:00.000Z"
+    );
+
+    // Five minutes later the refusal is not due again.
+    let later = check_due_server_credentials(
+        &pool,
+        &EnvSource::new(),
+        &targets("http://127.0.0.1:9"),
+        Some(&mail),
+        now + Duration::minutes(5),
+    )
+    .await?;
+    assert!(later.is_empty());
+    assert_eq!(asked.lock().len(), 1);
     Ok(())
 }

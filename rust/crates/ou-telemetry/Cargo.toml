@@ -31,6 +31,7 @@ ou-data-classifier = { version = "18.8.0", path = "../ou-data-classifier" }
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-kubernetes.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-tz.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 ou-network-events.workspace = true

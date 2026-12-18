@@ -22,6 +22,7 @@
 //!   (`ServerProcessWatch`).
 
 pub mod active_hours;
+pub mod check_secret_values;
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod criteria_types;
@@ -69,5 +70,6 @@ pub mod snmp_tables;
 pub mod snmp_transceivers;
 pub mod snmp_trap_routing;
 pub mod subscription_confirmation;
+pub mod syslog_device_matcher;
 pub mod telemetry_monitor;
 pub mod url_in_text;

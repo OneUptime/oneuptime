@@ -10,6 +10,9 @@
 //! - [`fix_from_incident`]: the fix pull request of an incident's or alert's investigation,
 //!   asked by a person or opened on its own, and what its card says of it
 //!   (`FixFromIncidentTaskTrigger`).
+//! - [`fix_performance`]: a trace's performance fix, and what the trace page offers of it
+//!   (`FixPerformanceTaskTrigger`, `TracePerformanceFixSuggestion`), grounded in
+//!   [`span_tree`]: the performance patterns of a trace's spans (`SpanTreeAnalyzer`).
 //! - [`agent_completion`]: the limits a coding agent's model calls are held to, and told
 //!   with each answer (`CodeFixAgentCompletion`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
@@ -54,6 +57,8 @@
 //!   (`AIAgentDataAPI`'s `get-instrumentation-task-details`).
 //! - [`suggested_fixes`]: what the fixes OneUptime AI offers outside Code read.
 //! - [`suggestion`]: what a page offers of a fix (`CodeFixSuggestion`, `SuggestionOffer`).
+//! - [`telemetry_improvement`]: a service's logging or tracing improved, and what its page
+//!   offers of it (`TelemetryImprovementTaskTrigger`).
 
 pub mod agent_completion;
 pub mod auto_retry;
@@ -64,6 +69,7 @@ pub mod code_host_run_reply;
 pub mod exception_fix;
 pub mod fix_budget;
 pub mod fix_from_incident;
+pub mod fix_performance;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;
 pub mod github_review;
@@ -77,10 +83,12 @@ pub mod pull_request_sync;
 pub mod reviewers;
 pub mod run_outcome;
 pub mod runner_token;
+pub mod span_tree;
 pub mod start_gate;
 pub mod subject_run;
 pub mod subject_task_details;
 pub mod suggested_fixes;
 pub mod suggestion;
 pub(crate) mod task_number;
+pub mod telemetry_improvement;
 pub mod types;
