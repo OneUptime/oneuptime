@@ -21,6 +21,10 @@ pub struct ServerSettings {
     pub is_billing_enabled: bool,
     /// The server's environment: its email and Twilio settings, when they are set there.
     pub env: EnvSource,
+    /// Whether a page reaches a custom channel now (Node's `CustomChannelEdition.isActive`,
+    /// [`ou_db_pg::enterprise_features::custom_channels_are_active`]): while it does not, no
+    /// custom channel is anybody's way to be reached, as no page reaches one (#15174).
+    pub custom_channels_are_active: bool,
 }
 
 /// A severity of the project, in its order (`IncidentSeverity`, `AlertSeverity`).

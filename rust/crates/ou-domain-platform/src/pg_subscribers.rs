@@ -366,6 +366,7 @@ impl PgPlatformStore {
                       COALESCE(sp."isPublicStatusPage", true) AS "isPublicStatusPage",
                       sp."logoFileId",
                       sp."smtpConfigId",
+                      sp."callSmsConfigId",
                       COALESCE(sp."enableCustomSubscriberEmailNotificationFooterText", false) AS "enableCustomFooter",
                       sp."subscriberEmailNotificationFooterText",
                       COALESCE(sp."enableEmailSubscribers", true) AS "enableEmailSubscribers",
@@ -435,6 +436,10 @@ impl PgPlatformStore {
             .try_get::<Option<Uuid>, _>("smtpConfigId")
             .map_err(failed)?
             .map(|u| u.to_string());
+        let call_sms_config_id = row
+            .try_get::<Option<Uuid>, _>("callSmsConfigId")
+            .map_err(failed)?
+            .map(|u| u.to_string());
         let enable_custom_footer: bool = row.try_get("enableCustomFooter").map_err(failed)?;
         let custom_footer_text = if enable_custom_footer {
             row.try_get::<Option<String>, _>("subscriberEmailNotificationFooterText")
@@ -459,6 +464,7 @@ impl PgPlatformStore {
             is_public_status_page: row.try_get("isPublicStatusPage").map_err(failed)?,
             logo_url,
             smtp_config_id,
+            call_sms_config_id,
             custom_footer_text,
             enable_email_subscribers: row.try_get("enableEmailSubscribers").map_err(failed)?,
             enable_sms_subscribers: row.try_get("enableSmsSubscribers").map_err(failed)?,

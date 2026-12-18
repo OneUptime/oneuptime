@@ -2074,8 +2074,8 @@ async fn a_vercel_webhook_needs_vercels_signature() -> TestResult {
 }
 
 /// Who signs in from Vercel is what Vercel's ID token says (`VercelSignIn.ts`), and
-/// that check is not ported: every sign-in is refused as Node refuses one whose
-/// token it could not check, whatever the request says of itself.
+/// that check is not ported (#15042): nobody is signed in, and every sign-in is told
+/// it is not served yet, whatever the request says of itself.
 #[tokio::test]
 async fn vercel_sso_signs_nobody_in_on_what_the_request_says() -> TestResult {
     let sso = "/vercel/sso?mode=sso&code=c1&state=s1";
@@ -2106,15 +2106,15 @@ async fn vercel_sso_signs_nobody_in_on_what_the_request_says() -> TestResult {
             .clone()
             .oneshot(request(Method::GET, sso, &headers, "")?)
             .await?;
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::NOT_IMPLEMENTED);
         assert!(resp.headers().get(header::SET_COOKIE).is_none());
         let page = resp.into_body().collect().await?.to_bytes();
         let page = String::from_utf8_lossy(&page);
         assert!(
-            page.contains("Your sign-in from Vercel expired."),
+            page.contains("Signing in from Vercel is not served by this OneUptime server yet."),
             "{headers:?}"
         );
-        assert!(page.contains("Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again."));
+        assert!(page.contains("Sign in with the email address of your Vercel account instead."));
     }
     // The second-factor policy a ported sign-in will ask (`MasterAdminTwoFactorRequirement`).
     assert!(is_two_factor_required_for_sign_in(true, false, false));

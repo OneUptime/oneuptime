@@ -3,6 +3,8 @@
 //! includes custom channels - nothing is read or sent, so the channel's delivery health is not
 //! touched - and the welcome checklist counts no responder reached through a custom channel
 //! while custom channels are not active (Node's `CustomChannelEdition`, `getChannelsThatAreOn`).
+//! A person's test send follows Node's rules (#15355): any member, a channel that is on, a
+//! project of theirs.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -275,6 +277,99 @@ async fn a_custom_channels_test_send_is_refused_without_a_license_and_nothing_is
         }
         assert_eq!(world.delivery_health().await?, None);
     }
+    Ok(())
+}
+
+/// A person sends a custom channel's test to themselves in a project they are a member of
+/// (Node's `CustomNotificationChannelAPI` and `TestSendAccess`): Mia, a member who is neither
+/// Owner nor Admin, may. A channel a master admin turned off, one deleted since, and a project
+/// she is not in are refused in Node's words, nothing sent; the answer is the one the
+/// Notification Methods page reads.
+#[tokio::test]
+async fn any_member_tests_a_channel_that_is_on_in_a_project_of_theirs() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let slug = format!("mia-{}", Uuid::new_v4().simple());
+    let mia =
+        json!({ "name": "Mia", "email": "mia@acme.test", "slug": slug, "isEmailVerified": true });
+    let mia = written(&world.pool, "User", mia).await?;
+    world.resolver.set_user_global_permissions(
+        mia.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![world.project.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    world.resolver.set_user_tenant_permissions(
+        mia.to_string(),
+        world.project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectMember")],
+        },
+        Vec::new(),
+    );
+    let mia_jwt = world.resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: mia.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    let app = world.app(Arc::new(CustomChannelsLicensed));
+    let uri = "/api/custom-notification-channel/test";
+    let body = json!({ "customNotificationChannelId": world.channel, "projectId": world.project });
+
+    // Sent - to an address the server refuses to call - and said in Node's answer.
+    world.forget_delivery_health().await?;
+    let (status, answer) = world.post(&app, uri, &mia_jwt, body.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let keys: Vec<&String> = answer.as_object().ok_or("an answer")?.keys().collect();
+    assert_eq!(
+        keys,
+        ["ok", "responseStatusCode", "statusMessage"],
+        "{answer}"
+    );
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    assert!(answer["statusMessage"].is_string(), "{answer}");
+    assert!(world.delivery_health().await?.is_some());
+
+    // In a project she is not a member of: refused like another project's data.
+    world.forget_delivery_health().await?;
+    let elsewhere =
+        json!({ "customNotificationChannelId": world.channel, "projectId": Uuid::new_v4() });
+    let (status, answer) = world.post(&app, uri, &mia_jwt, elsewhere).await?;
+    assert_eq!(
+        (status, answer["message"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("You are not authorized to access this project's data.")
+        ),
+        "{answer}"
+    );
+
+    // Turned off, then deleted: refused, and nothing is sent.
+    for (change, refusal) in [
+        (
+            r#"UPDATE "CustomNotificationChannel" SET "isEnabled" = false WHERE "_id" = $1"#,
+            "Ops Relay is turned off.",
+        ),
+        (
+            r#"UPDATE "CustomNotificationChannel" SET "deletedAt" = NOW() WHERE "_id" = $1"#,
+            "This custom channel no longer exists.",
+        ),
+    ] {
+        sqlx::query(change)
+            .bind(world.channel)
+            .execute(&world.pool)
+            .await?;
+        let (status, answer) = world.post(&app, uri, &mia_jwt, body.clone()).await?;
+        assert_eq!(
+            (status, answer["message"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(refusal)),
+            "{answer}"
+        );
+    }
+    assert_eq!(world.delivery_health().await?, None);
     Ok(())
 }
 

@@ -763,6 +763,20 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some("Project Owners, Project Admins and Security Admins can turn blocking on and off."),
             "Turning blocking on and off is not served by this OneUptime server yet.",
         ),
+        // Served since #15389: security_destination_test.rs sends the test event on
+        // PostgreSQL. Here the store has no database to read a destination from, and who may
+        // not test one is refused as before.
+        Route::post("/api/security-event-destination/test").answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "This server has no database to read destinations from.",
+            ),
+            sign_in_required(),
+            not_authorized(
+                "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+        ),
         for_principals(
             "/api/security-protected-entity/automatic",
             "Reading what OneUptime protects takes a role that can read Protected Entities.",
