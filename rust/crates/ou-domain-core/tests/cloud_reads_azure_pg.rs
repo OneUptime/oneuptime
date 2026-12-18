@@ -651,8 +651,9 @@ async fn an_app_is_tied_to_the_site_a_read_lists_and_let_go_once_it_is_gone() ->
     let app_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "CloudApp" (
                "version", "projectId", "cloudResourceId", "name", "appKey", "cloudPlatform",
-               "providerResourceId"
-           ) VALUES (1, $1, $2, 'checkout', 'checkout', 'azure_app_service', $3) RETURNING "_id""#,
+               "providerResourceId", "lastSeenAt"
+           ) VALUES (1, $1, $2, 'checkout', 'checkout', 'azure_app_service', $3, NOW())
+           RETURNING "_id""#,
     )
     .bind(w.project_id)
     .bind(environment_id)
