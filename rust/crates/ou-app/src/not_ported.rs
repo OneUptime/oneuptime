@@ -570,14 +570,14 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "CloudResource",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and named one after its identifier, stored trimmed.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
     },
     NotPortedHook {
         table: "DashboardOIDC",
@@ -612,21 +612,21 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DockerHost",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DockerSwarmCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "FormOIDC",
@@ -647,7 +647,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "HostConnectionTest",
@@ -682,7 +682,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "Monitor",
@@ -710,7 +710,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "OpenStackCloudCheck",
@@ -731,14 +731,14 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ProxmoxCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ResourceAiAgent",
@@ -746,13 +746,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
-    },
-    NotPortedHook {
-        table: "RumApplication",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
     },
     NotPortedHook {
         table: "ScheduledMaintenance",
@@ -769,18 +762,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
-        table: "ServerlessFunction",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
-    },
-    NotPortedHook {
         table: "Service",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
     },
     NotPortedHook {
         table: "StatusPagePrivateUserSession",
@@ -794,7 +780,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
     },
     NotPortedHook {
         table: "StorageArrayConnection",
@@ -836,7 +822,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "XcpNgConnectionTest",
@@ -850,7 +836,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 
