@@ -115,49 +115,42 @@ fn root_no_hooks() -> InteractionProps {
     props
 }
 
-fn validate_response_target(field: &str, value: &Value) -> Result<(), DbError> {
-    if value.is_null() {
-        return Ok(());
-    }
-    let minutes = match value {
-        Value::Number(num) => {
-            if let Some(i) = num.as_i64() {
-                i
-            } else if let Some(f) = num.as_f64() {
-                if f.is_finite() && f.fract() == 0.0 && f >= 0.0 && f <= i64::MAX as f64 {
-                    f as i64
-                } else {
-                    return Err(DbError::BadData(format!(
-                        "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
-                    )));
-                }
-            } else {
-                return Err(DbError::BadData(format!(
-                    "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
-                )));
-            }
-        }
-        _ => {
-            return Err(DbError::BadData(format!(
-                "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
-            )));
-        }
-    };
+/// A priority's two response targets, by column, with what a refusal calls each
+/// (`TARGET_COLUMNS`).
+const TARGET_COLUMNS: [(&str, &str); 2] = [
+    ("acknowledgeWithinInMinutes", "Acknowledge Within"),
+    ("containWithinInMinutes", "Contain Within"),
+];
 
-    if !(1..=MAX_SECURITY_CASE_TARGET_IN_MINUTES).contains(&minutes) {
-        return Err(DbError::BadData(format!(
-            "{field} must be between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES} minutes."
-        )));
-    }
-    Ok(())
+/// `readTargetMinutes`: the minutes of a target written as a number or as the text of one, when
+/// they are a whole number from 1 to a year.
+fn read_target_minutes(value: &Value) -> Option<i64> {
+    let minutes = match value {
+        Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    };
+    let is_target = minutes.is_finite()
+        && minutes.fract() == 0.0
+        && (1.0..=MAX_SECURITY_CASE_TARGET_IN_MINUTES as f64).contains(&minutes);
+    // Exact: a whole number of at most a year's minutes.
+    is_target.then_some(minutes as i64)
 }
 
-fn check_priority_response_targets(data: &PgRow) -> Result<(), DbError> {
-    if let Some(val) = data.get("acknowledgeWithinInMinutes") {
-        validate_response_target("acknowledgeWithinInMinutes", val)?;
-    }
-    if let Some(val) = data.get("containWithinInMinutes") {
-        validate_response_target("containWithinInMinutes", val)?;
+/// `checkResponseTargets`: each response target a write names is a whole number of minutes from
+/// 1 to a year, stored as that number, or empty for no target (`""` is stored as none).
+fn check_priority_response_targets(data: &mut PgRow) -> Result<(), DbError> {
+    for (column, name) in TARGET_COLUMNS {
+        let minutes = match data.get(column) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(text)) if text.is_empty() => Value::Null,
+            Some(value) => json!(read_target_minutes(value).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "{name} must be a whole number of minutes from 1 to {MAX_SECURITY_CASE_TARGET_IN_MINUTES} (a year), or empty for no target."
+                ))
+            })?),
+        };
+        data.insert(column.to_string(), minutes);
     }
     Ok(())
 }
@@ -193,11 +186,11 @@ impl ModelHooks for StateListHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if self.service.extra == ExtraCheck::SecurityCasePriority {
-            check_priority_response_targets(&create_by.data)?;
-        }
         let placement =
             state_order_guard::before_create(ctx, self.service.list, &mut create_by).await?;
+        if self.service.extra == ExtraCheck::SecurityCasePriority {
+            check_priority_response_targets(&mut create_by.data)?;
+        }
         archivable_value_guard::before_create(ctx, self.service.values, &create_by).await?;
         Ok(match placement {
             Some(placement) => {
@@ -225,11 +218,11 @@ impl ModelHooks for StateListHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if self.service.extra == ExtraCheck::SecurityCasePriority {
-            check_priority_response_targets(&update_by.data)?;
-        }
         if self.service.keeps_order {
             state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
+        }
+        if self.service.extra == ExtraCheck::SecurityCasePriority {
+            check_priority_response_targets(&mut update_by.data)?;
         }
         archivable_value_guard::before_update(ctx, self.service.values, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))

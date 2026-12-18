@@ -603,3 +603,98 @@ async fn label_duplicate_name_and_archivable_guard() -> TestResult {
 
     Ok(())
 }
+
+/// A priority's response targets as Node's `checkResponseTargets` keeps them: a whole number of
+/// minutes from 1 to a year, written as a number or as the text of one and stored as the number,
+/// or empty for no target; anything else refused in its words, with nothing written.
+#[tokio::test]
+async fn a_priority_s_response_targets_are_minutes_from_one_to_a_year_or_none() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = setup_service(&pool).await?;
+    let priorities = table("SecurityCasePriority")?;
+    let owner = owner_props();
+    let targets = |id: Uuid| {
+        sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
+            r#"SELECT "acknowledgeWithinInMinutes", "containWithinInMinutes" FROM "SecurityCasePriority" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+
+    // Text of a number is kept as the number; an empty target is none.
+    let id = create_id(
+        &service,
+        priorities,
+        json!({ "projectId": PROJECT, "name": "Elevated", "color": "#cccccc", "acknowledgeWithinInMinutes": "30", "containWithinInMinutes": "" }),
+        &owner,
+    )
+    .await?;
+    assert_eq!(targets(id).await?, (Some(30), None));
+    service
+        .update_by(
+            priorities,
+            UpdateBy::by_id(
+                id,
+                row(json!({ "acknowledgeWithinInMinutes": "", "containWithinInMinutes": 525_600 })),
+                owner.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(targets(id).await?, (None, Some(525_600)));
+
+    // What is not a target is refused in Node's words, and nothing is written.
+    let words = |name: &str| {
+        format!("{name} must be a whole number of minutes from 1 to 525600 (a year), or empty for no target.")
+    };
+    for (data, refused) in [
+        (
+            json!({ "acknowledgeWithinInMinutes": 0 }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "acknowledgeWithinInMinutes": 2.5 }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "acknowledgeWithinInMinutes": "soon" }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "acknowledgeWithinInMinutes": "  " }),
+            words("Acknowledge Within"),
+        ),
+        (
+            json!({ "containWithinInMinutes": 525_601 }),
+            words("Contain Within"),
+        ),
+        (
+            json!({ "containWithinInMinutes": true }),
+            words("Contain Within"),
+        ),
+    ] {
+        let mut create =
+            row(json!({ "projectId": PROJECT, "name": "Refused", "color": "#dddddd" }));
+        create.extend(row(data.clone()));
+        match service.create(priorities, create, &owner, vec![]).await {
+            Err(DbError::BadData(message)) => assert_eq!(message, refused, "{data}"),
+            other => return Err(format!("{data}: {other:?}").into()),
+        }
+        match service
+            .update_by(
+                priorities,
+                UpdateBy::by_id(id, row(data.clone()), owner.clone()),
+            )
+            .await
+        {
+            Err(DbError::BadData(message)) => assert_eq!(message, refused, "{data}"),
+            other => return Err(format!("{data}: {other:?}").into()),
+        }
+    }
+    let (refused_rows,): (i64,) =
+        sqlx::query_as(r#"SELECT COUNT(*) FROM "SecurityCasePriority" WHERE "name" = 'Refused'"#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(refused_rows, 0);
+    assert_eq!(targets(id).await?, (None, Some(525_600)));
+    Ok(())
+}
