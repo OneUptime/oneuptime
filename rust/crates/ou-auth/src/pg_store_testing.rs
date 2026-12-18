@@ -587,6 +587,18 @@ impl PgIdentityStore {
             Some((_, project, owner)) => query.bind(*project).bind(*owner),
         };
         query.execute(&self.pool).await.map_err(failed)?;
+        // Only a project's and the server's providers say whether to sign out of them too.
+        if table == "ProjectOIDC" || table == "GlobalOIDC" {
+            let sql = format!(
+                r#"UPDATE "{table}" SET "signOutOfIdentityProvider" = $1 WHERE "_id" = $2"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(provider.sign_out_of_identity_provider)
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+        }
         match project {
             None => {
                 let tables = (
