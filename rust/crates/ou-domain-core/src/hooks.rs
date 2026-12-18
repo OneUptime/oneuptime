@@ -262,10 +262,6 @@ pub fn register_delete_and_media_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {
     registry.register_additional(
-        "HostCredentialProfile",
-        Arc::new(HostCredentialProfileDeleteHooks),
-    )?;
-    registry.register_additional(
         "NetworkSnmpCredentialProfile",
         Arc::new(NetworkSnmpCredentialProfileDeleteHooks),
     )?;
@@ -4358,59 +4354,6 @@ async fn count_table_rows_matching(
         .count_by(table, q, None, &root_no_hooks(), false)
         .await?
         .count)
-}
-
-/// Refuses deleting a `HostCredentialProfile` while hosts still reference it
-/// (`HostCredentialProfileService.onBeforeDelete`).
-#[derive(Debug, Default)]
-struct HostCredentialProfileDeleteHooks;
-
-#[async_trait]
-impl ModelHooks for HostCredentialProfileDeleteHooks {
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        let sel = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("name".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
-        let profiles = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
-            .await?;
-        for profile in &profiles {
-            let Some(id) = profile.get("_id").and_then(ou_db_pg::relation_id::read) else {
-                continue;
-            };
-            let Some(project_id) = profile
-                .get("projectId")
-                .and_then(ou_db_pg::relation_id::read)
-            else {
-                continue;
-            };
-            let count = count_table_rows_matching(
-                ctx.service,
-                "Host",
-                &project_id,
-                "hostCredentialProfileId",
-                &id,
-            )
-            .await?;
-            if count > 0 {
-                let label = read_text_field(profile, "name")
-                    .map(|n| format!("\"{n}\""))
-                    .unwrap_or_else(|| "This credential profile".to_string());
-                let noun = if count == 1 { "host" } else { "hosts" };
-                return Err(DbError::BadData(format!(
-                    "{label} is still used by {count} {noun}. Reassign or switch those {noun} before deleting this credential profile."
-                )));
-            }
-        }
-        Ok(OnDelete::new(delete_by))
-    }
 }
 
 /// Refuses deleting a `NetworkSnmpCredentialProfile` while devices or sites

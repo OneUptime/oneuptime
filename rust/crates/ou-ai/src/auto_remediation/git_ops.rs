@@ -102,6 +102,32 @@ impl CommandGitOps {
             summary: text(facts, "summary", MAX_GITOPS_TEXT_CHARS).unwrap_or_default(),
         })
     }
+
+    /// Who declares the object, as a sentence names it: 'Argo CD Application "shop"',
+    /// 'Flux Kustomization "apps" (namespace flux-system)' (`describeGitOpsOwner`).
+    pub fn describe(&self) -> String {
+        let name = if self.owner_name.is_empty() {
+            String::new()
+        } else {
+            format!(" \"{}\"", self.owner_name)
+        };
+        let namespace = self
+            .owner_namespace
+            .as_ref()
+            .map(|namespace| format!(" (namespace {namespace})"))
+            .unwrap_or_default();
+        let kind = if self.owner_kind.is_empty() {
+            "release"
+        } else {
+            self.owner_kind.as_str()
+        };
+        match self.controller {
+            GitOpsController::Helm if name.is_empty() => "a Helm release".to_string(),
+            GitOpsController::Helm => format!("Helm release{name}{namespace}"),
+            GitOpsController::ArgoCd => format!("Argo CD {kind}{name}{namespace}"),
+            GitOpsController::Flux => format!("Flux {kind}{name}{namespace}"),
+        }
+    }
 }
 
 /// One field a kubectl fix changed on its object, as JSON text on either side of the change; a

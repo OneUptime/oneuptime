@@ -523,7 +523,7 @@ fn every_route() -> Vec<Route> {
         ),
         post_route(
             "/api/network-traffic/unlink-appliance",
-            json!({ "applianceId": "Q2XX-0001" }),
+            json!({ "networkDeviceId": DEVICE_CORE }),
             true,
         ),
         post_route(
@@ -745,10 +745,15 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
 
 /// Whether a route reads its records from Postgres alone, so a store without
 /// it finds no such record, or nothing to count (tested in `infra_inventory_pg`
-/// and `app_platforms_pg`).
+/// and `app_platforms_pg`). As Node's, such a route answers a record the caller
+/// may not read as one that is not there.
 fn reads_postgres_inventory(uri: &str) -> bool {
     uri.starts_with("/api/kubernetes-resource/")
         || uri == "/api/cloud-resource/app-platforms-summary"
+        || uri.starts_with("/api/proxmox-resource/remove-node/")
+        || (uri.starts_with("/api/host/")
+            && (uri.ends_with("/try-collector-config-again")
+                || uri.ends_with("/retry-probe-collection")))
         || uri.starts_with("/api/cloud-connection/app-service-site/")
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
@@ -2243,20 +2248,41 @@ async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> T
     Ok(())
 }
 
-/// Adding a controller connection's devices enforces controller & device-create
-/// permissions and creates devices when supplied (`#14429`).
+/// Adding a connection's devices is asked as Node asks it: only who may operate the
+/// controllers and create network devices may ask, the ask is checked, and it needs the
+/// database, where it is recorded and its job queued (the job adds the devices).
 #[tokio::test]
-async fn adding_a_connections_devices_enforces_permissions_and_adds_devices() -> TestResult {
+async fn adding_a_connections_devices_is_asked_by_who_may_and_needs_the_database() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
-    let body = json!({
-        "productTypes": ["switch"],
-        "devices": [{ "name": "meraki-sw-1", "serial": "Q2XX-1111", "lanIp": "10.10.0.1" }],
-    });
-    let ok = fx.post(&uri).by_owner().json(body.clone()).send().await?;
-    ok.assert_ok();
-    assert_eq!(ok.json["devicesAdded"], 1);
-    assert_eq!(fx.store.list_network_devices(PROJECT).await?.len(), 1);
+    let body = json!({ "productTypes": ["switch"] });
+    fx.post(&uri)
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Pick at least one kind of Meraki device to add.",
+        );
+    fx.post(&uri)
+        .by_owner()
+        .json(json!({ "productTypes": ["sensor"] }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Pick the kinds of device from the list: switch, wireless, appliance, cellularGateway, wirelessController, campusGateway or camera.",
+        );
+    fx.post(&uri)
+        .by_owner()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Adding a Meraki organization's devices needs the database.",
+        );
     fx.post(&uri)
         .by_member()
         .json(body.clone())
@@ -3928,6 +3954,88 @@ async fn a_route_that_acts_as_a_person_refuses_every_project_key() -> TestResult
                 NO_ACCESS,
             );
         }
+    }
+    Ok(())
+}
+
+/// Every route asks what its caller may do to what it reads or changes: a member whose teams may
+/// read status pages and nothing else is refused by each of them.
+#[tokio::test]
+async fn every_route_asks_what_its_caller_may_do() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    fx.make_member(&["ReadProjectStatusPage"]);
+    let mut answered = Vec::new();
+    for route in every_route()
+        .into_iter()
+        .filter(|route| !reads_postgres_inventory(&route.uri))
+    {
+        let reply = route.call(&fx).by_member().send().await?;
+        if reply.status != StatusCode::UNPROCESSABLE_ENTITY {
+            answered.push(format!("{} {}: {}", route.uri, reply.status, reply.json));
+        }
+    }
+    assert!(answered.is_empty(), "{answered:#?}");
+    Ok(())
+}
+
+/// Running a network rule over every device takes what it does to them: a Viewer, and a member
+/// who may change devices and not the rules, may not run one.
+#[tokio::test]
+async fn running_a_network_rule_takes_changing_the_rules_and_the_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for (rule, kind, may_change_the_rules) in [
+        (
+            "network-site-assignment-rule",
+            "site assignment rules",
+            "EditNetworkSiteAssignmentRule",
+        ),
+        (
+            "network-device-label-rule",
+            "network device label rules",
+            "EditNetworkDeviceLabelRule",
+        ),
+        (
+            "network-device-auto-import-rule",
+            "auto-import rules",
+            "EditNetworkDeviceAutoImportRule",
+        ),
+    ] {
+        let uri = format!("/api/{rule}/{RULE}/run");
+        let run = || {
+            fx.post(&uri)
+                .by_member()
+                .json(json!({ "dryRun": true }))
+                .send()
+        };
+        for permissions in [
+            &["Viewer"][..],
+            &["EditNetworkDevice", "CreateNetworkDevice"],
+        ] {
+            fx.make_member(permissions);
+            let reply = run().await?;
+            let refusal = reply.json["message"].as_str().unwrap_or_default();
+            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            assert!(
+                refusal.starts_with(&format!("You do not have permission to run {kind}.")),
+                "{refusal}"
+            );
+        }
+        fx.make_member(&[may_change_the_rules]);
+        let reply = run().await?;
+        let refusal = reply.json["message"].as_str().unwrap_or_default();
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert!(
+            refusal.contains(&format!("in this project, which running {kind} does.")),
+            "{refusal}"
+        );
+        fx.make_member(&[
+            may_change_the_rules,
+            "EditNetworkDevice",
+            "CreateNetworkDevice",
+        ]);
+        run().await?.assert_ok();
     }
     Ok(())
 }
