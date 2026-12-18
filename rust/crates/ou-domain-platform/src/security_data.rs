@@ -23,8 +23,7 @@ use crate::state::{
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    refusing, refusing_actions, refusing_each, Check, Envelope, Holding, Model, Permissions,
-    Unserved,
+    refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions, Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -799,45 +798,14 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(blocklist_feed_revoke_secret),
         )
         // -- DataObservabilityAPI --
-        .route(
-            "/data-observability/data-products/{id}/badge",
-            refusing(MethodFilter::GET, &DATA_PRODUCT_BADGE),
-        )
-        .route(
-            "/data-observability/data-products/{id}/badge/reset",
-            refusing(MethodFilter::POST, &DO_OPERATE),
-        )
+        .merge(crate::data_observability::store_routes::routes())
         .route(
             "/data-observability/data-products/{id}/sync",
             refusing(MethodFilter::POST, &DO_OPERATE),
         )
         .route(
-            "/data-observability/attention/count",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/stores/connect",
-            refusing(MethodFilter::POST, &DO_CONNECT),
-        )
-        .route(
-            "/data-observability/stores/suggestions",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/stores/of-database-server",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/stores/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_STORE_ACTIONS),
-        )
-        .route(
             "/data-observability/alerts/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
-        )
-        .route(
-            "/data-observability/checks/health",
-            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/checks/suggest",
@@ -848,16 +816,8 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::data_observability::check_apply::post_check_apply),
         )
         .route(
-            "/data-observability/checks/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_CHECK_ACTIONS),
-        )
-        .route(
             "/data-observability/reconciliations/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_RECONCILIATION_ACTIONS),
-        )
-        .route(
-            "/data-observability/bi-connections",
-            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/bi-connections/{id}/{action}",
@@ -876,30 +836,15 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             refusing(MethodFilter::POST, &DO_READ_BY_KEY),
         )
         .route(
-            "/data-observability/pipelines/{id}/circuit-breaker",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
             "/data-observability/lineage/{action}",
             refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
-        )
-        .route(
-            "/data-observability/storage-paths",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/storage-paths/{id}",
-            refusing(MethodFilter::POST, &DO_CONNECT),
-        )
-        .route(
-            "/data-observability/spend/summary",
-            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/{action}",
             refusing_actions(MethodFilter::POST, &DO_ACTIONS),
         )
         // -- DataSecurityAPI --
+        .merge(crate::data_security::routes::routes())
         .route(
             "/data-security/audit-evidence/{action}",
             refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
@@ -4457,7 +4402,7 @@ const DATA_OBSERVABILITY_OPERATE: &[&str] = &[
 ];
 
 /// `DATA_OBSERVABILITY_CONNECT_PERMISSIONS`.
-const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
+pub(crate) const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "TelemetryAdmin",
@@ -4466,11 +4411,11 @@ const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
 ];
 
 /// What Data Observability refuses a caller without the role with.
-const DATA_OBSERVABILITY_REFUSED: &str =
+pub(crate) const DATA_OBSERVABILITY_REFUSED: &str =
     "You do not have permission to do this in Data Observability.";
 
 /// A Data Observability read: a signed-in member who may read it.
-const DO_READ: Unserved = Unserved::thrown(
+pub(crate) const DO_READ: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Member,
@@ -4484,7 +4429,7 @@ const DO_READ: Unserved = Unserved::thrown(
 
 /// A Data Observability read the project's API keys may make too
 /// (`allowsApiKey`): what a build in CI signs in with.
-const DO_READ_BY_KEY: Unserved = Unserved::thrown(
+pub(crate) const DO_READ_BY_KEY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Principal,
@@ -4497,7 +4442,7 @@ const DO_READ_BY_KEY: Unserved = Unserved::thrown(
 );
 
 /// A Data Observability action.
-const DO_OPERATE: Unserved = Unserved::thrown(
+pub(crate) const DO_OPERATE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataObservability),
@@ -4525,7 +4470,7 @@ pub(crate) const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
 );
 
 /// A change of what Data Observability connects to.
-const DO_CONNECT: Unserved = Unserved::thrown(
+pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataObservability),
@@ -4538,34 +4483,8 @@ const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// The data product badge, which asks nothing of its caller: its token is
-/// its secret. Node answers what goes wrong in it as a 500 in plain text.
-static DATA_PRODUCT_BADGE: Unserved = Unserved {
-    checks: &[],
-    refusal: DATA_PRODUCT_BADGE_NOT_SERVED,
-    envelope: Envelope::PlainText,
-};
-
 /// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 7] = [
-    ("overview", DO_READ),
-    ("issues", DO_READ),
-    ("quality", DO_READ),
-    ("watched-tables", DO_READ),
-    ("stores", DO_READ),
-    ("database-agents", DO_READ),
-    ("circuit-breaker", DO_READ_BY_KEY),
-];
-
-/// `/data-observability/stores/:id/:action`.
-static DO_STORE_ACTIONS: [(&str, Unserved); 6] = [
-    ("watch", DO_OPERATE),
-    ("collect-now", DO_OPERATE),
-    ("settings", DO_READ),
-    ("update", DO_CONNECT),
-    ("remove", DO_CONNECT),
-    ("delete", DO_CONNECT),
-];
+static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 3] = [
@@ -4574,26 +4493,15 @@ static DO_ALERT_ACTIONS: [(&str, Unserved); 3] = [
     ("lineage", DO_READ_BY_KEY),
 ];
 
-/// `/data-observability/checks/:id/:action`.
-static DO_CHECK_ACTIONS: [(&str, Unserved); 2] = [("alert", DO_OPERATE), ("run-now", DO_OPERATE)];
-
 /// `/data-observability/reconciliations/:id/:action`.
-static DO_RECONCILIATION_ACTIONS: [(&str, Unserved); 2] =
-    [("sync", DO_OPERATE), ("run-now", DO_OPERATE)];
+static DO_RECONCILIATION_ACTIONS: [(&str, Unserved); 1] = [("sync", DO_OPERATE)];
 
 /// `/data-observability/bi-connections/:id/:action`.
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
     [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
 /// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 6] = [
-    ("freshness", DO_READ_BY_KEY),
-    ("dashboards", DO_READ),
-    ("lineage", DO_READ_BY_KEY),
-    ("sensitivity", DO_READ),
-    ("errors", DO_READ),
-    ("ai-apps", DO_READ),
-];
+static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
 
 /// `/data-observability/lineage/:action`.
 static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
@@ -4646,7 +4554,7 @@ macro_rules! data_security_route {
 }
 
 /// `DATA_SECURITY_READ_PERMISSIONS`: who reads the stores.
-const DS_READ: Unserved = data_security_read_route!(
+pub(crate) const DS_READ: Unserved = data_security_read_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4656,7 +4564,7 @@ const DS_READ: Unserved = data_security_read_route!(
 );
 
 /// `DATA_SECURITY_OPERATE_PERMISSIONS`: who changes the stores.
-const DS_OPERATE: Unserved = data_security_route!(
+pub(crate) const DS_OPERATE: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4728,8 +4636,7 @@ const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 8] = [
-    ("overview", DS_READ),
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 7] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
@@ -4748,11 +4655,9 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 8] = [
+static DATA_STORE_ACTIONS: [(&str, Unserved); 6] = [
     ("record-field", DS_OPERATE),
     ("draft-record", DS_OPERATE),
-    ("scan-now", DS_OPERATE),
-    ("check-now", DS_OPERATE),
     ("respond", DS_OPERATE),
     ("declared", DS_READ),
     ("response-actions", DS_READ),
