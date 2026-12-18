@@ -9,6 +9,7 @@
 
 mod calendar_feeds;
 mod episode_roles;
+mod escalation_rule_entries;
 mod external_calendars;
 mod feeds;
 mod incident_roles;
