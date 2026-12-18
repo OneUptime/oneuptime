@@ -5276,7 +5276,7 @@ async fn start_saml_redirect(
     let request_id = force_authn.then(|| {
         create_saml_sign_in_again_request_id(
             &state.config.token_signing_key,
-            &provider_id,
+            &provider.id,
             Utc::now(),
         )
     });
