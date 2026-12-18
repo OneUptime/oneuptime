@@ -389,11 +389,15 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
     let (log_exc, log_fps) =
         extract_exception_from_log(&arrived_log, &stored_log, "secret", now, 15)
             .ok_or("expected log exception")?;
-    // Stored message is POST-SCRUB; stack-based v2/v3/v4 deduplicate to 4 unique hashes ([v1, kv1, v2..v4, kv2..kv4])
+    // Stored message is POST-SCRUB. What it arrived as dedupes to 4 hashes (stack-based v2/v3/v4
+    // are one: [v1, kv1, v2, kv2]); the stored text's v1 comes first, then its v2 - the arrived
+    // one's, in its own place - as Node's `findsGroupsOfStoredText` tries them.
     assert_eq!(log_exc.message.as_deref(), Some("[REDACTED] failed"));
     assert_eq!(log_exc.exception_type.as_deref(), Some("ValueError"));
     assert_eq!(log_exc.fingerprint.len(), 64);
-    assert_eq!(log_fps.candidates.len(), 4);
+    assert_eq!(log_fps.candidates.len(), 5);
+    assert_eq!(log_fps.candidates[1], log_fps.hashes.v2);
+    assert_eq!(log_fps.candidates[2], log_fps.hashes.v1);
 
     // Non-exception info log returns None
     arrived_log.severity_number = 9;
