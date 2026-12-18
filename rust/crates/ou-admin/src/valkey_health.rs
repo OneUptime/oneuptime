@@ -263,6 +263,84 @@ fn recent(
     }
 }
 
+/// A recent count in a few words, for an outage notification's reason
+/// (`ValkeyCountersUtil.describe`): "1240 keys were evicted in the last 30
+/// minutes", or "42 keys have been evicted" with no window to say.
+fn describe_recent(counted: RecentCount, things: &str, happened: &str) -> String {
+    match counted.seconds {
+        None => format!("{} {things} have been {happened}", counted.count),
+        Some(seconds) => {
+            let minutes = (seconds / 60).max(1);
+            let plural = if minutes == 1 { "" } else { "s" };
+            format!(
+                "{} {things} were {happened} in the last {minutes} minute{plural}",
+                counted.count
+            )
+        }
+    }
+}
+
+/// Where Valkey stands for the Outage Notifications' `valkeyPressure`
+/// (`ServerAlertValkeySignal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValkeyPressure {
+    /// Under pressure.
+    pub is_failing: bool,
+    /// Why, in a few words, while it is: "memory is at 91% of its limit".
+    pub reason: Option<String>,
+}
+
+/// `ServerAlertsUtil.evaluateValkeyPressure` of the one Valkey (#12768,
+/// #12769): under pressure with an eviction policy other than noeviction,
+/// with memory where OneUptime Health calls it something to fix - or from
+/// where telemetry is refused (`telemetry_refused_from`, 0 for never), when
+/// lower - or with keys evicted lately, not since it started. Working again
+/// only once its memory is below the near-limit line; none in between - what
+/// was last told stands - so a Valkey that hovers at the line is told of
+/// once. This release keeps its jobs in PostgreSQL: there is no queue Valkey
+/// of its own to read.
+pub fn valkey_pressure(
+    info: &ValkeyInfo,
+    window: Option<CounterWindow>,
+    telemetry_refused_from: u64,
+) -> Option<ValkeyPressure> {
+    let failing = |reason: String| {
+        Some(ValkeyPressure {
+            is_failing: true,
+            reason: Some(reason),
+        })
+    };
+    let policy = info.max_memory_policy.trim();
+    if !policy.is_empty()
+        && !policy.eq_ignore_ascii_case("unknown")
+        && !policy.eq_ignore_ascii_case("noeviction")
+    {
+        return failing(format!("maxmemory-policy is {policy}, not noeviction"));
+    }
+    let used = info.used_memory.unwrap_or(0);
+    let max = info.max_memory.unwrap_or(0);
+    let percent = (max > 0).then(|| used as f64 / max as f64 * 100.0);
+    if let Some(percent) = percent {
+        let is_refusing = telemetry_refused_from > 0 && percent >= telemetry_refused_from as f64;
+        if is_refusing || percent >= MEMORY_FIX_PERCENT {
+            return failing(format!("memory is at {}% of its limit", percent.round()));
+        }
+    }
+    let is_near_limit = percent.is_some_and(|percent| percent >= MEMORY_WARN_PERCENT);
+    let evicted = recent(
+        info.evicted_keys,
+        window.map(|window| (window.evicted_keys, window.seconds)),
+        info.uptime_seconds.filter(|uptime| *uptime > 0),
+    );
+    if let Some(evicted) = evicted.filter(|evicted| evicted.count > 0) {
+        return failing(describe_recent(evicted, "keys", "evicted"));
+    }
+    (!is_near_limit).then_some(ValkeyPressure {
+        is_failing: false,
+        reason: None,
+    })
+}
+
 /// Whether a status of a save says that it failed.
 fn is_failed(status: &str) -> bool {
     let status = status.trim().to_lowercase();
@@ -684,5 +762,78 @@ mod tests {
         for id in VALKEY_HEALTH_FINDINGS {
             assert!(catalogue().findings.contains_key(id), "{id}");
         }
+    }
+
+    #[test]
+    fn outage_notifications_judge_valkey_pressure_as_node_did() {
+        let reason = |info: &ValkeyInfo, window: Option<CounterWindow>, refused_from: u64| {
+            valkey_pressure(info, window, refused_from).and_then(|pressure| pressure.reason)
+        };
+        assert_eq!(
+            valkey_pressure(&healthy(), None, DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT),
+            Some(ValkeyPressure {
+                is_failing: false,
+                reason: None
+            })
+        );
+        // An eviction policy other than noeviction.
+        let lru = ValkeyInfo {
+            max_memory_policy: "allkeys-lru".to_string(),
+            ..healthy()
+        };
+        assert_eq!(
+            reason(&lru, None, 85).as_deref(),
+            Some("maxmemory-policy is allkeys-lru, not noeviction")
+        );
+        // Memory at the fix line, or from where telemetry is refused when lower.
+        let full = ValkeyInfo {
+            used_memory: Some(GIGABYTE * 91 / 100),
+            ..healthy()
+        };
+        assert_eq!(
+            reason(&full, None, 0).as_deref(),
+            Some("memory is at 91% of its limit")
+        );
+        let refusing = ValkeyInfo {
+            used_memory: Some(GIGABYTE * 81 / 100),
+            ..healthy()
+        };
+        assert_eq!(
+            reason(&refusing, None, 80).as_deref(),
+            Some("memory is at 81% of its limit")
+        );
+        // Between the near-limit line and the fix line, what was last told stands.
+        assert_eq!(valkey_pressure(&refusing, None, 0), None);
+        // Keys evicted lately, not since it started.
+        let evicted = ValkeyInfo {
+            evicted_keys: Some(1240),
+            ..healthy()
+        };
+        let lately = CounterWindow {
+            seconds: 30 * 60,
+            evicted_keys: 12,
+            rejected_connections: 0,
+        };
+        assert_eq!(
+            reason(&evicted, Some(lately), 85).as_deref(),
+            Some("12 keys were evicted in the last 30 minutes")
+        );
+        let long_ago = CounterWindow {
+            evicted_keys: 0,
+            ..lately
+        };
+        assert_eq!(
+            valkey_pressure(&evicted, Some(long_ago), 85).map(|pressure| pressure.is_failing),
+            Some(false)
+        );
+        // No uptime said: every one since it started.
+        let no_uptime = ValkeyInfo {
+            uptime_seconds: None,
+            ..evicted
+        };
+        assert_eq!(
+            reason(&no_uptime, None, 85).as_deref(),
+            Some("1240 keys have been evicted")
+        );
     }
 }

@@ -1545,20 +1545,16 @@ async fn issue_14129_otlp_unexplained_500_attaches_validated_request_id_referenc
 }
 
 /// A database a collector reports, as discovery finds or creates it.
-fn collector_database(
-    identifier: &str,
-) -> ou_telemetry::service_resolution::NonServiceResourceSpec<'_> {
-    ou_telemetry::service_resolution::NonServiceResourceSpec {
-        kind: ou_telemetry::service_resolution::NonServiceResourceKind::DatabaseServer,
+fn collector_database(identifier: &str) -> ou_telemetry::discovery::DiscoveredResource {
+    let mut database = ou_telemetry::discovery::DiscoveredResource::new(
+        ou_telemetry::service_resolution::NonServiceResourceKind::DatabaseServer,
         identifier,
-        rum_client_kind: None,
-        os_type: None,
-        os_version: None,
-        host_id: None,
-        host_type: Some("postgresql"),
-        sdk_language: None,
-        agent_version: None,
-    }
+    );
+    database.on_create = vec![
+        ("dbSystem", "postgresql".to_string()),
+        ("discoverySource", "collector".to_string()),
+    ];
+    database
 }
 
 #[tokio::test]

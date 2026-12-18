@@ -988,14 +988,23 @@ async fn on_cloud_an_address_that_only_looks_disposable_signs_up() -> TestResult
 /// is sent. An address at another domain signs up as before.
 async fn an_address_at_a_blocked_domain_makes_no_account_on_any_server() -> TestResult {
     let refusal = serde_json::to_vec(&json!({ "error": BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE }))?;
-    for app in [App::cloud()?, App::new()?] {
+    // Both servers of a run over PostgreSQL share its one database: the taken address is made
+    // once, and each server signs up an address of its own.
+    for (server, app) in [App::cloud()?, App::new()?].into_iter().enumerate() {
         app.store.set_global_settings(GlobalAuthSettings {
             blocked_email_domains: Some("blocked-mail.test\n@other-blocked.test".to_string()),
             ..GlobalAuthSettings::default()
         });
-        app.store
-            .upsert_user(user("taken@blocked-mail.test", &password())?)
-            .await?;
+        if app
+            .store
+            .find_user_by_email("taken@blocked-mail.test")
+            .await?
+            .is_none()
+        {
+            app.store
+                .upsert_user(user("taken@blocked-mail.test", &password())?)
+                .await?;
+        }
         for email in [
             "new@blocked-mail.test",
             "taken@blocked-mail.test",
@@ -1020,7 +1029,10 @@ async fn an_address_at_a_blocked_domain_makes_no_account_on_any_server() -> Test
 
         // An address at another domain signs up as before.
         let (status, _, answer) = app
-            .post("/api/identity/signup", sign_up("someone@example.com"))
+            .post(
+                "/api/identity/signup",
+                sign_up(&format!("someone{server}@example.com")),
+            )
             .await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }

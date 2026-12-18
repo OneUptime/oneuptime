@@ -37,6 +37,7 @@ pub mod sso_hooks;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod two_factor_wrong_codes;
 pub mod verification_resend;
 pub mod xml_dsig;
 
