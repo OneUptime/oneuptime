@@ -83,6 +83,7 @@ pub mod investigation_references;
 pub mod investigation_report;
 pub mod investigation_start;
 pub mod investigation_thread;
+pub mod labelled_answer_lines;
 pub mod llm;
 pub mod llm_connections;
 pub mod llm_context_window;
