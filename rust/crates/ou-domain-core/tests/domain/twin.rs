@@ -1430,10 +1430,21 @@ impl ProjectStore for TwinStore {
         }
     }
 
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError> {
         match self.pg().await? {
-            Some(pg) => pg.has_policy_that_pages_someone(project_id).await,
-            None => self.memory.has_policy_that_pages_someone(project_id).await,
+            Some(pg) => {
+                pg.has_policy_that_pages_someone(project_id, custom_channels_are_active)
+                    .await
+            }
+            None => {
+                self.memory
+                    .has_policy_that_pages_someone(project_id, custom_channels_are_active)
+                    .await
+            }
         }
     }
 
