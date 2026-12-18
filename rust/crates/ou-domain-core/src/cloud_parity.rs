@@ -2322,105 +2322,6 @@ impl ModelHooks for DeviceManagementConnectionHooks {
     }
 }
 
-// ---------- 4. SecurityEventConnectionHooks ----------
-
-struct SecurityEventConnectionHooks;
-
-#[async_trait]
-impl ModelHooks for SecurityEventConnectionHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let provider = row_str(&create_by.data, "provider").to_string();
-        if provider.is_empty() {
-            return Err(DbError::BadData("provider is required.".to_string()));
-        }
-        if let Some(iv) = create_by
-            .data
-            .get("pollIntervalInMinutes")
-            .and_then(Value::as_i64)
-        {
-            if !(1..=1440).contains(&iv) {
-                return Err(DbError::BadData(
-                    "pollIntervalInMinutes must be between 1 and 1440.".to_string(),
-                ));
-            }
-        }
-        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        validate_config_urls(&cfg, true)?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
-        create_by
-            .data
-            .insert("secrets".to_string(), row_to_json_string(&sec));
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if let Some(iv) = update_by
-            .data
-            .get("pollIntervalInMinutes")
-            .and_then(Value::as_i64)
-        {
-            if !(1..=1440).contains(&iv) {
-                return Err(DbError::BadData(
-                    "pollIntervalInMinutes must be between 1 and 1440.".to_string(),
-                ));
-            }
-        }
-        let touches_cfg = update_by.data.contains_key("config");
-        let touches_sec = update_by.data.contains_key("secrets");
-        let touches_prov = update_by.data.contains_key("provider");
-        if !touches_cfg && !touches_sec && !touches_prov {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let id = single_query_uuid(&update_by.query, "security event connection")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
-        else {
-            return Ok(OnUpdate::new(update_by));
-        };
-        let stored_prov = row_str(&current, "provider").to_string();
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a connection cannot be changed. Create a new connection instead."
-                        .to_string(),
-                ));
-            }
-        }
-        if touches_cfg {
-            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-            let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
-            let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-            validate_config_urls(&merged_cfg, true)?;
-            update_by
-                .data
-                .insert("config".to_string(), Value::Object(merged_cfg));
-        }
-        if touches_sec {
-            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            let merged_sec = merge_secrets_json(&stored_sec, &inc_sec, None, &stored_prov)?;
-            update_by
-                .data
-                .insert("secrets".to_string(), row_to_json_string(&merged_sec));
-        }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
 // ---------- 5. LlmObservabilityConnectionHooks ----------
 
 struct LlmObservabilityConnectionHooks;
@@ -2572,112 +2473,6 @@ impl ModelHooks for LlmObservabilityConnectionHooks {
             }
         }
         Ok(())
-    }
-}
-
-// ---------- 6. SecurityEventDestinationHooks ----------
-
-struct SecurityEventDestinationHooks;
-
-#[async_trait]
-impl ModelHooks for SecurityEventDestinationHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if row_str(&create_by.data, "provider").is_empty() {
-            return Err(DbError::BadData("provider is required.".to_string()));
-        }
-        let scope = row_str(&create_by.data, "sendScope");
-        if scope.is_empty() {
-            create_by
-                .data
-                .insert("sendScope".to_string(), json!("detections"));
-        } else if !matches!(scope, "detections" | "all-events") {
-            return Err(DbError::BadData(
-                "sendScope must be \"detections\" or \"all-events\".".to_string(),
-            ));
-        }
-        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        validate_config_urls(&cfg, true)?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
-        create_by
-            .data
-            .insert("secrets".to_string(), row_to_json_string(&sec));
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        if !on_create.create_by.data.contains_key("cursor") {
-            on_create.create_by.data.insert(
-                "cursor".to_string(),
-                json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
-            );
-        }
-        Ok(())
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        let scope = row_str(&update_by.data, "sendScope");
-        if !scope.is_empty() && !matches!(scope, "detections" | "all-events") {
-            return Err(DbError::BadData(
-                "sendScope must be \"detections\" or \"all-events\".".to_string(),
-            ));
-        }
-        let touches_cfg = update_by.data.contains_key("config");
-        let touches_sec = update_by.data.contains_key("secrets");
-        let touches_prov = update_by.data.contains_key("provider");
-        if !touches_cfg && !touches_sec && !touches_prov {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let id = single_query_uuid(&update_by.query, "security event destination")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
-        else {
-            return Ok(OnUpdate::new(update_by));
-        };
-        let stored_prov = row_str(&current, "provider").to_string();
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a destination cannot be changed. Create a new destination instead."
-                        .to_string(),
-                ));
-            }
-        }
-        if touches_cfg {
-            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-            let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
-            let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-            validate_config_urls(&merged_cfg, true)?;
-            update_by
-                .data
-                .insert("config".to_string(), Value::Object(merged_cfg));
-        }
-        if touches_sec {
-            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            let merged_sec = merge_secrets_json(&stored_sec, &inc_sec, None, &stored_prov)?;
-            update_by
-                .data
-                .insert("secrets".to_string(), row_to_json_string(&merged_sec));
-        }
-        Ok(OnUpdate::new(update_by))
     }
 }
 
@@ -4150,9 +3945,11 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
     }
 }
 
-/// Registers the 13 connection, secret-merging, credential, and notice model hooks
+/// Registers the connection, secret-merging, credential, and notice model hooks
 /// (`#14467` Findings 3, 4, 6, 7) into `registry`. An XCP-ng connection's and a host credential
-/// profile's are with the other connections a probe collects (`crate::infra_hooks`).
+/// profile's are with the other connections a probe collects (`crate::infra_hooks`); a security
+/// event connection's and destination's are with the security tables' own
+/// (`ou_domain_platform::security_data_hooks`), which reach the products' catalogs and rules.
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
 /// `crate::cloud_parity::register_connection_and_credential_hooks(registry)?;`
@@ -4169,16 +3966,8 @@ pub fn register_connection_and_credential_hooks(
         Arc::new(DeviceManagementConnectionHooks),
     )?;
     registry.register_additional(
-        "SecurityEventConnection",
-        Arc::new(SecurityEventConnectionHooks),
-    )?;
-    registry.register_additional(
         "LlmObservabilityConnection",
         Arc::new(LlmObservabilityConnectionHooks),
-    )?;
-    registry.register_additional(
-        "SecurityEventDestination",
-        Arc::new(SecurityEventDestinationHooks),
     )?;
     registry.register_additional("AuditLogExport", Arc::new(AuditLogExportHooks))?;
     registry.register_additional("VideoCallConnection", Arc::new(VideoCallConnectionHooks))?;

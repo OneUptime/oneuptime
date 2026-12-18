@@ -12,7 +12,7 @@ use super::catalog::{
     definition_of, merge_destination_secrets, validate_destination_settings, validate_settings_of,
 };
 use super::settings_of_row;
-use super::siems::{send_test_event, DestinationSettings};
+use super::siems::{send_test_event, DestinationSettings, Siem, GOOGLE_SECOPS_NOT_SENT_MESSAGE};
 use crate::caller::RequestHeaders;
 use crate::security_connections::SecurityConnections;
 use crate::security_data_hooks::common::{id_of, select, table};
@@ -111,6 +111,10 @@ async fn test(
         .as_deref()
         .ok_or_else(|| bad_data("This server has no database to read destinations from."))?;
     let settings = settings_to_test(destinations, props, project_id, body).await?;
+    // Held to Google SecOps's rules as a save is, then said not to be sent to yet.
+    if settings.siem == Siem::GoogleSecOps {
+        return Err(bad_data(GOOGLE_SECOPS_NOT_SENT_MESSAGE));
+    }
     let product_name = destinations
         .deps
         .branding
