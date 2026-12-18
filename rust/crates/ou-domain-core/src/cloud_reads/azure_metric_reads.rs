@@ -1470,6 +1470,7 @@ mod tests {
             grain: "PT1M".to_string(),
             unit: "Count".to_string(),
             supported_aggregations: supported.iter().map(|s| (*s).to_string()).collect(),
+            ..SelectedMetric::default()
         }
     }
 

@@ -9,6 +9,7 @@ use crate::support::{database, project, RecordingWriter, TestResult};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_crypto::encrypt;
+use ou_data_classifier::masking::mask_value;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::data_observability::collection::{
     claim_and_queue_due_stores, collect_store, CollectionContext, DatabaseHostGuard,
@@ -541,5 +542,153 @@ async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> Tes
             .is_some_and(|m| !m.is_empty() && !m.contains("hunter2")),
         "{message:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_check_keeps_a_masked_sample_of_its_failing_rows_where_the_project_keeps_them(
+) -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let Some(customer) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let customer_pool = customer.connect().await?;
+    run_on(
+        &customer_pool,
+        &[
+            "CREATE TABLE customers (id INT PRIMARY KEY, email TEXT, tax_ref TEXT, status TEXT)",
+            "INSERT INTO customers VALUES
+               (1, 'jane@example.com', '123-45-6789', 'closed'),
+               (2, 'sam@example.com', '987-65-4320', 'open'),
+               (3, 'ann@example.com', '111-22-3330', 'open')",
+        ],
+    )
+    .await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    // The project keeps a sample of the rows its checks find failing.
+    sqlx::query(
+        r#"INSERT INTO "DataObservabilitySetting" (_id, version, "projectId", "keepFailingRows")
+           VALUES ($1, 1, $2, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let store_id = store(&pool, project_id, "PostgreSQL", Some(customer.url())).await?;
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &ThisMachine,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+    };
+    collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected")?;
+    let customers: Uuid = asset(&pool, store_id, "public.customers")
+        .await?
+        .try_get("_id")?;
+    // Data Security's scans found tax numbers in one column; another's name says it holds
+    // email addresses.
+    sqlx::query(
+        r#"INSERT INTO "DataStoreFinding" (_id, version, "projectId", "dataStoreId", "findingKey", "location",
+                                           "dataTypeId", "dataTypeName", "matchCount", "sensitivity")
+           VALUES ($1, 1, $2, $3, 'f1', 'public.customers.tax_ref', 'us-ssn', 'US Social Security number', 3,
+                   'Restricted')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(store_id)
+    .execute(&pool)
+    .await?;
+    // A check of the open customers, which finds two; one that finds none.
+    let (open, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, sql) in [
+        (open, "SELECT * FROM customers WHERE status = 'open'"),
+        (gone, "SELECT * FROM customers WHERE status = 'gone'"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataCheck" (_id, version, "projectId", "dataAssetId", "dataStoreId", name, "checkType", "customSql")
+               VALUES ($1, 1, $2, $3, $4, $5, 'Failing Rows', $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(customers)
+        .bind(store_id)
+        .bind(format!("customers {id}"))
+        .bind(sql)
+        .execute(&pool)
+        .await?;
+    }
+    collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected again")?;
+
+    let kept = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<String>, Option<Value>)>(
+                r#"SELECT "lastValue"::text, "failingRowsSample" FROM "DataCheck" WHERE _id = $1"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let (value, sample) = kept(open).await?;
+    assert_eq!(value.as_deref(), Some("2"));
+    let mut rows: Vec<Value> = sample
+        .and_then(|sample| sample.as_array().cloned())
+        .unwrap_or_default();
+    rows.sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_string());
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // Read and kept as text; every value of a column that holds sensitive data masked, by what the
+    // scans found in it or by its name - and masked again where the server keeps it.
+    let twice = |data_type: &str, value: &str| mask_value(data_type, &mask_value(data_type, value));
+    for (row, (id, email, tax_ref)) in rows.iter().zip([
+        ("2", "sam@example.com", "987-65-4320"),
+        ("3", "ann@example.com", "111-22-3330"),
+    ]) {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["status"], "open");
+        assert_eq!(row["email"], twice("email-address", email), "{row}");
+        assert_ne!(row["email"], email);
+        assert!(
+            row["tax_ref"]
+                .as_str()
+                .is_some_and(|masked| !masked.is_empty() && masked != tax_ref),
+            "{row}"
+        );
+    }
+    // A check that found nothing failing keeps no rows of it.
+    let (value, sample) = kept(gone).await?;
+    assert_eq!(value.as_deref(), Some("0"));
+    assert_eq!(sample, Some(serde_json::json!([])));
+
+    // A project that stops keeping them keeps none, from its next run on.
+    sqlx::query(
+        r#"UPDATE "DataObservabilitySetting" SET "keepFailingRows" = false WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "DataCheck" SET "nextRunAt" = NULL WHERE "dataStoreId" = $1"#)
+        .bind(store_id)
+        .execute(&pool)
+        .await?;
+    collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected a third time")?;
+    assert_eq!(kept(open).await?, (Some("2".to_string()), None));
     Ok(())
 }
