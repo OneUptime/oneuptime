@@ -33,13 +33,13 @@
 //!
 //! Before the findings, the server's own subjects are told
 //! (`server_alert_subjects`): its email, SMS, calls, push, WhatsApp and
-//! Telegram, its custom channels, its global probes - none reporting, one
-//! behind, or one stopped while another reports - and global Runners, its
-//! background work, Valkey, PostgreSQL's connections, ClickHouse's insert
-//! backpressure and its disk. Node's other subjects are not told yet: what
-//! was kept of them in
-//! `serverAlertState` is kept as it is, and the findings that stand for
-//! them are told as findings until they are.
+//! Telegram, its custom channels, its Microsoft Teams app, its global
+//! probes - none reporting, one behind, or one stopped while another
+//! reports - and global Runners, its background work, Valkey, PostgreSQL's
+//! connections, ClickHouse's insert backpressure and its disk. Node's other
+//! subjects are not told yet: what was kept of them in `serverAlertState`
+//! is kept as it is, and the findings that stand for them are told as
+//! findings until they are.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -106,9 +106,10 @@ const SETUP_FINDING_PREFIX: &str = "setup-";
 /// The kinds of finding a subject of its own tells (`ServerAlerts`,
 /// `server_alert_subjects`), or that are of no use to tell
 /// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told more kinds by their subjects,
-/// which are not told here yet: the Slack and Teams apps, and the App
-/// replicas refusing probe work. Their findings are told as findings until
-/// they are.
+/// which are not told here yet: the Slack app, and the App replicas refusing
+/// probe work. Their findings are told as findings until they are. So is
+/// `workspace-app-failing`, of both the Slack and the Teams app, which Node
+/// left to their subjects: the Slack app's is not told here.
 pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 15] = [
     // WhatsApp and Telegram (`ServerAlertSubject::WhatsApp`, `Telegram`).
     "extended-sending-channel-failing",
