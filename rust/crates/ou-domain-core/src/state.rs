@@ -25,7 +25,7 @@ use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionP
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType};
+use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
     InMemoryRateLimitStore, SystemClock,
@@ -2760,6 +2760,9 @@ pub trait UserStore: Send + Sync {
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
     /// Inserts or updates a user.
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
+    /// Records in the audit log of each person's projects that their saved sign-in settings
+    /// were cleared; nothing on an edition with no audit log.
+    async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
     /// The authenticator app with row ID `authenticator_id`, and the account
     /// that holds it (Node's `UserTotpAuthService.findOneById`).
     async fn find_totp_authenticator(

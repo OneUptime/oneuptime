@@ -729,31 +729,26 @@ async fn assert_sign_in_clearing_owner_confirmed(
     Ok(owner_id)
 }
 
-/// Clears `people`, whom the rule has just let through, as an owner of `project_id`'s
-/// clear clears them (`clearBatch`): what each had, forgotten, and each emailed what was
-/// removed by an owner of the project, in the background. Answers how many it cleared.
+/// Clears `people`, whom the rule has just let through, as an owner of `project_id`'s clear
+/// clears them (`clearBatch`): what each had, forgotten, recorded in the audit log of every
+/// project of theirs as the owner's, and emailed as cleared by an owner of the project.
+/// Answers how many it cleared: anybody another clear emptied meanwhile is left alone.
 async fn clear_for_owner(
     state: &CoreDomainState,
     project_id: &str,
+    owner_id: &str,
     people: Vec<(UserRecord, LocalSignInSettings)>,
 ) -> Result<usize, DomainError> {
-    let cleared_by = SignInSettingsClearedBy::ProjectOwner {
-        project_id: Uuid::parse_str(project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+    let clearer = sign_in_clearing::Clearer {
+        user_id: owner_id.to_string(),
+        by: SignInSettingsClearedBy::ProjectOwner {
+            project_id: Uuid::parse_str(project_id)
+                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+        },
     };
-    let mut emails = Vec::new();
-    let mut cleared = 0;
-    for (mut user, settings) in people {
-        let user_id = user.id.clone();
-        sign_in_clearing::clear_saved_settings(&mut user);
-        state.store.upsert_user(user).await?;
-        cleared += 1;
-        emails.extend(sign_in_clearing::cleared_email(
-            state, &user_id, settings, cleared_by,
-        ));
-    }
-    sign_in_clearing::email_the_cleared(state, &emails).await;
-    Ok(cleared)
+    let mut user_ids: Vec<String> = people.into_iter().map(|(user, _)| user.id).collect();
+    user_ids.sort();
+    sign_in_clearing::clear_people(state, &user_ids, &clearer).await
 }
 
 /// `GET /project/:id/saved-sign-in-settings`: how many of the project's people the signed-in
@@ -815,7 +810,7 @@ async fn clear_saved_sign_in_settings(
     let members = sign_in_clearing::members_of(&state, &project_id, &owner_id, None).await?;
     // The rule, read right before the clear.
     let clearable = sign_in_clearing::find_clearable(&state, &props, &owner_id, &members).await?;
-    let people_cleared = clear_for_owner(&state, &project_id, clearable).await?;
+    let people_cleared = clear_for_owner(&state, &project_id, &owner_id, clearable).await?;
     tracing::info!(
         "An owner ({owner_id}) of project {project_id} cleared the saved sign-in settings of {people_cleared} of its people."
     );
@@ -932,7 +927,7 @@ async fn clear_person_saved_sign_in_settings(
     if clearable.len() != 1 {
         return Err(not_clearable());
     }
-    let people_cleared = clear_for_owner(&state, &project_id, clearable).await?;
+    let people_cleared = clear_for_owner(&state, &project_id, &owner_id, clearable).await?;
     tracing::info!(
         "An owner ({owner_id}) of project {project_id} cleared the saved sign-in settings of user {target}."
     );

@@ -1,6 +1,7 @@
 //! Multi-tenant RBAC, column ACLs, label & owned record scoping, per-record column
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
+use crate::kept_columns;
 use crate::labelled_references::{labelled_references, LabelJoin, LabelledReference};
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
@@ -1593,6 +1594,14 @@ impl RbacEngine {
         // Record Scope: Labelled Blocks + (Label Grants OR Owned Grants) + @CanAccessIfCanReadOn parent scope
         let record_preds = self.build_record_scope_predicates(table, props, op, &held)?;
         scope_predicates.extend(record_preds);
+        // A filter on a column the caller reads on fewer of the records reaches only those.
+        if op == DatabaseRequestType::Read {
+            for pred in kept_columns::query_narrowing(table, &query, props, &held) {
+                if !scope_predicates.contains(&pred) {
+                    scope_predicates.push(pred);
+                }
+            }
+        }
         // A write needs a read (Node's `ReadPermission.getNarrowingOperations`): an update's or a
         // delete's records are narrowed by the read's grants and blocks as well as by its own.
         if matches!(
@@ -1614,9 +1623,16 @@ impl RbacEngine {
             self.compute_default_owner_only_withholding(table, props)
         };
 
-        // SortValidator
+        // SortValidator, and no order by a column the caller reads on fewer of the records than
+        // the read reaches (Node's `checkSortOnColumnsKeptToOwners` and
+        // `checkSortOnColumnsKeptToLabels`).
         if let Some(sort) = raw_sort {
             self.check_sort_permission(table, sort, props, &held)?;
+            if op == DatabaseRequestType::Read {
+                if let Some(refusal) = kept_columns::sort_refusal(table, sort, props, &held) {
+                    return Err(self.deny(props, refusal));
+                }
+            }
         }
 
         Ok(RbacQueryResult {
