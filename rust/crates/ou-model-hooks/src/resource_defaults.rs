@@ -23,6 +23,7 @@ use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use crate::record_entries::RecordFeeds;
 use crate::record_follow_up;
+use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
 use chrono::{
@@ -324,6 +325,46 @@ impl MonitorHooks {
     /// `feeds`.
     pub fn new(postgres: Option<PgPool>, feeds: RecordFeeds) -> Self {
         Self { postgres, feeds }
+    }
+
+    /// Its project's enabled label rules, then its owner rules, applied to the monitor just
+    /// created (`MonitorLabelRuleEngineService.applyRulesToMonitor` and its owner twin, run by
+    /// `MonitorService.onCreateSuccess`). Never fails the create: what goes wrong is logged.
+    async fn apply_label_and_owner_rules(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: &str,
+        monitor_id: &str,
+    ) {
+        let (Some(kind), Ok(project), Ok(monitor)) = (
+            ruled_resource("Monitor"),
+            Uuid::try_parse(project_id),
+            Uuid::try_parse(monitor_id),
+        ) else {
+            return;
+        };
+        match self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    ctx.service,
+                    &self.feeds.dashboard_url,
+                    kind,
+                    project,
+                    monitor,
+                )
+                .await;
+            }
+            None => tracing::error!(
+                project_id,
+                monitor_id,
+                "Error applying monitor rules: the database is not reachable from this process"
+            ),
+        }
     }
 
     /// What a new monitor's create does once the monitor is written, but for its feed and its
@@ -831,6 +872,11 @@ impl ModelHooks for MonitorHooks {
         let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &monitor_id);
         record_follow_up::hold(self.postgres.as_ref(), &record).await;
         self.after_create(ctx, on_create, &created, (&project_id, &monitor_id))
+            .await;
+        // Its project's label rules, then its owner rules, once the owners its form picked are
+        // in and before it is announced: "Monitor Created" names the labels they add, its
+        // notification rules match on them, and the owners they add wait for it.
+        self.apply_label_and_owner_rules(ctx, &project_id, &monitor_id)
             .await;
         // Its "Monitor Created" entry, filed when it was created, in Node's words: its name,
         // description, status, type and labels. Its channels hear it from the follow-up job.

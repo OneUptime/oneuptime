@@ -1325,12 +1325,12 @@ async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> 
     Ok(())
 }
 
-/// A new monitor opens the channel its rule asks for and posts "Monitor Created" there first, then
-/// the owner its create added, each as its feed says it in Node's words; an edit of its name by a
-/// person is told in its feed and its channel too, and one that writes back what it holds is not;
-/// deleted, it tells its channel so and archives it, as its rule asks
-/// (`MonitorService.onCreateSuccess`, `handleWorkspaceOperationsAsync`, `onUpdateSuccess`,
-/// `onBeforeDelete`).
+/// A new monitor opens the channel its rule asks for and posts "Monitor Created" there first,
+/// naming the label its label rule gave it, then the owners its create and its owner rule added,
+/// each as its feed says it in Node's words; an edit of its name by a person is told in its feed
+/// and its channel too, and one that writes back what it holds is not; deleted, it tells its
+/// channel so and archives it, as its rule asks (`MonitorService.onCreateSuccess`,
+/// `handleWorkspaceOperationsAsync`, `onUpdateSuccess`, `onBeforeDelete`).
 #[tokio::test]
 async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_edited() -> TestResult
 {
@@ -1347,6 +1347,13 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
         .await?;
     world.seed_monitor_status().await?;
     let ana = world.person("ana", "U_ANA").await?;
+    let rules = rules_for_every_new(&world.pool, &world.project.to_string(), "Monitor").await?;
+    let label = rules.label.clone().ok_or("no label")?;
+    let label_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1::uuid"#)
+            .bind(&label)
+            .fetch_one(&world.pool)
+            .await?;
 
     let monitor = world
         .create(
@@ -1370,8 +1377,15 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
     );
     assert!(
         created_entry.contains("➡️ **Monitor Status**: Operational")
-            && created_entry.contains("⚙️ **Monitor Type**: Manual"),
+            && created_entry.contains("⚙️ **Monitor Type**: Manual")
+            && created_entry.contains(&label_name),
         "{created_entry}"
+    );
+    let (labels, owners) = ruled(&world.pool, "Monitor", &monitor).await?;
+    assert_eq!(labels, [label.clone()]);
+    assert!(
+        owners.iter().any(|(owner, _)| *owner == rules.owner),
+        "{owners:?}"
     );
     assert_eq!(color, "#22c55e");
     assert!(
@@ -1383,16 +1397,22 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
     let created = world.sent("conversations.create");
     assert_eq!(created.len(), 1, "{created:?}");
     assert_eq!(created[0]["name"], "checkoutapi");
-    let posts = world.sent_soon("chat.postMessage", 2).await;
-    assert!(posts.len() >= 2, "{posts:?}");
+    let posts = world.sent_soon("chat.postMessage", 3).await;
+    assert!(posts.len() >= 3, "{posts:?}");
     let created_channel = posts[0]["channel"].clone();
-    // "Monitor Created" first, the owner its create added after it.
+    // "Monitor Created" first, the owners its create and its owner rule added after it.
     let first = words(&posts[0]);
     assert!(
-        first.contains("Monitor Created") && first.contains("Checkout API"),
+        first.contains("Monitor Created")
+            && first.contains("Checkout API")
+            && first.contains(&label_name),
         "{first}"
     );
-    assert!(words(&posts[1]).contains("as the owner"), "{posts:?}");
+    let owners_told = posts[1..]
+        .iter()
+        .filter(|post| words(post).contains("as the owner"))
+        .count();
+    assert_eq!(owners_told, 2, "{posts:?}");
 
     // Ana renames it: its feed and its channel are told, opening with her.
     let before = posts.len();

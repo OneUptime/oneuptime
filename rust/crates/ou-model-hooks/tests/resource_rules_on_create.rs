@@ -366,7 +366,7 @@ async fn every_kind_takes_its_projects_rules_when_it_is_created() -> TestResult 
     )
     .await?;
     let kinds: Vec<&RuledResource> = kinds_ruled_on_create().collect();
-    assert_eq!(kinds.len(), 27);
+    assert_eq!(kinds.len(), 26);
     for kind in kinds {
         let rules = |action: &str| format!("{}{action}Rule", kind.table);
         if kind.has_label_rules {

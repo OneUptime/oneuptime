@@ -504,12 +504,6 @@ pub fn register_model_hooks(
         "Label",
         Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
     )?;
-    // A monitor's rules give it its labels before its SLOs and status pages place it by them.
-    resource_rules::register_new_resource_rule_hooks(
-        registry,
-        deps,
-        resource_rules::RuleHooksTurn::BeforeWhatReadsLabels,
-    )?;
     monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
@@ -523,12 +517,8 @@ pub fn register_model_hooks(
     )?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
-    // The other kinds' rules, once their feed says how they came.
-    resource_rules::register_new_resource_rule_hooks(
-        registry,
-        deps,
-        resource_rules::RuleHooksTurn::AfterWhatTellsOfIt,
-    )?;
+    // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
+    resource_rules::register_new_resource_rule_hooks(registry, deps)?;
     Ok(())
 }
 
