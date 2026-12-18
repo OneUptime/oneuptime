@@ -1,6 +1,7 @@
-//! Shared SSRF-safe HTTP client, proxy routing, retry/backoff, and webhook
-//! HMAC signing/verification kit (`ou-http-kit`).
+//! Shared SSRF-safe HTTP client, proxy routing, retry/backoff, webhook HMAC
+//! signing/verification and AWS Signature Version 4 kit (`ou-http-kit`).
 
+pub mod aws_sigv4;
 pub mod client;
 pub mod cluster_key;
 pub mod egress;
@@ -14,6 +15,7 @@ pub mod tls;
 mod user_agent;
 pub mod webhook;
 
+pub use aws_sigv4::{sign_aws_request, AwsSignInput};
 pub use client::{
     backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, send_pinned_request, send_pinned_request_direct,
