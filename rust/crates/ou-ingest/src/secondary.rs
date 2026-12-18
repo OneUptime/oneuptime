@@ -33,11 +33,11 @@ use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rat
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
-    map_wire_codec_error, parse_multipart_form, unexplained_refusal_response, verify_hmac_sha1_hex,
-    verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    map_wire_codec_error, parse_multipart_form, read_body_within, unexplained_refusal_response,
+    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_rows_http, BodyReadRefusal,
+    ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -72,6 +72,7 @@ use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
+use ou_security::request_body_too_large_response;
 use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision};
 use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
@@ -2425,6 +2426,11 @@ pub const PUBSUB_UNSUPPORTED_ENCODING_MESSAGE: &str =
 /// Node's answer to a push that failed: Pub/Sub pushes it again.
 pub const PUBSUB_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this push. Pub/Sub pushes it again.";
+/// Node's refusal of a delivery larger than Firehose may send (`STREAM_TOO_LARGE_MESSAGE`).
+pub const FIREHOSE_TOO_LARGE_MESSAGE: &str = "This delivery is larger than OneUptime takes: 4 MiB as sent and 32 MiB decompressed. Set the Firehose stream's buffer size to 1 MiB and its content encoding to GZIP, as the OneUptime template does.";
+/// Node's refusal of a push larger than Pub/Sub may send (`PUBSUB_TOO_LARGE_MESSAGE`).
+pub const PUBSUB_TOO_LARGE_MESSAGE: &str =
+    "A push is at most 1 MiB: a Cloud Logging entry is far smaller.";
 
 /// A Pub/Sub push answer, in Node's exact envelope (`sendPubSubResponse`):
 /// `Cache-Control: no-store, no-transform` and `{ "error": ... }`.
@@ -2518,7 +2524,7 @@ fn read_gcp_subscription_project(subscription: Option<&str>) -> String {
 async fn firehose_metrics_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_firehose(state, headers, body, true).await
 }
@@ -2526,15 +2532,18 @@ async fn firehose_metrics_ingest(
 async fn firehose_logs_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_firehose(state, headers, body, false).await
 }
 
+/// One Firehose delivery (`AwsFirehoseIngestService.ingest`): its sender, its rate and its
+/// project's backlog are decided from its headers before a byte of its body is read, and the body
+/// is then read no further than a delivery may be.
 async fn handle_firehose(
     state: TelemetryState,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
     is_metrics: bool,
 ) -> Response {
     let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id")
@@ -2704,6 +2713,29 @@ async fn handle_firehose(
         );
     }
 
+    // 7. Its body, as sent (`readCloudStreamBody`): at most 4 MiB, a declared length past it
+    // refused before a byte is read, and a body that grows past it at the chunk that does.
+    let body = match read_body_within(&headers, body, FIREHOSE_MAX_WIRE_BYTES).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return firehose_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &hdr_request_id,
+                Some(FIREHOSE_TOO_LARGE_MESSAGE),
+            );
+        }
+        // Node's answer to a delivery that failed: Firehose sends it again.
+        Err(BodyReadRefusal::Broken) => {
+            return firehose_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &hdr_request_id,
+                Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+            );
+        }
+    };
     let decoded_wire = match decode_http_body(
         &headers,
         &body,
@@ -2719,7 +2751,7 @@ async fn handle_firehose(
             return firehose_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &hdr_request_id,
-                Some("Firehose delivery exceeds 4 MiB wire or 32 MiB decoded ceiling."),
+                Some(FIREHOSE_TOO_LARGE_MESSAGE),
             );
         }
         Err(err) => {
@@ -3059,10 +3091,13 @@ struct PubSubMessage {
     attributes: HashMap<String, String>,
 }
 
+/// One Pub/Sub push (`GcpPubSubIngestService.ingest`): its sender, its rate and its project's
+/// backlog are decided from its headers before a byte of its body is read, and the body is then
+/// read no further than a push may be.
 async fn gcp_pubsub_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if state.shedding.is_ingestion_disabled() {
         return pubsub_no_content();
@@ -3237,15 +3272,21 @@ async fn gcp_pubsub_ingest(
         return pubsub_answer(StatusCode::BAD_REQUEST, PUBSUB_UNSUPPORTED_ENCODING_MESSAGE);
     }
 
-    if body.len() > PUBSUB_MAX_WIRE_BYTES {
-        state
-            .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
-        return pubsub_answer(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Pub/Sub push exceeds 1 MiB wire limit.",
-        );
-    }
+    // 10. Its body, as sent (`readCloudStreamBody`): at most 1 MiB, a declared length past it
+    // refused before a byte is read, and a body that grows past it at the chunk that does.
+    let body = match read_body_within(&headers, body, PUBSUB_MAX_WIRE_BYTES).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, PUBSUB_TOO_LARGE_MESSAGE);
+        }
+        // Node's answer to a push that failed: Pub/Sub pushes it again.
+        Err(BodyReadRefusal::Broken) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+        }
+    };
 
     let envelope: PubSubEnvelope = match serde_json::from_slice(&body) {
         Ok(e) => e,
@@ -4759,11 +4800,14 @@ async fn kubernetes_cost_ingest(
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
+/// A Fivetran delivery (`verifyFivetranDelivery`): its body is read only to check the signature
+/// over it, of a delivery whose URL names a key that is there and that carries a signature - one
+/// that names no key, or carries none, is refused with its body unread.
 async fn fivetran_webhook_ingest(
     State(state): State<TelemetryState>,
     Path(ingestion_key_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
         return Ok(ingestion_disabled_ok_response());
@@ -4791,7 +4835,18 @@ async fn fivetran_webhook_ingest(
     let Some(sig) = header_str(&headers, "x-fivetran-signature-256") else {
         return Err(refuse());
     };
-    if key.secret_key.is_empty() || !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
+    if key.secret_key.is_empty() {
+        return Err(refuse());
+    }
+    // Read as a large route's body is (`LARGE_REQUEST_BODY_LIMIT`), now that it names a key.
+    let body = match read_body_within(&headers, body, LARGE_BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            return Err(request_body_too_large_response(LARGE_BODY_LIMIT));
+        }
+        Err(BodyReadRefusal::Broken) => return Err(StatusCode::BAD_REQUEST.into_response()),
+    };
+    if !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
         return Err(refuse());
     }
     // Signed with the key: it is then checked as every ingest route's is.
