@@ -10,8 +10,16 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::llm_provider_choice::RuleLlmProviderChoice;
+use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
-use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
+use ou_ai::usage::AiUsage;
+use ou_ai::{
+    AiLogRequest, AiLogResponse, AiService, LLMClient, ProjectLlm,
+    INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
@@ -68,10 +76,12 @@ const REPLY: &str = "Drafted by the model.";
 /// The project's AI context, as its team wrote it.
 const AI_CONTEXT: &str = "Payments run on pg-main; the SRE team owns checkout.";
 
-/// A model that answers every request with [`REPLY`] and records what it was asked.
+/// A model that answers every request with [`REPLY`] and records what it was asked. The LLM
+/// provider a rule picks is decided as the server's AI service decides it, on the test database.
 #[derive(Debug, Default)]
 struct RecordingLlm {
     requests: Mutex<Vec<AiLogRequest>>,
+    decider: Mutex<Option<Arc<AiService>>>,
 }
 
 impl RecordingLlm {
@@ -84,6 +94,22 @@ impl RecordingLlm {
 impl ProjectLlm for RecordingLlm {
     async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
         Ok(())
+    }
+
+    async fn decide_llm_provider(
+        &self,
+        project_id: Uuid,
+        picked_provider_id: Option<Uuid>,
+    ) -> RuleLlmProviderChoice {
+        let decider = self.decider.lock().clone();
+        match decider {
+            Some(decider) => {
+                decider
+                    .decide_llm_provider(project_id, picked_provider_id)
+                    .await
+            }
+            None => RuleLlmProviderChoice::as_picked(picked_provider_id),
+        }
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
@@ -99,6 +125,34 @@ impl ProjectLlm for RecordingLlm {
             llm_log: log,
         })
     }
+}
+
+/// The server's AI service on the test database, for what it decides before a call.
+fn ai_service_on(pool: &PgPool) -> AiService {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "test-secret".to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let store = Arc::new(PgAiStore::new(pool.clone(), service));
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    AiService::new(
+        store.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+        Arc::new(LLMClient::new()),
+    )
 }
 
 async fn seed(pool: &PgPool) -> TestResult {
@@ -272,6 +326,7 @@ impl World {
         let (ada, grace) = (token(ADA)?, token(GRACE)?);
 
         let llm = Arc::new(RecordingLlm::default());
+        *llm.decider.lock() = Some(Arc::new(ai_service_on(&pool)));
         let oncall_store = Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None));
         let state = IncidentsDomainState::new(
             auth,
@@ -973,7 +1028,7 @@ async fn postmortem_rules_and_calls_decide_what_is_drafted_and_when() -> TestRes
     let (note, _, feed) = w.postmortem_of(INC_1).await?;
     assert_eq!(note, REPLY);
     assert!(
-        feed[0].contains("what was said on its calls and the project's AI context, following the postmortem template **Outage**. It was written with the LLM provider of postmortem rule **API incidents**."),
+        feed[0].contains("what was said on its calls and the project's AI context, following the postmortem template **Outage**. It was written with **Writer**, the LLM provider of postmortem rule **API incidents**."),
         "{}",
         feed[0]
     );
@@ -987,6 +1042,29 @@ async fn postmortem_rules_and_calls_decide_what_is_drafted_and_when() -> TestRes
     assert_eq!(drafter.write_wanted().await?, 0);
     assert_eq!(w.postmortem_of(INC_1).await?.0, "");
     assert!(w.llm.taken().is_empty());
+
+    // The rule's provider is gone: the project's default writes the draft - each call finds it
+    // itself - and the feed says why.
+    let default = Uuid::new_v4();
+    w.run(&format!(
+        r#"UPDATE "LlmProvider" SET "deletedAt" = now() WHERE "_id" = '{provider}';
+           INSERT INTO "LlmProvider" ("_id", version, "projectId", name, slug, "llmType", "isGlobalLlm", "isDefault")
+           VALUES ('{default}', 1, '{PROJ}', 'Team default', 'team-default-1', 'OpenAI', FALSE, TRUE);"#
+    ))
+    .await?;
+    want(INC_1, 2).await?;
+    assert_eq!(drafter.write_wanted().await?, 1);
+    let asked = w.llm.taken();
+    assert_eq!(asked.len(), 2);
+    assert!(asked
+        .iter()
+        .all(|request| request.llm_provider_id.is_none()));
+    let (note, _, feed) = w.postmortem_of(INC_1).await?;
+    assert_eq!(note, REPLY);
+    assert!(
+        feed.iter().any(|item| item.contains("It was written with **Team default**, the project's default LLM provider, because the LLM provider of postmortem rule **API incidents** is no longer available.")),
+        "{feed:?}"
+    );
     Ok(())
 }
 

@@ -572,6 +572,10 @@ async fn create_and_update_turn_email_flags_into_user_ids() -> TestResult {
     let Some(server) = RealServer::start().await? else {
         return Ok(());
     };
+    // A day a week from now: OneUptime changes nothing of an override that has ended.
+    let day = chrono::Utc::now().date_naive() + chrono::Days::new(7);
+    let starts_at = format!("{day}T00:00:00.000Z");
+    let ends_at = format!("{}T00:00:00.000Z", day + chrono::Days::new(1));
     let out = server
         .cli(&[
             "user-override",
@@ -581,9 +585,9 @@ async fn create_and_update_turn_email_flags_into_user_ids() -> TestResult {
             "--route-alerts-to-user-email",
             "bob@example.com",
             "--starts-at",
-            "2026-12-20T00:00:00.000Z",
+            &starts_at,
             "--ends-at",
-            "2026-12-21T00:00:00.000Z",
+            &ends_at,
             "-o",
             "json",
         ])
@@ -600,8 +604,8 @@ async fn create_and_update_turn_email_flags_into_user_ids() -> TestResult {
         [json!({ "data": {
             "overrideUserId": ADA_ID,
             "routeAlertsToUserId": BOB_ID,
-            "startsAt": "2026-12-20T00:00:00.000Z",
-            "endsAt": "2026-12-21T00:00:00.000Z",
+            "startsAt": starts_at,
+            "endsAt": ends_at,
         } })]
     );
     const PEOPLE: &str = r#"SELECT "overrideUserId"::text || ' ' || "routeAlertsToUserId"::text
@@ -632,7 +636,40 @@ async fn create_and_update_turn_email_flags_into_user_ids() -> TestResult {
         1
     );
 
-    // An update: the address becomes the ID, and nothing else is said.
+    // An update: the address becomes the ID, and nothing else is said. Who is away stays (an
+    // update can't change it, as in Node); Cy, whom the team has taken on since, covers now.
+    const CY_ID: &str = "c1000000-0000-4000-8000-000000000003";
+    server
+        .run_sql(&format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name", "isEmailVerified", "isMasterAdmin")
+                 VALUES ('{CY_ID}', 1, 'cy@example.com', 'cy', 'Cy', true, false);
+               INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                 VALUES (1, '{PROJECT_ID}', '{TEAM_ID}', '{CY_ID}', true);"#
+        ))
+        .await?;
+    let out = server
+        .cli(&[
+            "user-override",
+            "update",
+            &id,
+            "--route-alerts-to-user-email",
+            "cy@example.com",
+        ])
+        .await;
+    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert_eq!(out.stderr, "");
+    let updates = format!("/api/on-call-duty-policy-user-override/{id}/");
+    assert_eq!(
+        server.bodies("PUT", &updates),
+        [json!({ "data": { "routeAlertsToUserId": CY_ID } })]
+    );
+    assert_eq!(
+        server.texts(PEOPLE, &id).await?,
+        [format!("{ADA_ID} {CY_ID}")]
+    );
+
+    // Ada named to cover for herself: her address becomes her ID too, OneUptime refuses it as
+    // Node did, the CLI says so, and the override is left as it was.
     let out = server
         .cli(&[
             "user-override",
@@ -642,18 +679,18 @@ async fn create_and_update_turn_email_flags_into_user_ids() -> TestResult {
             "ada@example.com",
         ])
         .await;
-    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
-    assert_eq!(out.stderr, "");
+    assert_refused(
+        &out,
+        CliExitCode::GeneralError,
+        "API error (400): The person who is away cannot cover for themselves. Pick someone else to cover, or nobody, to skip them in the rotation.\n`oneuptime user-override fields` lists every field, and the flag that sets it.",
+    );
     assert_eq!(
-        server.bodies(
-            "PUT",
-            &format!("/api/on-call-duty-policy-user-override/{id}/")
-        ),
-        [json!({ "data": { "routeAlertsToUserId": ADA_ID } })]
+        server.bodies("PUT", &updates).last(),
+        Some(&json!({ "data": { "routeAlertsToUserId": ADA_ID } }))
     );
     assert_eq!(
         server.texts(PEOPLE, &id).await?,
-        [format!("{ADA_ID} {ADA_ID}")]
+        [format!("{ADA_ID} {CY_ID}")]
     );
     Ok(())
 }
