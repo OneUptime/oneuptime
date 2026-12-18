@@ -4,7 +4,7 @@
 //! Feeds, and Internal Telemetry-Writer Endpoints.
 
 use crate::auth::{
-    authenticate_http, bearer_as_sent, check_project_signal_shed_429,
+    authenticate_http, bearer_as_sent, check_project_signal_shed_429, check_telemetry_token,
     ingestion_disabled_ok_response, read_oneuptime_token, read_token_or, stamp_key_use,
     thrown_refusal, CloudStreamLookup, CloudStreamRefusalReason, CloudStreamSighting, IngestSignal,
     IngestionKeyError, KeyType, OidcVerifyError, TelemetryIngestSurface, TelemetryKeyStore,
@@ -36,7 +36,7 @@ use crate::wire::{
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -133,6 +133,111 @@ pub fn router(state: TelemetryState) -> Router {
     router_with_mqtt(state, Arc::new(broker))
 }
 
+/// What a secondary route that reads a body takes its caller's key with, by the route's path (with
+/// or without `/telemetry`, and a trailing slash): the key its handler reads - from OneUptime's
+/// headers, or where its clients send it - and the surface it writes to, as the handler hands
+/// them to [`authenticate_http`]; and whether the handler answers before its key while ingestion
+/// is switched off. `None` for a route that reads no body, or whose caller is told apart another
+/// way (Firehose's and Pub/Sub's stream keys, a Fivetran delivery's signature over its body, the
+/// writer's cluster key).
+fn secondary_body_route(
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<(Option<String>, TelemetryIngestSurface, bool)> {
+    use TelemetryIngestSurface as S;
+    let path = path.strip_prefix("/telemetry").unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    let oneuptime = || read_oneuptime_token(headers);
+    let token_or_bearer = || read_token_or(headers, extract_bearer_token(headers));
+    Some(match path {
+        "/fluentd/v1/logs" => (oneuptime(), S::Fluent, true),
+        "/syslog/v1/logs" => (oneuptime(), S::Syslog, true),
+        "/vercel/v1/logs" => (oneuptime(), S::VercelLogDrain, true),
+        "/pyroscope/ingest" | "/pyroscope/push.v1.PusherService/Push" => {
+            (extract_pyroscope_token(headers), S::Pyroscope, true)
+        }
+        "/change-events/v1/ingest" => (oneuptime(), S::ChangeEvents, true),
+        "/security-events/v1/ingest" => (
+            compatible_key(headers, &[KeyScheme::Basic]),
+            S::SecurityEvents,
+            true,
+        ),
+        "/openlineage/api/v1/lineage" => (token_or_bearer(), S::OpenLineage, true),
+        "/dbt/v1/artifacts" => (token_or_bearer(), S::DbtArtifacts, true),
+        "/kubernetes-cost/ingest" => (oneuptime(), S::KubernetesCost, true),
+        "/opamp/v1" => (oneuptime(), S::HostCollectorManagement, false),
+        "/dsyms/v1/upload" => (
+            read_token_or(headers, bearer_as_sent(headers)),
+            S::Dsym,
+            true,
+        ),
+        "/android-agent/v1/log-sessions" => (oneuptime(), S::AndroidAgentLogSessions, false),
+        _ => {
+            // The URL carries an Airbyte webhook's key, unless the request names one itself.
+            let key = path.strip_prefix("/airbyte/v1/webhook/")?;
+            if key.is_empty() || key.contains('/') {
+                return None;
+            }
+            let key = percent_encoding::percent_decode_str(key).decode_utf8_lossy();
+            (
+                read_token_or(headers, Some(key.trim().to_string())),
+                S::SyncWebhooks,
+                true,
+            )
+        }
+    })
+}
+
+/// A secondary route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`, #10222): the key its handler reads is checked here first -
+/// missing or unknown, switched off, expired, of a type that may not write there - and refused in
+/// the guard's own words, before a byte of the body is read. A key accepted goes on to the
+/// handler, which reads the body and checks the key again, counting it against the key's requests
+/// a minute. A query the handler cannot read it refuses before it reads the body, so such a
+/// request goes on to it.
+async fn key_before_body(
+    State(state): State<TelemetryState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !matches!(*request.method(), Method::POST | Method::PUT) {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    let Some((token, surface, answers_while_off)) = secondary_body_route(path, request.headers())
+    else {
+        return next.run(request).await;
+    };
+    if answers_while_off && state.shedding.is_ingestion_disabled() {
+        return next.run(request).await;
+    }
+    let trimmed = path
+        .strip_prefix("/telemetry")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    let query_unread = match trimmed {
+        "/pyroscope/ingest" => Query::<PyroscopeQuery>::try_from_uri(request.uri()).is_err(),
+        "/security-events/v1/ingest" => {
+            Query::<SecurityEventQuery>::try_from_uri(request.uri()).is_err()
+        }
+        _ => false,
+    };
+    if query_unread {
+        return next.run(request).await;
+    }
+    let checked = check_telemetry_token(
+        state.key_store.as_ref(),
+        request.headers(),
+        token.as_deref(),
+        surface,
+    )
+    .await;
+    match checked {
+        Ok(_) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
 async fn authorize_cluster_key_middleware(
     State(key_store): State<Arc<dyn TelemetryKeyStore>>,
     req: Request,
@@ -147,6 +252,7 @@ async fn authorize_cluster_key_middleware(
 /// Builds the secondary telemetry router with an explicitly configured `MqttBroker`.
 pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> Router {
     let key_store = state.key_store.clone();
+    let key_state = state.clone();
     let prefixed = Router::new()
         .route("/fluentd/v1/logs", post(fluent_ingest))
         .route("/syslog/v1/logs", post(syslog_http_ingest))
@@ -208,6 +314,10 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .merge(writer_insert)
         .merge(internal_metrics)
         .merge(ws_mqtt)
+        .layer(axum::middleware::from_fn_with_state(
+            key_state,
+            key_before_body,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             key_store,
             stamp_key_use,
