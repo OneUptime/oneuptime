@@ -81,7 +81,7 @@ describe("the Helm chart's PgBouncer values", () => {
 
   it("say the app does not cut off a statement itself, so the backend's timeouts must", () => {
     expect(values).toContain(
-      "The app does not cut off a statement on its side yet (#14725): a statement runs until it ends or the backend's own timeouts end it, even one whose request went away",
+      "The app does not cut off a statement on its side (#15434): a statement runs until it ends or the backend's own timeouts end it, even one whose request went away",
     );
     expect(values).not.toContain("DATABASE_QUERY_TIMEOUT_MS");
   });

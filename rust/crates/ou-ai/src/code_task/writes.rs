@@ -310,6 +310,41 @@ struct NewTurn<'a> {
     title: Option<&'a str>,
     /// The AI insight the person asked from, when they did.
     ai_insight_id: Option<Uuid>,
+    /// What else it is about and carries.
+    links: TurnLinks,
+}
+
+/// What a task OneUptime starts for one of its merged fixes carries beside its request
+/// (`CodeTaskRuns.start`'s subject links, `carries`, `regressionFollowUp` and `gitRevert`): the
+/// records it is about, the incidents and alerts it carries beside those its context names, and
+/// what its task context keeps for whoever reads the run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TurnLinks {
+    /// The exception it is about.
+    pub(crate) telemetry_exception_id: Option<Uuid>,
+    /// The incident it is about.
+    pub(crate) incident_id: Option<Uuid>,
+    /// The alert it is about.
+    pub(crate) alert_id: Option<Uuid>,
+    /// The Data Security issue it is about.
+    pub(crate) data_security_issue_id: Option<Uuid>,
+    /// The incidents it carries, as the lists keep them: UUIDs in lower case.
+    pub(crate) carried_incident_ids: Vec<String>,
+    /// The alerts it carries, as the lists keep them.
+    pub(crate) carried_alert_ids: Vec<String>,
+    /// Kept in its task context beside the request.
+    pub(crate) task_context: Map<String, Value>,
+}
+
+/// `ids` and then each of `more` it does not hold, each once.
+fn joined_ids(ids: &[String], more: Vec<String>) -> Vec<String> {
+    let mut joined: Vec<String> = Vec::with_capacity(ids.len() + more.len());
+    for id in ids.iter().cloned().chain(more) {
+        if !joined.contains(&id) {
+            joined.push(id);
+        }
+    }
+    joined
 }
 
 /// What makes a task's turns (`CodeTaskRuns`): the project's runs, written as the server.
@@ -425,7 +460,9 @@ impl TaskRuns<'_> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let (incidents, alerts) = carried_records(&context);
+        let (named_incidents, named_alerts) = carried_records(&context);
+        let incidents = joined_ids(&turn.links.carried_incident_ids, named_incidents);
+        let alerts = joined_ids(&turn.links.carried_alert_ids, named_alerts);
         let task_number = match turn.task_id {
             Some(task_id) => {
                 self.carry_on_task(task_id, &incidents, &alerts).await?;
@@ -435,25 +472,32 @@ impl TaskRuns<'_> {
         };
         let id = Uuid::new_v4();
         let list = |ids: &[String]| (!ids.is_empty()).then(|| SqlJson(json!(ids)));
+        let mut task_context = turn.links.task_context;
+        task_context.insert("request".to_string(), turn.request);
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"AIRun\" (\"_id\", \"version\", \"projectId\", \"runType\", \
              \"codeFixTaskType\", \"status\", \"userId\", \"codeRepositoryId\", \"codeTaskId\", \
              \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
-             \"carriedAlertIds\", \"triggeredByAiInsightId\", \"createdAt\", \"updatedAt\") \
-             VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, \
-             $10, $11, now(), now())"
+             \"carriedAlertIds\", \"triggeredByAiInsightId\", \"triggeredByTelemetryExceptionId\", \
+             \"triggeredByIncidentId\", \"triggeredByAlertId\", \"triggeredByDataSecurityIssueId\", \
+             \"createdAt\", \"updatedAt\") VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', \
+             $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), now())"
         )))
         .bind(id)
         .bind(self.project_id)
         .bind(turn.user_id)
         .bind(turn.repository_id)
         .bind(turn.task_id)
-        .bind(SqlJson(json!({ "request": turn.request })))
+        .bind(SqlJson(Value::Object(task_context)))
         .bind(turn.title.map(|title| utf16_prefix(title, 500).to_string()))
         .bind(task_number)
         .bind(list(&incidents))
         .bind(list(&alerts))
         .bind(turn.ai_insight_id)
+        .bind(turn.links.telemetry_exception_id)
+        .bind(turn.links.incident_id)
+        .bind(turn.links.alert_id)
+        .bind(turn.links.data_security_issue_id)
         .execute(&self.state.pool)
         .await
         .map_err(failed)?;
@@ -489,6 +533,7 @@ impl TaskRuns<'_> {
                 request,
                 title: None,
                 ai_insight_id: None,
+                links: TurnLinks::default(),
             })
             .await
         }
@@ -668,6 +713,8 @@ pub(crate) struct StartedTask<'a> {
     pub(crate) holds_to: &'a [Problem],
     /// The branch it starts from, when it is not the repository's main branch.
     pub(crate) base_branch: Option<&'a str>,
+    /// What else it is about and carries, when OneUptime starts it for a merged fix.
+    pub(crate) links: TurnLinks,
 }
 
 /// `CodeTaskRuns.start`: a new task - its first turn - written only while no fix of a problem it
@@ -684,6 +731,9 @@ pub(crate) async fn start_task(
         RunFacts {
             code_fix_task_type: Some(CodeFixTaskType::CodeRequest.as_str()),
             ai_insight_id: started.ai_insight_id,
+            telemetry_exception_id: started.links.telemetry_exception_id,
+            incident_id: started.links.incident_id,
+            alert_id: started.links.alert_id,
             ..RunFacts::default()
         }
         .problems(),
@@ -710,6 +760,7 @@ pub(crate) async fn start_task(
             request,
             title: Some(&title),
             ai_insight_id: started.ai_insight_id,
+            links: started.links,
         })
         .await;
     // Written, or refused: the next fix asked in the project is decided now.
@@ -726,7 +777,7 @@ fn user_of(props: &InteractionProps) -> Option<Uuid> {
 }
 
 /// Refused unless AI can work in `repository` for the caller now (`CodeTaskGate.assertCanStart`).
-async fn assert_can_start(
+pub(crate) async fn assert_can_start(
     state: &CodeTaskApiState,
     props: &InteractionProps,
     project_id: Uuid,
@@ -808,6 +859,7 @@ pub(crate) async fn start_for(
             request: json!({ "message": message, "context": [] }),
             title: Some(&title),
             ai_insight_id: None,
+            links: TurnLinks::default(),
         })
         .await?;
     let full_name = ou_code_host::declared_code::repository_full_name(
@@ -931,6 +983,7 @@ pub(crate) async fn start_prepared(
             ai_insight_id: insight,
             holds_to: &[],
             base_branch: base_branch.as_deref(),
+            links: TurnLinks::default(),
         },
     )
     .await?;
@@ -989,6 +1042,7 @@ pub(crate) async fn create(
                 request,
                 title: Some(&title),
                 ai_insight_id: None,
+                links: TurnLinks::default(),
             })
             .await?;
         Ok(json!({ "taskId": task_id.to_string() }))

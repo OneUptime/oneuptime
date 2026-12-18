@@ -30,6 +30,7 @@ pub mod ingest_refusals;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
+pub mod key_refusals;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
