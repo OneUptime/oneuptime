@@ -2121,6 +2121,44 @@ async fn security_case_evidence_file(
 /// Attaches copies of real ClickHouse `SecurityEventItemV1` rows to a `SecurityCase`
 /// WITHOUT ever deleting or modifying existing event or file evidence (`#14475` Finding 3).
 /// Returns Node's exact `{ added, alreadyOnCase, notFound }` response.
+/// What keeping events on a case answers for a case that is not there and for one the person
+/// asking cannot read: the same (`SECURITY_CASE_EVENTS_CASE_NOT_FOUND`).
+pub const SECURITY_CASE_EVENTS_CASE_NOT_FOUND: &str =
+    "This case was not found. It may have been deleted, or be one you cannot see.";
+
+/// Whether the person asking reads the case `case_id` of the project, as any read of a case
+/// asks (`SecurityCaseService.findOneBy` with their props): a case the person cannot read is
+/// answered as one that is not there.
+async fn reads_security_case(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    project_id: &str,
+    case_id: Uuid,
+) -> Result<bool, PlatformError> {
+    match (state.store.pg_pool(), find_table("SecurityCase")) {
+        (Some(pool), Some(table)) => {
+            // The read is the project's: its props name the project as their tenant.
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            Ok(dashboard_pg_service(pool, state)
+                .find_one_by_id(table, case_id, Some(&select), headers.props()?)
+                .await
+                .map_err(|refused| PlatformError::Thrown {
+                    code: refused.exception_code(),
+                    message: refused.to_string(),
+                })?
+                .is_some())
+        }
+        _ => Ok(headers
+            .principal()
+            .is_some_and(|caller| caller.may("SecurityCase", DatabaseRequestType::Read))
+            && state
+                .store
+                .get_security_case(project_id, &case_id.to_string())
+                .await?
+                .is_some()),
+    }
+}
+
 async fn security_case_evidence_add_events(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -2135,29 +2173,36 @@ async fn security_case_evidence_add_events(
         &principal,
         "SecurityCaseEvidence",
         DatabaseRequestType::Create,
-        "Adding evidence to a security case takes a role that can work security cases.",
+        "Keeping events on a case takes a role that can add evidence to cases.",
     )?;
+    // What is kept is read from the events table as the person asking: it takes a role that
+    // reads security events too.
+    service_filter_of(
+        state.store.pg_pool(),
+        headers.props()?,
+        "SecurityEventItemV1",
+        None,
+    )
+    .await
+    .map_err(|refused| match refused {
+        AnalyticsApiError::NotAuthorized(_) => PlatformError::NotAuthorized(
+            "Keeping events on a case takes a role that can read security events.".to_string(),
+        ),
+        other => PlatformError::Thrown {
+            code: other.exception_code(),
+            message: other.to_string(),
+        },
+    })?;
 
-    let case_id = body
+    let case_uuid = body
         .get("securityCaseId")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("securityCaseId is required.".to_string()))?;
-
-    // Always verify the target security case exists before inspecting events so a
-    // missing case returns 404 even when the payload has no events.
-    if state.store.pg_pool().is_none()
-        && state
-            .store
-            .get_security_case(&project_id, case_id)
-            .await?
-            .is_none()
-    {
-        return Err(PlatformError::NotFound(
-            "Security case not found.".to_string(),
-        ));
-    }
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| {
+            PlatformError::BadData("Choose the case to keep the events on.".to_string())
+        })?;
+    let case_id = case_uuid.to_string();
+    let case_id = case_id.as_str();
 
     let raw_events = body
         .get("events")
@@ -2165,42 +2210,6 @@ async fn security_case_evidence_add_events(
         .cloned()
         .unwrap_or_default();
 
-    if let Some(pool) = state.store.pg_pool() {
-        let (Ok(project_uuid), Ok(case_uuid)) = (
-            Uuid::parse_str(project_id.trim()),
-            Uuid::parse_str(case_id.trim()),
-        ) else {
-            return Err(PlatformError::NotFound(
-                "Security case not found.".to_string(),
-            ));
-        };
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "SecurityCase"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(case_uuid)
-        .bind(project_uuid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        if !exists {
-            return Err(PlatformError::NotFound(
-                "Security case not found.".to_string(),
-            ));
-        }
-    }
-
-    if raw_events.is_empty() {
-        return Ok(Json(json!({
-            "caseId": case_id,
-            "added": [],
-            "alreadyOnCase": [],
-            "notFound": [],
-            "addedCount": 0,
-        })));
-    }
     if raw_events.len() > SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD {
         return Err(PlatformError::BadData(format!(
             "Keep at most {SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD} events on a case at a time."
@@ -2222,7 +2231,12 @@ async fn security_case_evidence_add_events(
 
     if requested_uids.is_empty() {
         return Err(PlatformError::BadData(
-            "Each event must include an eventUid.".to_string(),
+            "Choose the events to keep on the case.".to_string(),
+        ));
+    }
+    if !reads_security_case(&state, &headers, &project_id, case_uuid).await? {
+        return Err(PlatformError::BadData(
+            SECURITY_CASE_EVENTS_CASE_NOT_FOUND.to_string(),
         ));
     }
 
@@ -2235,32 +2249,11 @@ async fn security_case_evidence_add_events(
         });
     };
 
-    let (Ok(project_uuid), Ok(case_uuid)) = (
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(case_id.trim()),
-    ) else {
-        return Err(PlatformError::NotFound(
-            "Security case not found.".to_string(),
+    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+        return Err(PlatformError::BadData(
+            SECURITY_CASE_EVENTS_CASE_NOT_FOUND.to_string(),
         ));
     };
-
-    let case_exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "SecurityCase"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(case_uuid)
-    .bind(project_uuid)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    if !case_exists {
-        return Err(PlatformError::NotFound(
-            "Security case not found.".to_string(),
-        ));
-    }
 
     let ch = state
         .config
