@@ -353,26 +353,16 @@ async fn settings_never_saved_are_tested_and_leave_nothing() -> TestResult {
     let kept = r#"SELECT to_jsonb(r) FROM "SecurityEventConnectionRun" r"#;
     assert!(server.rows(kept).await?.is_empty());
 
-    // A key that is no key is said to be one, and nothing is asked of Google.
+    // A key that is no key is refused as a save refuses it, and nothing is asked of Google.
     let asked = api.requests().len();
     let keyless = json!({
         "provider": "google-secops",
         "config": { "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" },
         "secrets": { "serviceAccountJson": "{}" }
     });
-    let report = admin.post("test", &keyless).await?.json()?;
-    let check = &report["checks"][0];
     assert_eq!(
-        (text(check, "key"), text(check, "status")),
-        ("configuration", "fail")
-    );
-    assert_eq!(
-        text(check, "message"),
-        "Service account JSON must contain client_email and private_key as strings."
-    );
-    assert_eq!(
-        text(check, "remediation"),
-        "Correct the highlighted setting and test again. Nothing was contacted."
+        admin.refusal("test", &keyless).await?,
+        bad_data("Service account JSON must contain client_email and private_key as strings.")
     );
     assert_eq!(api.requests().len(), asked);
 
