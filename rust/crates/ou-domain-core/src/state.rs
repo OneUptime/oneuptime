@@ -25,7 +25,7 @@ use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionP
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{InteractionProps, PlanType};
+use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
     InMemoryRateLimitStore, SystemClock,
@@ -1283,6 +1283,13 @@ pub struct GlobalConfigState {
     /// Call setup problem string when known not set up.
     #[serde(default)]
     pub call_set_up_problem: Option<String>,
+    /// Whether the server's WhatsApp has its access token and phone number ID
+    /// (`ServerChannelSetup.getExtendedSetUpProblem`).
+    #[serde(default)]
+    pub whatsapp_set_up: bool,
+    /// Whether the server's Telegram has its bot token.
+    #[serde(default)]
+    pub telegram_set_up: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -1331,6 +1338,8 @@ impl Default for GlobalConfigState {
             email_set_up_problem: None,
             sms_set_up_problem: None,
             call_set_up_problem: None,
+            whatsapp_set_up: false,
+            telegram_set_up: false,
         }
     }
 }
@@ -2760,6 +2769,9 @@ pub trait UserStore: Send + Sync {
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
     /// Inserts or updates a user.
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
+    /// Records in the audit log of each person's projects that their saved sign-in settings
+    /// were cleared; nothing on an edition with no audit log.
+    async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
     /// The authenticator app with row ID `authenticator_id`, and the account
     /// that holds it (Node's `UserTotpAuthService.findOneById`).
     async fn find_totp_authenticator(
@@ -6643,6 +6655,10 @@ pub struct CoreDomainState {
     /// the record's own rules are to run, as a person's run of an auto import rule makes
     /// devices and monitors. `None` until a deployment wires it.
     pub records: Option<Arc<ou_db_pg::PgService>>,
+    /// What builds a person's permissions again once a route here ends a membership of
+    /// theirs (`TeamMemberService.refreshTokens`), as the membership's own delete hook does:
+    /// filled by the app with the resolver that keeps them. Unfilled, nothing is built again.
+    pub permissions: PermissionRefreshRelay,
     /// The server's own mail, for what a route emails once it has answered:
     /// Give feedback, to the team that reads it. `None` until a deployment
     /// wires its mail, and then nothing is said to be emailed.
@@ -6704,6 +6720,7 @@ impl CoreDomainState {
             clouds: None,
             savings_mail: None,
             records: None,
+            permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
@@ -6862,6 +6879,7 @@ impl CoreDomainState {
             clouds,
             savings_mail: None,
             records: None,
+            permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),

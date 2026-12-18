@@ -12,11 +12,13 @@
 //!
 //! - [`event_type`]: the built-in events, their kinds and categories.
 //! - [`attribute`]: the attributes an event is stored with.
+//! - [`device_vendor`]: who made a network device, as the syslog parsers read it.
 //! - [`log`]: a log completed as a network event (`markNetworkEvent`).
 //! - [`snmp_trap`]: the standard SNMP traps (linkDown, linkUp, coldStart, warmStart) as events.
 //! - [`syslog`]: a syslog message's own format read, and the event it is named.
 
 pub mod attribute;
+pub mod device_vendor;
 pub mod event_type;
 pub mod log;
 pub mod snmp_trap;

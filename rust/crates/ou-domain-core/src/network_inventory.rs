@@ -4005,6 +4005,12 @@ async fn persist_cloud_account_agent_key(
     Ok(true)
 }
 
+/// What OneUptime AI did on a cluster or a resource, newest first: its Runner jobs there, each
+/// with its AI run's type, as statuses and dates only. Node's AI Logs (`getClusterAiLogs`,
+/// `getResourceAiLogs`) read which runs, suggestions and Runner jobs touched the scope as root
+/// and returned nothing more of them: never a command's text or output, and a run's TL;DR
+/// only beside an incident or alert the caller may read. Those are left out here, as a run's
+/// title is.
 async fn query_ai_logs_for_target(
     pool: &PgPool,
     project_id: Uuid,
@@ -4018,9 +4024,8 @@ async fn query_ai_logs_for_target(
     let job_rows = if let Some(cid) = cluster_id {
         sqlx::query(
             r#"SELECT j."_id", j."aiRunId", j."status", j."origin", j."stepType",
-                      j."script", j."output", j."errorMessage", j."exitCode",
-                      j."createdAt", j."startedAt", j."completedAt",
-                      r."title" AS "runTitle", r."runType", r."analysisTldr"
+                      j."exitCode", j."createdAt", j."startedAt", j."completedAt",
+                      r."runType"
                FROM "RunnerJob" j
                LEFT JOIN "AIRun" r ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
                WHERE j."projectId" = $1
@@ -4036,9 +4041,8 @@ async fn query_ai_logs_for_target(
     } else if let Some(rid) = resource_id {
         sqlx::query(
             r#"SELECT j."_id", j."aiRunId", j."status", j."origin", j."stepType",
-                      j."script", j."output", j."errorMessage", j."exitCode",
-                      j."createdAt", j."startedAt", j."completedAt",
-                      r."title" AS "runTitle", r."runType", r."analysisTldr"
+                      j."exitCode", j."createdAt", j."startedAt", j."completedAt",
+                      r."runType"
                FROM "RunnerJob" j
                LEFT JOIN "AIRun" r ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
                WHERE j."projectId" = $1
@@ -4068,29 +4072,19 @@ async fn query_ai_logs_for_target(
         let status: String = row.try_get("status").unwrap_or_default();
         let origin: Option<String> = row.try_get("origin").unwrap_or(None);
         let step_type: Option<String> = row.try_get("stepType").unwrap_or(None);
-        let script: Option<String> = row.try_get("script").unwrap_or(None);
-        let output: Option<String> = row.try_get("output").unwrap_or(None);
-        let error_message: Option<String> = row.try_get("errorMessage").unwrap_or(None);
         let exit_code: Option<i32> = row.try_get("exitCode").unwrap_or(None);
         let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
         let started_at: Option<DateTime<Utc>> = row.try_get("startedAt").unwrap_or(None);
         let completed_at: Option<DateTime<Utc>> = row.try_get("completedAt").unwrap_or(None);
-        let run_title: Option<String> = row.try_get("runTitle").unwrap_or(None);
         let run_type: Option<String> = row.try_get("runType").unwrap_or(None);
-        let analysis_tldr: Option<String> = row.try_get("analysisTldr").unwrap_or(None);
 
         let entry = json!({
             "_id": id.to_string(),
             "aiRunId": ai_run_id.map(|u| u.to_string()),
-            "title": run_title,
             "runType": run_type,
-            "analysisTldr": analysis_tldr,
             "status": status,
             "origin": origin,
             "stepType": step_type,
-            "script": script,
-            "output": output,
-            "errorMessage": error_message,
             "exitCode": exit_code,
             "createdAt": created_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
             "startedAt": started_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
@@ -4110,6 +4104,11 @@ async fn query_ai_logs_for_target(
     Ok((investigations, fixes))
 }
 
+/// The fixes OneUptime AI proposed for a cluster or a resource, newest first, as statuses and
+/// dates: Node's AI Insights read them so (`AiActivityInsightsReader.readFixes`: "never a
+/// rationale or a command plan"). The preventive findings Node added beside them are the
+/// scope's own, read under the caller's own permissions; until they are ported (#14440), none
+/// is listed, rather than the project's latest.
 async fn query_ai_insights_for_target(
     pool: &PgPool,
     project_id: Uuid,
@@ -4122,7 +4121,7 @@ async fn query_ai_insights_for_target(
         .unwrap_or_default();
     let suggestion_rows = if let Some(cid) = cluster_id {
         sqlx::query(
-            r#"SELECT "_id", "aiRunId", "status", "suggestionType", "rationaleMarkdown",
+            r#"SELECT "_id", "aiRunId", "status", "suggestionType",
                       "ruleNameSnapshot", "verificationStatus", "createdAt"
                FROM "AutoRemediationSuggestion"
                WHERE "projectId" = $1
@@ -4137,7 +4136,7 @@ async fn query_ai_insights_for_target(
         .await
     } else if let Some(rid) = resource_id {
         sqlx::query(
-            r#"SELECT "_id", "aiRunId", "status", "suggestionType", "rationaleMarkdown",
+            r#"SELECT "_id", "aiRunId", "status", "suggestionType",
                       "ruleNameSnapshot", "verificationStatus", "createdAt"
                FROM "AutoRemediationSuggestion"
                WHERE "projectId" = $1
@@ -4165,7 +4164,6 @@ async fn query_ai_insights_for_target(
         let ai_run_id: Option<Uuid> = row.try_get("aiRunId").unwrap_or(None);
         let status: Option<String> = row.try_get("status").unwrap_or(None);
         let suggestion_type: Option<String> = row.try_get("suggestionType").unwrap_or(None);
-        let rationale: Option<String> = row.try_get("rationaleMarkdown").unwrap_or(None);
         let rule_name: Option<String> = row.try_get("ruleNameSnapshot").unwrap_or(None);
         let verification_status: Option<String> = row.try_get("verificationStatus").unwrap_or(None);
         let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
@@ -4176,53 +4174,9 @@ async fn query_ai_insights_for_target(
             "status": status,
             "insightType": suggestion_type,
             "title": rule_name,
-            "summary": rationale,
             "verificationStatus": verification_status,
             "createdAt": created_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
         }));
-    }
-
-    if insights.is_empty() {
-        if let Ok(rows) = sqlx::query(
-            r#"SELECT "_id", "title", "severity", "status", "insightType", "classification",
-                      "triageSummaryMarkdown", "occurrenceCount", "firstSeenAt", "lastSeenAt"
-               FROM "AIInsight"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "lastSeenAt" DESC NULLS LAST, "createdAt" DESC
-               LIMIT 25"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        {
-            for row in rows {
-                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-                    continue;
-                };
-                let title: Option<String> = row.try_get("title").unwrap_or(None);
-                let severity: Option<String> = row.try_get("severity").unwrap_or(None);
-                let status: Option<String> = row.try_get("status").unwrap_or(None);
-                let insight_type: Option<String> = row.try_get("insightType").unwrap_or(None);
-                let classification: Option<String> = row.try_get("classification").unwrap_or(None);
-                let summary: Option<String> = row.try_get("triageSummaryMarkdown").unwrap_or(None);
-                let occurrence_count: Option<i32> = row.try_get("occurrenceCount").unwrap_or(None);
-                let first_seen: Option<DateTime<Utc>> = row.try_get("firstSeenAt").unwrap_or(None);
-                let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt").unwrap_or(None);
-                insights.push(json!({
-                    "_id": id.to_string(),
-                    "source": "AIInsight",
-                    "title": title,
-                    "severity": severity,
-                    "status": status,
-                    "insightType": insight_type,
-                    "classification": classification,
-                    "summary": summary,
-                    "occurrenceCount": occurrence_count,
-                    "firstSeenAt": first_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                    "lastSeenAt": last_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                }));
-            }
-        }
     }
 
     Ok(insights)

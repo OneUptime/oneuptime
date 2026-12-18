@@ -317,6 +317,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "TableView",
             "TeamMember",
             "TeamPermission",
+            "User",
             "VideoCallConnection",
         ]
     );
@@ -3091,5 +3092,89 @@ async fn delete_guards_monitor_group_cleanup_and_public_icon_hooks_work() -> Tes
         "AIAgent iconFileId must be marked public"
     );
 
+    Ok(())
+}
+
+/// While the server lets only its admins create projects (`disableUserProjectCreation`), anybody
+/// else's new project is refused in Node's words and nothing is written; a master admin still
+/// creates one, and once the setting is off everybody may again.
+#[tokio::test]
+async fn only_master_admins_create_projects_while_the_server_says_so() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+    let set_closed = |closed: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "GlobalConfig" ("_id", "version", "disableUserProjectCreation")
+                   VALUES ('00000000-0000-0000-0000-000000000000'::uuid, 1, $1)
+                   ON CONFLICT ("_id") DO UPDATE SET "disableUserProjectCreation" = $1"#,
+            )
+            .bind(closed)
+            .execute(&pool)
+            .await
+        }
+    };
+    set_closed(true).await?;
+    sqlx::query(r#"UPDATE "User" SET "isMasterAdmin" = true WHERE "_id" = $1::uuid"#)
+        .bind(BO)
+        .execute(&pool)
+        .await?;
+    let signed_in = |user: &str| {
+        let mut props = InteractionProps::for_user(user, None::<&str>);
+        props.is_multi_tenant_request = true;
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: Vec::new(),
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        });
+        props
+    };
+    let projects_named = |name: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "Project" WHERE "name" = $1"#)
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+        }
+    };
+
+    let refused = svc
+        .create(
+            project_table,
+            object(json!({ "name": "Closed Co" })),
+            &signed_in(ADA),
+            Vec::new(),
+        )
+        .await;
+    match refused {
+        Err(DbError::NotAuthorized(message)) => assert_eq!(
+            message,
+            ou_domain_core::project_defaults::PROJECT_CREATION_RESTRICTED_MESSAGE
+        ),
+        other => return Err(format!("expected the refusal, got {:?}", other.err()).into()),
+    }
+    assert_eq!(projects_named("Closed Co").await?, 0);
+
+    // A master admin, by their account, still creates projects.
+    svc.create(
+        project_table,
+        object(json!({ "name": "Admin Co" })),
+        &signed_in(BO),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(projects_named("Admin Co").await?, 1);
+
+    set_closed(false).await?;
+    svc.create(
+        project_table,
+        object(json!({ "name": "Open Co" })),
+        &signed_in(ADA),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(projects_named("Open Co").await?, 1);
     Ok(())
 }
