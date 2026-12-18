@@ -354,11 +354,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
     ),
     partial(
-        "MicrosoftTeams:SyncReactionNotes",
-        14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
-    ),
-    partial(
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
@@ -511,7 +506,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection, and the test of a CrowdSec or NeuVector one, only; one of Google SecOps fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -582,16 +577,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
-        14510,
-        "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",
-    ),
-    partial(
-        "VideoCall:GetIncidentCallTranscripts",
-        14510,
-        "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",

@@ -95,7 +95,8 @@ where
     )
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(env.clone())
-    .with_billing_enabled(crate::billing_enabled(env));
+    .with_billing_enabled(crate::billing_enabled(env))
+    .with_trial_gate(context.database.trial_gate());
     if let Some(valkey) = &context.datastores.cache {
         stores = stores.with_valkey(Arc::clone(valkey));
     }
@@ -111,6 +112,7 @@ where
     )
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
+    .with_trial_gate(context.database.trial_gate())
     .with_rule_runs(Arc::new(RecordRuleRuns::new(
         context.datastores.postgres.clone(),
         context.database.service(),

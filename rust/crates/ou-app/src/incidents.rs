@@ -126,6 +126,13 @@ pub fn router(
             Some(token),
         ));
     }
+    let transcripts_of_calls = crate::call_transcripts::call_transcripts(
+        &pool,
+        &context.database.service(),
+        context.env,
+        Arc::clone(&ai_service),
+        Arc::new(context.database.workspace_messaging()),
+    );
     // What the pages these routes send tell beyond their own rows: the record's feed, each
     // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
     let run_messages = RunMessageConfig {
@@ -192,6 +199,7 @@ pub fn router(
     state.set_server_products(server_products);
     // What a record's page offers is asked of the checks the app's own writes run.
     state.set_record_service(context.database.service());
+    state.set_call_transcripts(transcripts_of_calls);
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(context.env),
         issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(context.env),

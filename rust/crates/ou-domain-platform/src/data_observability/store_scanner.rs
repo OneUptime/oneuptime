@@ -9,8 +9,10 @@
 use crate::data_observability::collection::{
     claim_and_queue_due_stores, collect_store, CollectionContext, EgressDatabaseHostGuard,
 };
+use crate::data_observability::data_type_catalog::{DataTypeInfo, DATA_TYPE_CATALOG};
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricCatalog};
 use crate::data_observability::table_health_ingest::NoWatchedTableLimit;
+use crate::security_data_hooks::data_security_jobs::queue_data_security_evaluation;
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -72,6 +74,17 @@ pub async fn collect_store_with_deps(
     store_id: Uuid,
 ) -> Result<Option<crate::data_observability::table_health_ingest::TableHealthIngestResult>, String>
 {
+    // Collecting here connects OneUptime's own workers to the store: held back
+    // from a trial without a card (`ou_db_pg::trial_features`), for stores saved
+    // before that was asked too.
+    if !deps
+        .trial_gate
+        .may_use(&project_id.to_string())
+        .await
+        .map_err(|err| format!("Failed to read whether project {project_id} may collect: {err}"))?
+    {
+        return Ok(None);
+    }
     let Some(clickhouse) = deps.clickhouse.clone() else {
         return Err(
             "Data Observability cannot collect a store: the telemetry database is not reachable from this process.".to_string(),
