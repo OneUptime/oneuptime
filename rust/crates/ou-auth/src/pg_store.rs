@@ -2814,6 +2814,21 @@ impl IdentityStore for PgIdentityStore {
         .map_err(failed)
     }
 
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember" WHERE "userId" = $1 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     async fn has_any_project_membership(
         &self,
         project_id: &str,
