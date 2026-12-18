@@ -89,6 +89,13 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   sets a setting nothing reads. The settings reference lists each one
   ([settings OneUptime no longer reads](https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads)).
   Delete them from your values when you like.
+- **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
+  again.** Where it runs (`medium`, `large` and `petabyte`, or
+  `telemetryWriter.enabled: true`), the app, ingest and worker pods post the
+  telemetry they take in to it, as Node.js did, instead of inserting it into
+  ClickHouse themselves, so ClickHouse's inserts stay at the tier's count
+  however far they scale. Up to now its pods took no traffic. A post the tier does not
+  take stays on the sender's disk and is sent again.
 - **Unreleased (after 18.7.0)** — **The queue Valkey is gone.** OneUptime keeps
   its job queues in PostgreSQL, so a scale profile from `medium` up and
   `highAvailability` no longer run `<release>-valkey-queue`, and `valkey.queue`

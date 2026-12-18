@@ -1383,6 +1383,7 @@ pub fn build_dashboard_private_user_cookies(
             protocol,
         )
         .http_only(true)
+        .same_site(SameSite::Strict)
         .path(cookie_names::PUBLIC_DASHBOARD_API_PATH)
         .max_age(access_ttl_seconds),
         BuiltCookie::new(
@@ -1391,6 +1392,7 @@ pub fn build_dashboard_private_user_cookies(
             protocol,
         )
         .http_only(true)
+        .same_site(SameSite::Strict)
         .path(cookie_names::PUBLIC_DASHBOARD_API_PATH)
         .max_age(refresh_ttl_seconds),
         BuiltCookie::new(
@@ -1422,6 +1424,7 @@ pub fn build_form_private_user_cookies(
             protocol,
         )
         .http_only(true)
+        .same_site(SameSite::Strict)
         .path(cookie_names::FORM_API_PATH)
         .max_age(access_ttl_seconds),
         BuiltCookie::new(
@@ -1430,6 +1433,7 @@ pub fn build_form_private_user_cookies(
             protocol,
         )
         .http_only(true)
+        .same_site(SameSite::Strict)
         .path(cookie_names::FORM_API_PATH)
         .max_age(refresh_ttl_seconds),
         BuiltCookie::new(

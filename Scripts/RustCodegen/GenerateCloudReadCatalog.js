@@ -11,9 +11,15 @@
  * is about is the metrics ingest's own resolver's to say
  * (ou_telemetry::discovery::cloud_monitored).
  *
+ * It also writes down which key metrics of each Azure resource type an Azure
+ * stream writes in place of the read (#14928, isAzureStreamedKeyMetric):
+ * those a diagnostic setting exports, of a type the read does not split by
+ * a dimension, and not split alone.
+ *
  *   node Scripts/RustCodegen/GenerateCloudReadCatalog.js
  *
- * writes rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json.
+ * writes rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json and
+ * rust/crates/ou-domain-core/src/cloud_streams/azure_streamed_metrics.json.
  *
  * Run it after changing the TypeScript catalog.
  */
@@ -42,6 +48,11 @@ Module._extensions[".ts"] = (module, filename) => {
 
   module._compile(compiled, filename);
 };
+
+const STREAMED_OUT = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-domain-core/src/cloud_streams/azure_streamed_metrics.json",
+);
 
 const keyMetrics = require(path.join(COMMON, "Types/Cloud/CloudKeyMetrics.ts"));
 
@@ -76,8 +87,32 @@ function writeCatalog() {
   };
 }
 
+function writeStreamedMetrics() {
+  return keyMetrics.AZURE_KEY_METRICS.map((entry) => {
+    return {
+      type: entry.type,
+      streamed: entry.metrics
+        .map((metric) => {
+          return metric.name;
+        })
+        .filter((name) => {
+          return keyMetrics.isAzureStreamedKeyMetric(entry.type, name);
+        }),
+    };
+  }).filter((entry) => {
+    return entry.streamed.length > 0;
+  });
+}
+
 fs.mkdirSync(path.dirname(CATALOG_OUT), { recursive: true });
 fs.writeFileSync(CATALOG_OUT, `${JSON.stringify(writeCatalog(), null, 1)}\n`);
+fs.mkdirSync(path.dirname(STREAMED_OUT), { recursive: true });
+fs.writeFileSync(
+  STREAMED_OUT,
+  `${JSON.stringify(writeStreamedMetrics(), null, 1)}\n`,
+);
 
 // eslint-disable-next-line no-console
-console.log(`Wrote ${path.relative(REPO_ROOT, CATALOG_OUT)}`);
+console.log(
+  `Wrote ${path.relative(REPO_ROOT, CATALOG_OUT)} and ${path.relative(REPO_ROOT, STREAMED_OUT)}`,
+);

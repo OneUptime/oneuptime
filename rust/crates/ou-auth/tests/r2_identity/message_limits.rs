@@ -272,6 +272,18 @@ impl Route {
         }
     }
 
+    /// How many emails it has sent: a private page's, dashboard's or form's reader is sent one
+    /// mail of the resource's own, every other route an account mail.
+    async fn sent(self, app: &App) -> Result<usize, Box<dyn std::error::Error>> {
+        Ok(match self {
+            Self::StatusPageForgotPassword
+            | Self::StatusPageMagicLink
+            | Self::DashboardForgotPassword
+            | Self::FormForgotPassword => app.extended_outbox().await?.len(),
+            _ => app.outbox().await?.len(),
+        })
+    }
+
     /// What a request for `email` needs kept first, and its path and body.
     async fn prepare(
         self,
@@ -588,14 +600,14 @@ async fn refuses_a_client_that_has_had_enough(route: Route) -> TestResult {
     assert_eq!(counted, 1);
     let counted = counts.get_count(&address_count(kind, ADA_KEY)).await?;
     assert_eq!(counted, 1);
-    assert_eq!(app.outbox().await?.len(), sends);
+    assert_eq!(route.sent(&app).await?, sends);
 
     let (path, body) = route.prepare(&app, EVE).await?;
     let refused = post_from(&app, &path, "192.0.2.1", body).await?;
     assert_refused(refused, kind.client_refusal(), "100")?;
     let counted = counts.get_count(&address_count(kind, EVE_KEY)).await?;
     assert_eq!(counted, 0);
-    assert_eq!(app.outbox().await?.len(), sends);
+    assert_eq!(route.sent(&app).await?, sends);
     Ok(())
 }
 
@@ -612,7 +624,7 @@ async fn refuses_an_address_that_has_had_enough(route: Route) -> TestResult {
     let (path, body) = route.prepare(&app, ADA).await?;
     let refused = post_from(&app, &path, "192.0.2.2", body).await?;
     assert_refused(refused, kind.address_refusal(), "2800")?;
-    assert!(app.outbox().await?.is_empty());
+    assert_eq!(route.sent(&app).await?, 0);
     Ok(())
 }
 
