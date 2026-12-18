@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::service::RecordingWorkflowEmitter;
+use ou_db_pg::service::{RecordingWorkflowEmitter, WorkflowTriggerEvent};
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::{
     WorkspaceButton, WorkspaceEventType, WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceType,
@@ -82,6 +82,17 @@ impl MailTransports for ToMailbox {
     fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
         Box::new(ToMailbox(Arc::clone(&self.0)))
     }
+}
+
+/// The On Update workflows a reminder's move started: the record's own, not those the rows the
+/// job writes beside it - its email's log, its feed card - start as any row made through the
+/// service does.
+fn record_updates(workflows: &RecordingWorkflowEmitter) -> Vec<WorkflowTriggerEvent> {
+    workflows
+        .events()
+        .into_iter()
+        .filter(|event| event.trigger == "on-update")
+        .collect()
 }
 
 fn deps(
@@ -509,7 +520,7 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
     );
     // The move starts the incident's On Update workflows that watch the reminder, and only
     // those.
-    let started = workflows.events();
+    let started = record_updates(&workflows);
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(
         (
@@ -734,7 +745,7 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
     assert!(mailbox.take().is_empty());
     assert_eq!(reminder_columns(&pool, "Incident", incident).await?.0, None);
     // Stopping them starts the workflows that watch the next reminder, with none.
-    let started = workflows.events();
+    let started = record_updates(&workflows);
     let stopped = started
         .last()
         .ok_or("the stop started the watching workflows")?;
@@ -862,7 +873,7 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
         Some(vec![WorkspaceUpdateKind::Reminders])
     );
     assert_eq!(reminder_columns(&pool, "Alert", alert).await?.1, Some(1));
-    let started = workflows.events();
+    let started = record_updates(&workflows);
     assert_eq!(
         started
             .iter()
@@ -940,7 +951,7 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
     let next_at = next_at.ok_or("put off, not stopped")?;
     assert!(next_at > Utc::now() + ChronoDuration::minutes(2 * 60 + 10));
     // Put off, its next reminder moved: the workflows watching it start, sent nothing new.
-    let started = workflows.events();
+    let started = record_updates(&workflows);
     let put_off = started
         .last()
         .ok_or("the move started the watching workflows")?;

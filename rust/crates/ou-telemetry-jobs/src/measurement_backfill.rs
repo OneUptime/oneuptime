@@ -19,6 +19,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
 use sqlx::types::{JsonValue, Uuid};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Job name for `Measurement:Backfill`.
@@ -69,6 +70,10 @@ struct Walk {
 /// A record's place among its project's: when it was made, and its id.
 type Place = (DateTime<Utc>, Uuid);
 
+/// The records one run worked out already: working a record out works out every measurement
+/// of its project, so the walks of its other measurements in the same run have nothing to add.
+type WorkedOut = HashSet<(&'static str, Uuid)>;
+
 /// One run of `Measurement:Backfill`, the request made first first, until `deadline`. Returns
 /// how many values it worked out. A kind of record failing does not stop the others.
 pub async fn run_measurement_backfill(
@@ -76,6 +81,7 @@ pub async fn run_measurement_backfill(
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     let mut values = 0;
+    let mut worked_out = WorkedOut::new();
     for record in MeasuredRecord::ALL {
         let pending = format!(
             r#"SELECT "_id", "projectId", "backfillRequestedAt", "backfillCursorCreatedAt",
@@ -108,7 +114,7 @@ pub async fn run_measurement_backfill(
                 requested_at,
                 cursor: created_at.zip(last_id),
             };
-            match walk.run(deps, record, deadline).await {
+            match walk.run(deps, record, deadline, &mut worked_out).await {
                 Ok(worked_out) => values += worked_out,
                 Err(error) => tracing::error!(
                     "{MEASUREMENT_BACKFILL_JOB}: {}Measurement {} could not be worked out for its project's records: {error}",
@@ -127,6 +133,7 @@ impl Walk {
         deps: &ExecutorDeps,
         record: MeasuredRecord,
         deadline: &JobDeadline,
+        worked_out: &mut WorkedOut,
     ) -> Result<u64, sqlx::Error> {
         let mut values = 0;
         let mut cursor = self.cursor;
@@ -136,15 +143,23 @@ impl Walk {
             }
             let page = self.page(deps, record, cursor).await?;
             let ids: Vec<Uuid> = page.iter().map(|(_, id)| *id).collect();
-            values += recompute(
-                &deps.service,
-                &deps.pool,
-                deps.clickhouse.as_ref(),
-                record,
-                self.project,
-                &ids,
-            )
-            .await?;
+            let fresh: Vec<Uuid> = ids
+                .iter()
+                .copied()
+                .filter(|id| !worked_out.contains(&(record.table(), *id)))
+                .collect();
+            if !fresh.is_empty() {
+                values += recompute(
+                    &deps.service,
+                    &deps.pool,
+                    deps.clickhouse.as_ref(),
+                    record,
+                    self.project,
+                    &fresh,
+                )
+                .await?;
+                worked_out.extend(fresh.iter().map(|id| (record.table(), *id)));
+            }
             cursor = page.last().copied().or(cursor);
             let is_last = (ids.len() as i64) < PAGE_SIZE;
             // Asked for again, or gone, while it was walked: the next run starts it over.
