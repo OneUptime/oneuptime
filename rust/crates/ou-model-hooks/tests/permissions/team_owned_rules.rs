@@ -74,14 +74,6 @@ impl Rules<'_> {
         let owners = self.owners_of(rule).await?;
         Ok(owners.into_iter().map(|(_, team)| team).collect())
     }
-
-    async fn count(&self) -> TestResult<i64> {
-        Ok(sqlx::query_scalar(
-            r#"SELECT count(*) FROM "IncidentOwnerRule" WHERE "deletedAt" IS NULL"#,
-        )
-        .fetch_one(&self.0.pool)
-        .await?)
-    }
 }
 
 fn rename(name: &str) -> Value {
@@ -260,7 +252,7 @@ async fn the_teams_picked_on_a_rules_form_own_it() -> TestResult {
             "Owning teams must be a list of team IDs."
         )
     );
-    assert_eq!(rules.count().await?, 0);
+    assert_eq!(world.count("IncidentOwnerRule").await?, 0);
 
     // With a team of the person's own among them, all of them own it from the start.
     let teams = json!([first, member.team, second]);

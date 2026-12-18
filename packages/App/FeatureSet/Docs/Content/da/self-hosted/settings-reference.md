@@ -619,6 +619,7 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` | This is the timeout for the workflow script in milliseconds. | a whole number of milliseconds, 1 or more | `5000` | `script.workflowScriptTimeoutInMs` | npm start / helm upgrade |
 | `WORKFLOW_TIMEOUT_IN_MS` | How long do we wait for entire workflow to complete. | a whole number of milliseconds, 1 or more | `120000` | `script.workflowTimeoutInMs` | npm start / helm upgrade |
 | `CEPH_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `CLOUD_APP_RETENTION_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
@@ -1121,7 +1122,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `CALL_PROVIDER` | OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard. |  | 18.7.0 |
 | `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
 | `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
-| `CLOUD_APP_RETENTION_DAYS` | OneUptime does not delete cloud apps that stopped reporting yet (#14468). |  | 18.7.0 |
 | `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440). |  | 18.7.0 |
 | `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` | OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690). |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
