@@ -90,15 +90,15 @@ use crate::saml::{
     create_saml_request_url, encode_uri_component, filter_project_teams,
     is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
     ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
-    SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider,
-    SamlSingleLogout, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
-    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_ERROR,
-    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
-    SAML_SIGN_OUT_NOT_CONFIRMED_TITLE, SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
-    SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
-    SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
-    SAML_STATUS_SUCCESS,
+    SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlNameId, SamlProviderKind,
+    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+    PROJECT_SSO_SIGN_IN_REFUSED_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE,
+    SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE, SAML_SIGN_OUT_NOT_CONFIRMED_TITLE,
+    SAML_SIGN_OUT_NOT_SET_UP_MESSAGE, SAML_SIGN_OUT_NOT_SET_UP_TITLE,
+    SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE, SAML_SIGN_OUT_REQUEST_REFUSED_TITLE,
+    SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER, SAML_STATUS_SUCCESS,
 };
 use crate::second_step;
 use crate::server_sending::{
@@ -3268,10 +3268,76 @@ async fn handle_logout(
     // in a cookie, and any body or none.
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let answer = match end_session_signed_out_of(&state, &headers, &body).await {
-        Ok(()) => (StatusCode::OK, Json(json!({ "loggedOut": true }))).into_response(),
+        Ok(ended) => {
+            let mut answer = json!({ "loggedOut": true });
+            // The OneUptime session has ended: the browser may now be sent on to the identity
+            // provider to end its session there too (Node's `IdentityProviderSignOut`).
+            if let Some(url) = identity_provider_sign_out_url(&state, ended).await {
+                answer["identityProviderSignOutUrl"] = json!(url);
+            }
+            (StatusCode::OK, Json(answer)).into_response()
+        }
         Err(error) => error.into_response(),
     };
     attach_cookies(answer, &removed)
+}
+
+/// Where a browser whose session a SAML provider gave is sent to sign out there too (Node's
+/// `IdentityProviderSignOut.getSignOutUrl`): the provider's Sign Out URL with a `LogoutRequest`
+/// naming the person and their session, signed with the installation's key - only while the
+/// provider is on and still asks to sign people out of it. `None` otherwise, and whenever it
+/// cannot be worked out: the person is signed out of OneUptime either way.
+async fn identity_provider_sign_out_url(
+    state: &IdentityAppState,
+    ended: Option<SamlSessionSignIn>,
+) -> Option<String> {
+    let sign_in = ended?;
+    let provider = state
+        .store
+        .find_saml_provider(&sign_in.provider_id)
+        .await
+        .ok()??;
+    let owner = provider.owner_id.clone();
+    let is_global = sign_in.provider_type == "GlobalSSO";
+    if is_global != owner.is_none() {
+        return None;
+    }
+    let (provider, sign_out_url) =
+        find_saml_provider_that_signs_out(state, &sign_in.provider_id, owner.as_deref())
+            .await
+            .ok()??;
+    let sp = match owner.as_deref() {
+        Some(project) => SamlServiceProvider::for_project_sso(
+            state.config.protocol,
+            &state.config.host,
+            project,
+            &provider.id,
+        ),
+        None => SamlServiceProvider::for_global_sso(
+            state.config.protocol,
+            &state.config.host,
+            &provider.id,
+        ),
+    };
+    let key = state.saml_signing_key().await.ok()??;
+    let name_id = SamlNameId {
+        value: sign_in.name_id,
+        format: None,
+        name_qualifier: None,
+        sp_name_qualifier: None,
+    };
+    SamlSingleLogout::build_logout_request_url(
+        &sign_out_url,
+        &sp.entity_id,
+        &sign_in.provider_type,
+        &sign_in.provider_id,
+        &name_id,
+        sign_in.session_index.as_deref(),
+        &key,
+        Utc::now(),
+    )
+    .ok()
+    .map(|(_, url)| url)
 }
 
 /// Ends the live session a sign-out holds, by the first of its credentials
@@ -3282,11 +3348,14 @@ async fn handle_logout(
 ///   back gave the session another refresh token (#8592);
 /// - the browser's sign-out cookie, once the access token's cookie is gone
 ///   too (#8638).
+///
+/// The SAML sign-in that gave the session it ended, when one did, for the sign-out at the
+/// identity provider.
 async fn end_session_signed_out_of(
     state: &IdentityAppState,
     headers: &HeaderMap,
     body: &Value,
-) -> Result<(), AuthError> {
+) -> Result<Option<SamlSessionSignIn>, AuthError> {
     let store = &state.store;
     let key = &state.config.token_signing_key;
     let cookies = request_cookies(headers);
@@ -3302,10 +3371,19 @@ async fn end_session_signed_out_of(
         if let Some(session) = session {
             let user = Some(session.user_id.as_str());
             if store.revoke_session(&session.id, user).await? {
-                return Ok(());
+                return Ok(session.saml_sign_in);
             }
         }
     }
+    // What a session named by its id kept of its sign-in, read before it ends.
+    let sign_in_of = |session_id: String| async move {
+        store
+            .find_session_by_id(&session_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|session| session.saml_sign_in)
+    };
 
     let bearer = headers
         .get(http::header::AUTHORIZATION)
@@ -3322,8 +3400,9 @@ async fn end_session_signed_out_of(
             JsonWebToken::decode_typed(key, access_token, purpose, expired_too);
         if let Ok(claims) = claims {
             let user = Some(claims.user_id.as_str());
+            let sign_in = sign_in_of(claims.session_id.clone()).await;
             if store.revoke_session(&claims.session_id, user).await? {
-                return Ok(());
+                return Ok(sign_in);
             }
         }
     }
@@ -3334,10 +3413,13 @@ async fn end_session_signed_out_of(
             JsonWebToken::decode_typed(key, sign_out_token, purpose, DecodeOptions::default());
         if let Ok(claims) = claims {
             let user = Some(claims.user_id.as_str());
-            store.revoke_session(&claims.session_id, user).await?;
+            let sign_in = sign_in_of(claims.session_id.clone()).await;
+            if store.revoke_session(&claims.session_id, user).await? {
+                return Ok(sign_in);
+            }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn primary_method_of(data: &Value) -> SignInMethod {

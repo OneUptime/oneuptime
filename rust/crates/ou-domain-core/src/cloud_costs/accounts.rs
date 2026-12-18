@@ -287,6 +287,92 @@ pub async fn keep_accounts(
     seen
 }
 
+/// The most entries of an account's lists of types and Regions kept
+/// (`CLOUD_ACCOUNT_SUMMARY_MAX_ENTRIES`).
+const ACCOUNT_SUMMARY_MAX_ENTRIES: usize = 50;
+
+/// Counts by value, the most first then by name (`sortCounts`), at most
+/// [`ACCOUNT_SUMMARY_MAX_ENTRIES`].
+fn sorted_counts(counts: Vec<(String, i64)>, key: &str) -> Vec<Value> {
+    let mut sums: Vec<(String, i64)> = Vec::new();
+    for (value, count) in counts {
+        let value = value.trim().to_string();
+        if value.is_empty() || count <= 0 {
+            continue;
+        }
+        match sums.iter_mut().find(|(known, _)| *known == value) {
+            Some((_, total)) => *total += count,
+            None => sums.push((value, count)),
+        }
+    }
+    sums.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| crate::cloud_budgets::words::locale_order(&a.0, &b.0))
+    });
+    sums.into_iter()
+        .take(ACCOUNT_SUMMARY_MAX_ENTRIES)
+        .map(|(value, count)| serde_json::json!({ key: value, "count": count }))
+        .collect()
+}
+
+/// `CloudAccountService.refreshSummary`: an account's live resources counted by the database,
+/// by type and Region, kept on its row (`resourceCount`, `regionCount`, `resourceSummary`) for
+/// its pages.
+pub async fn refresh_account_summary(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: &str,
+    row_id: Uuid,
+    account_id: &str,
+) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT COALESCE("cloudResourceType", '') AS "type",
+                  COALESCE("cloudRegion", '') AS "region",
+                  COUNT(*)::bigint AS "count"
+           FROM "CloudResource"
+           WHERE "projectId" = $1 AND "cloudProvider" = $2
+             AND LOWER("cloudAccountId") = LOWER($3)
+             AND "isArchived" = FALSE AND "deletedAt" IS NULL
+           GROUP BY 1, 2"#,
+    )
+    .bind(project_id)
+    .bind(provider)
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+    let mut total = 0i64;
+    let mut by_type = Vec::new();
+    let mut by_region = Vec::new();
+    for row in rows {
+        let count: i64 = row.try_get("count")?;
+        if count <= 0 {
+            continue;
+        }
+        total += count;
+        by_type.push((row.try_get::<String, _>("type")?, count));
+        by_region.push((row.try_get::<String, _>("region")?, count));
+    }
+    let types = sorted_counts(by_type, "type");
+    let regions = sorted_counts(by_region, "region");
+    let region_count = i64::try_from(regions.len()).unwrap_or(i64::MAX);
+    sqlx::query(
+        r#"UPDATE "CloudAccount"
+           SET "resourceCount" = $2::int, "regionCount" = $3::int, "resourceSummary" = $4
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(row_id)
+    .bind(total)
+    .bind(region_count)
+    .bind(serde_json::json!({
+        "resourceCount": total,
+        "types": types,
+        "regions": regions,
+    }))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A resource a cost may be billed to, and the tags OneUptime holds for it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaggedResource {

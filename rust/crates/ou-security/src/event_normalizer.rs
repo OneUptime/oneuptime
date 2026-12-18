@@ -9,7 +9,8 @@
 
 use crate::connector_normalizers::crowdsec;
 use crate::log_parsers::json::{parse as parse_js, JsObject, JsValue};
-use crate::normalized_event::StoredTimeRange;
+use crate::normalized_event::{NormalizedEvent, StoredTimeRange};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -1338,4 +1339,85 @@ pub fn attributes_to_json(attributes: &BTreeMap<String, String>) -> Value {
         map.insert(k.clone(), Value::String(v.clone()));
     }
     Value::Object(map)
+}
+
+impl NormalizedSecurityEvent {
+    /// The event as a connection keeps one before it is a row (`NormalizedSecurityEvent.ts`): what
+    /// a product's alerts that the ingest reads its own way become when they are sent through
+    /// their connection. `time_from_source` says its time is the record's own rather than when it
+    /// arrived.
+    pub fn to_normalized_event(&self, time_from_source: bool) -> NormalizedEvent {
+        let said = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        NormalizedEvent {
+            time: DateTime::from_timestamp_millis(self.time_unix_ms).unwrap_or_else(Utc::now),
+            event_uid: self.event_uid.clone(),
+            stored_time_range: if time_from_source {
+                StoredTimeRange::Undefined
+            } else {
+                StoredTimeRange::Anywhere
+            },
+            category_uid: self.category_uid,
+            category_name: self.category_name.clone(),
+            class_uid: self.class_uid,
+            class_name: self.class_name.clone(),
+            activity_name: self.activity_name.clone(),
+            severity_id: self.severity_id,
+            severity_name: self.severity_name.clone(),
+            status_name: self.status_name.clone(),
+            message: self.message.clone(),
+            vendor_name: self.vendor_name.clone(),
+            product_name: self.product_name.clone(),
+            rule_id: self.rule_id.clone(),
+            rule_name: self.rule_name.clone(),
+            mitre_tactics: self.mitre_tactics.clone(),
+            mitre_techniques: self.mitre_techniques.clone(),
+            principal_user: self.principal_user.clone(),
+            principal_host: self.principal_host.clone(),
+            principal_ip: self.principal_ip.clone(),
+            principal_process: self.principal_process.clone(),
+            process_name: self.process_name.clone(),
+            process_path: self.process_path.clone(),
+            process_command_line: self.process_command_line.clone(),
+            parent_process_name: self.parent_process_name.clone(),
+            parent_process_path: self.parent_process_path.clone(),
+            parent_process_command_line: self.parent_process_command_line.clone(),
+            target_user: self.target_user.clone(),
+            target_host: self.target_host.clone(),
+            target_ip: self.target_ip.clone(),
+            target_port: self.target_port,
+            target_resource: self.target_resource.clone(),
+            observables: self.observables.clone(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect(),
+            trace_id: said(&self.trace_id),
+            span_id: said(&self.span_id),
+            session_id: said(&self.session_id),
+            request_outcome: said(&self.request_outcome),
+            ..NormalizedEvent::default()
+        }
+    }
+}
+
+/// One event a product sent through its connection, as the connection keeps it
+/// (`SecurityEventNormalizer.normalize`, for `PushedConnectionAlerts`): a CrowdSec alert as
+/// CrowdSec's normalizer reads it, anything else as the ingest reads it. `None` for what is no
+/// event: no object, or an empty one.
+pub fn normalize_connection_event(
+    raw: &Value,
+    explicit_format: Option<SecurityEventFormat>,
+) -> Option<NormalizedEvent> {
+    if raw.as_object().is_none_or(Map::is_empty) {
+        return None;
+    }
+    if detect_format(raw, explicit_format) == SecurityEventFormat::CrowdSec {
+        if let Some(alert) = crowdsec_alert_of(raw) {
+            return Some(crowdsec::normalize(&alert));
+        }
+    }
+    let arrived_ms = now_unix_ms();
+    let row = normalize_security_event("", "", raw, explicit_format, 1, Some(arrived_ms));
+    Some(row.to_normalized_event(row.time_unix_ms != arrived_ms))
 }

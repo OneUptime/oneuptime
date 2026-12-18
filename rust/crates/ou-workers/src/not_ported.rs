@@ -146,7 +146,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch; Node also read Azure's and Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -309,19 +309,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
     partial(
-        "Llm:EvaluateLlmCostBudgets",
-        14466,
-        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
-    ),
-    partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads no LLM provider: it records a failed read saying the provider cannot be read here, where Node pulled the connection's usage and conversations into telemetry.",
-    ),
-    partial(
-        "LlmObservability:PullDueConnections",
-        14466,
-        "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
+        "Reads OpenAI and Anthropic accounts' usage and cost into telemetry; an Azure OpenAI and Microsoft Foundry, Amazon Bedrock, Google Vertex AI, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -451,7 +441,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "The alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), NeuVector's open no case and add no risk, a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
@@ -496,7 +486,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, App replicas refusing probe work and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
@@ -517,11 +507,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "XcpNg:WarnExpiringApiTokens",
-        14440,
-        "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
     ),
 ];
 

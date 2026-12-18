@@ -1206,7 +1206,9 @@ pub struct NotificationDeletionImpact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfigState {
-    /// Whether SMTP/email is configured.
+    /// Whether this server can send email (`ServerSendingStatus.canSendEmailPubliclyFrom`): set
+    /// up, and not refused without ever having sent. Whether it is set up at all is
+    /// `email_set_up_problem`.
     pub email_configured: bool,
     /// Whether Twilio SMS/call is configured.
     pub twilio_configured: bool,
@@ -1275,7 +1277,8 @@ pub struct GlobalConfigState {
     /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
     #[serde(default)]
     pub suggest_server_accounts_when_inviting: bool,
-    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    /// Why email is not set up, if it is not (`ServerChannelSetup.getEmailSetUpProblem`): the
+    /// email channel's status is "not set up" by this alone, as Node's was.
     #[serde(default)]
     pub email_set_up_problem: Option<String>,
     /// SMS setup problem string when known not set up.

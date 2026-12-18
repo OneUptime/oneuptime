@@ -1,13 +1,17 @@
 //! An OpenAI organization, read with an admin key (Node's `OpenAIAdminClient` and
-//! `OpenAIConnector`): the completions usage report by day, model, project, key and person, and
-//! the costs report by project and line item, shared among the usage of each model.
+//! `OpenAIConnector`): the completions and embeddings usage reports by day, model, project, key
+//! and person, and the costs report by project and line item, shared among the usage of each
+//! model. Names replace OpenAI's ids where the Admin API gives them: project names, key names,
+//! people's emails.
 //!
 //! Contracts relied on, from OpenAI's API reference: an admin key in
 //! `Authorization: Bearer sk-admin-...`; `start_time` inclusive and `end_time` exclusive, in Unix
-//! seconds; `bucket_width=1d` with at most 31 buckets a page; lists as `name[]=value`; pages are
-//! `{ data: [{ start_time, end_time, results }], has_more, next_page }` followed with
-//! `page=next_page`.
+//! seconds; `bucket_width=1d` with at most 31 buckets a page; lists as `name[]=value`; report
+//! pages are `{ data: [{ start_time, end_time, results }], has_more, next_page }` followed with
+//! `page=next_page`; the list endpoints are `{ data, has_more, last_id }` followed with
+//! `after=last_id`, at most 100 a page.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -15,10 +19,10 @@ use ou_security_connectors::ConnectorTransport;
 use serde_json::{Map, Value};
 
 use super::error::LlmProviderError;
-use super::http::{read_array, ProviderClient};
+use super::http::{encode_uri_component, read_array, ProviderClient};
 use super::usage::{
     allocate, day_from_unix_seconds, read_count, read_text, token_type_of_cost_line, CostLine,
-    UsageRecord,
+    UsageFetch, UsageRecord, UsageWindow,
 };
 
 /// OpenAI's API (`OPENAI_API_BASE_URL`).
@@ -27,6 +31,12 @@ pub const OPENAI_API_BASE_URL: &str = "https://api.openai.com/v1";
 const PAGE_LIMIT: &str = "31";
 /// The most pages one read follows.
 const MAX_PAGES: usize = 50;
+/// The most items a list page holds.
+const LIST_PAGE_LIMIT: &str = "100";
+/// The most list pages one read follows.
+const MAX_LIST_PAGES: usize = 50;
+/// How many projects' keys are looked up by name in one read (`MAX_PROJECTS_WITH_KEY_NAMES`).
+const MAX_PROJECTS_WITH_KEY_NAMES: usize = 50;
 
 /// Why an admin key is refused before OpenAI is asked (`validateAdminKey`): the usage and costs
 /// API takes an admin key, and the keys people have to hand are project keys.
@@ -65,6 +75,24 @@ pub fn client<'a>(
     }
 }
 
+/// A usage report OpenAI keeps (`OpenAIUsageKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageKind {
+    /// Chat and completion calls.
+    Completions,
+    /// Embedding calls.
+    Embeddings,
+}
+
+impl UsageKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completions => "completions",
+            Self::Embeddings => "embeddings",
+        }
+    }
+}
+
 /// Every day bucket of completions usage for `[start, end)`, grouped by model, project, key and
 /// user (`listUsageBuckets`).
 ///
@@ -73,6 +101,21 @@ pub fn client<'a>(
 /// OpenAI's refusal.
 pub async fn list_completions_buckets(
     client: &mut ProviderClient<'_>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<Vec<Map<String, Value>>, LlmProviderError> {
+    list_usage_buckets(client, UsageKind::Completions, start, end).await
+}
+
+/// Every day bucket of a usage report for `[start, end)`, grouped by model, project, key and
+/// user (`listUsageBuckets`).
+///
+/// # Errors
+///
+/// OpenAI's refusal.
+pub async fn list_usage_buckets(
+    client: &mut ProviderClient<'_>,
+    kind: UsageKind,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<Vec<Map<String, Value>>, LlmProviderError> {
@@ -88,10 +131,10 @@ pub async fn list_completions_buckets(
     ];
     client
         .list_report_buckets(
-            "/organization/usage/completions",
+            &format!("/organization/usage/{}", kind.as_str()),
             &params,
             MAX_PAGES,
-            "completions usage request",
+            &format!("{} usage request", kind.as_str()),
         )
         .await
 }
@@ -119,11 +162,34 @@ pub async fn list_cost_buckets(
         .await
 }
 
-/// The usage report's rows as records, one per day bucket and group (`readUsageRows` and
-/// `toRecords` with no names read): OpenAI's `input_tokens` already counts cached and
-/// cache-write tokens.
-pub fn read_usage(buckets: &[Map<String, Value>]) -> Vec<UsageRecord> {
-    let mut records = Vec::new();
+/// One row of a usage report: a day bucket and group, with OpenAI's ids (`OpenAIUsageRow`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageRow {
+    /// Its UTC day.
+    pub day: DateTime<Utc>,
+    /// The model.
+    pub model: String,
+    /// The project's id.
+    pub project_id: String,
+    /// The key's id.
+    pub api_key_id: String,
+    /// The user's id.
+    pub user_id: String,
+    /// Every input token: OpenAI's `input_tokens` already counts cached and cache-write tokens.
+    pub input_tokens: f64,
+    /// Output tokens.
+    pub output_tokens: f64,
+    /// Input tokens read from the cache.
+    pub cache_read_tokens: f64,
+    /// Input tokens written to the cache.
+    pub cache_write_tokens: f64,
+    /// Requests.
+    pub requests: f64,
+}
+
+/// The usage reports' rows, one per day bucket and group (`readUsageRows`).
+pub fn read_usage_rows(buckets: &[Map<String, Value>]) -> Vec<UsageRow> {
+    let mut rows = Vec::new();
     for bucket in buckets {
         let Some(day) = day_from_unix_seconds(bucket.get("start_time")) else {
             continue;
@@ -139,22 +205,92 @@ pub fn read_usage(buckets: &[Map<String, Value>]) -> Vec<UsageRecord> {
                         + read_count(result.get("input_cache_write_12h_tokens"))
                 }
             };
-            records.push(UsageRecord {
+            rows.push(UsageRow {
                 day,
                 model: read_text(result.get("model")),
-                person: read_text(result.get("user_id")),
-                project: read_text(result.get("project_id")),
-                api_key: read_text(result.get("api_key_id")),
+                project_id: read_text(result.get("project_id")),
+                api_key_id: read_text(result.get("api_key_id")),
+                user_id: read_text(result.get("user_id")),
                 input_tokens: read_count(result.get("input_tokens")),
                 output_tokens: read_count(result.get("output_tokens")),
                 cache_read_tokens: read_count(result.get("input_cached_tokens")),
                 cache_write_tokens: cache_write,
-                requests: Some(read_count(result.get("num_model_requests"))),
-                cost_usd: None,
+                requests: read_count(result.get("num_model_requests")),
             });
         }
     }
-    records
+    rows
+}
+
+/// A key's name and its owner's email (`OpenAIApiKeyInfo`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiKeyInfo {
+    /// Its name.
+    pub name: String,
+    /// Its owner's email.
+    pub owner_email: String,
+}
+
+/// The names that replace OpenAI's ids, as far as they were read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names {
+    /// Project id to name.
+    pub projects: HashMap<String, String>,
+    /// User id to email.
+    pub user_emails: HashMap<String, String>,
+    /// Key id to name and owner.
+    pub api_keys: HashMap<String, ApiKeyInfo>,
+}
+
+/// The name of what `names` calls `id`, the id itself when it has none, `""` for none.
+fn named(names: &HashMap<String, String>, id: &str) -> String {
+    if id.is_empty() {
+        return String::new();
+    }
+    names.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+/// Usage rows with OpenAI's ids turned into names, and the cost shared among them
+/// (`toRecords`). An id that has no name stays as it is, so nothing is lost.
+pub fn to_records(usage: &[UsageRow], cost_lines: &[CostLine], names: &Names) -> Vec<UsageRecord> {
+    let records: Vec<UsageRecord> = usage
+        .iter()
+        .map(|row| {
+            let key = names.api_keys.get(&row.api_key_id);
+            let person = Some(named(&names.user_emails, &row.user_id))
+                .filter(|person| !person.is_empty())
+                .or_else(|| key.map(|key| key.owner_email.clone()))
+                .unwrap_or_default();
+            let api_key = if row.api_key_id.is_empty() {
+                String::new()
+            } else {
+                key.map(|key| key.name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| row.api_key_id.clone())
+            };
+            UsageRecord {
+                day: row.day,
+                model: row.model.clone(),
+                person,
+                project: named(&names.projects, &row.project_id),
+                api_key,
+                input_tokens: row.input_tokens,
+                output_tokens: row.output_tokens,
+                cache_read_tokens: row.cache_read_tokens,
+                cache_write_tokens: row.cache_write_tokens,
+                requests: Some(row.requests),
+                cost_usd: None,
+            }
+        })
+        .collect();
+    let cost_lines: Vec<CostLine> = cost_lines
+        .iter()
+        .map(|line| CostLine {
+            project: named(&names.projects, &line.project),
+            ..line.clone()
+        })
+        .collect();
+    allocate(&records, &cost_lines)
 }
 
 /// The costs report's lines (`readCostLines`): a line item reads "<model>, <what>"; one without
@@ -224,10 +360,182 @@ pub async fn read_test_window(
 ) -> Result<Vec<UsageRecord>, LlmProviderError> {
     let completions = list_completions_buckets(client, start, end).await?;
     let costs = list_cost_buckets(client, start, end).await?;
-    Ok(allocate(
-        &read_usage(&completions),
+    Ok(to_records(
+        &read_usage_rows(&completions),
         &read_cost_lines(&costs),
+        &Names::default(),
     ))
+}
+
+/// Every item of a list endpoint, followed with `after=last_id` (`listAll`).
+async fn list_all(
+    client: &mut ProviderClient<'_>,
+    path: &str,
+    step: &str,
+    extra: &[(&str, String)],
+) -> Result<Vec<Map<String, Value>>, LlmProviderError> {
+    let mut items = Vec::new();
+    let mut after = String::new();
+    for _ in 0..MAX_LIST_PAGES {
+        let mut query: Vec<(&str, String)> = vec![("limit", LIST_PAGE_LIMIT.to_string())];
+        query.extend_from_slice(extra);
+        query.push(("after", after.clone()));
+        let response = client
+            .get(path, &super::http::build_query_string(&query), step)
+            .await?;
+        for item in read_array(response.get("data")) {
+            items.push(item.as_object().cloned().unwrap_or_default());
+        }
+        let last_id = read_text(response.get("last_id"));
+        if response.get("has_more") != Some(&Value::Bool(true))
+            || last_id.is_empty()
+            || last_id == after
+        {
+            return Ok(items);
+        }
+        after = last_id;
+    }
+    Ok(items)
+}
+
+/// An item's `id` and the name it is shown by: `name`, else the id. None without an id.
+fn id_and_name(item: &Map<String, Value>) -> Option<(String, String)> {
+    let id = read_text(item.get("id"));
+    let name = read_text(item.get("name"));
+    (!id.is_empty()).then(|| {
+        let name = if name.is_empty() { id.clone() } else { name };
+        (id, name)
+    })
+}
+
+/// Project id to name, archived projects included: old usage names them (`listProjectNames`).
+async fn list_project_names(
+    client: &mut ProviderClient<'_>,
+) -> Result<HashMap<String, String>, LlmProviderError> {
+    let projects = list_all(
+        client,
+        "/organization/projects",
+        "projects request",
+        &[("include_archived", "true".to_string())],
+    )
+    .await?;
+    Ok(projects.iter().filter_map(id_and_name).collect())
+}
+
+/// User id to email, or name when the email is hidden (`listUserEmails`).
+async fn list_user_emails(
+    client: &mut ProviderClient<'_>,
+) -> Result<HashMap<String, String>, LlmProviderError> {
+    let users = list_all(client, "/organization/users", "users request", &[]).await?;
+    Ok(users
+        .iter()
+        .filter_map(|user| {
+            let id = read_text(user.get("id"));
+            let nested = user.get("user").and_then(Value::as_object);
+            let email = [
+                read_text(user.get("email")),
+                read_text(nested.and_then(|nested| nested.get("email"))),
+                read_text(user.get("name")),
+            ]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .unwrap_or_default();
+            (!id.is_empty() && !email.is_empty()).then_some((id, email))
+        })
+        .collect())
+}
+
+/// Key id to name and owner's email, for one project's keys (`listProjectApiKeys`).
+async fn list_project_api_keys(
+    client: &mut ProviderClient<'_>,
+    project_id: &str,
+) -> Result<HashMap<String, ApiKeyInfo>, LlmProviderError> {
+    let path = format!(
+        "/organization/projects/{}/api_keys",
+        encode_uri_component(project_id)
+    );
+    let keys = list_all(
+        client,
+        &path,
+        "API keys request",
+        &[("owner_project_access", "any".to_string())],
+    )
+    .await?;
+    Ok(keys
+        .iter()
+        .filter_map(|key| {
+            let (id, name) = id_and_name(key)?;
+            let owner_email = key
+                .get("owner")
+                .and_then(Value::as_object)
+                .and_then(|owner| owner.get("user"))
+                .and_then(Value::as_object)
+                .map(|user| read_text(user.get("email")))
+                .unwrap_or_default();
+            Some((id, ApiKeyInfo { name, owner_email }))
+        })
+        .collect())
+}
+
+/// The names of what the usage names: the projects, the people, and the keys of the projects
+/// the usage names keys in.
+async fn read_names(
+    client: &mut ProviderClient<'_>,
+    usage: &[UsageRow],
+) -> Result<Names, LlmProviderError> {
+    let projects = list_project_names(client).await?;
+    let user_emails = list_user_emails(client).await?;
+    let mut seen = HashSet::new();
+    let project_ids: Vec<&str> = usage
+        .iter()
+        .filter(|row| !row.project_id.is_empty() && !row.api_key_id.is_empty())
+        .map(|row| row.project_id.as_str())
+        .filter(|id| seen.insert(*id))
+        .take(MAX_PROJECTS_WITH_KEY_NAMES)
+        .collect();
+    let mut api_keys = HashMap::new();
+    for project_id in project_ids {
+        api_keys.extend(list_project_api_keys(client, project_id).await?);
+    }
+    Ok(Names {
+        projects,
+        user_emails,
+        api_keys,
+    })
+}
+
+/// The usage of every day in `window` (`OpenAIConnector.fetchUsage`): the completions and
+/// embeddings usage, the costs shared among it, and the names OpenAI gives its ids.
+///
+/// # Errors
+///
+/// OpenAI's refusal of a report. A failure to read the names leaves OpenAI's ids, and a warning.
+pub async fn fetch_usage(
+    client: &mut ProviderClient<'_>,
+    window: UsageWindow,
+) -> Result<UsageFetch, LlmProviderError> {
+    let (start, end) = (window.start_day, window.end_day);
+    let completions = list_usage_buckets(client, UsageKind::Completions, start, end).await?;
+    let embeddings = list_usage_buckets(client, UsageKind::Embeddings, start, end).await?;
+    let costs = list_cost_buckets(client, start, end).await?;
+    let mut usage = read_usage_rows(&completions);
+    usage.extend(read_usage_rows(&embeddings));
+    let mut warnings = Vec::new();
+    let names = match read_names(client, &usage).await {
+        Ok(names) => names,
+        Err(_) => {
+            warnings.push(
+                "Some project, key or people names could not be read, so OpenAI's ids are shown instead."
+                    .to_string(),
+            );
+            Names::default()
+        }
+    };
+    Ok(UsageFetch {
+        records: to_records(&usage, &read_cost_lines(&costs), &names),
+        request_count: client.requests,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -260,7 +568,7 @@ mod tests {
 
     #[test]
     fn usage_and_costs_are_read_and_the_cost_shared() {
-        let usage = read_usage(&buckets(json!([{
+        let usage = read_usage_rows(&buckets(json!([{
             "start_time": 1_765_324_800,
             "results": [
                 { "model": "gpt-4o", "project_id": "proj_1", "api_key_id": "key_1", "user_id": "user_1",
@@ -283,10 +591,80 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].model, "gpt-4o");
         assert_eq!(lines[1].model, "");
-        let records = allocate(&usage, &lines);
+        let records = to_records(&usage, &lines, &Names::default());
         assert_eq!(records.len(), 3);
         let total: f64 = records.iter().filter_map(|record| record.cost_usd).sum();
         assert!((total - 0.5).abs() < 1e-9);
         assert_eq!(records[2].model, "web search");
+        // With no names read, OpenAI's ids are kept.
+        assert_eq!(
+            (
+                records[0].person.as_str(),
+                records[0].project.as_str(),
+                records[0].api_key.as_str()
+            ),
+            ("user_1", "proj_1", "key_1")
+        );
+    }
+
+    #[test]
+    fn names_replace_openais_ids_and_a_key_names_its_owner() {
+        let usage = read_usage_rows(&buckets(json!([{
+            "start_time": 1_765_324_800,
+            "results": [
+                { "model": "gpt-4o", "project_id": "proj_1", "api_key_id": "key_1", "user_id": "user_1",
+                  "input_tokens": 10, "num_model_requests": 1 },
+                { "model": "gpt-4o", "project_id": "proj_1", "api_key_id": "key_2",
+                  "input_tokens": 10, "num_model_requests": 1 },
+                { "model": "gpt-4o", "project_id": "proj_9", "api_key_id": "key_9", "user_id": "user_9",
+                  "input_tokens": 10, "num_model_requests": 1 }
+            ]
+        }])));
+        let names = Names {
+            projects: [("proj_1".to_string(), "Shop".to_string())]
+                .into_iter()
+                .collect(),
+            user_emails: [("user_1".to_string(), "ada@example.com".to_string())]
+                .into_iter()
+                .collect(),
+            api_keys: [(
+                "key_2".to_string(),
+                ApiKeyInfo {
+                    name: "ci".to_string(),
+                    owner_email: "grace@example.com".to_string(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let lines = read_cost_lines(&buckets(json!([{
+            "start_time": 1_765_324_800,
+            "results": [
+                { "project_id": "proj_1", "line_item": "gpt-4o, input", "amount": { "value": 1.0 } }
+            ]
+        }])));
+        let records = to_records(&usage, &lines, &names);
+        let read: Vec<(&str, &str, &str)> = records
+            .iter()
+            .map(|record| {
+                (
+                    record.person.as_str(),
+                    record.project.as_str(),
+                    record.api_key.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("ada@example.com", "Shop", "key_1"),
+                ("grace@example.com", "Shop", "ci"),
+                ("user_9", "proj_9", "key_9"),
+            ]
+        );
+        // The cost line, named too, is shared within its project only.
+        assert_eq!(records[0].cost_usd, Some(0.5));
+        assert_eq!(records[1].cost_usd, Some(0.5));
+        assert_eq!(records[2].cost_usd, None);
     }
 }

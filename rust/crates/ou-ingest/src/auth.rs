@@ -1021,6 +1021,33 @@ pub async fn authenticate_telemetry_token(
     token: Option<&str>,
     surface: TelemetryIngestSurface,
 ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
+    let policy = check_telemetry_token(store, headers, token, surface).await?;
+
+    // A key held to a ceiling, by its own or by its type, counts the request
+    // against it; one over it is told how long to wait.
+    if let Some(limit) = policy.effective_rpm_limit(surface) {
+        let limiter = store.rate_limiter();
+        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
+        {
+            return Err(AuthRefusal::rate_limited(retry_after_seconds));
+        }
+    }
+
+    note_taken_key(&policy.id);
+    Ok(policy)
+}
+
+/// [`authenticate_telemetry_token`] without counting the request against the key's ceiling: the
+/// key read and refused as Node refuses it - missing or unknown, switched off, expired, of a type
+/// that may not write here or sent from where it may not be - for a route that checks its
+/// caller's key before it reads a byte of the body (`RequestBodyAfterAuthentication`), and then
+/// authenticates again, counting, once it reads it.
+pub async fn check_telemetry_token(
+    store: &dyn TelemetryKeyStore,
+    headers: &HeaderMap,
+    token: Option<&str>,
+    surface: TelemetryIngestSurface,
+) -> Result<TelemetryKeyPolicy, AuthRefusal> {
     let raw = token.unwrap_or("");
     if raw.is_empty() {
         return Err(AuthRefusal::guard(
@@ -1074,18 +1101,6 @@ pub async fn authenticate_telemetry_token(
             }
         }
     }
-
-    // A key held to a ceiling, by its own or by its type, counts the request
-    // against it; one over it is told how long to wait.
-    if let Some(limit) = policy.effective_rpm_limit(surface) {
-        let limiter = store.rate_limiter();
-        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
-        {
-            return Err(AuthRefusal::rate_limited(retry_after_seconds));
-        }
-    }
-
-    note_taken_key(&policy.id);
     Ok(policy)
 }
 
@@ -1796,6 +1811,10 @@ pub struct TelemetryState {
     /// The most files one multipart dSYM upload may carry
     /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
     pub upload_max_files_per_request: usize,
+    /// What a request that names one of the project's connections hands its alerts to: the
+    /// app's security connections (`PushedConnectionAlerts`). `None` keeps them as the project's
+    /// events.
+    pub pushed_alerts: Option<Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1852,6 +1871,7 @@ impl TelemetryState {
             budget_gate: None,
             pg_pool: None,
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            pushed_alerts: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1893,6 +1913,7 @@ impl TelemetryState {
             budget_gate: None,
             pg_pool: Some(pool),
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            pushed_alerts: None,
         }
     }
 
@@ -1907,6 +1928,16 @@ impl TelemetryState {
                 PgSecondaryFeedStore::new(pool).with_data_pipeline_first_seen(first_seen),
             ));
         }
+        self
+    }
+
+    /// Hands the alerts of a request that names one of the project's connections to
+    /// `pushed_alerts`: the app's security connections, in production.
+    pub fn with_pushed_connection_alerts(
+        mut self,
+        pushed_alerts: Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>,
+    ) -> Self {
+        self.pushed_alerts = Some(pushed_alerts);
         self
     }
 
