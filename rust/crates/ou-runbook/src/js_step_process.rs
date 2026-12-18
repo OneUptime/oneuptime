@@ -32,9 +32,10 @@
 
 use crate::governance::RunnerJobResult;
 use async_trait::async_trait;
+use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_sandbox::{
     HttpBridge, HttpBridgeRequest, HttpBridgeResponse, PinnedHttpBridge, SandboxError,
-    SandboxOptions, SandboxRunner, SsrfPolicy, TrustRoots,
+    SandboxOptions, SandboxRunner,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -143,7 +144,7 @@ pub enum StepMessage {
         /// The call's number, which its answer carries.
         id: u64,
         /// The call.
-        request: HttpBridgeRequest,
+        request: Box<HttpBridgeRequest>,
     },
     /// The step's result, as the Runner reports it.
     Result {
@@ -461,7 +462,7 @@ async fn read_channel(
                 let bridge = Arc::clone(&bridge);
                 let answers = answers.clone();
                 tokio::spawn(async move {
-                    let answer = match bridge.execute(request).await {
+                    let answer = match bridge.execute(*request).await {
                         Ok(response) => HttpAnswer {
                             id,
                             response: Some(response),
@@ -574,8 +575,11 @@ impl HttpBridge for ChannelHttpBridge {
         if let Ok(mut waiting) = self.waiting.lock() {
             waiting.insert(id, tx);
         }
-        let mut line = serde_json::to_vec(&StepMessage::Http { id, request })
-            .map_err(|error| SandboxError::HttpError(error.to_string()))?;
+        let mut line = serde_json::to_vec(&StepMessage::Http {
+            id,
+            request: Box::new(request),
+        })
+        .map_err(|error| SandboxError::HttpError(error.to_string()))?;
         line.push(b'\n');
         {
             let mut out = self.out.lock().await;
