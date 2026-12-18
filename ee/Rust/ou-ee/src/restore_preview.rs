@@ -285,9 +285,7 @@ impl BackupRunner<'_> {
                 .push(issue("postgres-file-missing", message));
         }
         if let Err(err) = self.preview_current_postgres(postgres, preview).await {
-            preview
-                .problems
-                .push(issue("tools-missing", sentence(err)));
+            preview.problems.push(issue("tools-missing", sentence(err)));
         }
         let (secret, previous) = self.store.encryption_secrets();
         match manifest.reads_encryption(&secret, previous.as_deref()) {

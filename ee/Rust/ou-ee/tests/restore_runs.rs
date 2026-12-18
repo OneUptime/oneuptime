@@ -681,7 +681,8 @@ async fn the_cached_permissions_go_and_everything_else_in_valkey_stays() -> Test
     );
     valkey.client().unlink::<u64, _>(kept.to_vec()).await?;
     // A Valkey that refuses the scan: the restore says so.
-    let url = fake_valkey::start(2, fake_valkey::Info::Answered, fake_valkey::Later::Silent).await?;
+    let url =
+        fake_valkey::start(2, fake_valkey::Info::Answered, fake_valkey::Later::Silent).await?;
     let refusing = ou_cache::ValkeyCacheBackend::connect(&url).await?;
     assert!(clear_cached_permissions(Some(&refusing), &namespace)
         .await

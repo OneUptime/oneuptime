@@ -1162,10 +1162,14 @@ impl BackupStorage {
     /// Answers how many: none, when the folder is already gone.
     pub async fn delete_prefix(&self, prefix: &str) -> Result<usize, String> {
         let delete = self.service.words().delete;
-        let deletes = self.list_prefix(prefix).await?.into_iter().map(|key| async move {
-            self.send(Ask::new(Method::DELETE, Some(&key), delete).or_missing())
-                .await
-        });
+        let deletes = self
+            .list_prefix(prefix)
+            .await?
+            .into_iter()
+            .map(|key| async move {
+                self.send(Ask::new(Method::DELETE, Some(&key), delete).or_missing())
+                    .await
+            });
         futures::stream::iter(deletes)
             .buffer_unordered(DELETES_AT_ONCE)
             .try_fold(0, |deleted, _| async move { Ok(deleted + 1) })
