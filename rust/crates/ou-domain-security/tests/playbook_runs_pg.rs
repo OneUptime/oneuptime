@@ -6,7 +6,10 @@
 //! to the case's channels and the jobs queued - never at what a job reported.
 //!
 //! The project: Ana (Security Admin) starts the runs; Ben (on SOC, a Security Member) may approve
-//! them.
+//! them. The steps that read threat intel and security events read the test ClickHouse.
+
+// A security event's row, as ClickHouse keeps it, is a large `json!`.
+#![recursion_limit = "256"]
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -15,9 +18,12 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
@@ -1599,5 +1605,303 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
             ),
         ]
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The steps that look into the case
+// ---------------------------------------------------------------------------------------
+
+impl World {
+    /// The world, reading the test ClickHouse `ch`, its case about Ana's address, her user and
+    /// her host, as detections left them.
+    async fn investigating(mut self, ch: &ClickHouseClient) -> TestResult<Self> {
+        sqlx::query(r#"UPDATE "SecurityCase" SET "entities" = $2 WHERE "_id" = $1"#)
+            .bind(self.case)
+            .bind(json!([
+                { "type": "IP Address", "value": "198.51.100.77" },
+                { "type": "User", "value": "Ana@Acme.example" },
+                { "type": "Host", "value": "db-1" },
+            ]))
+            .execute(&self.pool)
+            .await?;
+        self.deps = self.deps.clone().with_clickhouse(ch.clone());
+        Ok(self)
+    }
+
+    /// The case's priority now.
+    async fn priority_now(&self) -> TestResult<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "securityCasePriorityId" FROM "SecurityCase" WHERE "_id" = $1"#,
+        )
+        .bind(self.case)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// What the case's timeline says more of, for the lines of `kind`.
+    async fn line_details(&self, kind: &str) -> TestResult<Vec<Option<String>>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "moreInformationInMarkdown" FROM "SecurityCaseFeed"
+               WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = $2
+               ORDER BY "createdAt", "_id""#,
+        )
+        .bind(self.case)
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// A row of a feed's indicator, as the poller writes it.
+#[allow(clippy::too_many_arguments)]
+fn indicator_row(
+    project: Uuid,
+    feed: Uuid,
+    feed_name: &str,
+    indicator_type: &str,
+    value: &str,
+    confidence: i64,
+    revoked: bool,
+    version: u64,
+) -> Value {
+    let now = Utc::now();
+    json!({
+        "_id": Uuid::now_v7().to_string(),
+        "createdAt": format_clickhouse_datetime(now),
+        "projectId": project.to_string(),
+        "feedId": feed.to_string(),
+        "feedName": feed_name,
+        "stixId": format!("indicator--{value}"),
+        "indicatorType": indicator_type,
+        "indicatorValue": value,
+        "indicatorName": format!("Known bad {value}"),
+        "confidence": confidence,
+        "stixLabels": [],
+        "validFrom": format_clickhouse_datetime64(now - ChronoDuration::days(1)),
+        "validUntil": format_clickhouse_datetime64(now + ChronoDuration::days(1)),
+        "revoked": revoked,
+        "version": version,
+        "retentionDate": format_clickhouse_datetime(now + ChronoDuration::days(30)),
+    })
+}
+
+/// A security event that names `observables`, `hours_ago` hours ago.
+fn event_row(
+    project: Uuid,
+    observables: &[&str],
+    class_uid: i64,
+    severity_id: i64,
+    hours_ago: i64,
+) -> Value {
+    let time = Utc::now() - ChronoDuration::hours(hours_ago);
+    json!({
+        "_id": Uuid::now_v7().to_string(),
+        "createdAt": format_clickhouse_datetime(time),
+        "projectId": project.to_string(),
+        "primaryEntityId": project.to_string(),
+        "primaryEntityType": "Unknown",
+        "time": format_clickhouse_datetime64(time),
+        "eventUid": Uuid::new_v4().to_string(),
+        "categoryUid": 3,
+        "categoryName": "Identity & Access Management",
+        "classUid": class_uid,
+        "className": "Authentication",
+        "activityName": "Logon",
+        "severityId": severity_id,
+        "severityName": "Medium",
+        "statusName": "Failure",
+        "message": "Failed password",
+        "vendorName": "OpenSSH",
+        "productName": "SSH",
+        "ruleId": "", "ruleName": "",
+        "mitreTactics": [], "mitreTechniques": [],
+        "principalUser": "", "principalHost": "", "principalIp": "", "principalProcess": "",
+        "processName": "", "processPath": "", "processCommandLine": "",
+        "parentProcessName": "", "parentProcessPath": "", "parentProcessCommandLine": "",
+        "targetUser": "", "targetHost": "", "targetIp": "", "targetPort": 22, "targetResource": "",
+        "observables": observables,
+        "traceId": "", "spanId": "", "sessionId": "", "requestOutcome": "",
+        "attributes": {},
+        "retentionDate": format_clickhouse_datetime(time + ChronoDuration::days(30)),
+    })
+}
+
+async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
+    let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    ch.insert_json_each_row_bytes(table, body.as_bytes())
+        .await?;
+    Ok(())
+}
+
+/// Check threat intel finds the case's address inside a feed's active range - not the user,
+/// whose indicator its feed revoked, nor the host nobody knows - raises the case to the step's
+/// priority, and a step that runs only once threat intel matched runs; a case that matches
+/// nothing says so, and the step that waits on a match is skipped.
+#[tokio::test]
+async fn check_threat_intel_finds_what_is_known_bad_and_raises_the_case() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?
+    );
+    let w = world(&pool).await?.investigating(&ch).await?;
+    let (abuse, mail) = (Uuid::new_v4(), Uuid::new_v4());
+    store(
+        &ch,
+        "ThreatIntelIndicatorItemV1",
+        &[
+            indicator_row(
+                w.project,
+                abuse,
+                "Abuse",
+                "ipv4-addr",
+                "198.51.100.0/24",
+                80,
+                false,
+                1,
+            ),
+            indicator_row(
+                w.project,
+                abuse,
+                "Abuse",
+                "ipv4-addr",
+                "198.51.0.0/16",
+                60,
+                false,
+                1,
+            ),
+            // Ana's address alone, revoked by its feed's latest version.
+            indicator_row(
+                w.project,
+                mail,
+                "Mail",
+                "email-addr",
+                "ana@acme.example",
+                90,
+                false,
+                1,
+            ),
+            indicator_row(
+                w.project,
+                mail,
+                "Mail",
+                "email-addr",
+                "ana@acme.example",
+                90,
+                true,
+                2,
+            ),
+            // Another project's, of the host.
+            indicator_row(
+                Uuid::new_v4(),
+                abuse,
+                "Abuse",
+                "domain-name",
+                "db-1",
+                90,
+                false,
+                1,
+            ),
+        ],
+    )
+    .await?;
+    let mut noted = step("note", "Add Case Note", json!({ "note": "Known bad." }));
+    noted["onlyIfThreatIntelMatched"] = json!(true);
+    let playbook = w
+        .playbook(
+            "Intel",
+            json!([
+                step(
+                    "intel",
+                    "Check Threat Intel",
+                    json!({ "raisePriorityToId": w.high })
+                ),
+                noted,
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded", "Succeeded"]);
+    assert_eq!(w.priority_now().await?, Some(w.high));
+    assert_eq!(
+        w.lines("ThreatIntel").await?,
+        ["⚙️ **Intel**, step 1 (Check entities against threat intel): 1 entity is known-bad in threat intel: `198.51.100.77`. Raised the priority to **High**."]
+    );
+    let details = w.line_details("ThreatIntel").await?;
+    assert_eq!(
+        details,
+        [Some("- `198.51.100.77` (in `198.51.100.0/24`): Known bad 198.51.100.0/24, feed **Abuse**, confidence 80".to_string())]
+    );
+    assert_eq!(w.notes().await?, ["Known bad."]);
+    let (_, _, results, _) = w.run_row(run).await?;
+    assert_eq!(results[0]["found"], json!(true));
+
+    // Nothing known-bad: it looked, found nothing, and the step that waits on a match is skipped.
+    sqlx::query(r#"UPDATE "SecurityCase" SET "entities" = $2 WHERE "_id" = $1"#)
+        .bind(w.case)
+        .bind(json!([{ "type": "Host", "value": "db-2" }]))
+        .execute(&pool)
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded", "Skipped"]);
+    let words = w.step_words(run).await?;
+    assert_eq!(
+        words[0],
+        "Looked up 1 entity in threat intel: none is known-bad."
+    );
+    Ok(())
+}
+
+/// Look up entity activity counts what the project's security events said of each of the case's
+/// entities over the step's hours - findings among them, the worst severity, the latest - and
+/// says which said nothing.
+#[tokio::test]
+async fn look_up_entity_activity_counts_what_the_events_said_of_each_entity() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?
+    );
+    let w = world(&pool).await?.investigating(&ch).await?;
+    store(
+        &ch,
+        "SecurityEventItemV1",
+        &[
+            event_row(w.project, &["198.51.100.77", "ana"], 3002, 3, 2),
+            event_row(w.project, &["198.51.100.77"], 2004, 4, 1),
+            // Before the step's hours, and another project's.
+            event_row(w.project, &["db-1"], 3002, 5, 30),
+            event_row(Uuid::new_v4(), &["db-1"], 3002, 5, 1),
+        ],
+    )
+    .await?;
+    let playbook = w
+        .playbook(
+            "Activity",
+            json!([step(
+                "activity",
+                "Look Up Entity Activity",
+                json!({ "lookbackInHours": 24 })
+            )]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"]);
+    assert_eq!(
+        w.lines("EntityActivity").await?,
+        ["⚙️ **Activity**, step 1 (Look up entity activity): Looked up 3 entities over the last 24 hours: 1 had events, 2 had none."]
+    );
+    let details = w.line_details("EntityActivity").await?;
+    let detail = details.first().cloned().flatten().unwrap_or_default();
+    assert!(
+        detail.starts_with("- `198.51.100.77`: 2 events, 1 finding, worst High, last seen "),
+        "{detail}"
+    );
+    let (_, _, results, _) = w.run_row(run).await?;
+    assert_eq!(results[0]["found"], json!(true));
     Ok(())
 }

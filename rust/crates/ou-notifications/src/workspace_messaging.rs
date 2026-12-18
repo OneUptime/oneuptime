@@ -31,14 +31,20 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::handlebars::is_js_space;
+use crate::playbook_approval::{
+    decision_buttons, read_run_approval, ApprovalSigningKey, Progress, Standing, StoredRun,
+    APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
+};
+use crate::record_channels::live::find;
 use crate::record_channels::record::channels_of;
 use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
 use crate::teams::MicrosoftTeamsClient;
 use crate::workspace_bot_posts::{PostBlock, PostButton, WorkspaceBotPosts};
 use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
-use crate::workspace_people;
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
+use crate::{workspace_message_time, workspace_people};
 
 /// How many pages of a channel's messages are read at most.
 pub(crate) const MAX_CHANNEL_HISTORY_PAGES: usize = 10;
@@ -92,6 +98,9 @@ impl DecryptedWorkspaceAuth {
 #[derive(Clone)]
 pub struct LiveWorkspaceMessaging {
     records: RecordChannels,
+    /// The installation's token signing key, which a playbook step's approval buttons are signed
+    /// under: until it is known an approval's message carries Open Case only.
+    approval_signing_key: ApprovalSigningKey,
     /// Tracks coalesced background refreshes of `OnCallDutyPolicyExecutionLog` live messages:
     /// value is `true` when another refresh was requested while one was in flight.
     on_call_refresh_state: Arc<Mutex<HashMap<String, bool>>>,
@@ -111,8 +120,249 @@ impl LiveWorkspaceMessaging {
         let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service));
         Self {
             records: RecordChannels::new(pool, service, posts, public_base_url),
+            approval_signing_key: ApprovalSigningKey::default(),
             on_call_refresh_state: Arc::default(),
         }
+    }
+
+    /// Signs a playbook step's approval buttons under `key`, the installation's token signing key
+    /// (`TokenSigningKey.get`), once it is known.
+    #[must_use]
+    pub fn with_approval_signing_key(mut self, key: ApprovalSigningKey) -> Self {
+        self.approval_signing_key = key;
+        self
+    }
+
+    /// A playbook step's approval as its message says it now, for each chat
+    /// (`WorkspaceSecurityPlaybookApproval.getMessage`): where it stands - waiting, approved and
+    /// how the step went, rejected, or no longer waiting - what the step does and to what, and,
+    /// while it waits, the decision buttons, signed. `None` for a run, step or case that is not
+    /// there.
+    async fn playbook_approval_message(
+        &self,
+        project_id: Uuid,
+        run_id: Uuid,
+        step_index: u32,
+    ) -> Option<PlaybookApprovalMessage> {
+        let row = sqlx::query(
+            r#"SELECT "securityCaseId", "status", "steps", "stepResults", "triggeredByUserId",
+                      "playbookName"
+               FROM "SecurityPlaybookRun"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .fetch_optional(&self.records.pool)
+        .await
+        .ok()??;
+        let status: String = row
+            .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let steps: Value = row
+            .try_get::<Option<Value>, _>("steps")
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let results: Value = row
+            .try_get::<Option<Value>, _>("stepResults")
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let playbook_name: String = row
+            .try_get::<Option<String>, _>("playbookName")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let approval = read_run_approval(
+            &StoredRun {
+                project_id,
+                run_id,
+                security_case_id: row
+                    .try_get::<Option<Uuid>, _>("securityCaseId")
+                    .ok()
+                    .flatten(),
+                status: &status,
+                steps: &steps,
+                step_results: &results,
+                started_by: row
+                    .try_get::<Option<Uuid>, _>("triggeredByUserId")
+                    .ok()
+                    .flatten(),
+                playbook_name: &playbook_name,
+            },
+            step_index,
+        )?;
+        let case = sqlx::query(
+            r#"SELECT "caseNumberWithPrefix", "title" FROM "SecurityCase"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(approval.round.security_case_id)
+        .bind(project_id)
+        .fetch_optional(&self.records.pool)
+        .await
+        .ok()??;
+        let case_number: String = case
+            .try_get::<Option<String>, _>("caseNumberWithPrefix")
+            .ok()
+            .flatten()
+            .filter(|number| !number.is_empty())
+            .unwrap_or_else(|| "Case".to_owned());
+        let case_title: String = case
+            .try_get::<Option<String>, _>("title")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+
+        let decided = |kind: &str, decided_by: Option<Uuid>, decided_at: Option<DateTime<Utc>>| {
+            (
+                kind.to_owned(),
+                decided_by,
+                decided_at.unwrap_or_else(Utc::now),
+            )
+        };
+        let decision = match &approval.standing {
+            Standing::Approved {
+                decided_by,
+                decided_at,
+                ..
+            } => Some(decided("Approved", *decided_by, *decided_at)),
+            Standing::Rejected {
+                decided_by,
+                decided_at,
+            } => Some(decided("Rejected", *decided_by, *decided_at)),
+            _ => None,
+        };
+        let person = match decision.as_ref().and_then(|(_, by, _)| *by) {
+            Some(user_id) => self.person_name(user_id).await,
+            None => String::new(),
+        };
+        let by = |at: DateTime<Utc>| {
+            let time = workspace_message_time::time(at).to_string();
+            if person.is_empty() {
+                format!("at {time}")
+            } else {
+                FeedMarkdown::builder()
+                    .lit("by ")
+                    .text(&person)
+                    .lit(" at ")
+                    .lit(&time)
+                    .build()
+                    .to_string()
+            }
+        };
+        let headline = match &approval.standing {
+            Standing::Waiting => FeedMarkdown::builder()
+                .lit("⏸️ **Approval needed on ")
+                .text(&case_number)
+                .lit(": ")
+                .text(&case_title)
+                .lit("**")
+                .build()
+                .to_string(),
+            Standing::Approved { progress, .. } => {
+                let at = decision.as_ref().map_or_else(Utc::now, |(_, _, at)| *at);
+                let progress = match progress {
+                    Progress::Running => "Running now.".to_owned(),
+                    Progress::Done { completed_at } => format!(
+                        "Done at {}.",
+                        workspace_message_time::time(completed_at.unwrap_or(at))
+                    ),
+                    Progress::Failed {
+                        completed_at,
+                        error,
+                    } => FeedMarkdown::builder()
+                        .lit("Failed at ")
+                        .markdown(&workspace_message_time::time(completed_at.unwrap_or(at)))
+                        .lit(": ")
+                        .text(error)
+                        .build()
+                        .to_string(),
+                    Progress::CancelledBeforeRun => {
+                        "The run was cancelled before this step ran.".to_owned()
+                    }
+                    Progress::StoppedBeforeRun => {
+                        "The run stopped before this step ran.".to_owned()
+                    }
+                };
+                format!("✅ **Approved {}** {progress}", by(at))
+            }
+            Standing::Rejected { .. } => {
+                let at = decision.as_ref().map_or_else(Utc::now, |(_, _, at)| *at);
+                format!("❌ **Rejected {}. Nothing was done.**", by(at))
+            }
+            Standing::NoLongerWaiting {
+                is_run_cancelled: true,
+            } => "⏹️ **No longer waiting for approval: the run was cancelled.**".to_owned(),
+            Standing::NoLongerWaiting { .. } => "⏹️ **No longer waiting for approval.**".to_owned(),
+        };
+
+        let step_number = (approval.round.step_index + 1).to_string();
+        let playbook = if approval.playbook_name.is_empty() {
+            "Playbook"
+        } else {
+            approval.playbook_name.as_str()
+        };
+        let mut lines = vec![
+            headline,
+            String::new(),
+            FeedMarkdown::builder()
+                .lit("Step ")
+                .text(&step_number)
+                .lit(" of playbook **")
+                .text(playbook)
+                .lit("**: **")
+                .text(&approval.action)
+                .lit("**")
+                .build()
+                .to_string(),
+        ];
+        let proposed = approval.proposed();
+        for target in &proposed {
+            lines.push(format!("• {}", FeedMarkdown::code(target)));
+        }
+        let is_waiting = approval.standing == Standing::Waiting;
+        let decisions = match (self.approval_signing_key.get(), is_waiting) {
+            (Some(key), true) => decision_buttons(&approval.round, proposed.len(), key),
+            _ => Vec::new(),
+        };
+        if !decisions.is_empty() {
+            lines.push(String::new());
+            lines.push(if proposed.len() > 1 {
+                "Approve runs this step now, as you. Approve Some lets you leave some out. Reject ends the run.".to_owned()
+            } else {
+                "Approve runs this step now, as you. Reject ends the run.".to_owned()
+            });
+        }
+        let base = self.records.public_base_url.trim_end_matches('/');
+        Some(PlaybookApprovalMessage {
+            markdown: lines.join("\n"),
+            is_waiting,
+            decisions,
+            case_id: approval.round.security_case_id,
+            case_url: format!(
+                "{base}/dashboard/{project_id}/security-events/cases/{}/playbook-runs",
+                approval.round.security_case_id
+            ),
+        })
+    }
+
+    /// How a message names a member (`FeedPersonName.getMemberName`): their name, else the part
+    /// of their address before the "@"; empty for nobody.
+    async fn person_name(&self, user_id: Uuid) -> String {
+        let row = sqlx::query(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
+            .bind(user_id)
+            .fetch_optional(&self.records.pool)
+            .await
+            .ok()
+            .flatten();
+        let Some(row) = row else {
+            return String::new();
+        };
+        let name: Option<String> = row.try_get("name").ok().flatten();
+        let email: Option<String> = row.try_get("email").ok().flatten();
+        member_name(name.as_deref(), email.as_deref())
     }
 
     /// Overrides the Slack client (e.g., to point at a local mock server in tests).
@@ -396,41 +646,6 @@ impl LiveWorkspaceMessaging {
         }
         Ok(())
     }
-
-    async fn read_playbook_run(&self, project_id: &str, run_id: &str) -> Option<PlaybookRun> {
-        let (project_id, run_id) = (
-            Uuid::try_parse(project_id).ok()?,
-            Uuid::try_parse(run_id).ok()?,
-        );
-        let row = sqlx::query(
-            r#"SELECT "playbookName", "securityCaseId", "status"::text AS "status"
-               FROM "SecurityPlaybookRun"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(run_id)
-        .bind(project_id)
-        .fetch_optional(&self.records.pool)
-        .await
-        .ok()
-        .flatten()?;
-        let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
-        Some(PlaybookRun {
-            playbook: text("playbookName").unwrap_or_else(|| "Security Playbook".to_owned()),
-            case_id: row
-                .try_get::<Option<Uuid>, _>("securityCaseId")
-                .ok()
-                .flatten()
-                .map(|id| id.to_string()),
-            status: text("status").unwrap_or_else(|| "Completed".to_owned()),
-        })
-    }
-}
-
-/// What an approval message says of its playbook's run.
-struct PlaybookRun {
-    playbook: String,
-    case_id: Option<String>,
-    status: String,
 }
 
 fn row_str(row: &PgRow, key: &str) -> Option<String> {
@@ -596,56 +811,28 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
-        let Some(run) = self
-            .read_playbook_run(&approval.project_id, &approval.run_id)
+        let (Ok(project_id), Ok(run_id)) = (
+            Uuid::try_parse(&approval.project_id),
+            Uuid::try_parse(&approval.run_id),
+        ) else {
+            return 0;
+        };
+        let Some(message) = self
+            .playbook_approval_message(project_id, run_id, approval.step_index)
             .await
         else {
             return 0;
         };
-        let Some(case_id) = run.case_id else {
-            return 0;
-        };
-        let value = json!({
-            "runId": approval.run_id,
-            "stepIndex": approval.step_index
-        })
-        .to_string();
-        let button = |title: &str, action_id: &str, is_primary: bool| PostButton {
-            title: title.to_owned(),
-            action_id: action_id.to_owned(),
-            value: value.clone(),
-            url: None,
-            is_primary,
-        };
-        let step = (approval.step_index + 1).to_string();
-        let blocks = [
-            PostBlock::Header(format!("Approval required: {}", run.playbook)),
-            PostBlock::Markdown(
-                FeedMarkdown::template(
-                    &[
-                        "Step **#",
-                        "** of playbook **",
-                        "** is waiting for approval.",
-                    ],
-                    &[MarkdownArg::Text(&step), MarkdownArg::Text(&run.playbook)],
-                )
-                .into_string(),
-            ),
-            PostBlock::Buttons(vec![
-                button("Approve", "ApproveSecurityPlaybookStep", true),
-                button("Reject", "RejectSecurityPlaybookStep", false),
-            ]),
-        ];
         let record = WorkspaceRecord::new(
             &approval.project_id,
             WorkspaceEventType::SecurityCase,
-            case_id,
+            message.case_id.to_string(),
         );
         self.records
             .post_everywhere(
                 &record,
                 &[WorkspaceUpdateKind::ApprovalRequested],
-                &blocks,
+                &message.blocks(),
                 &format!(
                     "{}{}",
                     playbook_approvals_key(&approval.run_id),
@@ -656,32 +843,78 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
-        let Some(run) = self.read_playbook_run(project_id, run_id).await else {
+        let (Ok(pid), Ok(run_uuid)) = (Uuid::try_parse(project_id), Uuid::try_parse(run_id)) else {
             return;
         };
-        let blocks = [
-            PostBlock::Header(format!("Playbook approval updated: {}", run.playbook)),
-            PostBlock::Markdown(
-                FeedMarkdown::template(
-                    &["Playbook **", "** is now **", "**."],
-                    &[
-                        MarkdownArg::Text(&run.playbook),
-                        MarkdownArg::Text(&run.status),
-                    ],
-                )
-                .into_string(),
-            ),
-        ];
-        let updated = self
-            .records
-            .update_everywhere(project_id, &playbook_approvals_key(run_id), &blocks)
-            .await;
-        if let Err(error) = updated {
-            tracing::error!(
-                run_id,
-                error = %error,
-                "a security playbook's approval messages could not be updated"
-            );
+        let prefix = playbook_approvals_key(run_id);
+        // The steps whose approval was posted: the last part of each kept message's key.
+        let keys = sqlx::query_scalar::<_, String>(
+            r#"SELECT DISTINCT "messageKey" FROM "WorkspaceLiveMessage"
+               WHERE "projectId" = $1 AND starts_with("messageKey", $2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&prefix)
+        .fetch_all(&self.records.pool)
+        .await;
+        let keys = match keys {
+            Ok(keys) if !keys.is_empty() => keys,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::error!(
+                    run_id,
+                    error = %error,
+                    "a security playbook's approval messages could not be read"
+                );
+                return;
+            }
+        };
+        let connections = self.records.connections(project_id).await;
+        for key in keys {
+            let Some(step_index) = key
+                .strip_prefix(prefix.as_str())
+                .and_then(|index| index.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            // A step that still waits says what it said: nothing is drawn again.
+            let Some(message) = self
+                .playbook_approval_message(pid, run_uuid, step_index)
+                .await
+                .filter(|message| !message.is_waiting)
+            else {
+                continue;
+            };
+            let blocks = message.blocks();
+            let kept = match find(&self.records.pool, pid, &key, None).await {
+                Ok(kept) => kept,
+                Err(error) => {
+                    tracing::error!(
+                        run_id,
+                        error = %error,
+                        "a security playbook's approval messages could not be read"
+                    );
+                    continue;
+                }
+            };
+            for copy in &kept {
+                let Some(connection) = connections
+                    .iter()
+                    .find(|connection| connection.workspace_type == copy.workspace_type)
+                else {
+                    continue;
+                };
+                if let Err(error) = self
+                    .records
+                    .update_kept(pid, connection, copy, &blocks, &copy.data)
+                    .await
+                {
+                    tracing::error!(
+                        run_id,
+                        error = %error,
+                        "a security playbook's approval message could not be updated"
+                    );
+                }
+            }
         }
     }
 }
@@ -690,6 +923,72 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
 /// (`forSecurityPlaybookApproval`).
 fn playbook_approvals_key(run_id: &str) -> String {
     format!("SecurityPlaybookApproval:{}:", run_id.to_lowercase())
+}
+
+/// A playbook step's approval message, as [`LiveWorkspaceMessaging::playbook_approval_message`]
+/// draws it.
+struct PlaybookApprovalMessage {
+    markdown: String,
+    /// Whether the step still waits: only then are there decision buttons.
+    is_waiting: bool,
+    /// Approve, Approve Some… and Reject, signed: `(title, action id, value)`.
+    decisions: Vec<(&'static str, &'static str, String)>,
+    /// The case the run is on.
+    case_id: Uuid,
+    /// The approval on the case in OneUptime.
+    case_url: String,
+}
+
+impl PlaybookApprovalMessage {
+    /// What the message says, then its buttons: the decisions, then Open Case.
+    fn blocks(&self) -> Vec<PostBlock> {
+        let mut buttons: Vec<PostButton> = self
+            .decisions
+            .iter()
+            .map(|(title, action_id, value)| PostButton {
+                title: (*title).to_owned(),
+                action_id: (*action_id).to_owned(),
+                value: value.clone(),
+                url: None,
+                is_primary: *action_id == APPROVE,
+            })
+            .collect();
+        buttons.push(PostButton {
+            title: BUTTON_OPEN_CASE.to_owned(),
+            action_id: OPEN_CASE.to_owned(),
+            value: String::new(),
+            url: Some(self.case_url.clone()),
+            is_primary: false,
+        });
+        vec![
+            PostBlock::Markdown(self.markdown.clone()),
+            PostBlock::Buttons(buttons),
+        ]
+    }
+}
+
+/// `FeedPersonNameRule.getMemberName`: a member's name - trimmed, and none when it holds an
+/// address - else the part of their address before its last "@"; empty when neither.
+fn member_name(name: Option<&str>, email: Option<&str>) -> String {
+    let name = name.unwrap_or_default().trim_matches(is_js_space);
+    if !name.is_empty() && !name.contains('@') {
+        return name.to_owned();
+    }
+    let address = email.unwrap_or_default().trim_matches(is_js_space);
+    let Some(at) = address.rfind('@').filter(|at| *at > 0) else {
+        return String::new();
+    };
+    let local = &address[..at];
+    let local = local
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(local)
+        .trim_matches(is_js_space);
+    if local.contains('@') {
+        String::new()
+    } else {
+        local.to_owned()
+    }
 }
 
 /// Records Microsoft Teams / Slack app health in `GlobalConfig` using Node's exact

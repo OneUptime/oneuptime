@@ -1195,3 +1195,58 @@ async fn an_incident_declared_from_alerts_tells_of_them_once() -> TestResult {
     }
     Ok(())
 }
+
+/// A new on-call policy opens the channel its rule asks for and posts its "On-Call Policy
+/// Created" message there, after its feed says so in Node's words
+/// (`OnCallDutyPolicyService.onCreateSuccess`, `createChannelsAndInviteUsersToChannels`).
+#[tokio::test]
+async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary", "description": "Pages the payments team" }),
+            json!({}),
+        )
+        .await?;
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+           WHERE "onCallDutyPolicyId" = $1::uuid
+             AND "onCallDutyPolicyFeedEventType" = 'OnCallDutyPolicyCreated'"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("#### 📞 On-Call Policy Created:\n\n**Payments primary**:"),
+        "{said:?}"
+    );
+    assert!(said[0].contains("Pages the payments team"), "{said:?}");
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before the channel"
+    );
+
+    world.run_follow_up(&policy).await?;
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    let posts = world.sent_soon("chat.postMessage", 1).await;
+    assert!(
+        posts.iter().map(words).any(
+            |said| said.contains("On-Call Policy Created") && said.contains("Payments primary")
+        ),
+        "{posts:?}"
+    );
+    Ok(())
+}
