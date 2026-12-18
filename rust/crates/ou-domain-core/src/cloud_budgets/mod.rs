@@ -16,7 +16,8 @@
 //! - [`summaries`]: what the accounts' own summaries say, for a budget checked from them.
 //! - [`notices`]: a threshold below 100% told to the budget's people.
 //! - [`alerts`]: the alerts raised and resolved, through the alerts' own service.
-//! - [`rotation`]: where a run starts, so one cut short by its deadline is carried on.
+//! - [`ou_workers::rotation`]: where a run starts, so one cut short by its deadline is carried
+//!   on.
 //! - [`evaluator`]: the job itself.
 //! - [`commitments`]: `Cloud:EvaluateCloudCommitments`, the alerts of reserved instances,
 //!   savings plans and committed use discounts - their end, their use and their coverage.
@@ -38,7 +39,6 @@ pub mod forecast;
 pub mod hooks;
 pub mod notices;
 pub mod page;
-pub mod rotation;
 pub mod routes;
 /// The rules a filter budget and a cost group sort costs by.
 pub use ou_analytics_api::cloud_cost::rules;

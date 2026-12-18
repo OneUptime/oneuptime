@@ -7,11 +7,13 @@ use crate::criteria_types::normalize_snmp_oid;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
+use ou_network_events::device_vendor::device_vendor_text;
 use ou_network_events::mark_network_event;
 use ou_network_events::snmp_trap::snmp_trap_event_attributes;
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -33,6 +35,45 @@ pub struct TrapCandidateDevice {
     pub other_addresses: Option<String>,
     pub snmp_v3_context_name: Option<String>,
     pub snmp_engine_id: Option<String>,
+    /// The device's Vendor, as entered or discovered.
+    pub vendor: Option<String>,
+    /// Its SNMP sysObjectID.
+    pub sys_object_id: Option<String>,
+    /// Its SNMP system description.
+    pub sys_descr: Option<String>,
+}
+
+impl TrapCandidateDevice {
+    /// Everything that says who made the device, as the syslog parsers read it: its Vendor, the
+    /// maker its sysObjectID belongs to, and its system description
+    /// (`SyslogDeviceMatcher.getVendorText`). Empty when nothing says.
+    pub fn vendor_text(&self) -> String {
+        device_vendor_text(
+            self.vendor.as_deref(),
+            self.sys_object_id.as_deref(),
+            self.sys_descr.as_deref(),
+        )
+    }
+}
+
+/// A [`TrapCandidateDevice`] from a row of the lookups below, which select the same columns.
+fn candidate_device_from_row(row: &PgRow) -> Result<TrapCandidateDevice, sqlx::Error> {
+    Ok(TrapCandidateDevice {
+        id: row.try_get("_id")?,
+        project_id: row.try_get("projectId")?,
+        name: row
+            .try_get::<Option<String>, _>("name")?
+            .unwrap_or_default(),
+        hostname: row
+            .try_get::<Option<String>, _>("hostname")?
+            .unwrap_or_default(),
+        other_addresses: row.try_get("otherAddresses")?,
+        snmp_v3_context_name: row.try_get("snmpV3ContextName")?,
+        snmp_engine_id: row.try_get("snmpEngineId")?,
+        vendor: row.try_get("vendor")?,
+        sys_object_id: row.try_get("sysObjectId")?,
+        sys_descr: row.try_get("sysDescr")?,
+    })
 }
 
 /// Devices matched in each of the 3 attribution tiers (`hostname` -> `otherAddresses` -> `dns`).
@@ -160,7 +201,7 @@ pub async fn lookup_device_tiers_by_probe_and_source(
     }
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
-                  "snmpV3ContextName", "snmpEngineId"
+                  "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
            FROM "NetworkDevice"
            WHERE "probeId" = $1
              AND "deletedAt" IS NULL
@@ -170,22 +211,10 @@ pub async fn lookup_device_tiers_by_probe_and_source(
     .fetch_all(pool)
     .await?;
 
-    let mut devices = Vec::with_capacity(rows.len());
-    for row in rows {
-        devices.push(TrapCandidateDevice {
-            id: row.try_get("_id")?,
-            project_id: row.try_get("projectId")?,
-            name: row
-                .try_get::<Option<String>, _>("name")?
-                .unwrap_or_default(),
-            hostname: row
-                .try_get::<Option<String>, _>("hostname")?
-                .unwrap_or_default(),
-            other_addresses: row.try_get("otherAddresses")?,
-            snmp_v3_context_name: row.try_get("snmpV3ContextName")?,
-            snmp_engine_id: row.try_get("snmpEngineId")?,
-        });
-    }
+    let devices = rows
+        .iter()
+        .map(candidate_device_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(classify_device_tiers(devices, &target).await)
 }
@@ -202,7 +231,7 @@ pub async fn lookup_device_tiers_by_project_and_source(
     }
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
-                  "snmpV3ContextName", "snmpEngineId"
+                  "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
            FROM "NetworkDevice"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
@@ -212,22 +241,10 @@ pub async fn lookup_device_tiers_by_project_and_source(
     .fetch_all(pool)
     .await?;
 
-    let mut devices = Vec::with_capacity(rows.len());
-    for row in rows {
-        devices.push(TrapCandidateDevice {
-            id: row.try_get("_id")?,
-            project_id: row.try_get("projectId")?,
-            name: row
-                .try_get::<Option<String>, _>("name")?
-                .unwrap_or_default(),
-            hostname: row
-                .try_get::<Option<String>, _>("hostname")?
-                .unwrap_or_default(),
-            other_addresses: row.try_get("otherAddresses")?,
-            snmp_v3_context_name: row.try_get("snmpV3ContextName")?,
-            snmp_engine_id: row.try_get("snmpEngineId")?,
-        });
-    }
+    let devices = rows
+        .iter()
+        .map(candidate_device_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(classify_device_tiers(devices, &target).await)
 }
@@ -965,6 +982,9 @@ mod tests {
             other_addresses: None,
             snmp_v3_context_name: None,
             snmp_engine_id: None,
+            vendor: None,
+            sys_object_id: None,
+            sys_descr: None,
         }
     }
 

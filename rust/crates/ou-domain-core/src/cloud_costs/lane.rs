@@ -19,6 +19,7 @@ use super::summary::{iso, summarize};
 use super::writer::{self, WriteTarget};
 use super::{aws, azure, gcp};
 use crate::cloud_budgets::costs::{is_usd, CostBasis};
+use crate::cloud_savings::bill;
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -579,6 +580,7 @@ async fn read_with_connector(
             lane.settings,
             state,
             asked.window,
+            asked.linked,
             now,
             &budget,
         )
@@ -828,6 +830,8 @@ pub async fn run_costs(
             );
         }
     }
+    // The changes made for savings, read against the bill now read.
+    bill::measure_project(&lane.deps.pool, clickhouse, project_id, now).await;
     Ok(outcome)
 }
 
@@ -907,6 +911,8 @@ mod tests {
             provider_resource_id: "/Subscriptions/S/VM".to_string(),
             tags: BTreeMap::from([("team".to_string(), "web".to_string())]),
             region: String::new(),
+            account_id: String::new(),
+            is_live: true,
         };
         let records = vec![
             CostRecord {
