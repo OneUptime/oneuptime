@@ -726,6 +726,12 @@ fn executor_deps_watching(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
             ),
+        )))
+        .with_workspace_app_source(Some(Arc::new(
+            ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+                composition.datastores.postgres.clone(),
+                |name| composition.env.get(name).map(str::to_string),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(

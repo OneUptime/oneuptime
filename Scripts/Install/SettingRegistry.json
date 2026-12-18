@@ -245,7 +245,7 @@
     {"name":"DATABASE_CONNECTION_TIMEOUT_MS","group":"datastores","type":"duration","default":"5000","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_DISABLE_JIT","group":"datastores","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS","group":"datastores","type":"duration","default":"60000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
-    {"name":"DATABASE_IDLE_SESSION_TIMEOUT_MS","group":"datastores","type":"duration","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"DATABASE_IDLE_SESSION_TIMEOUT_MS","group":"datastores","type":"duration","default":"300000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_IDLE_TIMEOUT_MS","group":"datastores","type":"duration","default":"30000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_KEEPALIVE_INITIAL_DELAY_MS","group":"datastores","type":"duration","default":"10000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_LOCK_TIMEOUT_MS","group":"datastores","type":"duration","default":"3000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
