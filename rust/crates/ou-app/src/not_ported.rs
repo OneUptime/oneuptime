@@ -155,7 +155,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/alerts/:id/feedback",
             "POST /api/data-observability/alerts/:id/lineage",
             "POST /api/data-observability/bi-connections/:id/refresh-alert",
             "POST /api/data-observability/bi-connections/:id/sync",
