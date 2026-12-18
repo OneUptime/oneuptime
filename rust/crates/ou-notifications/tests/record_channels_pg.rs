@@ -13,12 +13,13 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_db_pg::workspace_messaging::{
-    record_created_follow_up_key, WorkspaceChannelNameSource, WorkspaceEventType,
+    record_created_follow_up_key, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessaging,
     WorkspaceRecord, WorkspaceUpdateKind, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -1126,5 +1127,208 @@ async fn mattermost_and_matrix_channels_are_opened_and_posted_in() -> TestResult
     world.engine.archive_record_channels(&incident, "Bye").await;
     assert_eq!(world.calls("DELETE /api/v4/channels/").len(), 1);
     assert_eq!(world.calls("/leave").len(), 1);
+    Ok(())
+}
+
+// ------------------------------------------------ security playbook approvals
+
+/// The installation's token signing key, which approval buttons are signed under.
+const APPROVAL_SIGNING_KEY: &str =
+    "4f3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e";
+
+/// The step results of the run [`playbook_run_waiting`] makes, its second step as `second`.
+fn step_results(second: Value) -> Value {
+    json!([
+        { "stepId": "notify", "action": "Notify Case Owners", "status": "Succeeded" },
+        second,
+    ])
+}
+
+/// What the second step of [`playbook_run_waiting`]'s run proposes.
+fn proposed_targets() -> Value {
+    json!([
+        { "type": "User", "value": "alice@acme.test", "reason": "Grouped On", "state": "Proposed" },
+        { "type": "User", "value": "bob@acme.test", "reason": "Grouped On", "state": "Proposed" },
+    ])
+}
+
+/// A case of the project, SC-7, with a playbook run that waits for approval of its second step,
+/// which proposes two accounts: `(case, run, approver)`.
+async fn playbook_run_waiting(world: &World) -> TestResult<(Uuid, Uuid, Uuid)> {
+    let project = world.project;
+    let [status, priority, case, run, starter, approver] = [(); 6].map(|()| Uuid::new_v4());
+    for (user, name, email) in [
+        (starter, "Sam Starter", "sam@acme.test"),
+        (approver, "Ada Approver", "ada@acme.test"),
+    ] {
+        world
+            .execute(format!(
+                r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+                   VALUES ('{user}', 1, '{name}', '{email}', '{user}')"#
+            ))
+            .await?;
+    }
+    world
+        .execute(format!(
+            r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order", "isNewStatus")
+               VALUES ('{status}', 1, '{project}', 'New', '{status}', '#ef4444', 1, TRUE)"#
+        ))
+        .await?;
+    world
+        .execute(format!(
+            r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order")
+               VALUES ('{priority}', 1, '{project}', 'High', '{priority}', '#f97316', 2)"#
+        ))
+        .await?;
+    world
+        .execute(format!(
+            r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "title",
+                   "securityCaseStatusId", "securityCasePriorityId", "caseNumber",
+                   "caseNumberWithPrefix")
+               VALUES ('{case}', 1, '{project}', 'Credential stuffing', '{status}',
+                       '{priority}', 7, 'SC-7')"#
+        ))
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun" ("_id", "version", "projectId", "securityCaseId",
+               "playbookName", "status", "steps", "stepResults", "currentStepIndex",
+               "triggeredByUserId")
+           VALUES ($1, 1, $2, $3, 'Contain account takeover', 'Waiting for Approval', $4, $5, 1,
+                   $6)"#,
+    )
+    .bind(run)
+    .bind(project)
+    .bind(case)
+    .bind(json!([
+        { "id": "notify", "action": "Notify Case Owners", "config": {} },
+        { "id": "suspend", "action": "Suspend Okta User", "requiresApproval": true, "config": {} },
+    ]))
+    .bind(step_results(json!({
+        "stepId": "suspend", "action": "Suspend Okta User", "status": "Waiting for Approval",
+        "targets": proposed_targets(),
+    })))
+    .bind(starter)
+    .execute(&world.pool)
+    .await?;
+    Ok((case, run, approver))
+}
+
+/// A Slack message's buttons: what each says, its value and the page it opens.
+fn button_parts(message: &Value) -> Vec<(String, String, String)> {
+    message["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "actions")
+        .flat_map(|block| block["elements"].as_array().cloned().unwrap_or_default())
+        .map(|button| {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+            (
+                text(&button["text"]["text"]),
+                text(&button["value"]),
+                text(&button["url"]),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_playbook_step_s_approval_is_posted_signed_and_drawn_again_once_decided() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
+               "eventType", "workspaceType", "notificationRule")
+           VALUES ($1, 1, $2, 'Security approvals', 'Security Case', 'Slack', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(world.project)
+    .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops" }))
+    .execute(&world.pool)
+    .await?;
+    let (case, run, approver) = playbook_run_waiting(&world).await?;
+    let engine = world
+        .engine
+        .clone()
+        .with_approval_signing_key(ApprovalSigningKey::known(APPROVAL_SIGNING_KEY));
+    let (project, run_id) = (world.project.to_string(), run.to_string());
+
+    // Posted where the case's rules send approvals, saying what the step does and to whom, with
+    // the decisions signed by this installation and the case one click away.
+    let approval = PlaybookApproval {
+        project_id: project.clone(),
+        run_id: run_id.clone(),
+        step_index: 1,
+    };
+    assert_eq!(engine.post_playbook_approval(&approval).await, 1);
+    let posts = world.sent("/api/chat.postMessage");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0]["channel"], "C_OPS");
+    let said = words(&posts[0]);
+    for words in [
+        "Approval needed on",
+        "Credential stuffing",
+        "Contain account takeover",
+        "Suspend Okta User",
+        "alice@acme.test",
+        "bob@acme.test",
+        "Approve Some lets you leave some out",
+    ] {
+        assert!(said.contains(words), "{words:?} in {said}");
+    }
+    let parts = button_parts(&posts[0]);
+    let titles: Vec<&str> = parts.iter().map(|(title, ..)| title.as_str()).collect();
+    assert_eq!(titles, ["Approve", "Approve Some…", "Reject", "Open Case"]);
+    for (title, value, _) in &parts[..3] {
+        assert!(value.starts_with("spa1."), "{title}: {value}");
+    }
+    assert_eq!(
+        parts[3].2,
+        format!("https://ou.test/dashboard/{project}/security-events/cases/{case}/playbook-runs")
+    );
+    let kept: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "messageKey" FROM "WorkspaceLiveMessage" WHERE "projectId" = $1"#,
+    )
+    .bind(world.project)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(kept, [format!("SecurityPlaybookApproval:{run_id}:1")]);
+
+    // While the step waits, a refresh leaves the message as it is.
+    world.forget_calls();
+    engine.refresh_playbook_approvals(&project, &run_id).await;
+    assert!(world.sent("/api/chat.update").is_empty());
+
+    // Once it was approved and ran, every copy says who approved it and how the step went, with
+    // no decision left to make.
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun" SET "status" = 'Completed', "stepResults" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .bind(step_results(json!({
+        "stepId": "suspend", "action": "Suspend Okta User", "status": "Succeeded",
+        "completedAt": "2026-12-18T10:05:00.000Z",
+        "approval": {
+            "decision": "Approved", "decidedByUserId": approver.to_string(),
+            "decidedAt": "2026-12-18T10:00:00.000Z",
+        },
+        "targets": proposed_targets(),
+    })))
+    .execute(&world.pool)
+    .await?;
+    engine.refresh_playbook_approvals(&project, &run_id).await;
+    let updates = world.sent("/api/chat.update");
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(updates[0]["channel"], "C_OPS");
+    let said = words(&updates[0]);
+    for words in ["Approved by Ada Approver", "Done at", "Suspend Okta User"] {
+        assert!(said.contains(words), "{words:?} in {said}");
+    }
+    assert_eq!(buttons(&updates[0]), ["Open Case"]);
     Ok(())
 }

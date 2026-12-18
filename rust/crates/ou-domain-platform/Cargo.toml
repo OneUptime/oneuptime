@@ -72,6 +72,8 @@ uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+# The Bot Framework tokens the chat approval tests sign.
+aws-lc-rs.workspace = true
 ou-cache.workspace = true
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
