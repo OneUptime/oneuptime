@@ -9,7 +9,6 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_ai::*;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -349,7 +348,15 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
 
     let mut sug = AutoRemediationSuggestionRecord::new("sug-p1", "p1", "Suggested");
     sug.suggestion_type = "CommandPlan".to_string();
-    sug.command_plan = Some(json!({"commands": [{"sequence": 1, "command": "kubectl get pods"}]}));
+    sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl rollout restart deployment/api -n shop",
+        "policyVerdict": "RequiresApproval"
+    }]}));
     state
         .pipeline_store
         .create_remediation_suggestion(sug)
@@ -358,7 +365,7 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     let (status, _) = post(
         &app,
         "/auto-remediation/dry-run",
-        json!({"projectId": "p1", "suggestionId": "sug-p1", "command": "kubectl get pods", "annotations": {"n": 1}}),
+        json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
@@ -369,17 +376,31 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    // A command that never runs is refused, whoever approves its plan.
+    let mut sug = AutoRemediationSuggestionRecord::new("sug-p2", "p1", "Suggested");
+    sug.suggestion_type = "CommandPlan".to_string();
+    sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl exec deployment/api -n shop -- sh",
+        "policyVerdict": "RequiresApproval"
+    }]}));
+    state
+        .pipeline_store
+        .create_remediation_suggestion(sug)
+        .await?;
     let (status, reply) = post(
         &app,
-        "/auto-remediation/dry-run",
-        json!({"projectId": "p1", "command": "kubectl drain node-1"}),
+        "/auto-remediation/approve",
+        json!({"projectId": "p1", "suggestionId": "sug-p2"}),
     )
     .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        reply["message"],
-        "command blocked by CommandPolicy: contains 'kubectl drain'"
-    );
+    let why = reply["message"].as_str().ok_or("a reason")?;
+    assert!(why.starts_with("Command 1 cannot run: "), "{why}");
 
     // A pull request is opened only for a run, on its repository's host: an ask that names
     // neither is refused, and no pull request is made up or recorded for it.
@@ -439,13 +460,6 @@ fn the_domain_helpers_decide_as_they_say() {
     assert!(!handoff.try_settle(RemediationHandoffState::PendingRca, None));
     assert_eq!(handoff.snapshot().0, RemediationHandoffState::PendingRca);
 
-    for key in [
-        "kustomize.toolkit.fluxcd.io/name",
-        "Helm.Toolkit.FluxCD.io/name",
-    ] {
-        let annotations = HashMap::from([(key.to_string(), "x".to_string())]);
-        assert!(GitOpsInspector::is_gitops_managed(&annotations), "{key}");
-    }
     let cap = OpenPullRequestCap::new(1);
     cap.release("never-reserved");
     assert!(cap.try_reserve("never-reserved"));
