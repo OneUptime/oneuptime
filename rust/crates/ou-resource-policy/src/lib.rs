@@ -8,8 +8,12 @@
 //! byte-identical copy. It is pure, and builds wherever Rust's standard library does.
 
 pub mod core;
+mod docker;
+pub mod docker_engine;
+pub mod docker_swarm;
 pub mod host;
 pub mod policy;
+pub mod proxmox;
 pub mod types;
 
 pub use crate::core::{
