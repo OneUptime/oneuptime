@@ -434,10 +434,11 @@ async fn a_global_runners_javascript_step_runs_in_a_process_of_its_own(
     assert_eq!(threw.error_message.as_deref(), Some("no such order"));
 
     // Its HTTP is made by the Runner, through the guard a global Runner holds steps to: a
-    // private address is refused, and the step is told so in a global Runner's words.
+    // private address is refused, and the step is told so in a global Runner's words, which
+    // only the Runner's side of the channel knows.
     let refused = evaluator
         .evaluate(
-            "await axios.get('http://127.0.0.1:9/');",
+            "await axios.get('http://10.0.0.1:9/');",
             &args,
             true,
             std::time::Duration::from_secs(10),
