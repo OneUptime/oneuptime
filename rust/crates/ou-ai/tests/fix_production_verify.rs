@@ -614,9 +614,9 @@ async fn a_merged_fix_is_watched_from_its_merge_only_with_a_check_this_server_ru
         Some("AwaitingDeploy")
     );
 
-    // A regression test changes nothing production shows; a slow operation's fix is watched
-    // with a check this server does not run: neither is said to be watched.
-    for task_type in ["WriteRegressionTest", "FixPerformance", "CodeRequest"] {
+    // A regression test changes nothing production shows; an incident's fix is watched with a
+    // check this server does not run: neither is said to be watched.
+    for task_type in ["WriteRegressionTest", "FixFromIncident", "CodeRequest"] {
         let fix = h.open_fix(h.run(task_type, None, None).await?).await?;
         reads
             .record(&fix, merged(FIX_SHA), None, &mut task_types)
@@ -991,9 +991,9 @@ async fn a_fix_watched_with_a_check_this_server_does_not_run_is_left_as_it_is() 
     };
     let fix_id = h
         .merged_fix(
-            Some(h.run("FixPerformance", None, None).await?),
+            Some(h.run("FixFromIncident", None, None).await?),
             Duration::days(20),
-            Some("Performance"),
+            Some("Recurrence"),
             Some(FIX_SHA),
         )
         .await?;
