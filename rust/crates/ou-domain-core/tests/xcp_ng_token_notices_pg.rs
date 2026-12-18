@@ -196,7 +196,7 @@ async fn a_token_is_told_to_its_pools_owners_once_a_step_and_a_stopped_run_is_ta
     // Two weeks before: the Xen Orchestra connections are told of, the direct one never.
     assert_eq!(run_warn_expiring_xcp_ng_tokens(&deps, now).await?, 2);
     let two_weeks = notice_occurrence(expires_at, TokenExpiryStage::TwoWeeks);
-    let mut told = vec![pool_owner, team_member];
+    let mut told = [pool_owner, team_member];
     told.sort();
     let paris_rows = deliveries(&pool, paris).await?;
     assert_eq!(
@@ -229,7 +229,7 @@ async fn a_token_is_told_to_its_pools_owners_once_a_step_and_a_stopped_run_is_ta
     .bind(NOTICE_EVENT_TYPE)
     .fetch_all(&pool)
     .await?;
-    let mut everyone = vec![pool_owner, team_member, project_owner];
+    let mut everyone = [pool_owner, team_member, project_owner];
     everyone.sort();
     assert_eq!(
         settings,
