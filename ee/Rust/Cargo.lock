@@ -3350,6 +3350,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-security",
  "parking_lot",
+ "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
