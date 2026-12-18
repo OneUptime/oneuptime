@@ -14,7 +14,10 @@ use crate::always_ask::{
 };
 use async_trait::async_trait;
 use ou_db_pg::UserPermission;
-use ou_schema_ir::{ch_tables, find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::{
+    ch_tables, find_pg_table, is_after_create_column_kept_from_updates, pg_tables,
+    PgColumnDescriptor, PgTableDescriptor,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -829,11 +832,14 @@ fn is_column_creatable(col: &PgColumnDescriptor) -> bool {
         && !col.create_permissions().is_empty()
 }
 
-fn is_column_updatable(col: &PgColumnDescriptor) -> bool {
+/// Whether an update may set `col` of `table`: not a column only OneUptime writes, nor one it
+/// keeps once the record exists that its record's update hooks do not move the record for yet
+/// (`ou_schema_ir::AFTER_CREATE_COLUMNS_AN_UPDATE_SETS`), and one some permission may update.
+fn is_column_updatable(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
     !col.computed
         && !col.primary
         && col.server_owned != Some("always")
-        && col.server_owned != Some("after-create")
+        && !is_after_create_column_kept_from_updates(table.table_name, col)
         && !col.update_permissions().is_empty()
 }
 
@@ -1025,7 +1031,7 @@ impl McpCatalog {
                         "required": c.required,
                         "readable": is_column_readable(c),
                         "creatable": is_column_creatable(c),
-                        "updatable": is_column_updatable(c),
+                        "updatable": is_column_updatable(pg, c),
                         "secret": c.secret
                     })
                 })
@@ -1196,7 +1202,7 @@ fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> 
                 create_required.push(Value::String(col.name.to_string()));
             }
         }
-        if is_column_updatable(col) {
+        if is_column_updatable(table, col) {
             update_props.insert(col.name.to_string(), pg_column_json_schema(col));
         }
     }

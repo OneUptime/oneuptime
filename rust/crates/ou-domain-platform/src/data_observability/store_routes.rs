@@ -27,6 +27,7 @@ use crate::data_observability::read_scope::{
     assert_can_change_check, assert_can_read_table, db, iso, query, table, ReadScope,
     CHECK_NOT_FOUND,
 };
+use crate::data_observability::reconciliation_sync::sync_data_reconciliation;
 use crate::data_observability::store_settings::{StoreDesk, DATABASE_NOT_FOUND};
 use crate::data_observability::stores::{
     source_suggestions, storage_paths, store_summaries, Collector, StoreSummary,
@@ -650,6 +651,29 @@ route!(
 );
 
 route!(
+    /// `POST /data-observability/reconciliations/:id/sync`: the reconciliation's two checks and its
+    /// monitor, made or brought in step with it as the caller, then both checks run at their
+    /// stores' next collections. A trial without a card is held back from data checks.
+    sync_reconciliation,
+    DO_OPERATE,
+    |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataChecks)
+            .await?;
+        let id = call.path_id("Not found.")?;
+        let synced = sync_data_reconciliation(
+            &call.service,
+            &call.pool,
+            call.project_id,
+            id,
+            &call.props,
+            call.now,
+        )
+        .await?;
+        Ok(synced.to_json())
+    }
+);
+
+route!(
     /// `POST /data-observability/tables/freshness`: is a table fresh, named by its `schema.table`
     /// key, its name or its ID? Read-only, so the MCP server's tool answers an agent signed in
     /// with a project API key too.
@@ -971,5 +995,9 @@ pub fn routes() -> Router<SharedState> {
         .route(
             "/data-observability/data-products/{id}/sync",
             post(sync_product),
+        )
+        .route(
+            "/data-observability/reconciliations/{id}/sync",
+            post(sync_reconciliation),
         )
 }

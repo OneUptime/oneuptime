@@ -15,6 +15,9 @@ use super::incident_templates::{
 };
 use super::lifecycle::{self, TimelineStateLock};
 use super::moved_together::{self, TakenAlongBy};
+use super::state_on_update::{
+    StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
+};
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
@@ -229,6 +232,14 @@ impl Record {
             Self::Alert => WorkspaceEventType::Alert,
         };
         WorkspaceRecord::new(project_id, kind, record_id)
+    }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_STATE,
+            Self::Alert => &ALERT_STATE,
+        }
     }
 }
 
@@ -822,6 +833,12 @@ impl ModelHooks for RecordHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the record: held to its timeline's rule before
+        // anything is written.
+        self.record
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
         if self.record == Record::Incident {
             self.before_incident_update(ctx, &mut update_by).await?;
         }
@@ -894,6 +911,12 @@ impl ModelHooks for RecordHooks {
                     .await;
             }
         }
+
+        // A state the update wrote is a change of the record's state, recorded on its timeline.
+        self.record
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
 
         let affects_on_call_or_owner_rules = data.contains_key("incidentSeverityId")
             || data.contains_key("alertSeverityId")
@@ -2749,7 +2772,7 @@ fn first_state_row(record: Record, created: &PgRow, is_first: bool) -> PgRow {
 
 /// Node's `FeedApiKeyActorUtil`: a write made with an API key by no person is OneUptime's, made
 /// for the key, which it names - "API key" for one with no name.
-fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
+pub(super) fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
     if let (None, Some(api_key_id)) = (&by.user_id, &by.api_key_id) {
         let name = js::trim(by.api_key_name.as_deref().unwrap_or_default());
         let name = if name.is_empty() { "API key" } else { name };
@@ -3393,6 +3416,14 @@ impl EpisodeRecord {
         };
         WorkspaceRecord::new(project_id, kind, episode_id)
     }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_EPISODE_STATE,
+            Self::Alert => &ALERT_EPISODE_STATE,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -3717,6 +3748,12 @@ impl ModelHooks for EpisodeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the episode: held to its timeline's rule before
+        // anything is written.
+        self.episode
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
         let needs_rows = has_record_feed_update(&update_by.data)
             || update_by.data.contains_key("incidentSeverityId")
             || update_by.data.contains_key("alertSeverityId")
@@ -3753,6 +3790,12 @@ impl ModelHooks for EpisodeHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        // A state the update wrote is a change of the episode's state, recorded on its
+        // timeline, which moves its members as every change of its state does.
+        self.episode
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
         let data = &on_update.update_by.data;
         let carried_rows = on_update
             .carry_forward
