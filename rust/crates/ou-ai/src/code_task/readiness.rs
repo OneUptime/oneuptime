@@ -29,6 +29,7 @@ use axum::Router;
 use chrono::Utc;
 use ou_base_api::AuthResolver;
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_telemetry::source_maps::{max_bytes_per_resolve, ResolvedStackFrame};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -38,9 +39,12 @@ use super::gate::{CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_D
 use super::host::RepositoryReaders;
 use super::runners::{Decision, KeptOffReason, RepositoryRunnerFacts, RunnerChoice, RunnerStatus};
 use super::source_links::{read_repository, ReadRepository};
-use super::stack_repository::{candidate_paths, repository_of};
+use super::stack_repository::{
+    candidate_paths, candidate_paths_of_frames, merge_candidate_paths, repository_of,
+};
 use super::{answer, body_of, resolve, AUTHENTICATION_REQUIRED_MESSAGE};
 use crate::billing::{AiBilling, AutoRechargeState};
+use crate::stack_frame_enricher::{enrich, EnrichInput};
 use crate::store::{
     provider_for_metered_agent_path, LlmProviderStore, ProjectAiRow, ProjectAiStore,
 };
@@ -426,16 +430,14 @@ impl CodeFixReadiness {
     }
 
     /// The exception's readiness (`TelemetryExceptionService.getAIFixReadiness`), for an
-    /// exception of `project_id` its reader read: a provider, the repository its
-    /// `stack_trace` and its service (`primary_entity_id`) resolve to, and the Runner that
-    /// repository works on.
+    /// exception of `project_id` its reader read: a provider, the repository its `trace` and
+    /// its service resolve to, and the Runner that repository works on.
     pub async fn exception_readiness(
         &self,
         project_id: Uuid,
-        stack_trace: Option<&str>,
-        primary_entity_id: Option<Uuid>,
+        trace: ExceptionTrace<'_>,
     ) -> Result<Readiness, DbError> {
-        self.exception_readiness_and_repository(project_id, stack_trace, primary_entity_id)
+        self.exception_readiness_and_repository(project_id, trace)
             .await
             .map(|(readiness, _)| readiness)
     }
@@ -445,16 +447,15 @@ impl CodeFixReadiness {
     pub async fn exception_readiness_and_repository(
         &self,
         project_id: Uuid,
-        stack_trace: Option<&str>,
-        primary_entity_id: Option<Uuid>,
+        trace: ExceptionTrace<'_>,
     ) -> Result<(Readiness, Option<Uuid>), DbError> {
         let llm = self.llm_provider_check(project_id).await?;
-        let service_name = match primary_entity_id {
+        let service_name = match trace.service_id {
             Some(service_id) => self.service_name(service_id).await?,
             None => None,
         };
         let (repository_check, repository) = match self
-            .resolve_repository(project_id, stack_trace, service_name.as_deref())
+            .resolve_repository(project_id, &trace, service_name.as_deref())
             .await
         {
             Ok(resolved) => resolved,
@@ -666,12 +667,12 @@ impl CodeFixReadiness {
     async fn resolve_repository(
         &self,
         project_id: Uuid,
-        stack_trace: Option<&str>,
+        trace: &ExceptionTrace<'_>,
         service_name: Option<&str>,
     ) -> Result<(ReadinessCheck, Option<(Uuid, RepositoryRunnerFacts)>), DbError> {
         let resolvable = self.resolvable_repositories(project_id).await?;
         let (found, is_unread) = self
-            .repository_of_trace(project_id, stack_trace, &resolvable)
+            .repository_of_trace(project_id, trace, &resolvable)
             .await?;
         let by_trace = found
             .and_then(|id| resolvable.iter().find(|repository| repository.id == id))
@@ -707,15 +708,24 @@ impl CodeFixReadiness {
     }
 
     /// The one of `resolvable` the files a stack trace names are in, on its main branch; and
-    /// whether some repository's files could not be looked through for them.
+    /// whether some repository's files could not be looked through for them. A minified
+    /// trace's files are first those its release's source maps name (`enrichStackTrace`),
+    /// then those it reported.
     async fn repository_of_trace(
         &self,
         project_id: Uuid,
-        stack_trace: Option<&str>,
+        trace: &ExceptionTrace<'_>,
         resolvable: &[ResolvableRepository],
     ) -> Result<(Option<Uuid>, bool), DbError> {
-        let candidates = candidate_paths(stack_trace.unwrap_or_default());
-        if candidates.is_empty() || resolvable.is_empty() {
+        if resolvable.is_empty() {
+            return Ok((None, false));
+        }
+        let reported = candidate_paths(trace.stack_trace.unwrap_or_default());
+        let candidates = match self.resolved_frames(project_id, trace).await {
+            Some(frames) => merge_candidate_paths(&candidate_paths_of_frames(&frames), &reported),
+            None => reported,
+        };
+        if candidates.is_empty() {
             return Ok((None, false));
         }
         let Some(readers) = self.readers.as_ref() else {
@@ -755,6 +765,34 @@ impl CodeFixReadiness {
         Ok((found, read.len() < asked))
     }
 
+    /// `trace`'s frames resolved through the source maps uploaded for its release: none when it
+    /// names no service or release, or when none of its frames resolves.
+    async fn resolved_frames(
+        &self,
+        project_id: Uuid,
+        trace: &ExceptionTrace<'_>,
+    ) -> Option<Vec<ResolvedStackFrame>> {
+        let stack_trace = trace.stack_trace.filter(|trace| !trace.is_empty())?;
+        let service_id = trace.service_id?.to_string();
+        if trace.last_seen_in_release.is_none() && trace.first_seen_in_release.is_none() {
+            return None;
+        }
+        let told = enrich(
+            Some(&self.pool),
+            EnrichInput {
+                project_id,
+                service_id: Some(&service_id),
+                service_version: trace.last_seen_in_release,
+                fallback_service_version: trace.first_seen_in_release,
+                stack_trace,
+                include_snippets: false,
+            },
+            max_bytes_per_resolve(),
+        )
+        .await;
+        told.is_resolved().then_some(told.frames)
+    }
+
     /// `CodeRepositoryService.getResolvableRepositories`: every repository of the project AI
     /// can work in - one whose GitHub installation the project owns, or whose connection is
     /// the project's and was not refused - by id.
@@ -780,12 +818,12 @@ impl CodeFixReadiness {
     pub(crate) async fn resolve_for_run(
         &self,
         project_id: Uuid,
-        stack_trace: Option<&str>,
+        trace: ExceptionTrace<'_>,
         service_name: Option<&str>,
         allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
     ) -> Result<Option<Uuid>, DbError> {
         Ok(self
-            .resolve_for_run_with_evidence(project_id, stack_trace, service_name, allowance)
+            .resolve_for_run_with_evidence(project_id, trace, service_name, allowance)
             .await?
             .map(|resolved| resolved.id))
     }
@@ -794,7 +832,7 @@ impl CodeFixReadiness {
     pub(crate) async fn resolve_for_run_with_evidence(
         &self,
         project_id: Uuid,
-        stack_trace: Option<&str>,
+        trace: ExceptionTrace<'_>,
         service_name: Option<&str>,
         allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
     ) -> Result<Option<NamedResolution>, DbError> {
@@ -806,7 +844,7 @@ impl CodeFixReadiness {
             return Ok(None);
         }
         let (found, _) = self
-            .repository_of_trace(project_id, stack_trace, &resolvable)
+            .repository_of_trace(project_id, &trace, &resolvable)
             .await?;
         let by_trace =
             found.and_then(|id| resolvable.iter().find(|repository| repository.id == id));
@@ -850,6 +888,30 @@ impl CodeFixReadiness {
         })
         .transpose()
         .map_err(failed)
+    }
+}
+
+/// An exception's stack trace, with what resolves a minified one through its source maps: the
+/// service it is of and the releases it was last and first seen in
+/// (`resolveRepositoryForException`'s `serviceId`, `serviceVersion` and `fallbackServiceVersion`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExceptionTrace<'a> {
+    /// The trace, as it was reported.
+    pub stack_trace: Option<&'a str>,
+    /// The service (or host, or cluster) it is of.
+    pub service_id: Option<Uuid>,
+    /// The release it was last seen in, and the one it was first seen in.
+    pub last_seen_in_release: Option<&'a str>,
+    pub first_seen_in_release: Option<&'a str>,
+}
+
+impl<'a> ExceptionTrace<'a> {
+    /// A trace looked up as it was reported, with no release to resolve it in.
+    pub fn reported(stack_trace: Option<&'a str>) -> Self {
+        Self {
+            stack_trace,
+            ..Self::default()
+        }
     }
 }
 

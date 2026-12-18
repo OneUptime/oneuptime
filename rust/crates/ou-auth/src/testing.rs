@@ -472,6 +472,12 @@ impl IdentityStore for TwinStore {
         self.ready().await?.can_send_email_publicly().await
     }
 
+    async fn instance_saml_signing_key(
+        &self,
+    ) -> Result<Option<crate::saml::SamlSigningKey>, AuthError> {
+        self.ready().await?.instance_saml_signing_key().await
+    }
+
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
         if self.is_postgres_down(&self.is_config_down) {
             return Ok(false);
