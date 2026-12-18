@@ -1,6 +1,9 @@
 //! OneUptime Notification Delivery Engine, Channel Transports, Rules, and Routers (`ou-notifications`).
 
 pub mod account_mailer;
+pub mod aws_credential_process;
+pub mod aws_credentials;
+pub mod aws_shared_config;
 pub mod aws_sts;
 pub mod blocked_projects;
 pub mod chat_members;
@@ -28,6 +31,7 @@ pub mod push_support;
 pub mod router;
 pub mod rules;
 pub mod sending_health;
+pub mod server_aws_identity;
 pub mod slack;
 pub mod smpp_snpp;
 pub mod smtp_egress;
