@@ -21,6 +21,10 @@ use crate::js;
 use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use crate::private_user_invitations::{
+    InvitationCarry, InvitationDecision, PrivateUserInvitation, PrivateUserInvitationsRelay,
+    PrivateUserResource,
+};
 use crate::record_entries::RecordFeeds;
 use crate::record_follow_up;
 use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
@@ -35,8 +39,9 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
-    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
+    DeleteBy, FailedStatement, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference,
+    UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_tz::Tz;
@@ -4835,6 +4840,15 @@ impl PrivateUserTableKind {
         matches!(self, Self::StatusPage)
     }
 
+    /// The resource as the invitations name it.
+    const fn invited_to(self) -> PrivateUserResource {
+        match self {
+            Self::StatusPage => PrivateUserResource::StatusPage,
+            Self::Dashboard => PrivateUserResource::Dashboard,
+            Self::Form => PrivateUserResource::Form,
+        }
+    }
+
     const fn already_invited_message(self) -> &'static str {
         match self {
             Self::StatusPage => "This user is already invited to this status page.",
@@ -4860,14 +4874,66 @@ struct PrivateUserUpdateCarry {
 ///   `resetPasswordExpires` (+1 day).
 /// - Clears reset/magic tokens when email or password changes, and revokes active
 ///   private sessions on password change or user deletion.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PrivateUserHooks {
     kind: PrivateUserTableKind,
+    invitations: PrivateUserInvitationsRelay,
 }
 
 impl PrivateUserHooks {
-    pub const fn new(kind: PrivateUserTableKind) -> Self {
-        Self { kind }
+    pub fn new(kind: PrivateUserTableKind) -> Self {
+        Self {
+            kind,
+            invitations: PrivateUserInvitationsRelay::default(),
+        }
+    }
+
+    /// The same, the invitation a new private user is emailed counted and sent through
+    /// `invitations` once the app fills it (`PrivateUserServiceBase`).
+    pub fn with_invitations(mut self, invitations: PrivateUserInvitationsRelay) -> Self {
+        self.invitations = invitations;
+        self
+    }
+
+    /// The project and the single-sign-on rule of the resource `parent_id`, as the invitation
+    /// reads them; `None` for a resource that is gone.
+    async fn invitation_resource(
+        &self,
+        ctx: HookContext<'_>,
+        parent_id: &str,
+    ) -> Result<Option<(String, bool)>, DbError> {
+        let Some(parent_table) = find_table(self.kind.parent_table()) else {
+            return Ok(None);
+        };
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(parent_id.to_string()));
+        let mut select = Map::new();
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("requireSsoForLogin".to_string(), Value::Bool(true));
+        let row = ctx
+            .service
+            .find_by(
+                parent_table,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next();
+        Ok(row.and_then(|row| {
+            let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+            let require_sso = row
+                .get("requireSsoForLogin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((project_id, require_sso))
+        }))
     }
 
     async fn revoke_sessions_for_users(
@@ -4958,7 +5024,7 @@ impl ModelHooks for PrivateUserHooks {
 
     async fn on_create_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
         if self.kind.has_password_column() {
@@ -4968,7 +5034,65 @@ impl ModelHooks for PrivateUserHooks {
                 .data
                 .insert("hasPassword".to_string(), Value::Bool(has_pw));
         }
+
+        // The invitation the create emails, counted in the resource's project before anything
+        // is written (`assertTeamMaySend`, #10179): none for a user single sign-on adds, or of a
+        // resource that takes only single sign-on.
+        let Some(invitations) = self.invitations.get() else {
+            return Ok(());
+        };
+        let data = &on_create.create_by.data;
+        let is_sso = data
+            .get("isSsoUser")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let email = extract_str(data.get("email")).map(|email| email.trim().to_string());
+        let (id_key, _, _) = self.kind.parent_keys();
+        let parent_id = data.get(id_key).and_then(ou_db_pg::relation_id::read);
+        let (Some(email), Some(parent_id), false) = (email, parent_id, is_sso) else {
+            return Ok(());
+        };
+        if email.is_empty() {
+            return Ok(());
+        }
+        let Some((project_id, false)) = self.invitation_resource(ctx, &parent_id).await? else {
+            return Ok(());
+        };
+        let decision = invitations
+            .decide(self.kind.invited_to(), &project_id, &parent_id, &email)
+            .await?;
+        on_create.carry_forward = CarryForward::new(InvitationCarry {
+            decision: Some(decision),
+            resource_id: parent_id,
+            is_sending: false,
+        });
         Ok(())
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        // A create that failed before its invitation went out gives its count back.
+        let Some(on_create) = on_create else {
+            return;
+        };
+        let Some(carry) = on_create.carry_forward.take::<InvitationCarry>() else {
+            return;
+        };
+        if carry.is_sending {
+            return;
+        }
+        if let (Some(InvitationDecision::Send(count)), Some(invitations)) =
+            (carry.decision, self.invitations.get())
+        {
+            invitations
+                .give_back(self.kind.invited_to(), &carry.resource_id, count)
+                .await;
+        }
     }
 
     async fn on_create_success(
@@ -4977,6 +5101,18 @@ impl ModelHooks for PrivateUserHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
+        // From here on the invitation may have gone out (`onCreateError`).
+        let mut sends_invitation = false;
+        if let Some(carry) = on_create.carry_forward.get_mut::<InvitationCarry>() {
+            carry.is_sending = true;
+            match carry.decision {
+                // Emailed for this status page within the window (#10259): the user is kept,
+                // with no link minted and no invitation sent.
+                Some(InvitationDecision::AlreadySent) => return Ok(created),
+                Some(InvitationDecision::Send(_)) => sends_invitation = true,
+                None => {}
+            }
+        }
         let is_sso = created
             .get("isSsoUser")
             .and_then(Value::as_bool)
@@ -5013,7 +5149,7 @@ impl ModelHooks for PrivateUserHooks {
         let mut require_sso = false;
         if let Some(parent_table) = find_table(self.kind.parent_table()) {
             let mut pq = Map::new();
-            pq.insert("_id".to_string(), Value::String(parent_id));
+            pq.insert("_id".to_string(), Value::String(parent_id.clone()));
             let mut psel = Map::new();
             psel.insert("requireSsoForLogin".to_string(), Value::Bool(true));
             if let Some(parent_row) = ctx
@@ -5075,6 +5211,22 @@ impl ModelHooks for PrivateUserHooks {
                     "resetPasswordExpires".to_string(),
                     Value::String(expires_iso),
                 );
+                // The invitation, with the link's token, which only the email ever holds.
+                let email = extract_str(created.get("email"))
+                    .or_else(|| extract_str(on_create.create_by.data.get("email")))
+                    .map(|email| email.trim().to_string());
+                if let (true, Some(invitations), Some(email)) =
+                    (sends_invitation, self.invitations.get(), email)
+                {
+                    let invitations = Arc::clone(invitations);
+                    let invitation = PrivateUserInvitation {
+                        kind: self.kind.invited_to(),
+                        resource_id: parent_id.clone(),
+                        email,
+                        token: raw_token,
+                    };
+                    tokio::spawn(async move { invitations.send(invitation).await });
+                }
             }
         }
 

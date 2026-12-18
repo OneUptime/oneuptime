@@ -436,8 +436,13 @@ by the operator:
   `postgresOperator.cnpg.dataDurability: preferred` to keep taking writes while
   standbys are missing, on fewer copies, instead of waiting for them.
 - **Read scaling** — send read-only/reporting traffic to the
-  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app uses
-  the `-rw` (primary) service.
+  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app
+  writes to the `-rw` (primary) service. With more than one instance, the chart
+  also points it at `-ro` (`DATABASE_READ_REPLICA_HOST`; set
+  `postgresOperator.cnpg.readReplica.enabled: false` to keep every read on the
+  primary): the API's counts, and the pages of timelines, feeds and logs, are
+  read there while the replica is at most a second behind and no write of the
+  last 5 seconds could be missed.
 
 Inspect cluster and replication status:
 
