@@ -5,6 +5,7 @@
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
+use crate::heap_future::boxed;
 use crate::hooks::{
     id_query, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks,
     OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
@@ -4040,7 +4041,7 @@ impl PgService {
     ) -> Result<CreateResult, DbError> {
         let mut create_by = CreateBy::new(raw_data, props.clone());
         create_by.fields_left_out = initial_fields_left_out;
-        self.create_with(table, create_by).await
+        boxed(|| self.create_with(table, create_by)).await
     }
 
     /// Node's `create`: `create`, as a `CreateBy` asks it, with the table's hooks run where
@@ -4057,9 +4058,9 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement)
-            .await;
+        let result =
+            boxed(|| self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement))
+                .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_create_error(ctx, error, handed_back.as_mut(), statement)
@@ -4084,9 +4085,8 @@ impl PgService {
     ) -> Result<Option<PgRow>, DbError> {
         let mut read_as = InteractionProps::root();
         read_as.ignore_hooks = true;
-        let Some(persisted) = self
-            .find_one_by_id(table, record_id, None, &read_as)
-            .await?
+        let Some(persisted) =
+            boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
         else {
             return Ok(None);
         };
@@ -4102,15 +4102,19 @@ impl PgService {
         let record_id_text = record_id.to_string();
         let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
-        self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
-            .await;
-        self.emit_audit(
-            table,
-            DatabaseRequestType::Create,
-            &record_id_text,
-            tenant_id.clone(),
-            &props,
-        )
+        boxed(|| {
+            self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
+        })
+        .await;
+        boxed(|| {
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id.clone(),
+                &props,
+            )
+        })
         .await;
         let mut announced = persisted;
         if let Some(hooks) = hooks {
@@ -4120,33 +4124,39 @@ impl PgService {
             {
                 Ok(record) => announced = record,
                 Err(error) => {
-                    self.emit_realtime(
-                        table,
-                        DatabaseRequestType::Create,
-                        &record_id_text,
-                        tenant_id,
-                    )
+                    boxed(|| {
+                        self.emit_realtime(
+                            table,
+                            DatabaseRequestType::Create,
+                            &record_id_text,
+                            tenant_id,
+                        )
+                    })
                     .await;
                     return Err(error);
                 }
             }
         }
-        self.emit_workflow_with_meta(
-            table,
-            (DatabaseRequestType::Create, table.workflow_create),
-            &record_id_text,
-            tenant_id.clone(),
-            &announced,
-            WorkflowUpdateMeta::default(),
-        )
+        boxed(|| {
+            self.emit_workflow_with_meta(
+                table,
+                (DatabaseRequestType::Create, table.workflow_create),
+                &record_id_text,
+                tenant_id.clone(),
+                &announced,
+                WorkflowUpdateMeta::default(),
+            )
+        })
         .await;
         drop(_creating_guard);
-        self.emit_realtime(
-            table,
-            DatabaseRequestType::Create,
-            &record_id_text,
-            tenant_id,
-        )
+        boxed(|| {
+            self.emit_realtime(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id,
+            )
+        })
         .await;
         Ok(Some(announced))
     }
@@ -4221,20 +4231,17 @@ impl PgService {
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
         // private record only through its owners, and under a parent its creator may read.
-        let parent = self
-            .check_created_under_private_parent(table, &create_by, None)
-            .await?;
-        let parents = self
-            .check_create_parents(table, &create_by.data, &create_by.props, None)
-            .await?;
+        let parent =
+            boxed(|| self.check_created_under_private_parent(table, &create_by, None)).await?;
+        let parents =
+            boxed(|| self.check_create_parents(table, &create_by.data, &create_by.props, None))
+                .await?;
         // Node's checkNamedLists: the records it names are ones its creator may read.
-        let named = self
-            .check_records_named_by_create(table, &create_by, None)
-            .await?;
+        let named = boxed(|| self.check_records_named_by_create(table, &create_by, None)).await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
-            project_references::check_create(ctx, hooks, &mut create_by).await?;
+            boxed(|| project_references::check_create(ctx, hooks, &mut create_by)).await?;
         }
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
@@ -4242,10 +4249,14 @@ impl PgService {
                 refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 // And after them, when they named another parent, or other records.
-                self.check_created_under_private_parent(table, &on_create.create_by, parent)
-                    .await?;
-                self.check_records_named_by_create(table, &on_create.create_by, Some(&named))
-                    .await?;
+                boxed(|| {
+                    self.check_created_under_private_parent(table, &on_create.create_by, parent)
+                })
+                .await?;
+                boxed(|| {
+                    self.check_records_named_by_create(table, &on_create.create_by, Some(&named))
+                })
+                .await?;
                 on_create
             }
             None => {
@@ -4254,27 +4265,33 @@ impl PgService {
             }
         };
         // Under the parent the hooks left it with, or under none. See the helper.
-        self.check_create_parents(
-            table,
-            &on_create.create_by.data,
-            &on_create.create_by.props,
-            Some(&parents),
-        )
+        boxed(|| {
+            self.check_create_parents(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+                Some(&parents),
+            )
+        })
         .await?;
         // Node's checkNamedPrivateRecords and checkCreateScope, on the record as it will be
         // saved.
-        self.check_named_private_records(
-            table,
-            &on_create.create_by.data,
-            &on_create.create_by.props,
-        )
+        boxed(|| {
+            self.check_named_private_records(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+            )
+        })
         .await?;
-        self.check_create_scope_of(
-            table,
-            &on_create.create_by.data,
-            &on_create.create_by.props,
-            None,
-        )
+        boxed(|| {
+            self.check_create_scope_of(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+                None,
+            )
+        })
         .await?;
         let data = &mut on_create.create_by.data;
 
@@ -4307,8 +4324,8 @@ impl PgService {
                     }
                     let mut root = InteractionProps::root();
                     root.ignore_hooks = true;
-                    let found = self
-                        .find_by(
+                    let found = boxed(|| {
+                        self.find_by(
                             table,
                             scope_query,
                             Some(&sib_select),
@@ -4318,7 +4335,8 @@ impl PgService {
                             &root,
                             false,
                         )
-                        .await?;
+                    })
+                    .await?;
                     let siblings: Vec<crate::list_order::ListOrderItem> = found
                         .rows
                         .iter()
@@ -4415,12 +4433,14 @@ impl PgService {
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1).
         if !on_create.create_by.props.ignore_hooks {
-            self.check_unique_constraints_for_row(
-                table,
-                &on_create.create_by.data,
-                &on_create.create_by.props,
-                None,
-            )
+            boxed(|| {
+                self.check_unique_constraints_for_row(
+                    table,
+                    &on_create.create_by.data,
+                    &on_create.create_by.props,
+                    None,
+                )
+            })
             .await?;
         }
 
@@ -4489,37 +4509,55 @@ impl PgService {
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
         // Best-effort ShownImages + PublishedImages (`#14421` Finding 7) and
         // ProjectUsageChanged on first product record (`#14486` Finding 8).
-        self.after_create_media_and_usage(table, record_id_uuid, &persisted, tenant_id.as_deref())
-            .await;
-        self.emit_audit(
-            table,
-            DatabaseRequestType::Create,
-            &record_id,
-            tenant_id.clone(),
-            &props,
-        )
+        boxed(|| {
+            self.after_create_media_and_usage(
+                table,
+                record_id_uuid,
+                &persisted,
+                tenant_id.as_deref(),
+            )
+        })
+        .await;
+        boxed(|| {
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Create,
+                &record_id,
+                tenant_id.clone(),
+                &props,
+            )
+        })
         .await;
         if let Some(hooks) = hooks {
             match hooks.on_create_success(ctx, on_create, persisted).await {
                 Ok(record) => persisted = record,
                 Err(error) => {
-                    self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
-                        .await;
+                    boxed(|| {
+                        self.emit_realtime(
+                            table,
+                            DatabaseRequestType::Create,
+                            &record_id,
+                            tenant_id,
+                        )
+                    })
+                    .await;
                     return Err(error);
                 }
             }
         }
-        self.emit_workflow_with_meta(
-            table,
-            (DatabaseRequestType::Create, table.workflow_create),
-            &record_id,
-            tenant_id.clone(),
-            &persisted,
-            WorkflowUpdateMeta::default(),
-        )
+        boxed(|| {
+            self.emit_workflow_with_meta(
+                table,
+                (DatabaseRequestType::Create, table.workflow_create),
+                &record_id,
+                tenant_id.clone(),
+                &persisted,
+                WorkflowUpdateMeta::default(),
+            )
+        })
         .await;
         drop(_creating_guard);
-        self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
+        boxed(|| self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id))
             .await;
 
         Ok(CreateResult {
@@ -4583,7 +4621,7 @@ impl PgService {
         find_by.skip = skip;
         find_by.limit = limit;
         find_by.include_deleted = include_deleted;
-        self.find_with(table, find_by).await
+        boxed(|| self.find_with(table, find_by)).await
     }
 
     /// Node's `findBy`: `find_by`, as a `FindBy` asks it, with the table's hooks run where
@@ -4598,7 +4636,7 @@ impl PgService {
             service: self,
             table,
         };
-        let result = self.find_pipeline(ctx, hooks, find_by).await;
+        let result = boxed(|| self.find_pipeline(ctx, hooks, find_by)).await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks.on_find_error(ctx, error).await;
         }
@@ -5007,12 +5045,14 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountResult, DbError> {
-        self.count_with(
-            table,
-            CountBy::new(query, props.clone()),
-            up_to,
-            include_deleted,
-        )
+        boxed(|| {
+            self.count_with(
+                table,
+                CountBy::new(query, props.clone()),
+                up_to,
+                include_deleted,
+            )
+        })
         .await
     }
 
@@ -5392,7 +5432,7 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let mut update_by = UpdateBy::by_id(id, raw_data, props.clone());
         update_by.list_changes = list_changes;
-        self.update_by(table, update_by).await
+        boxed(|| self.update_by(table, update_by)).await
     }
 
     /// Node's `updateOneBy`: a conditional update of the first row `query` names - its equality
@@ -5409,7 +5449,7 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let mut update_by = UpdateBy::new(query, data, props.clone());
         update_by.limit = 1;
-        self.update_by(table, update_by).await
+        boxed(|| self.update_by(table, update_by)).await
     }
 
     /// Node's `updateBy`: updates the rows an `UpdateBy` names, each by its id, with the
@@ -5427,9 +5467,9 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement)
-            .await;
+        let result =
+            boxed(|| self.update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement))
+                .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_update_error(ctx, error, handed_back.as_mut(), statement)
@@ -5489,26 +5529,25 @@ impl PgService {
             )?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
-            self.check_moved_private_parent(table, &update_by, &pre_query.branches)
+            boxed(|| self.check_moved_private_parent(table, &update_by, &pre_query.branches))
                 .await?;
             // And only to a parent its editor may read; and a change of the labels a record carries
             // leaves it within its editor's permission to change it (UpdateScopePermission).
-            let parents = self
-                .check_update_parents(table, &update_by, &pre_query.branches, &[])
-                .await?;
-            let labels = self
-                .check_update_label_scope(table, &update_by, &pre_query.branches, None)
-                .await?;
+            let parents =
+                boxed(|| self.check_update_parents(table, &update_by, &pre_query.branches, &[]))
+                    .await?;
+            let labels = boxed(|| {
+                self.check_update_label_scope(table, &update_by, &pre_query.branches, None)
+            })
+            .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
-            self.check_owned_update(table, &update_by.data, &update_by.props)
-                .await?;
+            boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
             // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
             // write, and for none when there are none.
             if !writes_any_row(&update_by.props) {
                 let page = (update_by.skip, update_by.limit);
                 let branches = narrowed(pre_query.branches, &update_by.narrowed_by);
-                let ids = self
-                    .read_ids(table, &branches, &update_by.props, page, false)
+                let ids = boxed(|| self.read_ids(table, &branches, &update_by.props, page, false))
                     .await?;
                 if ids.is_empty() {
                     return Ok(0);
@@ -5520,12 +5559,11 @@ impl PgService {
             }
             // Node's checkUpdateNamedRecords: the records it names that a row it writes does not
             // name yet are ones its editor may read.
-            let named = self
-                .check_records_named_by_update(table, &update_by, None)
-                .await?;
+            let named =
+                boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
             normalize_bytea_base64_for_hooks(table, &mut update_by.data);
             // The records the update names are the project's, before the table's own hook.
-            project_references::check_update(ctx, hooks, &mut update_by).await?;
+            boxed(|| project_references::check_update(ctx, hooks, &mut update_by)).await?;
             let on_update = match hooks {
                 Some(hooks) => handed_back.insert(hooks.on_before_update(ctx, update_by).await?),
                 None => handed_back.insert(OnUpdate::new(update_by)),
@@ -5539,17 +5577,17 @@ impl PgService {
                 &update_by.data,
                 &update_by.props,
             )?;
-            self.check_owned_update(table, &update_by.data, &update_by.props)
-                .await?;
+            boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
             // And what the hooks changed of either (checkUpdateParentsAfterHooks,
             // checkUpdateNamedRecordsAfterHooks).
-            self.check_update_parents(table, update_by, &checked.branches, &parents)
+            boxed(|| self.check_update_parents(table, update_by, &checked.branches, &parents))
                 .await?;
-            self.check_update_label_scope(table, update_by, &checked.branches, Some(&labels))
-                .await?;
+            boxed(|| {
+                self.check_update_label_scope(table, update_by, &checked.branches, Some(&labels))
+            })
+            .await?;
             // And the records the hooks named besides.
-            self.check_records_named_by_update(table, update_by, named.as_ref())
-                .await?;
+            boxed(|| self.check_records_named_by_update(table, update_by, named.as_ref())).await?;
             (on_update, checked)
         } else {
             let checked = self.config.rbac.check_update_permission(
@@ -5560,19 +5598,15 @@ impl PgService {
             )?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
-            self.check_moved_private_parent(table, &update_by, &checked.branches)
-                .await?;
+            boxed(|| self.check_moved_private_parent(table, &update_by, &checked.branches)).await?;
             // And only to a parent its editor may read; and a change of the labels a record carries
             // leaves it within its editor's permission to change it (UpdateScopePermission).
-            self.check_update_parents(table, &update_by, &checked.branches, &[])
-                .await?;
-            self.check_update_label_scope(table, &update_by, &checked.branches, None)
+            boxed(|| self.check_update_parents(table, &update_by, &checked.branches, &[])).await?;
+            boxed(|| self.check_update_label_scope(table, &update_by, &checked.branches, None))
                 .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
-            self.check_owned_update(table, &update_by.data, &update_by.props)
-                .await?;
-            self.check_records_named_by_update(table, &update_by, None)
-                .await?;
+            boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
+            boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
         on_update.update_by.data = checked.data;
@@ -5606,9 +5640,8 @@ impl PgService {
         }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
-        let updated_ids = self
-            .write_update(table, &branches, &on_update.update_by, statement)
-            .await?;
+        let updated_ids =
+            boxed(|| self.write_update(table, &branches, &on_update.update_by, statement)).await?;
 
         if let Some(hooks) = hooks {
             hooks
@@ -5652,7 +5685,7 @@ impl PgService {
             Some(id) => vec![(id, branches.to_vec())],
             None => {
                 let page = (update_by.skip, update_by.limit);
-                let ids = self.read_ids(table, branches, props, page, false).await?;
+                let ids = boxed(|| self.read_ids(table, branches, props, page, false)).await?;
                 ids.into_iter()
                     .map(|id| (id, branches_of_rows(branches, &[id])))
                     .collect()
@@ -5662,17 +5695,20 @@ impl PgService {
         let track_changes = table.workflow_update && self.config.workflow_emitter.is_some();
         let update_row_ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
         if !props.ignore_hooks {
-            self.check_unique_constraints_on_update(
-                table,
-                &update_row_ids,
-                &written_scalars,
-                props,
-            )
+            boxed(|| {
+                self.check_unique_constraints_on_update(
+                    table,
+                    &update_row_ids,
+                    &written_scalars,
+                    props,
+                )
+            })
             .await?;
         }
-        let before_published = self
-            .snapshot_published_images_before_update(table, &update_row_ids, &written_scalars)
-            .await;
+        let before_published = boxed(|| {
+            self.snapshot_published_images_before_update(table, &update_row_ids, &written_scalars)
+        })
+        .await;
 
         self.config
             .replica_router
@@ -5687,14 +5723,16 @@ impl PgService {
         for (id, branches) in rows {
             let before_snapshot = if track_changes {
                 Some(
-                    self.read_update_diff_snapshot(
-                        table,
-                        id,
-                        &written_scalars,
-                        &m2m_replacements,
-                        &m2m_prop_names,
-                        update_by.list_changes.as_ref(),
-                    )
+                    boxed(|| {
+                        self.read_update_diff_snapshot(
+                            table,
+                            id,
+                            &written_scalars,
+                            &m2m_replacements,
+                            &m2m_prop_names,
+                            update_by.list_changes.as_ref(),
+                        )
+                    })
                     .await,
                 )
             } else {
@@ -5746,17 +5784,19 @@ impl PgService {
             if affected > 0 {
                 updated_ids.push(id);
                 let report = if let Some(before) = before_snapshot {
-                    self.compute_row_workflow_changes(
-                        table,
-                        id,
-                        &before,
-                        &written_scalars,
-                        &stored_patch,
-                        &m2m_replacements,
-                        &m2m_prop_names,
-                        update_by.list_changes.as_ref(),
-                        update_by.heard_only_where_watched,
-                    )
+                    boxed(|| {
+                        self.compute_row_workflow_changes(
+                            table,
+                            id,
+                            &before,
+                            &written_scalars,
+                            &stored_patch,
+                            &m2m_replacements,
+                            &m2m_prop_names,
+                            update_by.list_changes.as_ref(),
+                            update_by.heard_only_where_watched,
+                        )
+                    })
                     .await
                 } else {
                     None
@@ -5769,20 +5809,24 @@ impl PgService {
             .mark_write(props, table.table_name);
 
         if !updated_ids.is_empty() {
-            self.after_update_media(table, &updated_ids, &written_scalars, before_published)
-                .await;
+            boxed(|| {
+                self.after_update_media(table, &updated_ids, &written_scalars, before_published)
+            })
+            .await;
         }
 
         for (id, report) in row_change_reports {
             let record_id = id.to_string();
             let tenant_id = Self::event_tenant_id(table, &patch, props);
-            self.emit_audit(
-                table,
-                DatabaseRequestType::Update,
-                &record_id,
-                tenant_id.clone(),
-                props,
-            )
+            boxed(|| {
+                self.emit_audit(
+                    table,
+                    DatabaseRequestType::Update,
+                    &record_id,
+                    tenant_id.clone(),
+                    props,
+                )
+            })
             .await;
             if track_changes {
                 if let Some((changed_data, snapshot_tenant, meta)) = report {
@@ -5793,18 +5837,20 @@ impl PgService {
                             .and_then(Value::as_str)
                             .map(|s| s.to_ascii_lowercase())
                     });
-                    self.emit_workflow_with_meta(
-                        table,
-                        (DatabaseRequestType::Update, table.workflow_update),
-                        &record_id,
-                        event_tenant,
-                        &changed_data,
-                        meta,
-                    )
+                    boxed(|| {
+                        self.emit_workflow_with_meta(
+                            table,
+                            (DatabaseRequestType::Update, table.workflow_update),
+                            &record_id,
+                            event_tenant,
+                            &changed_data,
+                            meta,
+                        )
+                    })
                     .await;
                 }
             }
-            self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id)
+            boxed(|| self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id))
                 .await;
         }
         Ok(updated_ids)
@@ -5819,7 +5865,7 @@ impl PgService {
         props: &InteractionProps,
     ) -> Result<u64, DbError> {
         let delete_by = DeleteBy::by_id(id, props.clone());
-        self.delete_with(table, delete_by, hard_delete).await
+        boxed(|| self.delete_with(table, delete_by, hard_delete)).await
     }
 
     /// Node's `deleteBy`: deletes the rows a `DeleteBy` names (soft-deletes them, on a table
@@ -5830,7 +5876,7 @@ impl PgService {
         table: &'static PgTableDescriptor,
         delete_by: DeleteBy,
     ) -> Result<u64, DbError> {
-        self.delete_with(table, delete_by, false).await
+        boxed(|| self.delete_with(table, delete_by, false)).await
     }
 
     /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names outright, telling no audit
@@ -5842,7 +5888,7 @@ impl PgService {
         table: &'static PgTableDescriptor,
         delete_by: DeleteBy,
     ) -> Result<u64, DbError> {
-        self.delete_with(table, delete_by, true).await
+        boxed(|| self.delete_with(table, delete_by, true)).await
     }
 
     async fn delete_with(
@@ -5860,15 +5906,16 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
-        let result = self
-            .delete_pipeline(
+        let result = boxed(|| {
+            self.delete_pipeline(
                 ctx,
                 hooks,
                 (delete_by, hard_delete),
                 &mut handed_back,
                 &mut statement,
             )
-            .await;
+        })
+        .await;
         if let (Err(error), Some(hooks)) = (&result, hooks) {
             hooks
                 .on_delete_error(ctx, error, handed_back.as_mut(), statement)

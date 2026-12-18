@@ -11,6 +11,7 @@ pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod encrypted_json;
 pub mod grant_ceiling;
+pub mod heap_future;
 pub mod hooks;
 pub mod instance_change_events;
 mod kept_columns;
