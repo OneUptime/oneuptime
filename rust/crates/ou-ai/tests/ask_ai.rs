@@ -522,9 +522,28 @@ impl Fixture {
     }
 
     /// The project's statuses and severities a new monitor's criteria name, as a project's
-    /// first ones are: the operational and offline statuses, and a live severity of each kind.
+    /// first ones are: the operational and offline statuses, and a live severity of each kind;
+    /// and its people on its team, as members of a project are.
     async fn seed_monitor_statuses(&self) -> Result<(Uuid, Uuid, Uuid), Failure> {
         let id = |prefix: &str| format!("{prefix}-{}", Uuid::new_v4().simple());
+        let team: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Team" (version, "projectId", name, slug) VALUES (1, $1, 'Team', $2) RETURNING "_id""#,
+        )
+        .bind(self.project)
+        .bind(id("team"))
+        .fetch_one(&self.pool)
+        .await?;
+        for user in [self.asker, self.colleague] {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                   VALUES (1, $1, $2, $3, TRUE)"#,
+            )
+            .bind(self.project)
+            .bind(team)
+            .bind(user)
+            .execute(&self.pool)
+            .await?;
+        }
         let operational: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", "isOfflineState", priority)
                VALUES (1, $1, 'Operational', $2, '#22c55e', TRUE, FALSE, 1) RETURNING "_id""#,

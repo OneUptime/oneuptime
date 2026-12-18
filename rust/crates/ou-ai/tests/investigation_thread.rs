@@ -22,7 +22,8 @@ use ou_ai::store::{
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -179,6 +180,17 @@ async fn fixture(
     gate: Option<Arc<tokio::sync::Semaphore>>,
     has_provider: bool,
 ) -> Result<Fixture, Failure> {
+    fixture_with(pool, answers, gate, has_provider, false).await
+}
+
+/// The same, its records made through a service with the models' own hooks, as a server's.
+async fn fixture_with(
+    pool: PgPool,
+    answers: Vec<Option<&'static str>>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+    has_provider: bool,
+    hooked: bool,
+) -> Result<Fixture, Failure> {
     let project = seed_project(&pool, "Shop", "Payments run on pg-main.").await?;
     let other_project = seed_project(&pool, "Other", "").await?;
     let resolver = Arc::new(InMemoryAuthResolver::new(
@@ -265,9 +277,19 @@ async fn fixture(
         answers: Mutex::new(answers.into()),
         gate,
     });
+    let mut hooks = PgHookRegistry::new();
+    if hooked {
+        ou_model_hooks::register_model_hooks(
+            &mut hooks,
+            &ou_model_hooks::ModelHookDeps::new().with_postgres(pool.clone()),
+        )?;
+    }
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
     let providers = Arc::new(InMemoryAiStore::new());
     if has_provider {
@@ -794,13 +816,14 @@ async fn questions_and_decisions_are_refused_in_nodes_words() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_responder_approves_an_action_and_it_runs_as_them() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(
+    let f = fixture_with(
         pool.clone(),
         vec![
             Some("CALL:set_up_website_monitoring {\"address\":\"status.example.com\"}"),
             Some("status.example.com is monitored now."),
         ],
         None,
+        true,
         true,
     )
     .await?;
