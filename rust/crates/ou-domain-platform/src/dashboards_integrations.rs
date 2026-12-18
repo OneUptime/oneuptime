@@ -59,6 +59,8 @@ use ou_model_hooks::state_order;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
+use ou_notifications::workspace_app_outcomes;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -5028,8 +5030,18 @@ async fn exchange_slack_oauth_code(code: &str, redirect_uri: &str) -> Result<Val
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("oauth_exchange_failed");
+        // A client ID or secret Slack does not take is the app's, not this
+        // person's: no project can connect Slack until it is fixed, and
+        // OneUptime Health says so (#12944, `SlackAPI.getTokenResponseBody`).
+        if status.is_success() && is_slack_client_error(err) {
+            let _ = workspace_app_outcomes::slack_exchange(SlackExchangeOutcome::Refused(
+                err.to_owned(),
+            ));
+        }
         return Err(format!("Slack oauth.v2.access failed: {err}"));
     }
+    // Slack took the app's client ID and secret (#12944).
+    let _ = workspace_app_outcomes::slack_exchange(SlackExchangeOutcome::Exchanged);
     Ok(json_val)
 }
 

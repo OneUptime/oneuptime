@@ -27,10 +27,11 @@ pub mod watchlist;
 pub use auth_middleware::{
     sign_mcp_delegation_token, verify_mcp_delegation_token, AllowAllMcpPolicyCheck,
     ClusterKeyAuthorization, McpDelegationAuthorization, McpDelegationClaims, McpDelegationContext,
-    McpDelegationPolicyCheck, SlackAuthorization, TelemetryIngestionDisabled,
-    WhatsAppAuthorization, INSTALLATION_CLUSTER_KEY_LABEL, MCP_DELEGATION_HEADER,
-    MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS, MCP_DELEGATION_MAX_LENGTH,
-    MCP_DELEGATION_TTL_SECONDS, SLACK_MAX_REQUEST_AGE_SECONDS, SLACK_REPLAY_CACHE_PREFIX,
+    McpDelegationPolicyCheck, SlackAuthorization, SlackRequestOutcomeHook,
+    TelemetryIngestionDisabled, WhatsAppAuthorization, INSTALLATION_CLUSTER_KEY_LABEL,
+    MCP_DELEGATION_HEADER, MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS,
+    MCP_DELEGATION_MAX_LENGTH, MCP_DELEGATION_TTL_SECONDS, SLACK_MAX_REQUEST_AGE_SECONDS,
+    SLACK_REPLAY_CACHE_PREFIX,
 };
 pub use client_ip::{
     canonicalize_ip, get_embedded_ipv4, get_ipv6_network_64, get_ipv6_network_rate_limit,

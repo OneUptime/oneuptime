@@ -767,12 +767,21 @@ impl McpDelegationAuthorization {
 // 3. SlackAuthorization
 // ============================================================================
 
+/// What a Slack request's signature check says of the request
+/// (`WorkspaceAppOutcomes.slackRequest`): whether it was accepted, its
+/// `Content-Type` and its raw body. Told only of a request that is fresh and
+/// well formed - accepted, or refused because its signature does not match
+/// the signing secret - so OneUptime Health can say a wrong
+/// `SLACK_APP_SIGNING_SECRET` (#12944). It must not hold the request up.
+pub type SlackRequestOutcomeHook = Arc<dyn Fn(bool, Option<&str>, &[u8]) + Send + Sync>;
+
 /// Slack webhook signature verification + atomic replay guard middleware.
 #[derive(Clone)]
 pub struct SlackAuthorization {
     signing_secret: Option<String>,
     replay_store: Arc<dyn RateLimitStore>,
     clock: Arc<dyn Clock>,
+    outcome_hook: Option<SlackRequestOutcomeHook>,
 }
 
 /// Slack's signing secret is not printed.
@@ -798,6 +807,7 @@ impl SlackAuthorization {
                 .filter(|s| !s.is_empty()),
             replay_store,
             clock: Arc::new(SystemClock),
+            outcome_hook: None,
         }
     }
 
@@ -805,6 +815,23 @@ impl SlackAuthorization {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Tells `hook` of each request whose signature was checked: accepted, or
+    /// refused because it does not match the signing secret.
+    pub fn with_outcome_hook(mut self, hook: SlackRequestOutcomeHook) -> Self {
+        self.outcome_hook = Some(hook);
+        self
+    }
+
+    /// Tells the hook, if there is one, how a request's signature check went.
+    fn tell(&self, is_accepted: bool, headers: &HeaderMap, raw_body: &[u8]) {
+        if let Some(hook) = &self.outcome_hook {
+            let content_type = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok());
+            hook(is_accepted, content_type, raw_body);
+        }
     }
 
     /// Computes a valid `v0=<64-hex>` Slack signature over `v0:{timestamp}:{raw_body}`.
@@ -877,11 +904,16 @@ impl SlackAuthorization {
         base.extend_from_slice(&raw_body);
         let expected_bytes = hmac_sha256_bytes(secret.as_bytes(), &base);
         if !bool::from(provided.ct_eq(&expected_bytes)) {
+            // Signed, fresh and well formed, and still not this server's
+            // signing secret's: told, with the workspaces it names (#13058).
+            self.tell(false, &parts.headers, &raw_body);
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Slack Signature Verification Failed.",
             );
         }
+        // Slack's request matches the signing secret: it works (#12944).
+        self.tell(true, &parts.headers, &raw_body);
 
         let is_options_load = parts.uri.path() == "/slack/options-load"
             || parts.uri.path().ends_with("/slack/options-load");
