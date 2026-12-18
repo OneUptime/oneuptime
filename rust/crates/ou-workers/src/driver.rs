@@ -778,10 +778,13 @@ impl WorkerRuntime {
             .await;
         match renewed {
             Ok(true) => {}
-            Ok(false) | Err(_) => tracing::error!(
-                "Queue worker error on {}: could not renew lock for job {job_id}",
-                queue.as_str()
-            ),
+            Ok(false) | Err(_) => {
+                tracing::error!(
+                    "Queue worker error on {}: could not renew lock for job {job_id}",
+                    queue.as_str()
+                );
+                crate::job_metrics::count_worker_error(queue);
+            }
         }
     }
 
@@ -1086,12 +1089,14 @@ fn say_stalled(queue: QueueName, job: &StalledJob) {
             queue.as_str(),
             job.id
         );
+        crate::job_metrics::count_stalled(queue);
     }
 }
 
 fn say_queue_error(queue: QueueName, err: &WorkerError) {
     tracing::error!("Queue worker error on {}:", queue.as_str());
     tracing::error!("{err}");
+    crate::job_metrics::count_worker_error(queue);
 }
 
 /// The payload of scheduled job `job_name`'s run due at `due_at`.

@@ -252,7 +252,7 @@ The job's errors are in the logs of the service that runs it.
 
 ### OneUptimeQueueBacklogGrowing
 
-More than 1,000 jobs wait in a queue, and more than 30 minutes ago: the workers take them more slowly than they come. It fires after 15 minutes.
+More than 1,000 jobs wait in a queue, and more than 30 minutes ago: the workers take them more slowly than they come. It fires after 15 minutes. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Every request a OneUptime server answers, and every request it makes to another 
 
 ### Background jobs and queues
 
-The jobs OneUptime queues in Valkey and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job.
+The jobs OneUptime queues in Valkey and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |

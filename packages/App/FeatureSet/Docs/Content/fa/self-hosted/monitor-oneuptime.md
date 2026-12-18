@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-بیش از ۱٬۰۰۰ کار در یک صف منتظرند، و شمارشان از ۳۰ دقیقه پیش بیشتر است: کارگرها آن‌ها را کندتر از آنچه می‌رسند برمی‌دارند. پس از ۱۵ دقیقه فعال می‌شود.
+بیش از ۱٬۰۰۰ کار در یک صف منتظرند، و شمارشان از ۳۰ دقیقه پیش بیشتر است: کارگرها آن‌ها را کندتر از آنچه می‌رسند برمی‌دارند. پس از ۱۵ دقیقه فعال می‌شود. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### کارهای پس‌زمینه و صف‌ها
 
-کارهایی که OneUptime در Valkey در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار.
+کارهایی که OneUptime در Valkey در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

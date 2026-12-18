@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-В очереди ждут больше 1 000 заданий, и их больше, чем 30 минут назад: воркеры берут задания медленнее, чем те поступают. Срабатывает через 15 минут.
+В очереди ждут больше 1 000 заданий, и их больше, чем 30 минут назад: воркеры берут задания медленнее, чем те поступают. Срабатывает через 15 минут. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Фоновые задания и очереди
 
-Задания, которые OneUptime ставит в очереди в Valkey и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание.
+Задания, которые OneUptime ставит в очереди в Valkey и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |

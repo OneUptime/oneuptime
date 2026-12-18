@@ -252,7 +252,7 @@ Les erreurs de la tâche se trouvent dans le journal du service qui l'exécute.
 
 ### OneUptimeQueueBacklogGrowing
 
-Plus de 1 000 tâches attendent dans une file, et davantage qu'il y a 30 minutes : les workers les prennent moins vite qu'elles n'arrivent. Elle se déclenche au bout de 15 minutes.
+Plus de 1 000 tâches attendent dans une file, et davantage qu'il y a 30 minutes : les workers les prennent moins vite qu'elles n'arrivent. Elle se déclenche au bout de 15 minutes. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'
 
 ### Tâches en arrière-plan et files d'attente
 
-Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche.
+Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

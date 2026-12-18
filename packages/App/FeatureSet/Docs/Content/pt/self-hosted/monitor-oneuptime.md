@@ -252,7 +252,7 @@ Os erros da tarefa estão nos logs do serviço que a roda.
 
 ### OneUptimeQueueBacklogGrowing
 
-Mais de 1.000 tarefas esperam numa fila, e são mais do que há 30 minutos: os workers as pegam mais devagar do que elas chegam. Ele dispara depois de 15 minutos.
+Mais de 1.000 tarefas esperam numa fila, e são mais do que há 30 minutos: os workers as pegam mais devagar do que elas chegam. Ele dispara depois de 15 minutos. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Cada requisição que um servidor do OneUptime responde, e cada requisição que
 
 ### Tarefas em segundo plano e filas
 
-As tarefas que o OneUptime enfileira no Valkey e roda em segundo plano: ingestão de telemetria, notificações, acionamentos de plantão, resultados de monitores e o resto. `messaging.destination.name` é a fila, e `messaging.operation.name` a tarefa.
+As tarefas que o OneUptime enfileira no Valkey e roda em segundo plano: ingestão de telemetria, notificações, acionamentos de plantão, resultados de monitores e o resto. `messaging.destination.name` é a fila, e `messaging.operation.name` a tarefa. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

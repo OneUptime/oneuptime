@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-某個佇列中有超過 1,000 個工作在等待，而且比 30 分鐘前更多：worker 接手它們的速度比它們進來的速度慢。它在持續 15 分鐘後觸發。
+某個佇列中有超過 1,000 個工作在等待，而且比 30 分鐘前更多：worker 接手它們的速度比它們進來的速度慢。它在持續 15 分鐘後觸發。 This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的�
 
 ### 背景工作與佇列
 
-OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。
+OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。 This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-큐에서 1,000개가 넘는 작업이 기다리고 있고, 30분 전보다도 많습니다. 워커가 작업이 들어오는 속도보다 느리게 가져가고 있습니다. 15분이 지나면 발생합니다.
+큐에서 1,000개가 넘는 작업이 기다리고 있고, 30분 전보다도 많습니다. 워커가 작업이 들어오는 속도보다 느리게 가져가고 있습니다. 15분이 지나면 발생합니다. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 �
 
 ### 백그라운드 작업과 큐
 
-OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다.
+OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

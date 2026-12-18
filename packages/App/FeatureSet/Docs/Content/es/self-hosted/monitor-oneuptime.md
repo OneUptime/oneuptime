@@ -252,7 +252,7 @@ Los errores del trabajo están en los registros del servicio que lo ejecuta.
 
 ### OneUptimeQueueBacklogGrowing
 
-Más de 1000 trabajos esperan en una cola, y son más que hace 30 minutos: los workers los atienden más despacio de lo que llegan. Se dispara tras 15 minutos.
+Más de 1000 trabajos esperan en una cola, y son más que hace 30 minutos: los workers los atienden más despacio de lo que llegan. Se dispara tras 15 minutos. This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace 
 
 ### Trabajos en segundo plano y colas
 
-Los trabajos que OneUptime encola en Valkey y ejecuta en segundo plano: la ingesta de telemetría, las notificaciones, los avisos de guardia, los resultados de los monitores y el resto. `messaging.destination.name` es la cola, y `messaging.operation.name`, el trabajo.
+Los trabajos que OneUptime encola en Valkey y ejecuta en segundo plano: la ingesta de telemetría, las notificaciones, los avisos de guardia, los resultados de los monitores y el resto. `messaging.destination.name` es la cola, y `messaging.operation.name`, el trabajo. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |

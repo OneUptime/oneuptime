@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-キューで 1,000 件を超えるジョブが、30 分以上前から待っています。ワーカーがジョブを処理する速さが、ジョブが来る速さに追いついていません。15 分後に発火します。
+キューで 1,000 件を超えるジョブが、30 分以上前から待っています。ワーカーがジョブを処理する速さが、ジョブが来る速さに追いついていません。15 分後に発火します。 This release does not record `queue.size` yet.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ OneUptime のサーバーが応答するすべてのリクエストと、ほか�
 
 ### バックグラウンドジョブとキュー
 
-OneUptime が Valkey のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。
+OneUptime が Valkey のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。 This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
