@@ -763,10 +763,12 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some("Project Owners, Project Admins and Security Admins can turn blocking on and off."),
             "Turning blocking on and off is not served by this OneUptime server yet.",
         ),
+        // Served (#15389): its callers are refused as Node refused them, and a server with no
+        // database, as this one, says it has none to read the destination from.
         for_members(
             "/api/security-event-destination/test",
             Some("Testing a destination takes Security Admin, or Project Owner or Project Admin."),
-            "Testing a destination is not served by this OneUptime server yet.",
+            "This server has no database to read destinations from.",
         ),
         for_principals(
             "/api/security-protected-entity/automatic",
