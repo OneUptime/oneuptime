@@ -5,7 +5,8 @@
 //! linked to the connection before their metrics land.
 //!
 //! - [`aws_read`]: an AWS account, from CloudWatch ([`aws_cloudwatch`]), with what it reads
-//!   and files ([`aws_catalog`], [`monitored`]);
+//!   ([`aws_catalog`]), each series filed by the metrics ingest's own resolver
+//!   (`ou_telemetry::discovery::cloud_monitored`);
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
 //! - [`payload`]: the OTLP/JSON the metrics ingest takes;
 //! - [`resource_sync`]: the connection's resources, kept in step.
@@ -13,7 +14,6 @@
 pub mod aws_catalog;
 pub mod aws_cloudwatch;
 pub mod aws_read;
-pub mod monitored;
 pub mod payload;
 pub mod resource_sync;
 pub mod windows;

@@ -515,16 +515,6 @@ pub fn provider_label(provider: &str) -> String {
     }
 }
 
-/// `getCloudResourceTypeLabel`: the catalog's label of the type, else the type as it came,
-/// trimmed ("EC2 Instance"; what a new cloud resource's name is qualified with).
-pub fn type_label(provider: &str, resource_type: &str) -> String {
-    if provider.is_empty() || resource_type.is_empty() {
-        return resource_type.trim().to_string();
-    }
-    find_label(TYPES, provider, resource_type)
-        .map_or_else(|| resource_type.trim().to_string(), ToString::to_string)
-}
-
 /// `getCloudResourceTypeDisplayName`: the catalog's label, a named only type's, else the type
 /// in words.
 pub fn type_display_name(provider: &str, resource_type: &str) -> String {

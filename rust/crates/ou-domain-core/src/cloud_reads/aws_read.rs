@@ -11,7 +11,8 @@
 //!    Region that answers as an unknown credential (not opted in) or cannot be reached is
 //!    skipped after one call.
 //! 2. For every Region and namespace in use: lists each key metric's series, finds the
-//!    resource each series is about ([`monitored::resolve_series`]), and keeps per resource
+//!    resource each series is about (the ingest's own resolver, [`resolve_series`]), and keeps
+//!    per resource
 //!    the series with the fewest dimensions - the resource's own aggregate, not its per-target
 //!    or per-zone splits.
 //! 3. Reads those series' values since the last read (GetMetricData, one statistic each, 500 a
@@ -30,7 +31,6 @@
 
 use super::aws_catalog::{self, AwsKeyMetric, AwsNamespaceKeyMetrics};
 use super::aws_cloudwatch::{CloudWatch, ListedMetric, MetricQuery, MetricResult};
-use super::monitored::{self, CloudMonitoredResource};
 use super::payload::{
     build_metrics_payloads, connection_resource_attributes, count_points, kvlist_attribute,
     string_attribute, CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint,
@@ -46,6 +46,7 @@ use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, Fa
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
+use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -72,7 +73,7 @@ pub const NAME_TAGS_REFUSED_WARNING: &str = "Resources keep their ids as names: 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredResource {
     /// The resource, as its metrics are filed.
-    pub resource: CloudMonitoredResource,
+    pub resource: MonitoredResource,
     /// What its cloud calls it, when that is not what its metrics say (an EC2 instance's Name
     /// tag).
     pub display_name: Option<String>,
@@ -92,7 +93,7 @@ pub struct CloudReadResult {
     pub payloads: Vec<Value>,
     /// The datapoints in them.
     pub points_written: usize,
-    /// The identities of the resources it wrote datapoints of: they are seen.
+    /// The row identifiers of the resources it wrote datapoints of: they are seen.
     pub reported: HashSet<String>,
     /// The cloud API calls it made.
     pub request_count: u32,
@@ -129,7 +130,7 @@ pub struct AwsReadAsk<'a> {
 struct Series {
     metric: ListedMetric,
     key_metric: &'static AwsKeyMetric,
-    resource: CloudMonitoredResource,
+    resource: MonitoredResource,
 }
 
 fn iso(time: DateTime<Utc>) -> String {
@@ -194,12 +195,34 @@ fn dimensions_of(metric: &ListedMetric) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn pairs_of(metric: &ListedMetric) -> Vec<(String, String)> {
-    metric
-        .dimensions
-        .iter()
-        .map(|dimension| (dimension.name.clone(), dimension.value.clone()))
-        .collect()
+/// The resource a series of a read is about, as the metrics ingest files its datapoints: its
+/// resolver run on the row it will store (`resolveCloudResourceOf`) - the namespace and the
+/// dimensions on the datapoint, the account and the Region on the resource. So the resources a
+/// read keeps are exactly the ones its metrics land on.
+pub fn resolve_series(
+    metric: &ListedMetric,
+    account_id: &str,
+    region: &str,
+) -> Option<MonitoredResource> {
+    let mut attributes: BTreeMap<String, String> = BTreeMap::new();
+    attributes.insert("Namespace".to_string(), metric.namespace.clone());
+    attributes.insert("MetricName".to_string(), metric.metric_name.clone());
+    for dimension in &metric.dimensions {
+        attributes.insert(
+            format!("Dimensions.{}", dimension.name),
+            dimension.value.clone(),
+        );
+    }
+    attributes.insert("resource.cloud.provider".to_string(), "aws".to_string());
+    attributes.insert(
+        "resource.cloud.account.id".to_string(),
+        account_id.to_string(),
+    );
+    attributes.insert("resource.cloud.region".to_string(), region.to_string());
+    MonitoredResource::of(
+        &aws_catalog::stored_metric_name(&metric.namespace, &metric.metric_name),
+        &attributes,
+    )
 }
 
 /// Whether an error ends the sweep: a spent budget, or a refused permission, which is the same
@@ -359,15 +382,10 @@ impl Reader<'_> {
                 if !aws_catalog::is_key_metric_series(key_metric, &dimensions_of(&metric)) {
                     continue;
                 }
-                let Some(resource) = monitored::resolve_series(
-                    &metric.namespace,
-                    &pairs_of(&metric),
-                    account_id,
-                    region,
-                ) else {
+                let Some(resource) = resolve_series(&metric, account_id, region) else {
                     continue;
                 };
-                let key = format!("{}|{}", resource.identity_key, key_metric.metric_name);
+                let key = format!("{}|{}", resource.identifier(), key_metric.metric_name);
                 let series = Series {
                     metric,
                     key_metric,
@@ -782,7 +800,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                     })
                     .collect();
                 if !points.is_empty() {
-                    reported.insert(item.resource.identity_key.clone());
+                    reported.insert(item.resource.identifier());
                 }
                 groups.add(
                     service_name,
@@ -828,9 +846,9 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
     }
 
     let mut resources: Vec<DiscoveredResource> = Vec::new();
-    let mut known: HashSet<&str> = HashSet::new();
+    let mut known: HashSet<String> = HashSet::new();
     for entry in &series {
-        if !known.insert(entry.resource.identity_key.as_str()) {
+        if !known.insert(entry.resource.identifier()) {
             continue;
         }
         resources.push(DiscoveredResource {

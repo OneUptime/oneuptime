@@ -16,9 +16,7 @@ use crate::cloud_parity::normalize_cloud_provider;
 use crate::cloud_reads::aws_read::{
     read_account, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
-use crate::cloud_reads::resource_sync::{
-    self, load_held, resource_budget_warning, SyncResult, SyncStore,
-};
+use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use crate::device_management::check_ins::{record_connection_reads, ReadConnection, ReadWent};
@@ -649,23 +647,6 @@ async fn telemetry_allowed(pool: &PgPool, deps: &ExecutorDeps, project_id: Uuid)
     }
 }
 
-/// The live resources a project holds before a read stops creating more
-/// (`CLOUD_RESOURCE_AUTO_CREATE_BUDGET`: 0 or more, 0 creating none).
-fn auto_create_budget(deps: &ExecutorDeps) -> i64 {
-    let mut warnings = Vec::new();
-    let budget = deps.env.parse_int(
-        "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
-        resource_sync::DEFAULT_AUTO_CREATE_BUDGET,
-        Some(0),
-        None,
-        &mut warnings,
-    );
-    for warning in warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
-    budget
-}
-
 /// When a connection that just read is read next (`CloudConnectionPullRunner.nextPullAt`): a
 /// read that stopped part way carries on within a minute; one that failed waits at least 15
 /// minutes, an hour after a refused credential.
@@ -738,13 +719,8 @@ async fn run_aws_read(
     })
     .await?;
     // The resources first, so their metrics land on rows with the cloud's names.
-    let store = SyncStore {
-        pool,
-        service: reading.deps.service.as_ref(),
-        auto_create_budget: auto_create_budget(&reading.deps),
-    };
     let synced = resource_sync::sync(
-        &store,
+        pool,
         connection.project_id,
         connection.connection_id,
         &linked,
@@ -822,7 +798,7 @@ async fn read_aws_connection(
         warnings.push(MORE_RESOURCES_WARNING.to_string());
     }
     if synced.budget_reached {
-        warnings.push(resource_budget_warning(auto_create_budget(&reading.deps)));
+        warnings.push(resource_budget_warning());
     }
 
     // What the accounts cost, on its own slower beat, once the accounts are known.
