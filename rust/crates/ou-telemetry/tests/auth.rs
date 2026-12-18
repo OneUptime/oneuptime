@@ -841,6 +841,7 @@ async fn refusal_response_formatting_otlp_protobuf_json_and_non_otlp() -> TestRe
     let auth = ou_telemetry::auth::AuthorizedIngest {
         policy: server_policy("p-fmt", "k-fmt"),
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     let refusal = authorize_budget_after_body(&auth, BudgetSignal::Traces, 50, &budget)
         .await
@@ -1213,6 +1214,7 @@ async fn auth_edge_cases_mobile_session_replay_resource_ai_and_budget_caps() -> 
     let auth = ou_telemetry::auth::AuthorizedIngest {
         policy: server_policy("p-bcap", "k-bcap"),
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     budget.set_project_total_limits(
         "p-bcap",

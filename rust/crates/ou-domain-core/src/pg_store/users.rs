@@ -35,7 +35,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::totp_otp_url;
 use ou_auth::session_audit::{SessionAudit, SessionKind};
-use ou_db_pg::{AccessChange, Slug};
+use ou_db_pg::{AccessChange, SignInSettingsClearedAudit, Slug};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashMap;
@@ -493,6 +493,12 @@ impl PgCoreStore {
 
 #[async_trait]
 impl UserStore for PgCoreStore {
+    async fn record_sign_in_settings_cleared(&self, events: &[SignInSettingsClearedAudit]) {
+        if let Some(audit) = self.audit.as_ref().filter(|_| !events.is_empty()) {
+            audit.record_sign_in_settings_cleared(events).await;
+        }
+    }
+
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
         let Some(id) = id_of(user_id) else {
             return Ok(None);

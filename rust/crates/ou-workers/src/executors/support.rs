@@ -25,6 +25,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
@@ -124,6 +125,10 @@ pub struct ExecutorDeps {
     /// tags) in step: the server's, which keeps what it reads between runs;
     /// one made from these stores for each run where none is set.
     pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
+    /// What posts messages as projects' bots, such as workspace summaries: the server's, which
+    /// keeps the tokens it reads between runs; one made from these stores for each run where
+    /// none is set.
+    pub workspace_bot_posts: Option<WorkspaceBotPosts>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -144,6 +149,10 @@ impl fmt::Debug for ExecutorDeps {
             .field(
                 "has_workspace_user_groups",
                 &self.workspace_user_groups.is_some(),
+            )
+            .field(
+                "has_workspace_bot_posts",
+                &self.workspace_bot_posts.is_some(),
             )
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
@@ -173,6 +182,7 @@ impl ExecutorDeps {
             is_enterprise_edition: false,
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             workspace_user_groups: None,
+            workspace_bot_posts: None,
         }
     }
 
@@ -278,6 +288,13 @@ impl ExecutorDeps {
         workspace_user_groups: Arc<WorkspaceUserGroupSync>,
     ) -> Self {
         self.workspace_user_groups = Some(workspace_user_groups);
+        self
+    }
+
+    /// The same stores, posting messages as projects' bots through `workspace_bot_posts`.
+    #[must_use]
+    pub fn with_workspace_bot_posts(mut self, workspace_bot_posts: WorkspaceBotPosts) -> Self {
+        self.workspace_bot_posts = Some(workspace_bot_posts);
         self
     }
 

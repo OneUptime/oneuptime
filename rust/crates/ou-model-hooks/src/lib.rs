@@ -22,7 +22,9 @@ pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
 pub mod card_facts;
+pub mod cloud_account;
 pub mod cloud_cost_report;
+pub mod cloud_resource;
 pub mod column_value;
 pub mod created_entries;
 pub mod custom_role_sync;
@@ -64,6 +66,7 @@ pub mod record_entries;
 pub mod record_follow_up;
 pub mod report_schedule;
 pub mod required_tags;
+pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod rule_criteria;
 pub mod rule_matching;
@@ -113,6 +116,12 @@ use std::sync::Arc;
 /// and base-class hooks).
 fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
     vec![
+        (
+            "CloudAccount",
+            Arc::new(cloud_account::CloudAccountHooks::new(
+                deps.dashboard_url.clone(),
+            )),
+        ),
         (
             "CloudCostLineItem",
             Arc::new(line_items::CloudCostLineItemHooks),
@@ -479,6 +488,11 @@ pub fn register_model_hooks(
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
+    registry.register_additional(
+        "CloudResource",
+        Arc::new(cloud_resource::CloudResourceHooks),
+    )?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
     Ok(())
@@ -494,12 +508,14 @@ mod tests {
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
         let mut tables = vec![
             // Cloud & budget hooks
+            "CloudAccount",
             "CloudCostLineItem",
             "CloudCostReport",
             "CloudCostSetting",
             "CloudCostView",
             "CloudOffHoursSchedule",
             "CloudRequiredTag",
+            "CloudResource",
             "OpenStackBudget",
             "RecommendationDismissal",
             // Core hooks
@@ -607,6 +623,7 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(resource_ai_access::hooks::resource_tables());
         tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
@@ -616,7 +633,7 @@ mod tests {
         assert_eq!(registry.table_names(), tables);
         assert_eq!(
             register_model_hooks(&mut registry, &ModelHookDeps::default()),
-            Err(HookRegistryError::AlreadyRegistered("CloudCostLineItem"))
+            Err(HookRegistryError::AlreadyRegistered("CloudAccount"))
         );
         Ok(())
     }

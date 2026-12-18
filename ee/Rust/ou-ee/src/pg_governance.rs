@@ -63,7 +63,8 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner};
 use ou_db_pg::{
     find_table, project_people, AuditEmitter, AuditEvent, DbError, HookContext, HookRegistryError,
-    ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
+    SignInSettingsClearedAudit, SqlxPgExecutor,
 };
 use ou_http_kit::{
     encode_cluster_key_header_value, send_pinned_request_direct, RetryConfig, SsrfPolicy,
@@ -977,6 +978,100 @@ impl PgAuditLogRecorder {
         Ok(true)
     }
 
+    /// The projects `user_id` is a member of (an accepted invitation) that record audit logs,
+    /// each with the days it keeps an entry, whether or not it stores system events.
+    async fn recording_projects_of(
+        &self,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(Uuid, i64)>, String> {
+        let project_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "projectId" FROM "TeamMember"
+               WHERE "userId" = $1 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(gov_err_str)?;
+        self.recording_among(project_ids, now).await
+    }
+
+    /// Of `project_ids`, the ones that record audit logs, each with the days it keeps an entry,
+    /// whether or not it stores system events.
+    async fn recording_among(
+        &self,
+        project_ids: Vec<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(Uuid, i64)>, String> {
+        let mut recording = Vec::new();
+        for project_id in project_ids {
+            let settings = self
+                .load_project_settings(project_id, now)
+                .await
+                .map_err(gov_err_str)?;
+            if let Some(settings) = settings {
+                if self.is_eligible(&settings, false, now).await {
+                    recording.push((project_id, settings.retention_days));
+                }
+            }
+        }
+        Ok(recording)
+    }
+
+    /// Records people's saved sign-in settings cleared (`recordSignInSettingsCleared`, issue
+    /// #9762) in every project each is a member of that records audit logs: an Update of the
+    /// person, named by their name or their email, by whoever cleared it, whose fields are what
+    /// was removed. How many entries it wrote.
+    pub async fn record_people_s_sign_in_settings_cleared(
+        &self,
+        events: &[SignInSettingsClearedAudit],
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let mut actors: HashMap<Uuid, (Option<String>, Option<String>)> = HashMap::new();
+        let mut rows = Vec::new();
+        for event in events.iter().filter(|event| !event.changes.is_empty()) {
+            let projects = self.recording_projects_of(event.user_id, now).await?;
+            if projects.is_empty() {
+                continue;
+            }
+            let (name, email) = self.lookup_user(event.user_id).await;
+            let resource_name = name.filter(|name| !name.is_empty()).or(email);
+            // Whoever cleared them, looked up once.
+            let (actor_name, actor_email) = match actors.get(&event.cleared_by_user_id) {
+                Some(actor) => actor.clone(),
+                None => {
+                    let actor = self.lookup_user(event.cleared_by_user_id).await;
+                    actors.insert(event.cleared_by_user_id, actor.clone());
+                    actor
+                }
+            };
+            let changes = Value::Array(event.changes.clone()).to_string();
+            for (project_id, retention_days) in projects {
+                let retention = now + ChronoDuration::days(retention_days);
+                rows.push(serde_json::json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "projectId": project_id.to_string(),
+                    "resourceType": "User",
+                    "resourceId": event.user_id.to_string(),
+                    "resourceName": resource_name,
+                    "rootResourceType": "User",
+                    "rootResourceId": event.user_id.to_string(),
+                    "action": "Update",
+                    "userId": event.cleared_by_user_id.to_string(),
+                    "userName": actor_name,
+                    "userEmail": actor_email,
+                    "userType": "User",
+                    "changes": changes,
+                    "createdAt": format_ch_datetime(now),
+                    "retentionDate": format_ch_datetime(retention),
+                }));
+            }
+        }
+        let count = rows.len() as u64;
+        self.write_audit_rows(&rows).await?;
+        Ok(count)
+    }
+
     /// Records an event of a session (Node's `AuditLogRecorder.recordSessionEvents` and
     /// `recordStatusPageSessionEvents`): a person's in every project they are a member of that
     /// records audit logs, a status page reader's in the status page's project alone - whether or
@@ -987,29 +1082,12 @@ impl PgAuditLogRecorder {
         event: &SessionAuditEvent,
         now: DateTime<Utc>,
     ) -> Result<u64, String> {
-        let project_ids: Vec<Uuid> = match &event.owner {
-            SessionOwner::User { user_id } => sqlx::query_scalar(
-                r#"SELECT DISTINCT "projectId" FROM "TeamMember"
-                   WHERE "userId" = $1 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
-            )
-            .bind(user_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(gov_err_str)?,
-            SessionOwner::StatusPageReader { project_id, .. } => vec![*project_id],
-        };
-        let mut recording = Vec::new();
-        for project_id in project_ids {
-            if let Some(settings) = self
-                .load_project_settings(project_id, now)
-                .await
-                .map_err(gov_err_str)?
-            {
-                if self.is_eligible(&settings, false, now).await {
-                    recording.push((project_id, settings.retention_days));
-                }
+        let recording = match &event.owner {
+            SessionOwner::User { user_id } => self.recording_projects_of(*user_id, now).await?,
+            SessionOwner::StatusPageReader { project_id, .. } => {
+                self.recording_among(vec![*project_id], now).await?
             }
-        }
+        };
         // Read only once one of their projects records it.
         if recording.is_empty() {
             return Ok(0);
@@ -1180,6 +1258,13 @@ impl AuditEmitter for PgAuditLogRecorder {
             if let Err(err) = self.record_session_event(&event, Utc::now()).await {
                 tracing::warn!(%err, "AuditLog: failed to record a session event");
             }
+        }
+    }
+
+    async fn record_sign_in_settings_cleared(&self, events: &[SignInSettingsClearedAudit]) {
+        let recorded = self.record_people_s_sign_in_settings_cleared(events, Utc::now());
+        if let Err(err) = recorded.await {
+            tracing::warn!(%err, "AuditLog: failed to record cleared sign-in settings");
         }
     }
 }
