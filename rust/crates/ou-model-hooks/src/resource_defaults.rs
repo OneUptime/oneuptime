@@ -154,8 +154,8 @@ pub fn is_test_domain(domain: &str) -> bool {
 /// (`DOMAIN_NAME_REFUSAL_MESSAGE`).
 pub const DOMAIN_NAME_REFUSAL_MESSAGE: &str = "Domain must be a domain name such as example.com, sent as text or as {\"_type\": \"Domain\", \"value\": \"example.com\"}.";
 
-/// What a master admin who marks a domain verified by hand is told: the mark says that its TXT
-/// record was found (everybody else's write of it is refused before any hook).
+/// What an update that marks a domain verified by hand is told: the mark says that its TXT
+/// record was found, which Verify looks up.
 pub const DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE: &str = "A domain is verified by its TXT record. Add the record, then choose Verify in Project Settings > Advanced > Domains.";
 
 /// A domain's name as it is saved and compared (`DomainService.normalizeName`).
@@ -247,8 +247,10 @@ impl ModelHooks for DomainHooks {
                 .data
                 .insert("domain".to_string(), Value::String(name));
         }
-        // Only a master admin's update gets here with it: the column is OneUptime's once the
-        // domain is made. A name reserved for tests has no TXT record to find.
+        // Whoever may update the domain may write the mark, as Node's API took it, but only
+        // its TXT record verifies it: Verify looks the record up (`/domain/check-txt/:id`), so
+        // a write that sets the mark is refused, pointing there. A name reserved for tests has
+        // no record to find, and is verified as written, as Node's `onBeforeUpdate` did.
         if update_by.data.get("isVerified") == Some(&Value::Bool(true)) {
             let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
             let rows = ctx
@@ -5381,14 +5383,143 @@ struct SubscriberCreateCarry {
 /// - Mints 64-hex `unsubscribeToken` and `subscriptionConfirmationToken` on create, applies
 ///   auto-confirm defaults for team-added / non-email subscribers, defaults
 ///   `sendYouHaveSubscribedMessage = true`, and soft-deletes replaced stale rows on create success.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StatusPageSubscriberHooks {
     billing_enabled: bool,
+    /// The app's PostgreSQL, where the hooks write when a subscription was cancelled.
+    postgres: Option<PgPool>,
+}
+
+/// What an update that turns a cancelled subscription back on is told when another subscription
+/// of its page has its contact (`CONTACT_ALREADY_SUBSCRIBED_MESSAGE`).
+pub const CONTACT_ALREADY_SUBSCRIBED_MESSAGE: &str = "This status page already has a subscriber with this contact. A phone number, email address or webhook can be subscribed to a status page once, however it is written.";
+
+/// The columns a subscriber is reached at (`SUBSCRIBER_CONTACT_COLUMNS`).
+const SUBSCRIBER_CONTACT_COLUMNS: [&str; 5] = [
+    "subscriberEmail",
+    "subscriberPhone",
+    "slackIncomingWebhookUrl",
+    "microsoftTeamsIncomingWebhookUrl",
+    "subscriberWebhook",
+];
+
+/// What an update hands from before its write to after (`UnsubscribedAtCarryForward`): the
+/// value it writes to `isUnsubscribed`, and the subscriptions it cancels - those that were on.
+#[derive(Debug, Clone)]
+struct SubscriberUpdateCarry {
+    is_unsubscribed: bool,
+    being_unsubscribed: Vec<String>,
+}
+
+/// Whether `row` is a subscription of one of `contacts` (a column and its value), as a create
+/// matches them: an email address whatever its case, every other contact as written.
+fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> bool {
+    contacts.iter().any(|(column, contact)| {
+        extract_str(row.get(*column)).is_some_and(|held| {
+            if *column == "subscriberEmail" {
+                held.eq_ignore_ascii_case(contact)
+            } else {
+                held == *contact
+            }
+        })
+    })
 }
 
 impl StatusPageSubscriberHooks {
-    pub const fn new(billing_enabled: bool) -> Self {
-        Self { billing_enabled }
+    pub fn new(billing_enabled: bool, postgres: Option<PgPool>) -> Self {
+        Self {
+            billing_enabled,
+            postgres,
+        }
+    }
+
+    /// Node's `checkContactsNotTakenWhenSubscribedAgain`: an update that turns cancelled
+    /// subscriptions back on may not leave their page with two subscriptions of one contact
+    /// that are on. A cancelled subscription whose contact another subscription of its page
+    /// has taken since, or one the same update turns on, stays cancelled, and the update is
+    /// refused. One that is on already is left alone. The subscribers are the rows the update
+    /// writes, and the update is held to them.
+    async fn check_contacts_not_taken_when_subscribed_again(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let mut select: Map<String, Value> = ["_id", "statusPageId", "projectId", "isUnsubscribed"]
+            .iter()
+            .chain(SUBSCRIBER_CONTACT_COLUMNS.iter())
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
+        let subscribers = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        // Every one the update writes is on once it is written.
+        let turned_on: HashSet<String> = subscribers
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        select.remove("statusPageId");
+        select.remove("projectId");
+        for subscriber in &subscribers {
+            let read = |column: &str| subscriber.get(column).and_then(ou_db_pg::relation_id::read);
+            let was_cancelled = subscriber.get("isUnsubscribed") == Some(&Value::Bool(true));
+            let (Some(id), Some(page), Some(project), true) = (
+                read("_id"),
+                read("statusPageId"),
+                read("projectId"),
+                was_cancelled,
+            ) else {
+                continue;
+            };
+            // Its contacts as the update leaves them.
+            let contacts: Vec<(&str, String)> = SUBSCRIBER_CONTACT_COLUMNS
+                .iter()
+                .filter_map(|column| {
+                    extract_str(update_by.data.get(*column))
+                        .or_else(|| extract_str(subscriber.get(*column)))
+                        .map(|contact| (*column, contact))
+                })
+                .collect();
+            if contacts.is_empty() {
+                continue;
+            }
+            let page_query = Map::from_iter([
+                ("statusPageId".to_string(), Value::String(page)),
+                ("projectId".to_string(), Value::String(project)),
+            ]);
+            let others = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    page_query,
+                    Some(&select),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            let is_taken = others.iter().any(|other| {
+                let other_id = other
+                    .get("_id")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_on = other.get("isUnsubscribed") != Some(&Value::Bool(true))
+                    || turned_on.contains(&other_id);
+                other_id != id.to_ascii_lowercase()
+                    && is_on
+                    && has_one_of_contacts(other, &contacts)
+            });
+            if is_taken {
+                return Err(DbError::BadData(
+                    CONTACT_ALREADY_SUBSCRIBED_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn validate_resources_belong_to_page(
@@ -5772,22 +5903,13 @@ impl ModelHooks for StatusPageSubscriberHooks {
             .rows;
         let now = Utc::now();
         let mut replaced_ids: Vec<String> = Vec::new();
+        let contacts: Vec<(&str, String)> = SUBSCRIBER_CONTACT_COLUMNS
+            .into_iter()
+            .zip([&email, &phone, &slack, &teams, &webhook])
+            .filter_map(|(column, contact)| Some((column, contact.as_deref()?.trim().to_string())))
+            .collect();
         for row in &existing_rows {
-            let matches = email.as_deref().is_some_and(|e| {
-                extract_str(row.get("subscriberEmail"))
-                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
-            }) || phone.as_deref().is_some_and(|p| {
-                extract_str(row.get("subscriberPhone")).is_some_and(|v| v.trim() == p.trim())
-            }) || slack.as_deref().is_some_and(|s| {
-                extract_str(row.get("slackIncomingWebhookUrl"))
-                    .is_some_and(|v| v.trim() == s.trim())
-            }) || teams.as_deref().is_some_and(|t| {
-                extract_str(row.get("microsoftTeamsIncomingWebhookUrl"))
-                    .is_some_and(|v| v.trim() == t.trim())
-            }) || webhook.as_deref().is_some_and(|w| {
-                extract_str(row.get("subscriberWebhook")).is_some_and(|v| v.trim() == w.trim())
-            });
-            if matches {
+            if has_one_of_contacts(row, &contacts) {
                 if subscriber_holds_contact(row, now) {
                     return Err(DbError::BadData(
                         "You are already subscribed to this status page.".to_string(),
@@ -5939,7 +6061,91 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
 
-        Ok(OnUpdate::new(update_by))
+        // A cancelled subscription turned back on, where its contact is taken.
+        if update_by.data.get("isUnsubscribed") == Some(&Value::Bool(false)) {
+            Self::check_contacts_not_taken_when_subscribed_again(ctx, &mut update_by).await?;
+        }
+
+        // Which subscriptions the update cancels is known only before it runs: afterwards
+        // every row it wrote reads cancelled, one cancelled long ago among them.
+        let Some(is_unsubscribed) = update_by
+            .data
+            .get("isUnsubscribed")
+            .and_then(Value::as_bool)
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let mut being_unsubscribed = Vec::new();
+        if is_unsubscribed {
+            let select = Map::from_iter(
+                ["_id", "isUnsubscribed"].map(|column| (column.to_string(), Value::Bool(true))),
+            );
+            let matched = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            being_unsubscribed = matched
+                .iter()
+                .filter(|row| row.get("isUnsubscribed") != Some(&Value::Bool(true)))
+                .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+                .collect();
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(SubscriberUpdateCarry {
+                is_unsubscribed,
+                being_unsubscribed,
+            }),
+        ))
+    }
+
+    /// Node's `onUpdateSuccess`: Unsubscribed At follows Is Unsubscribed on every write that
+    /// sets it - the team's Status or Unsubscribe in the dashboard, the API, a workflow. The
+    /// subscriptions the update cancelled are stamped now; those it turned back on lose the
+    /// old date, which no longer describes them. Written with a statement of its own, as Node
+    /// wrote it, so the row is not updated a second time.
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<SubscriberUpdateCarry>() else {
+            return Ok(());
+        };
+        let (Some(pool), false) = (&self.postgres, updated_ids.is_empty()) else {
+            return Ok(());
+        };
+        let written = if carry.is_unsubscribed {
+            let cancelled: Vec<Uuid> = carry
+                .being_unsubscribed
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .filter(|id| updated_ids.contains(id))
+                .collect();
+            if cancelled.is_empty() {
+                return Ok(());
+            }
+            sqlx::query(
+                r#"UPDATE "StatusPageSubscriber" SET "unsubscribedAt" = $1
+                   WHERE "_id" = ANY($2) AND "isUnsubscribed" = true AND "unsubscribedAt" IS NULL"#,
+            )
+            .bind(Utc::now())
+            .bind(&cancelled)
+            .execute(pool)
+            .await
+        } else {
+            sqlx::query(
+                r#"UPDATE "StatusPageSubscriber" SET "unsubscribedAt" = NULL
+                   WHERE "_id" = ANY($1) AND "isUnsubscribed" = false AND "unsubscribedAt" IS NOT NULL"#,
+            )
+            .bind(updated_ids)
+            .execute(pool)
+            .await
+        };
+        written
+            .map(|_| ())
+            .map_err(|error| DbError::Database(error.to_string()))
     }
 }
 
