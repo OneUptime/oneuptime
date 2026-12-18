@@ -1210,9 +1210,20 @@ async fn what_a_hook_that_ran_first_wrote_is_not_written_again() -> TestResult {
     Ok(())
 }
 
+/// The reference check's refusal of an incident that names `page`, a status page its writer's
+/// read, held to some labels, does not reach (Node's `getReferenceRefusalMessage`).
+fn outside_their_read(page: &str) -> DbError {
+    DbError::BadData(format!(
+        "This incident references records that are not in this project: Status Pages \"{page}\". Please pick values from this project and try again."
+    ))
+}
+
 /// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in
 /// declarer picks must be pages they can read, but for the pages of an incident template they
-/// can read. A refused pick saves and numbers nothing; OneUptime picks any page.
+/// can read. As Node's `checkNamedLists` does before the hooks, the service refuses a page
+/// outside the labels a declarer's read of status pages is held to, a template's page too; so
+/// a template's pages are what one who may read no status page at all picks, and the hooks
+/// refuse them any other. A refused pick saves and numbers nothing; OneUptime picks any page.
 #[tokio::test]
 async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
@@ -1246,35 +1257,66 @@ async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResu
         grants.extend(templates);
         holding(Some(USER_A), grants)
     };
+    // One who declares incidents, reads no status page, and `templates`.
+    let blind = |templates: Option<UserPermission>| {
+        let mut grants = vec![UserPermission::allow("CreateProjectIncident")];
+        grants.extend(templates);
+        holding(Some(USER_A), grants)
+    };
     let reads_templates = declarer(Some(UserPermission::allow("ReadIncidentTemplate")));
     let mut unused_label = UserPermission::allow("ReadIncidentTemplate");
     unused_label.label_ids = vec![UNUSED_LABEL.to_string()];
-    let unreadable = Err(DbError::NotAuthorized(unreadable_status_pages_message(
-        "incident",
-    )));
+    let unreadable = DbError::NotAuthorized(unreadable_status_pages_message("incident"));
 
-    // Pages they can read, a template's page, and none at all.
-    for pages in [
-        json!([{"_id": LABELLED_PAGE}]),
-        json!([{"_id": TEMPLATE_PAGE}]),
-        json!([]),
-    ] {
+    // Pages they can read, and none at all.
+    for pages in [json!([{"_id": LABELLED_PAGE}]), json!([])] {
         create(&service, "Incident", picking(pages), &reads_templates).await?;
     }
-    // A page they cannot read and no template they can read is limited to: refused, whether
-    // they read the template it is on or not, or read templates at all.
+    // A template's page, by one who reads that template and no status page.
+    let template_page = picking(json!([{"_id": TEMPLATE_PAGE}]));
+    let blind_reading_templates = blind(Some(UserPermission::allow("ReadIncidentTemplate")));
+    create(
+        &service,
+        "Incident",
+        template_page,
+        &blind_reading_templates,
+    )
+    .await?;
+
     let before = records_and_numbers(&pool).await?;
+    // A page outside the labels their read is held to: refused before the hooks, a template's
+    // page too, whether they read templates or not.
     let cases = [
-        (json!([{"_id": STATUS_PAGE}]), reads_templates.clone()),
-        (
-            json!([{"_id": TEMPLATE_PAGE}]),
-            declarer(Some(unused_label)),
-        ),
-        (json!([{"_id": TEMPLATE_PAGE}]), declarer(None)),
+        (STATUS_PAGE, reads_templates.clone()),
+        (TEMPLATE_PAGE, declarer(Some(unused_label.clone()))),
+        (TEMPLATE_PAGE, declarer(None)),
     ];
-    for (pages, props) in cases {
-        let refused = create(&service, "Incident", picking(pages), &props).await;
-        assert_eq!(refused.map(drop), unreadable);
+    for (page, props) in cases {
+        let refused = create(
+            &service,
+            "Incident",
+            picking(json!([{"_id": page}])),
+            &props,
+        )
+        .await;
+        assert_eq!(refused.map(drop), Err(outside_their_read(page)));
+    }
+    // One who reads no status page, a page no template they can read is limited to: refused by
+    // the hooks, whether they read the template it is on or not, or read templates at all.
+    let cases = [
+        (STATUS_PAGE, blind_reading_templates.clone()),
+        (TEMPLATE_PAGE, blind(Some(unused_label))),
+        (TEMPLATE_PAGE, blind(None)),
+    ];
+    for (page, props) in cases {
+        let refused = create(
+            &service,
+            "Incident",
+            picking(json!([{"_id": page}])),
+            &props,
+        )
+        .await;
+        assert_eq!(refused.map(drop), Err(unreadable.clone()));
     }
     assert_eq!(records_and_numbers(&pool).await?, before);
     // OneUptime picks any page.
@@ -2653,7 +2695,8 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
         Some("true")
     );
 
-    // 4. Editor tries to add `STATUS_PAGE` (unreadable to editor) -> refused with NotAuthorized.
+    // 4. Editor tries to add `STATUS_PAGE` (outside the labels their read is held to) ->
+    //    refused before the hooks, as Node's `checkNamedLists` refuses it.
     let denied = svc
         .update_one_by_id(
             incident_table,
@@ -2661,6 +2704,25 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
             row(json!({"statusPages": [{"_id": LABELLED_PAGE}, {"_id": STATUS_PAGE}]})),
             None,
             &editor,
+        )
+        .await;
+    assert_eq!(denied.err(), Some(outside_their_read(STATUS_PAGE)));
+    //    One who edits incidents and reads no status page is refused by the hooks, which say
+    //    what to ask for.
+    let blind_editor = holding(
+        Some(USER_A),
+        vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("EditProjectIncident"),
+        ],
+    );
+    let denied = svc
+        .update_one_by_id(
+            incident_table,
+            inc_uuid,
+            row(json!({"statusPages": [{"_id": LABELLED_PAGE}, {"_id": STATUS_PAGE}]})),
+            None,
+            &blind_editor,
         )
         .await;
     assert_eq!(

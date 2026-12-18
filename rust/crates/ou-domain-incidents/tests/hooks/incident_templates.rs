@@ -311,9 +311,20 @@ async fn a_template_is_limited_to_status_pages_by_its_list_alone() -> TestResult
     Ok(())
 }
 
-/// `StatusPageReadAccess.assertCallerCanPickStatusPages`, from `IncidentTemplateService`: the
-/// status pages a template is created with, and the ones an update adds to it, are ones its
-/// writer can read; the pages it holds already are not asked about, and OneUptime picks any.
+/// The reference check's refusal of a template that names `page`, a status page its writer's
+/// read, held to some labels, does not reach (Node's `getReferenceRefusalMessage`).
+fn outside_their_read(page: &str) -> DbError {
+    DbError::BadData(format!(
+        "This incident template references records that are not in this project: Status Pages \"{page}\". Please pick values from this project and try again."
+    ))
+}
+
+/// The status pages a template is created with, and the ones an update adds to it, are ones its
+/// writer can read; the pages it holds already are not asked about, and OneUptime picks any. As
+/// Node's `checkNamedLists` does before the hooks, the service refuses a page outside the
+/// labels a writer's read of status pages is held to; one who may read no status page at all is
+/// refused by the template's hooks (`StatusPageReadAccess.assertCallerCanPickStatusPages`,
+/// from `IncidentTemplateService`), which say what to ask for.
 #[tokio::test]
 async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
@@ -330,7 +341,7 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
         create(&service, data, json!({}), labelled.clone())
             .await
             .map(|_| ()),
-        Err(unreadable.clone())
+        Err(outside_their_read(OTHER_PAGE))
     );
     // One who may read no status page reads none of them.
     let blind = holding(Some(USER_A), template_writer());
@@ -351,7 +362,7 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
     let sent = json!({"statusPages": [PAGE, OTHER_PAGE]});
     assert_eq!(
         update(&service, &public, sent, &labelled).await,
-        Err(unreadable.clone())
+        Err(outside_their_read(OTHER_PAGE))
     );
     let sent = json!({"statusPages": [OTHER_PAGE]});
     assert_eq!(
