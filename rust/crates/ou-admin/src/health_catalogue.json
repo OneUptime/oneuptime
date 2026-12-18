@@ -1286,6 +1286,26 @@
     "helmProbeFix.monitorChecksAtMax": "Its autoscaler already runs as many replicas as it may ({{max}}): raise {{maxSetting}} in the Helm values, or let each check more monitors at once with {{setting}}, and give them the CPU and memory to match.",
     "instanceHealthLogWho.aMasterAdmin": "A master admin",
     "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
+    "network.directFix": "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.",
+    "network.dnsWithoutResolvers": "The DNS servers this server uses gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    "network.dnsWithoutResolversFix": "Check that the DNS servers OneUptime's containers ask, in /etc/resolv.conf, can resolve {{hosts}}.",
+    "network.noRoute": "OneUptime could not connect to {{host}} on port {{port}}: this server has no network route to it.",
+    "network.refused": "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
+    "network.timedOut": "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
+    "network.tlsHandshake": "OneUptime reached {{host}} on port {{port}}, but the TLS handshake failed ({{error}}).",
+    "network.tlsHandshakeFix": "Check that {{host}} speaks TLS on port {{port}}, and that nothing on this network interrupts the connection.",
+    "networkServices.ai": "LLM provider",
+    "networkServices.certificates": "Let's Encrypt",
+    "networkServices.check-in": "Check-in with oneuptime.com",
+    "networkServices.email": "Email",
+    "networkServices.license": "License server",
+    "networkServices.microsoft-teams": "Microsoft Teams",
+    "networkServices.push": "Mobile app push notifications",
+    "networkServices.slack": "Slack",
+    "networkServices.sms-and-calls": "SMS and calls",
+    "networkServices.telegram": "Telegram",
+    "networkServices.updates": "Update check",
+    "networkServices.whatsapp": "WhatsApp",
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
@@ -1837,6 +1857,10 @@
     "probeDroppedResults": {
       "one": "{{count}} check result",
       "other": "{{count}} check results"
+    },
+    "probes": {
+      "one": "{{count}} probe",
+      "other": "{{count}} probes"
     },
     "processRestarts": {
       "one": "{{count}} time",

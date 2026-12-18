@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::on_its_way::{find_turn_on_its_way, Problem};
-use super::start_gate::{repository_choices, Refusals, ResolutionFacts};
+use super::start_gate::{repository_choices, PolicyAsk, Refusals, ResolutionFacts};
 use super::subject_run::{enqueue, has_connected_repository, is_ai_enabled, SubjectRun};
 use super::suggested_fixes::SuggestedFixes;
 use super::suggestion::{code_fix_offer, Offer, OfferInput};
@@ -172,6 +172,7 @@ pub async fn suggestion_for_service(
             let service_name = service_of_project(pool, project_id, service_id)
                 .await?
                 .filter(|name| !name.is_empty());
+            let context = task_context(service_id, service_name.as_deref().unwrap_or_default());
             let start = start_gate
                 .check(
                     reader,
@@ -181,6 +182,8 @@ pub async fn suggestion_for_service(
                         service_name,
                     },
                     &usage.allowance,
+                    &PolicyAsk::of(task_type),
+                    &context,
                 )
                 .await;
             is_blocked = start.blocker.is_some();
@@ -278,6 +281,7 @@ pub async fn create_improvement(
                 no_connected_repository: NO_CONNECTED_REPOSITORY_FOR_IMPROVEMENT_MESSAGE,
                 pick_a_repository: PICK_A_REPOSITORY_FOR_THE_IMPROVEMENT_MESSAGE,
             },
+            &PolicyAsk::of(asked.task_type),
         )
         .await?;
     enqueue(
