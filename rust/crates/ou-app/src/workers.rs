@@ -39,7 +39,6 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::PgService;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
@@ -76,11 +75,9 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::video_calls::{
     fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
 };
-use ou_notifications::workspace_messaging::sync_microsoft_teams_reaction_notes;
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -257,6 +254,10 @@ pub async fn start_with_auth(
         Arc::clone(&app_cache),
     );
     let db_config = composition.database.config();
+    let key_secrets = KeySecrets::new(
+        db_config.encryption_secret,
+        db_config.previous_encryption_secret,
+    );
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
@@ -264,7 +265,8 @@ pub async fn start_with_auth(
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
-    .with_cache(Arc::clone(&cache));
+    .with_cache(Arc::clone(&cache))
+    .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
     }
@@ -294,10 +296,6 @@ pub async fn start_with_auth(
         receiving_coverage: ReceivingCoverage::new(pool.clone()),
         cache: Some(Arc::clone(&cache)),
     });
-    let key_secrets = KeySecrets::new(
-        db_config.encryption_secret,
-        db_config.previous_encryption_secret,
-    );
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
@@ -377,12 +375,7 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
-    register_wave4_executors(
-        &mut executors,
-        pool.clone(),
-        composition.database.service(),
-        env.clone(),
-    );
+    register_wave4_executors(&mut executors, pool.clone(), env.clone());
     crate::remediation_jobs::register_executors(
         &mut executors,
         &deps,
@@ -700,7 +693,8 @@ fn executor_deps_watching(
         ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
     deps = deps
         .with_workspace_user_groups(Arc::new(workspace_user_groups))
-        .with_workspace_bot_posts(workspace_bot_posts);
+        .with_workspace_bot_posts(workspace_bot_posts)
+        .with_claims(composition.datastores.atomic_cache());
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -2047,6 +2041,20 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
             let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
             let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
             let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
+            // What the check carries of the secrets it ran with is hidden before its criteria
+            // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
+            if let (Some(project_id), Some(monitor_steps)) = (project_id, monitor_steps.as_ref()) {
+                response = self
+                    .evaluator
+                    .hide_monitor_test_secret_values(
+                        project_id,
+                        monitor_id,
+                        monitor_steps,
+                        &response,
+                    )
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            }
             if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
                 project_id,
                 monitor_type.filter(|t| !t.trim().is_empty()),
@@ -2328,29 +2336,9 @@ pub async fn requeue_waiting_workflows_on_boot(
 /// Registers Wave 4 live domain job executors overriding base placeholders on
 /// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
-fn register_wave4_executors(
-    executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
-    service: Arc<PgService>,
-    env: EnvSource,
-) {
+fn register_wave4_executors(executors: &mut DomainExecutorRegistry, pool: PgPool, env: EnvSource) {
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
-
-    // 2. Teams reaction notes (#14450). Workspace summaries and on-call user groups
-    // are ou-workers' own executors'.
-    let teams_cloud =
-        MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-            .unwrap_or(MicrosoftTeamsCloud::Commercial);
-    let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
-        pool: pool.clone(),
-        service,
-        teams: MicrosoftTeamsClient::new(teams_cloud, true),
-    });
-    executors.register_job(
-        "MicrosoftTeams:SyncReactionNotes",
-        Arc::clone(&workspace_executor),
-    );
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
     let video_call_executor: Arc<dyn DomainJobExecutor> =
@@ -2360,50 +2348,6 @@ fn register_wave4_executors(
         "VideoCall:GetIncidentCallTranscripts",
     ] {
         executors.register_job(job_name, Arc::clone(&video_call_executor));
-    }
-}
-
-struct WorkspaceMessagingJobExecutor {
-    pool: PgPool,
-    service: Arc<PgService>,
-    teams: MicrosoftTeamsClient,
-}
-
-impl std::fmt::Debug for WorkspaceMessagingJobExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkspaceMessagingJobExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "MicrosoftTeams:SyncReactionNotes" => {
-                sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
-                    as u64
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected workspace messaging job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
     }
 }
 

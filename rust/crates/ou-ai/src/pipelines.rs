@@ -83,9 +83,9 @@ use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
-    is_unowned_global_provider, AiAgentRecord, AiInsightAction, AiLogStore, AiPipelineStore,
-    AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate, CodeFixAgentSource,
-    CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
+    is_unowned_global_provider, provider_for_metered_agent_path, AiAgentRecord, AiInsightAction,
+    AiLogStore, AiPipelineStore, AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate,
+    CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
     ProjectAiStore, PullRequestRecord, RunCompletionUsage, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
@@ -5836,12 +5836,14 @@ async fn code_fix_llm_completion(
         request.keep_embedded_data = true;
         if let Some(run) = &run {
             request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
-            // The provider the rule behind the run picked, when the project may use it; else
-            // the project's (`LlmProviderChoice.decideIfPicked`, `provider_for_chat`).
-            request.llm_provider_id = run
-                .llm_provider_id
-                .as_deref()
-                .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            request.llm_provider_id = code_fix_run_provider(
+                &state,
+                project_llm.as_ref(),
+                project_uuid,
+                run,
+                hold.as_ref(),
+            )
+            .await?;
             request.incident_id = run
                 .triggered_by_incident_id
                 .as_deref()
@@ -5937,6 +5939,62 @@ async fn code_fix_llm_completion(
         hold.tell(&mut reply, call_tokens, usage.completion_tokens);
     }
     Ok(Json(reply))
+}
+
+/// The LLM provider a code-fix run's call uses (`CodeFixAgentCompletion.execute`): the one the
+/// rule behind the run picked (`AIRun.llmProviderId`), when it can be used; otherwise the
+/// project's own provider, else the global one (`getLlmProviderForMeteredAgentPath`). On the
+/// run's first call, a run a rule picked a provider for says which it uses, or why another, as a
+/// step of its task. `None` leaves the call to resolve the project's provider itself, as on a
+/// server that reads no providers here.
+async fn code_fix_run_provider(
+    state: &AiState,
+    project_llm: &dyn ProjectLlm,
+    project_id: Uuid,
+    run: &AiRunRecord,
+    hold: Option<&CodeRunHold>,
+) -> Result<Option<Uuid>, AiError> {
+    let picked = run
+        .llm_provider_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let choice = project_llm.decide_llm_provider(project_id, picked).await;
+    let used = if choice.llm_provider_id.is_some() {
+        choice.provider_row.clone()
+    } else {
+        match &state.llm_provider_store {
+            Some(store) => provider_for_metered_agent_path(store.as_ref(), project_id).await?,
+            None => None,
+        }
+    };
+    let is_first_call = hold.is_some_and(|hold| hold.usage.completion_calls == 0);
+    if let Some(activity) = choice
+        .fallback_activity(used.as_ref())
+        .filter(|_| is_first_call)
+    {
+        let noted = AppendRunEventInput {
+            id: None,
+            project_id: run.project_id.clone(),
+            ai_run_id: run.id.clone(),
+            user_id: None,
+            sequence: None,
+            event_type: "ProgressLog".to_string(),
+            tool_name: None,
+            tool_arguments: None,
+            result_summary: Some(activity.event_summary()),
+            citation_id: None,
+            content_payload: None,
+        };
+        if let Err(error) = state.pipeline_store.append_run_event(noted).await {
+            tracing::error!(
+                "Could not note which LLM provider code-fix run {} uses: {error}",
+                run.id
+            );
+        }
+    }
+    Ok(choice
+        .llm_provider_id
+        .or_else(|| used.map(|provider| provider.id)))
 }
 
 /// A run a model call is about, held to its limits (`CodeFixAgentCompletion.execute`): what its
