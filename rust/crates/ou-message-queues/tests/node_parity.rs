@@ -11,6 +11,10 @@ use ou_message_queues::identity::{
     canonicalize_broker_scope, parse_message_queue_identifier, to_message_queue_identity,
     MessageQueueIdentity,
 };
+use ou_message_queues::resolver::{
+    has_messaging_trigger, is_temporary_messaging_destination, messaging_resolver_input_attributes,
+    resolve_messaging_span, ResolvedMessagingDestination,
+};
 use ou_message_queues::system::{
     is_excluded_messaging_system, is_known_messaging_system, messaging_broker_scope,
     messaging_identity_system, messaging_system_display_name, more_specific_messaging_system,
@@ -146,5 +150,124 @@ fn every_queue_s_identity_and_identifier_are_node_s() -> TestResult {
             "{destination:?}"
         );
     }
+    Ok(())
+}
+
+/// An attribute's text as the telemetry store keeps it (Node's `storedText`): a string as it
+/// is, a number or boolean as JavaScript writes it, an array as its JSON.
+fn stored_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Number(number) => Some(match (number.as_i64(), number.as_f64()) {
+            (Some(integer), _) => integer.to_string(),
+            (None, Some(float)) if float.fract() == 0.0 && float.abs() < 1e21 => {
+                format!("{float:.0}")
+            }
+            (None, Some(float)) => float.to_string(),
+            _ => number.to_string(),
+        }),
+        Value::Array(_) => serde_json::to_string(value).ok(),
+        _ => None,
+    }
+}
+
+fn resolved_json(resolved: Option<ResolvedMessagingDestination>) -> Value {
+    resolved.map_or(Value::Null, |resolved| {
+        json!({
+            "system": resolved.system,
+            "destination": resolved.destination,
+            "brokerScope": resolved.broker_scope,
+            "brokerAddress": resolved.broker_address,
+            "direction": resolved.direction.as_str(),
+            "consumerGroup": resolved.consumer_group,
+            "isDeadLetter": resolved.is_dead_letter,
+        })
+    })
+}
+
+#[test]
+fn every_span_names_the_queue_node_found() -> TestResult {
+    let inputs = messaging_resolver_input_attributes();
+    let mut failures = Vec::new();
+    for case in section("spans")? {
+        let name = text(&case["name"]);
+        let attributes = case["attributes"].as_object().cloned().unwrap_or_default();
+        let get = |key: &str| attributes.get(key).and_then(stored_text);
+        let kind = case["kind"].as_str();
+        assert_eq!(
+            json!(has_messaging_trigger(&get)),
+            case["hasTrigger"],
+            "trigger of {name}"
+        );
+        let resolved = resolved_json(resolve_messaging_span(&get, kind));
+        if resolved != case["resolved"] {
+            failures.push(format!("{name}: {resolved} != {}", case["resolved"]));
+        }
+        // The same row, read back from the table: every input key's text, "" when absent.
+        let stored: std::collections::HashMap<&str, String> = inputs
+            .iter()
+            .map(|key| {
+                (
+                    *key,
+                    attributes
+                        .get(*key)
+                        .and_then(stored_text)
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        let get_stored = |key: &str| stored.get(key).cloned();
+        let stored_resolved = resolved_json(resolve_messaging_span(&get_stored, kind));
+        if stored_resolved != case["storedResolved"] {
+            failures.push(format!(
+                "{name} (stored): {stored_resolved} != {}",
+                case["storedResolved"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn a_span_s_kind_reads_as_node_read_it() -> TestResult {
+    let attributes = |key: &str| match key {
+        "messaging.system" => Some("kafka".to_string()),
+        "messaging.destination.name" => Some("orders".to_string()),
+        _ => None,
+    };
+    for case in section("spanKinds")? {
+        let kind = stored_text(&case["kind"]);
+        assert_eq!(
+            resolved_json(resolve_messaging_span(&attributes, kind.as_deref())),
+            case["resolved"],
+            "kind {}",
+            case["kind"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_temporary_destination_is_none_as_node_had_it() -> TestResult {
+    for case in section("temporary")? {
+        let (system, destination) = (text(&case["system"]), text(&case["destination"]));
+        assert_eq!(
+            json!(is_temporary_messaging_destination(system, destination)),
+            case["isTemporary"],
+            "{system} {destination:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_span_input_attributes_are_node_s() -> TestResult {
+    let node: Value = serde_json::from_str(NODE)?;
+    assert_eq!(
+        json!(messaging_resolver_input_attributes()),
+        node["inputAttributes"]["spans"]
+    );
     Ok(())
 }
