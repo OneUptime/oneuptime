@@ -9,9 +9,10 @@ use crate::support::{composition, Services, TestResult};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission, UserType};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 fn object(value: Value) -> Map<String, Value> {
@@ -85,8 +86,22 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
             .ok_or("the project's id")?,
     )?;
     let project_text = project_id.to_string();
+    // The tools act for the person who asked, signed in to the project as its owner: never as
+    // OneUptime itself.
+    let mut as_person = InteractionProps::root();
+    as_person.is_root = false;
+    as_person.user_type = UserType::User;
+    as_person.user_id = Some(owner.to_string());
+    as_person.tenant_id = Some(project_text.clone());
+    as_person.user_tenant_access_permission = HashMap::from([(
+        project_text.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    )]);
     let tools = PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, owner, true))
-        .with_record_writer(Arc::clone(&service), as_owner.clone());
+        .with_record_writer(Arc::clone(&service), as_person.clone());
     let run = |tool: &'static str, args: Value| {
         let tools = tools.clone();
         let project_text = project_text.clone();
@@ -226,7 +241,7 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
     // tool says so.
     let read_only =
         PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, owner, false))
-            .with_record_writer(Arc::clone(&service), as_owner.clone());
+            .with_record_writer(Arc::clone(&service), as_person.clone());
     let refused = read_only
         .execute_observability_tool(
             &project_text,
