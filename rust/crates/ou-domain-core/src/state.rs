@@ -1293,6 +1293,17 @@ pub struct GlobalConfigState {
     /// Whether the server's Telegram has its bot token.
     #[serde(default)]
     pub telegram_set_up: bool,
+    /// What takes the server's email (`getEmailSentThrough`): the mail
+    /// server's host, or the provider's name; none while nothing is set up.
+    #[serde(default)]
+    pub email_sent_through: Option<String>,
+    /// What takes the server's SMS (`getCallAndSmsSentThrough`): its
+    /// gateway's host or the provider's name; none: Twilio.
+    #[serde(default)]
+    pub sms_sent_through: Option<String>,
+    /// What takes the server's calls, as for its SMS.
+    #[serde(default)]
+    pub call_sent_through: Option<String>,
 }
 
 impl Default for GlobalConfigState {
@@ -1343,6 +1354,9 @@ impl Default for GlobalConfigState {
             call_set_up_problem: None,
             whatsapp_set_up: false,
             telegram_set_up: false,
+            email_sent_through: None,
+            sms_sent_through: None,
+            call_sent_through: None,
         }
     }
 }
