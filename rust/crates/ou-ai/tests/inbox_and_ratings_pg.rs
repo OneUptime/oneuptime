@@ -200,13 +200,18 @@ async fn seed_cluster(pool: &PgPool, project: Uuid) -> Result<Uuid, Box<dyn std:
     Ok(cluster)
 }
 
+/// A plan of one risky command, as OneUptime AI composes one: for the cluster's agent, which the
+/// policy says needs an approval.
 fn risky_plan(cluster: Uuid) -> Value {
     json!({
         "commands": [{
             "sequence": 1,
             "stepType": "Kubectl",
+            "runnerId": Uuid::new_v4().to_string(),
+            "runnerNameSnapshot": "production agent",
             "kubernetesClusterId": cluster.to_string(),
             "command": RISKY_COMMAND,
+            "policyVerdict": "RequiresApproval",
             "tier": "RiskyWrite"
         }]
     })
@@ -559,7 +564,7 @@ async fn a_fix_waiting_for_two_approvals_is_listed_approved_twice_and_run() -> T
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{changed}");
 
-    // A second person approves it, and the command is sent to the cluster's agent.
+    // A second person approves it, and the run of its commands is queued for a worker.
     let (status, second) = h
         .decide(
             &h.second_owner.1,
@@ -580,10 +585,6 @@ async fn a_fix_waiting_for_two_approvals_is_listed_approved_twice_and_run() -> T
         second["message"],
         json!("Auto-remediation suggestion approved and execution started.")
     );
-    let jobs = second["engineResult"]["dispatchedJobIds"]
-        .as_array()
-        .ok_or("dispatched jobs")?;
-    assert_eq!(jobs.len(), 1);
     let (status_now, approver): (String, Option<Uuid>) = sqlx::query_as(
         r#"SELECT status, "approvedByUserId" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
     )
@@ -592,16 +593,26 @@ async fn a_fix_waiting_for_two_approvals_is_listed_approved_twice_and_run() -> T
     .await?;
     assert_eq!(status_now, "Approved");
     assert_eq!(approver, Some(h.second_owner.0));
-    let sent: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "_id"::text FROM "RunnerJob" WHERE "autoRemediationSuggestionId" = $1"#,
+    // Its commands run one after the other, each once the last succeeded: a worker runs them,
+    // and none is sent to the cluster's agent before.
+    let queued: Vec<Value> =
+        sqlx::query_scalar(r#"SELECT payload FROM "ou_jobs" WHERE queue = 'Worker'"#)
+            .fetch_all(&h.pool)
+            .await?;
+    assert_eq!(
+        queued,
+        [json!({
+            "jobName": "AutoRemediation:RunApprovedPlan",
+            "data": { "suggestionId": fix.to_string() },
+        })]
+    );
+    let sent: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RunnerJob" WHERE "autoRemediationSuggestionId" = $1"#,
     )
     .bind(fix)
-    .fetch_all(&h.pool)
+    .fetch_one(&h.pool)
     .await?;
-    assert_eq!(
-        sent.iter().map(|id| json!(id)).collect::<Vec<_>>(),
-        jobs.clone()
-    );
+    assert_eq!(sent, 0);
 
     // Decided, it leaves the inbox, and another project's fix is not found in this one.
     let (_, listed) = h.list(&h.owner.1).await?;

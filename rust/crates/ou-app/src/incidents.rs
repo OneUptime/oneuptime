@@ -82,26 +82,30 @@ pub fn router(
         Some(context.datastores.cache_backend()),
     ));
     // How a save of a schedule's layers and a write of a user override tell the people they
-    // put on call at once, through their notification settings, as the workers' hand-off does.
-    let schedule_change_teller = Arc::new(ScheduleChangeTeller::new(
-        pool.clone(),
-        UserNotificationService::new(
-            ChannelDispatcher::new(
-                pool.clone(),
-                Some(Arc::clone(&mail)),
-                context.env,
-                crate::billing_enabled(context.env),
-                context.config.base_url(),
-            )
-            .with_cache(context.datastores.cache_backend()),
-        ),
-        Semaphore::from_backend(context.datastores.cache.as_deref()),
-        PolicyChannels {
-            service: context.database.service(),
-            workspaces: Arc::new(context.database.workspace_messaging()),
-            dashboard_url: DashboardUrl::from_env(context.env),
-        },
-    ));
+    // put on call at once, through their notification settings, as the workers' hand-off does,
+    // and put them in the Slack user groups and Microsoft Teams tags that follow the schedule.
+    let schedule_change_teller = Arc::new(
+        ScheduleChangeTeller::new(
+            pool.clone(),
+            UserNotificationService::new(
+                ChannelDispatcher::new(
+                    pool.clone(),
+                    Some(Arc::clone(&mail)),
+                    context.env,
+                    crate::billing_enabled(context.env),
+                    context.config.base_url(),
+                )
+                .with_cache(context.datastores.cache_backend()),
+            ),
+            Semaphore::from_backend(context.datastores.cache.as_deref()),
+            PolicyChannels {
+                service: context.database.service(),
+                workspaces: Arc::new(context.database.workspace_messaging()),
+                dashboard_url: DashboardUrl::from_env(context.env),
+            },
+        )
+        .with_user_groups(Arc::new(crate::platform::workspace_user_groups(context))),
+    );
     context
         .database
         .set_schedule_change_teller(Arc::clone(&schedule_change_teller));

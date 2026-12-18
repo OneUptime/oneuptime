@@ -784,6 +784,20 @@ impl CodeFixReadiness {
         service_name: Option<&str>,
         allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
     ) -> Result<Option<Uuid>, DbError> {
+        Ok(self
+            .resolve_for_run_with_evidence(project_id, stack_trace, service_name, allowance)
+            .await?
+            .map(|resolved| resolved.id))
+    }
+
+    /// [`Self::resolve_for_run`], with how it resolved, as a Runner is told it.
+    pub(crate) async fn resolve_for_run_with_evidence(
+        &self,
+        project_id: Uuid,
+        stack_trace: Option<&str>,
+        service_name: Option<&str>,
+        allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
+    ) -> Result<Option<NamedResolution>, DbError> {
         let resolvable = crate::code_fix::start_gate::keep_allowed(
             allowance,
             self.resolvable_repositories(project_id).await?,
@@ -794,7 +808,19 @@ impl CodeFixReadiness {
         let (found, _) = self
             .repository_of_trace(project_id, stack_trace, &resolvable)
             .await?;
-        Ok(found.or_else(|| resolve_by_name(service_name, &resolvable)))
+        let by_trace =
+            found.and_then(|id| resolvable.iter().find(|repository| repository.id == id));
+        if let Some(repository) = by_trace {
+            return Ok(Some(NamedResolution {
+                id: repository.id,
+                method: "stack-trace",
+                evidence: format!(
+                    "Matched the trace's code locations in {}/{}",
+                    repository.organization_name, repository.repository_name
+                ),
+            }));
+        }
+        Ok(resolve_by_name_with_evidence(service_name, &resolvable))
     }
 
     /// What the agent check reads of the repository an exception resolved to.
