@@ -55,6 +55,7 @@ pub mod security_arrivals;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
+pub mod security_case_pull_request_follower;
 pub mod security_case_targets;
 mod security_case_values;
 pub mod security_connections;
@@ -675,7 +676,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "SecurityCases:CheckResponseTargets",
         "SecurityCases:CheckResponseSteps",
         "SecurityCases:CheckResponseStepsNow",
-        "SecurityCases:FollowLinkedPullRequests",
         "SecurityCases:SendAiWeeklyDigest",
         "SecurityCases:SendNotification",
         "SecurityCases:CloseSourceAlerts",

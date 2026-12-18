@@ -1337,7 +1337,7 @@ fn register_model_hooks_inner(
 /// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
 /// the OneUptime GitHub App, when this server is configured with one; GitLab's, Forgejo's and
 /// Gitea's through each repository's connection and the egress guard (`DataSourceEgressGuard`).
-fn linked_pull_request_reader(
+pub(crate) fn linked_pull_request_reader(
     env: &EnvSource,
     service: &Arc<PgService>,
 ) -> LinkedPullRequestReader {

@@ -493,10 +493,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Closed a closed case's alerts in the connected product, such as Google SecOps, with the verdict and a note; nothing here does.",
     ),
-    not_run(
+    partial(
         "SecurityCases:FollowLinkedPullRequests",
         14511,
-        "Followed the state of the pull requests linked to a case on the code host; nothing here asks a code host.",
+        "Follows the pull requests linked to a security case to their merge or close, but does not match a merged one to the deploy that shipped it, nor follow a Data Security issue's linked fixes.",
     ),
     partial(
         "SecurityCases:ReviewAiHolds",
