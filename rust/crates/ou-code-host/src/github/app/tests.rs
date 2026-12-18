@@ -186,6 +186,20 @@ impl MockGitHub {
                     ]),
                 )
             }
+            // How a deploy's commit relates to a fix's: a later one, one GitHub does not know,
+            // and one GitHub fails on.
+            ("GET", ["repos", "acme", _, "compare", range]) => match *range {
+                "fix0001...deploy01" => {
+                    answer(200, json!({ "status": "ahead", "total_commits": 2 }))
+                }
+                "fix0001...deploy02" => answer(200, json!({ "status": "behind" })),
+                "fix0001...unknown1" => answer(404, json!({ "message": "Not Found" })),
+                "fix0001...orphan01" => answer(
+                    422,
+                    json!({ "message": "No common ancestor between fix0001 and orphan01." }),
+                ),
+                _ => answer(502, json!({ "message": "Server Error" })),
+            },
             ("GET", ["repos", "acme", _, "contents", "docs"]) => answer(200, json!([])),
             ("GET", ["repos", "acme", _, "contents", "big.bin"]) => answer(
                 200,
@@ -685,5 +699,75 @@ async fn one_reviewer_github_refuses_does_not_cost_the_others() -> TestResult {
         matches!(&refused, Err(GitHubAppError::Failed(said)) if said.contains("collaborators")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deploys_commit_is_compared_with_a_fixs_on_github_with_a_token_that_reads_commits(
+) -> TestResult {
+    let mock = MockGitHub::new(Behavior::default());
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    let token = app.commit_read_token("4242").await?;
+    assert_eq!(
+        app.compare_commits(&token, "acme", "web", "fix0001", "deploy01")
+            .await?,
+        commit_compare::CommitComparison::Answered("ahead".to_string())
+    );
+    assert_eq!(
+        app.compare_commits(&token, "acme", "web", "fix0001", "deploy02")
+            .await?,
+        commit_compare::CommitComparison::Answered("behind".to_string())
+    );
+    // A commit GitHub does not know, or two with no history in common: an answer for good.
+    for unrelated in ["unknown1", "orphan01"] {
+        assert_eq!(
+            app.compare_commits(&token, "acme", "web", "fix0001", unrelated)
+                .await?,
+            commit_compare::CommitComparison::Unrelated
+        );
+    }
+    // Any other refusal fails the call, saying what GitHub said.
+    let failed = app
+        .compare_commits(&token, "acme", "web", "fix0001", "broken01")
+        .await;
+    assert!(
+        matches!(&failed, Err(GitHubAppError::Failed(message)) if message.contains("Server Error")),
+        "{failed:?}"
+    );
+
+    let seen = mock.seen();
+    // One installation-wide token, reading contents, metadata and pull requests alone.
+    let minted: Vec<&Seen> = seen
+        .iter()
+        .filter(|request| request.path == "/app/installations/4242/access_tokens")
+        .collect();
+    assert_eq!(minted.len(), 1);
+    assert_eq!(
+        minted[0].body,
+        json!({ "permissions": { "contents": "read", "metadata": "read", "pull_requests": "read" } })
+    );
+    let compared = seen
+        .iter()
+        .find(|request| request.path == "/repos/acme/web/compare/fix0001...deploy01")
+        .ok_or("the compare was not asked")?;
+    assert_eq!(compared.method, "GET");
+    assert_eq!(compared.authorization, "Bearer token-metadata");
+    assert_eq!(compared.api_version, "2022-11-28");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_uninstalled_app_mints_no_token_to_compare_commits_with() -> TestResult {
+    let mock = MockGitHub::new(Behavior {
+        uninstalled: true,
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    assert!(matches!(
+        app.commit_read_token("4242").await,
+        Err(GitHubAppError::InstallationNotFound)
+    ));
     Ok(())
 }

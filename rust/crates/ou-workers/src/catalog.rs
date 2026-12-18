@@ -561,6 +561,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
+    "AIAgent:VerifyFixesInProduction",
     "AIChat:InvestigateAfterDailyLimitReset",
     "AIChat:InvestigateAfterRuleWait",
     "AIChat:ProcessQueuedInvestigations",

@@ -26,6 +26,8 @@
 //!   answers its conversation when it ends.
 //! - [`exception_fix`]: OneUptime AI put to work on an exception, from its page
 //!   (`TelemetryExceptionService.createCodeFixRunForException`).
+//! - [`fix_production`]: whether a merged fix did, in production, what it was opened for
+//!   (`FixProductionVerifier` and the modules it reads with).
 //! - [`fix_pull_request_read`]: what was read of one of its pull requests on its host,
 //!   written to its row with what follows from it (`FixPullRequestRead`).
 //! - [`github_deliveries`]: whether GitHub's webhooks reach this server
@@ -76,6 +78,7 @@ pub mod exception_fix;
 pub mod fix_budget;
 pub mod fix_from_incident;
 pub mod fix_performance;
+pub mod fix_production;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;
 pub mod github_review;

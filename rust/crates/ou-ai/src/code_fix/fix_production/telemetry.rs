@@ -1,0 +1,289 @@
+//! What the production checks read of a service's spans, logs and exceptions (Node's
+//! `FixProductionTelemetry`, the parts the exception check reads): whether its telemetry names
+//! a deployed version, a failing operation's spans, and how many of its exceptions carry a
+//! stack trace - over a window, and in one version when asked.
+//!
+//! Read as OneUptime itself, every read held to its project and to a time limit it stops at
+//! with an error (never `break`, whose answer is partial and looks whole): a check that could
+//! not read is checked again next time, never decided on half a picture.
+
+use chrono::{DateTime, Utc};
+use ou_db_ch::statement::{ChParamType, ParamOptions, Statement};
+use ou_db_ch::{ClickHouseClient, QuerySettings, TimeoutOverflowMode};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use super::verdict::{MissingStackTraceMeasure, OperationFailureMeasure};
+
+/// The resource attribute a service's telemetry names its version in
+/// (`SERVICE_VERSION_ATTRIBUTE`).
+pub const SERVICE_VERSION_ATTRIBUTE: &str = "resource.service.version";
+
+/// How long one read may run, in seconds (`FIX_TELEMETRY_READ_SECONDS`).
+pub const FIX_TELEMETRY_READ_SECONDS: u32 = 30;
+
+/// The rows of the services themselves (`primaryEntityTypeIsService`): a host's, a cluster's
+/// or a monitor's keep theirs under the same column.
+pub(crate) const SERVICES_ONLY: &str =
+    " AND (assumeNotNull(primaryEntityType) IN ('', 'OpenTelemetry') AND isNotNull(primaryEntityType))";
+
+/// One stretch of a service's - or, without one, a project's - telemetry (`FixTelemetryWindow`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixTelemetryWindow {
+    pub project_id: Uuid,
+    /// None reads the whole project.
+    pub service_id: Option<Uuid>,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    /// Only telemetry that names this version ([`SERVICE_VERSION_ATTRIBUTE`]).
+    pub version: Option<String>,
+}
+
+/// A telemetry table: its name and the column its rows are timed by.
+#[derive(Debug, Clone, Copy)]
+struct TelemetryTable {
+    name: &'static str,
+    time_column: &'static str,
+}
+
+const SPAN_TABLE: TelemetryTable = TelemetryTable {
+    name: "SpanItemV3",
+    time_column: "startTime",
+};
+
+const LOG_TABLE: TelemetryTable = TelemetryTable {
+    name: "LogItemV3",
+    time_column: "time",
+};
+
+/// A time as ClickHouse reads a `DateTime64(9)` parameter.
+pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
+    ou_db_ch::format_clickhouse_datetime64(at)
+}
+
+/// ` AND primaryEntityId IN (...)` (`TelemetryReadScope.appendServiceFilter`).
+pub(crate) fn push_services(statement: &mut Statement, service_ids: &[Uuid]) {
+    if service_ids.is_empty() {
+        return;
+    }
+    statement.push_sql(" AND primaryEntityId IN (");
+    for (index, id) in service_ids.iter().enumerate() {
+        if index > 0 {
+            statement.push_sql(", ");
+        }
+        statement.push_param(ChParamType::String, id.to_string());
+    }
+    statement.push_sql(")");
+}
+
+/// Only the rows that name `version` ([`SERVICE_VERSION_ATTRIBUTE`]), as an attribute filter
+/// reads one (`appendAttributeFilters`).
+pub(crate) fn push_version(statement: &mut Statement, version: &str) -> Result<(), String> {
+    let attributes: Map<String, Value> = Map::from_iter([(
+        SERVICE_VERSION_ATTRIBUTE.to_string(),
+        Value::String(version.to_string()),
+    )]);
+    // The key is this module's own.
+    ou_db_ch::append_attribute_filters(statement, &attributes, |_| Ok(()))
+        .map_err(|error| error.to_string())
+}
+
+/// A number ClickHouse wrote, as a number or as text.
+pub(crate) fn number(row: &Value, key: &str) -> f64 {
+    match row.get(key) {
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(0.0),
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0.0),
+        _ => 0.0,
+    }
+    .max(0.0)
+}
+
+/// A count ClickHouse wrote.
+pub(crate) fn count(row: &Value, key: &str) -> u64 {
+    number(row, key) as u64
+}
+
+/// The settings every read here runs with: [`FIX_TELEMETRY_READ_SECONDS`], stopping with an
+/// error, its scan's memory bounded (`settings`).
+pub(crate) fn read_settings() -> QuerySettings {
+    QuerySettings {
+        max_execution_time_secs: Some(FIX_TELEMETRY_READ_SECONDS),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        bound_scan_memory: true,
+        ..QuerySettings::default()
+    }
+}
+
+/// What the checks read of a service's telemetry, on ClickHouse.
+#[derive(Clone)]
+pub struct FixProductionTelemetry {
+    clickhouse: ClickHouseClient,
+}
+
+/// Nothing of the store is printed.
+impl std::fmt::Debug for FixProductionTelemetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixProductionTelemetry")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FixProductionTelemetry {
+    /// Reads on `clickhouse`.
+    pub fn new(clickhouse: ClickHouseClient) -> Self {
+        Self { clickhouse }
+    }
+
+    async fn rows(&self, statement: &Statement) -> Result<Vec<Value>, String> {
+        self.clickhouse
+            .query_statement_rows::<Value>(statement, &read_settings())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The project, the window, the service and the version (`appendWindow`).
+    fn push_window(
+        statement: &mut Statement,
+        table: TelemetryTable,
+        window: &FixTelemetryWindow,
+    ) -> Result<(), String> {
+        statement
+            .push_sql(" WHERE projectId = ")
+            .push_param(ChParamType::String, window.project_id.to_string())
+            .push_sql(&format!(" AND {} >= ", table.time_column))
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.from))
+            .push_sql(&format!(" AND {} <= ", table.time_column))
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.to))
+            .push_sql(" AND retentionDate >= now()");
+        if let Some(service_id) = window.service_id {
+            push_services(statement, &[service_id]);
+        }
+        if let Some(version) = window.version.as_deref() {
+            push_version(statement, version)?;
+        }
+        Ok(())
+    }
+
+    /// One row is enough to know the version is reported (`buildExistsStatement`).
+    fn exists_statement(
+        table: TelemetryTable,
+        window: &FixTelemetryWindow,
+    ) -> Result<Statement, String> {
+        let mut statement = Statement::from_sql(format!(
+            "SELECT count() AS cnt FROM (SELECT 1 FROM {}",
+            table.name
+        ));
+        Self::push_window(&mut statement, table, window)?;
+        statement.push_sql(" LIMIT 1)");
+        Ok(statement)
+    }
+
+    /// Whether the service's spans or logs name `version` in the window (`reportsVersion`):
+    /// what a deploy's version must pass before telemetry is read by it. A deploy can name a
+    /// version the service never reports (a pipeline's "2.3.2" beside an SDK's "v2.3.2", or
+    /// none), and read by it, the deployed fix would look silent.
+    pub async fn reports_version(
+        &self,
+        project_id: Uuid,
+        service_id: Uuid,
+        version: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let window = FixTelemetryWindow {
+            project_id,
+            service_id: Some(service_id),
+            from,
+            to,
+            version: Some(version.to_string()),
+        };
+        for table in [SPAN_TABLE, LOG_TABLE] {
+            let rows = self.rows(&Self::exists_statement(table, &window)?).await?;
+            if rows.first().is_some_and(|row| count(row, "cnt") > 0) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// An operation's spans in the window and how many failed (`measureOperationFailure`):
+    /// the service's spans of that name, as the traces table counts them.
+    pub async fn measure_operation_failure(
+        &self,
+        window: &FixTelemetryWindow,
+        span_name: &str,
+    ) -> Result<OperationFailureMeasure, String> {
+        let mut statement = Statement::from_sql(
+            "SELECT count() AS cnt, countIf(statusCode = 2) AS err_cnt, \
+             toString(primaryEntityId) AS g0 FROM SpanItemV3 WHERE projectId = ",
+        );
+        statement
+            .push_param(ChParamType::String, window.project_id.to_string())
+            .push_sql(" AND startTime >= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.from))
+            .push_sql(" AND startTime <= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.to))
+            .push_sql(" AND retentionDate >= now()")
+            .push_sql(SERVICES_ONLY);
+        if let Some(service_id) = window.service_id {
+            push_services(&mut statement, &[service_id]);
+        }
+        statement.push_sql(" AND name IN (");
+        statement.push_text_param(span_name, ParamOptions::plain());
+        statement.push_sql(")");
+        if let Some(version) = window.version.as_deref() {
+            push_version(&mut statement, version)?;
+        }
+        statement.push_sql(" GROUP BY g0 ORDER BY cnt DESC LIMIT 1");
+        let settings = QuerySettings {
+            bound_scan_memory: true,
+            ..QuerySettings::interactive()
+        };
+        let rows = self
+            .clickhouse
+            .query_statement_rows::<Value>(&statement, &settings)
+            .await
+            .map_err(|error| error.to_string())?;
+        let row = rows.first();
+        Ok(OperationFailureMeasure {
+            span_count: row.map_or(0, |row| count(row, "cnt")),
+            failed_span_count: row.map_or(0, |row| count(row, "err_cnt")),
+        })
+    }
+
+    /// A service's exceptions in the window, and how many carried a stack trace
+    /// (`measureServiceStackTraces`): each occurrence once - a repeat counts on the one it
+    /// repeats - and in one release when asked.
+    pub async fn measure_service_stack_traces(
+        &self,
+        project_id: Uuid,
+        service_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        version: Option<&str>,
+    ) -> Result<MissingStackTraceMeasure, String> {
+        let mut statement = Statement::from_sql(
+            "SELECT count() AS totalCnt, countIf(notEmpty(trimBoth(ifNull(stackTrace, '')))) \
+             AS withStackCnt FROM ExceptionItemV3 WHERE projectId = ",
+        );
+        statement
+            .push_param(ChParamType::String, project_id.to_string())
+            .push_sql(" AND time >= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(from))
+            .push_sql(" AND time <= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(to))
+            .push_sql(" AND retentionDate >= now() AND primaryEntityId = ")
+            .push_param(ChParamType::String, service_id.to_string())
+            .push_sql(" AND duplicateOf = ''");
+        if let Some(version) = version {
+            statement.push_sql(" AND release = ");
+            statement.push_text_param(version, ParamOptions::plain());
+        }
+        let rows = self.rows(&statement).await?;
+        let row = rows.first();
+        Ok(MissingStackTraceMeasure {
+            total_count: row.map_or(0, |row| count(row, "totalCnt")),
+            with_stack_trace_count: row.map_or(0, |row| count(row, "withStackCnt")),
+        })
+    }
+}

@@ -42,6 +42,10 @@ const MAX_BRANCH_PAGES: i64 = 6;
 /// The pages of open pull requests looked through for one (`MAX_OPEN_PULL_REQUEST_PAGES`).
 const MAX_OPEN_PULL_REQUEST_PAGES: i64 = 5;
 
+/// The pages of a commit's history looked through for another (`MAX_HISTORY_PAGES`): a
+/// deploy ships a fix merged days before it, near the top.
+const MAX_HISTORY_PAGES: i64 = 10;
+
 /// A server that writes this into its version is Forgejo (`readForgejoServerProduct`).
 const FORGEJO_VERSION_MARK: &str = "+gitea";
 
@@ -291,6 +295,88 @@ impl ForgejoApi {
             Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether `containing` holds `commit` - is it, or descends from it (`containsCommit`):
+    /// the server's compare from `containing` to `commit` counts no commit then. Gitea before
+    /// 1.23 compares branches and tags only, and answers a commit as not found: the history of
+    /// `containing` is looked through instead ([`Self::history_contains`]).
+    pub async fn contains_commit(
+        &self,
+        owner: &str,
+        name: &str,
+        commit: &str,
+        containing: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let path = format!(
+            "{}/compare/{}...{}",
+            repository_path(owner, name),
+            encode_path(containing),
+            encode_path(commit)
+        );
+        let answer = match self.client.get_json(&path, Vec::new()).await {
+            Ok(answer) => answer,
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => {
+                return self.history_contains(owner, name, commit, containing).await;
+            }
+            Err(error) => return Err(error),
+        };
+        let compare = as_object(answer.json.as_ref(), "how the two commits compare")?;
+        if let Some(total) = compare.get("total_commits").and_then(Value::as_f64) {
+            return Ok(total == 0.0);
+        }
+        compare
+            .get("commits")
+            .and_then(Value::as_array)
+            .map(Vec::is_empty)
+            .ok_or_else(|| bad_answer("how the two commits compare"))
+    }
+
+    /// Whether `commit` is in the history of `containing`, read a page at a time, newest
+    /// first, as far as [`MAX_HISTORY_PAGES`] pages (`historyContains`): past them, not
+    /// contained - a deploy that old is no deploy of the fix. A `containing` commit the
+    /// repository does not have is a `NotFound` error.
+    async fn history_contains(
+        &self,
+        owner: &str,
+        name: &str,
+        commit: &str,
+        containing: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let wanted = commit.trim().to_lowercase();
+        for page in 1..=MAX_HISTORY_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!("{}/commits", repository_path(owner, name)),
+                    vec![
+                        ("sha", Some(containing.into())),
+                        ("page", Some(page.into())),
+                        ("limit", Some(FORGEJO_PAGE_SIZE.into())),
+                        ("stat", Some(false.into())),
+                        ("verification", Some(false.into())),
+                        ("files", Some(false.into())),
+                    ],
+                )
+                .await?;
+            let commits = answer
+                .json
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let found = commits.iter().any(|entry| {
+                let sha = read_string(entry.get("sha")).to_lowercase();
+                !sha.is_empty() && !wanted.is_empty() && (sha == wanted || sha.starts_with(&wanted))
+            });
+            if found {
+                return Ok(true);
+            }
+            if (commits.len() as i64) < FORGEJO_PAGE_SIZE {
+                return Ok(false);
+            }
+        }
+        Ok(false)
     }
 
     /// Every file in the repository at `reference`, by its path (`getTreePaths`), read a page
@@ -956,5 +1042,142 @@ mod tests {
         assert_eq!(server_product("1.22.3"), "Gitea");
         assert_eq!(server_product(""), "Forgejo");
         assert_eq!(repository_path("ac me", "app"), "/repos/ac%20me/app");
+    }
+
+    /// Answers each request by the first rule whose text its address holds, and keeps the
+    /// addresses asked.
+    #[derive(Debug, Default)]
+    struct ByAddress {
+        rules: Vec<(&'static str, u16, &'static str)>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl CodeHostTransport for ByAddress {
+        async fn send(
+            &self,
+            request: super::super::http::CodeHostHttpRequest,
+        ) -> Result<super::super::http::CodeHostHttpResponse, CodeHostHttpError> {
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.push(request.url.clone());
+            }
+            let (status, body) = self
+                .rules
+                .iter()
+                .find(|(part, _, _)| request.url.contains(part))
+                .map_or((404, "{}"), |(_, status, body)| (*status, *body));
+            Ok(super::super::http::CodeHostHttpResponse::new(
+                status,
+                body.to_string(),
+                std::collections::BTreeMap::new(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_is_contained_where_the_compare_to_it_counts_no_commit(
+    ) -> Result<(), CodeHostHttpError> {
+        let transport = Arc::new(ByAddress {
+            rules: vec![
+                (
+                    "/compare/deploy01...fix0001",
+                    200,
+                    r#"{"total_commits": 0, "commits": []}"#,
+                ),
+                (
+                    "/compare/deploy02...fix0001",
+                    200,
+                    r#"{"total_commits": 3}"#,
+                ),
+                ("/compare/deploy03...fix0001", 200, r#"{"commits": []}"#),
+                ("/compare/deploy04...fix0001", 200, r#"{"files": []}"#),
+            ],
+            ..ByAddress::default()
+        });
+        let forgejo = ForgejoApi::new("https://codeberg.org", "token-x", transport.clone(), None);
+        assert!(
+            forgejo
+                .contains_commit("acme", "app", "fix0001", "deploy01")
+                .await?
+        );
+        assert!(
+            !forgejo
+                .contains_commit("acme", "app", "fix0001", "deploy02")
+                .await?
+        );
+        assert!(
+            forgejo
+                .contains_commit("acme", "app", "fix0001", "deploy03")
+                .await?
+        );
+        assert_eq!(
+            forgejo
+                .contains_commit("acme", "app", "fix0001", "deploy04")
+                .await
+                .map_err(|error| error.kind),
+            Err(CodeHostHttpErrorKind::BadResponse)
+        );
+        let asked = transport
+            .asked
+            .lock()
+            .map(|asked| asked.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            asked.first().map(String::as_str),
+            Some("https://codeberg.org/api/v1/repos/acme/app/compare/deploy01...fix0001")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_old_gitea_that_compares_no_commits_has_the_history_looked_through(
+    ) -> Result<(), CodeHostHttpError> {
+        // Gitea before 1.23 answers a commit's compare as not found: the deploy's history is
+        // read a page at a time, and holds the fix by its full or abbreviated sha.
+        let transport = Arc::new(ByAddress {
+            rules: vec![
+                (
+                    "sha=deploy01&page=1",
+                    200,
+                    r#"[{"sha": "AAAA1111"}, {"sha": "fix0001ffff"}]"#,
+                ),
+                ("sha=deploy02&page=1", 200, r#"[{"sha": "aaaa1111"}]"#),
+            ],
+            ..ByAddress::default()
+        });
+        let gitea = ForgejoApi::new(
+            "https://gitea.example.com",
+            "token-x",
+            transport.clone(),
+            Some("Gitea"),
+        );
+        assert!(
+            gitea
+                .contains_commit("acme", "app", "FIX0001", "deploy01")
+                .await?
+        );
+        assert!(
+            !gitea
+                .contains_commit("acme", "app", "fix0001", "deploy02")
+                .await?
+        );
+        // A deploy commit the repository does not have.
+        assert_eq!(
+            gitea
+                .contains_commit("acme", "app", "fix0001", "unknown1")
+                .await
+                .map_err(|error| error.kind),
+            Err(CodeHostHttpErrorKind::NotFound)
+        );
+        let asked = transport
+            .asked
+            .lock()
+            .map(|asked| asked.clone())
+            .unwrap_or_default();
+        assert!(
+            asked.contains(&"https://gitea.example.com/api/v1/repos/acme/app/commits?sha=deploy01&page=1&limit=50&stat=false&verification=false&files=false".to_string()),
+            "{asked:?}"
+        );
+        Ok(())
     }
 }

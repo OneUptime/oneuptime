@@ -111,12 +111,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, and starts the production watch of a merged exception fix; Node also kept the repository's lessons from a merged or closed one, and started the watch of the fixes whose production checks are not ported here.",
     ),
-    not_run(
+    partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checked merged fixes against production telemetry and marked them verified, regressed or unverifiable; nothing here checks them.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces) and outside pull requests registered for their deploy's health; Node also checked the fixes of slow operations, incidents' recurrence, telemetry, profiles, log patterns, metrics, frontend UX, cost, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix, kept the repository's lesson and lowered its autonomy.",
     ),
     partial(
         "AIInsight:ScanForInsights",

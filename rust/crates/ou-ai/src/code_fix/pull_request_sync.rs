@@ -20,9 +20,9 @@
 //! GitHub whose webhook was missed.
 //!
 //! Not ported (the job's entry in `ou_workers::not_ported`): the repository's lessons from a
-//! merged or closed pull request (`CodeRepositoryLessonStore`), and the production check a
-//! merged fix is watched with (`fieldsWhenMerged`), which nothing here watches yet
-//! (`AIAgent:VerifyFixesInProduction`).
+//! merged or closed pull request (`CodeRepositoryLessonStore`), and the production watch of a
+//! merged fix whose check this server does not run yet (`AIAgent:VerifyFixesInProduction`
+//! checks exception fixes alone).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
