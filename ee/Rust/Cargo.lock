@@ -3252,6 +3252,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "ou-kubernetes",
+ "ou-markdown",
  "serde",
  "serde_json",
 ]
@@ -3754,6 +3755,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",

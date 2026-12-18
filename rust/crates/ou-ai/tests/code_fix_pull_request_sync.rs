@@ -300,6 +300,45 @@ impl FakeCodeHost {
                         "head_pipeline": { "status": "success" },
                     }),
                 ),
+                ("GET", "/api/v4/projects/101/merge_requests/9") => answer(
+                    200,
+                    json!({
+                        "iid": 9,
+                        "state": "merged",
+                        "merge_commit_sha": MERGE_COMMIT,
+                        "merged_at": "2026-12-15T09:30:00.000Z",
+                    }),
+                ),
+                // Newest first, as GitLab lists them.
+                ("GET", "/api/v4/projects/101/merge_requests/9/commits") => answer(
+                    200,
+                    json!([
+                        { "id": "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222", "message": "test: add checkout unit tests", "author_name": "Alice", "author_email": "alice@acme.example" },
+                        { "id": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111", "message": "fix: guard null cart total", "author_name": "OneUptime AI Agent", "author_email": "ai-agent@oneuptime.com" },
+                    ]),
+                ),
+                ("GET", "/api/v4/projects/101/repository/compare") => answer(
+                    200,
+                    json!({
+                        "diffs": [{
+                            "old_path": "src/checkout/total.test.ts",
+                            "new_path": "src/checkout/total.test.ts",
+                            "new_file": true,
+                            "diff": "@@ -0,0 +1,3 @@\n+import { describe, test } from \"@jest/globals\";\n+import CartFixtures from \"../testing/CartFixtures\";\n",
+                        }],
+                    }),
+                ),
+                ("GET", "/api/v4/projects/101/merge_requests/9/notes") => answer(
+                    200,
+                    json!([
+                        { "body": "approved this merge request", "system": true, "author": { "username": "dave" } },
+                        {
+                            "body": "Never read the cart without its projectId here: every tenant query must be scoped.",
+                            "author": { "username": "dave" },
+                            "position": { "new_path": "src/checkout/total.ts" },
+                        },
+                    ]),
+                ),
                 ("GET", "/api/v4/projects/101/merge_requests/8") => answer(
                     200,
                     json!({
@@ -1674,5 +1713,65 @@ async fn a_pull_request_of_a_private_incident_teaches_nothing() -> TestResult {
         "{:?}",
         github.reads()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merged_gitlab_merge_request_a_person_finished_teaches_its_repository_lessons(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let host = FakeCodeHost::default();
+    let base = host.serve().await?;
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let code_hosts =
+        || CodeHosts::new(Arc::clone(&h.service), Arc::new(UnguardedTransportForTests));
+    let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
+        .with_code_hosts(code_hosts())
+        .with_lessons(
+            LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
+                .with_code_hosts(Some(code_hosts())),
+        );
+    let (repository, _) = h.connected_repository("GitLab", &base).await?;
+    let run_id = h.run("FixException", None).await?;
+    h.opened(Uuid::new_v4(), &run_id, repository, "api", 9)
+        .await?;
+
+    let report = h.sweep(&sync).await?;
+    assert_eq!((report.read, report.failed), (1, 0), "{report:?}");
+
+    let kept = lessons
+        .list(
+            &h.project_id.to_string(),
+            &repository.to_string(),
+            chrono::Utc::now(),
+        )
+        .await;
+    let test_lesson = kept
+        .iter()
+        .find(|lesson| lesson.category == LessonCategory::TestPattern)
+        .ok_or("no test lesson")?;
+    assert_eq!(test_lesson.source, LessonSource::HumanMergedEdit);
+    assert!(
+        test_lesson.summary.contains("CartFixtures"),
+        "{}",
+        test_lesson.summary
+    );
+    assert!(
+        kept.iter()
+            .any(|lesson| lesson.category == LessonCategory::ForbiddenPattern),
+        "{kept:#?}"
+    );
+    // The person's change after OneUptime AI's last commit was compared on GitLab, and the
+    // merge request's notes read.
+    let seen = host.seen();
+    for read in [
+        "GET /api/v4/projects/101/merge_requests/9/commits",
+        "GET /api/v4/projects/101/repository/compare",
+        "GET /api/v4/projects/101/merge_requests/9/notes",
+    ] {
+        assert!(seen.iter().any(|seen| seen == read), "{seen:?}");
+    }
     Ok(())
 }

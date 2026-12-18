@@ -39,6 +39,7 @@ pub mod capacity_plan;
 pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
+pub mod clickhouse_schema;
 pub mod clock;
 pub mod clock_skew;
 pub mod custom_channels;
@@ -65,6 +66,7 @@ pub mod migration_status;
 pub mod network_check;
 pub mod network_page;
 pub mod network_targets;
+pub mod opened_address;
 pub mod own_work;
 pub mod postgres_health;
 pub mod probe_fleet;
@@ -87,6 +89,7 @@ pub mod text;
 pub mod tls_certificates;
 pub mod twilio_callbacks;
 pub mod update_available;
+pub mod upgrade_health;
 pub mod upgrade_report;
 pub mod valkey_health;
 pub mod version_util;
@@ -371,12 +374,7 @@ pub fn server_health_evaluator(
         evaluator = evaluator.with_clickhouse(clickhouse);
     }
     if let Some(cache) = cache {
-        // The last address check an App server kept, whose proxy the live updates finding names.
-        evaluator = evaluator
-            .with_address_check_store(address_check::AddressCheckStore::new(Some(Arc::clone(
-                &cache,
-            ))))
-            .with_cache(cache);
+        evaluator = evaluator.with_cache(cache);
     }
     evaluator
 }
@@ -927,6 +925,8 @@ impl AdminState {
     pub fn health_evaluator(&self) -> Option<PgInstallationHealthFindings> {
         let pool = self.postgres.clone()?;
         let mut eval = PgInstallationHealthFindings::new(pool)
+            // What this process's last Network check found, when Valkey does not say.
+            .with_network_check_store(self.network_check.clone())
             .with_thresholds(self.health_thresholds.clone())
             .with_monitored_queues(self.monitored_queues.clone())
             .with_self_heartbeat_host(self.self_heartbeat_host.clone())

@@ -43,6 +43,9 @@ use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
+use crate::clickhouse_schema::{
+    clickhouse_schema_finding, ClickhouseSchema, CLICKHOUSE_SCHEMA_DRIFT,
+};
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::custom_channels::{
     custom_channel_findings, read_custom_channels_that_are_on, CustomChannelFact,
@@ -71,6 +74,8 @@ use crate::host_checks::{
     host_check_findings, host_checks_facts, host_checks_lines, read_host_checks, HostChecksReport,
     CLUSTER_CHECK, CLUSTER_CHECKS_OVERDUE, HOST_CHECK, HOST_CHECKS_CHECK, HOST_CHECKS_OVERDUE,
 };
+use crate::network_check::NetworkCheckStore;
+use crate::network_page::network_findings;
 use crate::own_work::{
     global_runner_findings, own_checks_finding, process_started_at, read_global_runners,
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
@@ -126,6 +131,7 @@ use crate::twilio_callbacks::{
     TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_REFUSED,
 };
 use crate::update_available::{update_available_finding, UpdateSource};
+use crate::upgrade_health::{upgrade_finding, Upgrade, UPGRADE_IN_PROGRESS, UPGRADE_STUCK};
 use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
@@ -221,6 +227,9 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("migration-failed", "migrations"),
     ("startup-migration-failed", "migrations"),
     ("database-newer-than-app", "migrations"),
+    (UPGRADE_IN_PROGRESS, "migrations"),
+    (UPGRADE_STUCK, "migrations"),
+    (CLICKHOUSE_SCHEMA_DRIFT, "migrations"),
     ("queue-backlog", "queues"),
     ("background-jobs-failing", "queue-job-failures"),
     ("no-queue-workers", "queue-workers"),
@@ -694,6 +703,7 @@ pub struct PgInstallationHealthFindings {
     telemetry_refusals_keys: TelemetryRefusalsKeys,
     realtime_connections_keys: RealtimeConnectionsKeys,
     address_check: Option<AddressCheckStore>,
+    network_check: Option<NetworkCheckStore>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -746,14 +756,22 @@ impl PgInstallationHealthFindings {
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
             realtime_connections_keys: RealtimeConnectionsKeys::default(),
             address_check: None,
+            network_check: None,
         }
     }
 
-    /// Where the last address check is kept (`AddressCheckStore`): the proxy it
-    /// named is the one whose fix the live updates finding says. Without one, the
-    /// fix for any proxy.
+    /// Where the last address check is kept (`AddressCheckStore`): Valkey, and
+    /// the process that ran it. The proxy it named is the one whose fix the live
+    /// updates finding says. Without one, it is read from Valkey alone.
     pub fn with_address_check_store(mut self, store: AddressCheckStore) -> Self {
         self.address_check = Some(store);
+        self
+    }
+
+    /// Where the last Network check is kept: Valkey, and the process that
+    /// ran it. Without one, it is read from Valkey alone.
+    pub fn with_network_check_store(mut self, store: NetworkCheckStore) -> Self {
+        self.network_check = Some(store);
         self
     }
 
@@ -1077,6 +1095,7 @@ impl PgInstallationHealthFindings {
             telemetry_refusals,
             realtime_connections,
             last_address_check,
+            network_check,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1249,10 +1268,23 @@ impl PgInstallationHealthFindings {
                 };
                 Some(within_deadline(read).await)
             }),
+            // What the last address check found, while it is fresh (#12976): a
+            // fact read beside the checks, within the deadline, and none when it
+            // is not there (`addressCheckRead`).
             Box::pin(async {
-                // What the last address check found, while it is fresh: a fact, none when it
-                // cannot be read in time (`addressCheckRead`).
-                let store = self.address_check.as_ref()?;
+                let store = self
+                    .address_check
+                    .clone()
+                    .unwrap_or_else(|| AddressCheckStore::new(self.cache.clone()));
+                within_deadline(store.read(Utc::now())).await.ok().flatten()
+            }),
+            // What the last Network check found (#12778): a fact read beside
+            // the checks, within the deadline, and none when it is not there.
+            Box::pin(async {
+                let store = self
+                    .network_check
+                    .clone()
+                    .unwrap_or_else(|| NetworkCheckStore::new(self.cache.clone()));
                 within_deadline(store.read(Utc::now())).await.ok().flatten()
             }),
         );
@@ -1277,6 +1309,10 @@ impl PgInstallationHealthFindings {
             realtime_connections,
             last_address_check.and_then(|result| result.proxy),
         );
+        // The hosts the last Network check could not reach (`networkFindings`).
+        for found in network_findings(network_check.as_ref(), self.install_kind) {
+            checks.push(found);
+        }
         let unreachable: Vec<&str> = [
             (clickhouse.reachable, "ClickHouse"),
             (valkey.reachable, "Valkey"),
@@ -1335,12 +1371,12 @@ impl PgInstallationHealthFindings {
         }
 
         let (migrations, queues, workers, probes) = if postgres.reachable {
-            let migrations = self.check_migrations(&mut checks).await;
+            let (migrations, upgrade) = self.check_migrations(&mut checks).await;
             let queues = self.check_queues(&mut checks).await;
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
-            self.check_version(&mut checks).await;
+            self.check_version(&mut checks, upgrade.as_ref()).await;
             self.check_enterprise_license(&mut checks).await;
             (migrations, queues, workers, probes)
         } else {
@@ -1813,7 +1849,14 @@ impl PgInstallationHealthFindings {
     /// migrated it (`databaseAheadFindings`). Where this server applies the
     /// migrations as it starts, a pending or failed one offers to run them
     /// again (`InstallationHealthFindingActions`).
-    async fn check_migrations(&self, checks: &mut Checks) -> MigrationHealthStatus {
+    /// The migrations (`migrationFindings`, `upgradeFindings`,
+    /// `clickhouseSchemaFindings`, `startupMigrationFindings`,
+    /// `databaseAheadFindings`), and the upgrade to a newer release that has
+    /// not finished, which the version check reads too.
+    async fn check_migrations(
+        &self,
+        checks: &mut Checks,
+    ) -> (MigrationHealthStatus, Option<Upgrade>) {
         let last_migrated_version: Option<String> = sqlx::query_scalar(
             r#"
             SELECT "lastMigratedVersion"
@@ -1845,10 +1888,11 @@ impl PgInstallationHealthFindings {
             Ok(applied) => applied,
             Err(err) => {
                 checks.failed("migrations", err);
-                return MigrationHealthStatus {
+                let status = MigrationHealthStatus {
                     last_migrated_version,
                     ..MigrationHealthStatus::default()
                 };
+                return (status, None);
             }
         };
         let status = MigrationHealthStatus {
@@ -1865,7 +1909,7 @@ impl PgInstallationHealthFindings {
                 "migrations",
                 "this server was not told which migrations its release holds",
             );
-            return status;
+            return (status, None);
         };
         let records = crate::migration_status::MigrationRecords::read(&self.pool).await;
         let answer = crate::migration_status::migration_status(
@@ -1882,7 +1926,7 @@ impl PgInstallationHealthFindings {
         for finding in self.migration_findings(&facts) {
             checks.push(finding);
         }
-        status
+        (status, facts.upgrade)
     }
 
     /// The findings of the migrations `facts` (`migrationFindings`,
@@ -1927,6 +1971,23 @@ impl PgInstallationHealthFindings {
                 built = built.action(rerun);
             }
             findings.push(built.build());
+        }
+        // An upgrade to a newer release that has not finished (#12883).
+        if let Some(upgrade) = &facts.upgrade {
+            findings.push(upgrade_finding(
+                upgrade,
+                &self.app_version,
+                self.install_kind,
+                fix_on,
+            ));
+        }
+        // What the latest ClickHouse schema sync could not do (#12891).
+        if let Some(found) = facts
+            .clickhouse_schema
+            .as_ref()
+            .and_then(|schema| clickhouse_schema_finding(schema, self.install_kind))
+        {
+            findings.push(found);
         }
         if let Some(failure) = &facts.startup_failure {
             let built = finding(
@@ -2375,7 +2436,9 @@ impl PgInstallationHealthFindings {
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
     /// when it is newer than this server's (`versionFindings`): said by what
     /// lies in between, as the update check read it ([`UpdateSource`]).
-    async fn check_version(&self, checks: &mut Checks) {
+    /// A newer release (`versionFindings`): none while an upgrade to it, or
+    /// past it, has not finished - the upgrade's finding says what to do.
+    async fn check_version(&self, checks: &mut Checks, upgrade: Option<&Upgrade>) {
         let latest = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
                WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
@@ -2389,7 +2452,8 @@ impl PgInstallationHealthFindings {
                     .map(|latest| latest.trim().to_string())
                     .filter(|latest| {
                         crate::admin_health::is_update_available(&self.app_version, latest)
-                    });
+                    })
+                    .filter(|latest| !upgrade.is_some_and(|upgrade| upgrade.reaches(latest)));
                 if let Some(latest) = newer {
                     // What lies in between; a read that fails says so, and
                     // the finding says what is known without it, as Node's.
@@ -3129,6 +3193,11 @@ pub struct MigrationFacts {
     pub startup_failure: Option<PendingMigrationFailure>,
     /// Schema migrations a newer release applied, when there are some.
     pub ahead: Option<MigrationsAhead>,
+    /// An upgrade to a newer release that has not finished.
+    pub upgrade: Option<Upgrade>,
+    /// What the latest ClickHouse schema sync found, with the data
+    /// migrations left that may change it.
+    pub clickhouse_schema: Option<ClickhouseSchema>,
     /// The runners whose status could not be read, and why.
     pub unread: Vec<String>,
 }
@@ -3180,6 +3249,10 @@ impl MigrationFacts {
             failure: pending_failure_of(postgres).or_else(|| pending_failure_of(data)),
             startup_failure,
             ahead,
+            upgrade: answer.get("upgrade").and_then(Upgrade::read),
+            clickhouse_schema: answer
+                .get("clickhouseSchema")
+                .and_then(|sync| ClickhouseSchema::read(sync, pending_of(data))),
             unread,
         }
     }
