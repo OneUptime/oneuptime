@@ -232,6 +232,25 @@ impl UserPermission {
     }
 }
 
+/// Whether `rows` hold one of `accepted` for every record of the project
+/// (`HeldPermissionsUtil.holdsAnyOf` with `projectWideOnly` and `labelledBlocksRefuse`): what
+/// hands out something of the whole project, its events say, asks for that. A grant limited to
+/// labels or to what its holder owns is not held so, and a block on any of them refuses, one for
+/// some labels too.
+pub fn holds_project_wide(rows: &[UserPermission], accepted: &[&str]) -> bool {
+    let mut is_granted = false;
+    for row in rows {
+        if !accepted.contains(&row.permission.as_str()) {
+            continue;
+        }
+        if row.is_block_row() {
+            return false;
+        }
+        is_granted |= row.is_project_wide();
+    }
+    is_granted
+}
+
 /// Global user access metadata across all projects the user belongs to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -744,6 +763,26 @@ mod tests {
         let blk = UserPermission::block("DeleteIncident");
         assert!(blk.is_block_row());
         assert!(!blk.is_project_wide());
+
+        // What reaches the whole project is held by a whole grant that no block touches.
+        let accepted = ["ReadIncident", "ProjectMember"];
+        let member = UserPermission::allow("ProjectMember");
+        let block = UserPermission::block("ReadIncident");
+        assert!(holds_project_wide(std::slice::from_ref(&wide), &accepted));
+        assert!(holds_project_wide(
+            &[labelled.clone(), member.clone()],
+            &accepted
+        ));
+        for rows in [
+            vec![],
+            vec![labelled],
+            vec![owned],
+            vec![UserPermission::allow("ReadMonitor")],
+            vec![member.clone(), block.clone()],
+            vec![block.with_labels(["lbl-1"]), member],
+        ] {
+            assert!(!holds_project_wide(&rows, &accepted), "{rows:?}");
+        }
 
         // InteractionProps constructors & attribution
         let pub_props = InteractionProps::default();

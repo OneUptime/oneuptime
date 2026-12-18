@@ -10,7 +10,6 @@
 
 use super::alerts::{create_alert, open_alert, resolve_alert, severity_id, NewAlert};
 use super::evaluator::account_scope;
-use super::rotation::{order_for_rotation, read_cursor, RotationRun};
 use super::words::{format_alert_day, format_amount, to_day};
 use super::ISSUE;
 use async_trait::async_trait;
@@ -19,6 +18,7 @@ use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
 use ou_model_hooks::js;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};

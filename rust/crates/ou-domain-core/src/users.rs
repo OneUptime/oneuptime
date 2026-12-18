@@ -1107,7 +1107,7 @@ fn two_factor_auth_status_str(enabled_or_required: bool, verified_count: usize) 
     }
 }
 
-async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_id: &str) {
+pub(crate) async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_id: &str) {
     let Some(cache) = state.cache.as_ref() else {
         return;
     };
@@ -2416,30 +2416,16 @@ async fn admin_clear_local_sign_in(
             CLEAR_OWN_LOCAL_SIGN_IN_MESSAGE.to_string(),
         ));
     }
-    let mut user = require_user(&state, &target_uid).await?;
-    if user.is_master_admin && !is_master_admin_confirmed {
-        return Err(DomainError::BadData(
-            CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
-        ));
-    }
-    let cleared = sign_in_clearing::saved_settings_of(&user, state.now_ms());
-    let sessions_ended = user.sessions_without_sso;
-    sign_in_clearing::clear_saved_settings(&mut user);
-    state.store.upsert_user(user).await?;
-    clear_two_factor_wrong_codes(&state, &target_uid).await;
-    // Told only when something was removed (#9818), by a job a worker sends (#9991).
-    if cleared.has_any() {
-        let email = sign_in_clearing::cleared_email(
-            &state,
-            &target_uid,
-            cleared,
-            SignInSettingsClearedBy::ServerAdmin,
-        );
-        sign_in_clearing::email_the_cleared(&state, email.as_slice()).await;
-    }
+    let clearer = sign_in_clearing::Clearer {
+        user_id: props.user_id.clone().unwrap_or_default(),
+        by: SignInSettingsClearedBy::ServerAdmin,
+    };
+    let person =
+        sign_in_clearing::clear_person(&state, &target_uid, is_master_admin_confirmed, &clearer)
+            .await?;
     Ok(Json(json!({
-        "cleared": cleared.to_json(),
-        "sessionsEnded": sessions_ended,
+        "cleared": person.cleared.to_json(),
+        "sessionsEnded": person.sessions_ended,
     })))
 }
 

@@ -42,6 +42,10 @@ use crate::clickhouse_health::{
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
+use crate::delivery_ledger::{
+    facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
+    NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING,
+};
 use crate::enterprise_license::{
     enterprise_license_findings, LicenseSource, ENTERPRISE_LICENSE_CHECK,
     ENTERPRISE_LICENSE_FINDING,
@@ -57,6 +61,9 @@ use crate::own_work::{
 use crate::postgres_health::{
     postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
     POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
+};
+use crate::probe_fleet::{
+    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
 };
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
@@ -131,6 +138,8 @@ pub const CHECKS_MADE: &[&str] = &[
     GLOBAL_RUNNERS_CHECK,
     PROCESSES_CHECK,
     ENTERPRISE_LICENSE_CHECK,
+    NOTIFICATION_DELIVERY_CHECK,
+    PROBE_FLEET_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -166,6 +175,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("own-checks-not-running", OWN_CHECKS_CHECK),
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
+    (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -210,6 +220,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if SCHEDULED_JOBS_FINDINGS.contains(&kind) {
         return Some(SCHEDULED_JOBS_CHECK);
+    }
+    if PROBE_FLEET_FINDINGS.contains(&kind) {
+        return Some(PROBE_FLEET_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -592,6 +605,7 @@ pub struct PgInstallationHealthFindings {
     updates: Option<Arc<dyn UpdateSource>>,
     process_registry_keys: ProcessRegistryKeys,
     license: Option<Arc<dyn LicenseSource>>,
+    delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
@@ -635,6 +649,7 @@ impl PgInstallationHealthFindings {
             updates: None,
             process_registry_keys: ProcessRegistryKeys::default(),
             license: None,
+            delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
@@ -674,6 +689,13 @@ impl PgInstallationHealthFindings {
     /// none on the Community Edition, which has no license to judge.
     pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
         self.license = license;
+        self
+    }
+
+    /// Where the on-call pages are counted: under the Node release's keys,
+    /// or under keys that start with `prefix`, a test's own.
+    pub fn with_delivery_ledger_prefix(mut self, prefix: &str) -> Self {
+        self.delivery_ledger_prefix = prefix.to_string();
         self
     }
 
@@ -871,6 +893,8 @@ impl PgInstallationHealthFindings {
         checks.merge(valkey_checks);
 
         // Each within a deadline of its own, at once: none holds up the answer.
+        // Each on the heap: held in this one future, they made it too large for
+        // a thread's stack to build in a build without optimizations.
         let (
             valkey_health,
             postgres_health,
@@ -880,23 +904,25 @@ impl PgInstallationHealthFindings {
             runners,
             scheduled_jobs,
             clocks,
+            delivery,
+            probe_fleet,
             processes,
         ) = tokio::join!(
-            async {
+            Box::pin(async {
                 let cache = self.cache.as_ref()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let read = read_valkey_health(cache.as_valkey()?, &self.valkey_readings_key);
                 Some(within_deadline(read).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
                 within_deadline(read_postgres_health(&self.pool, &self.postgres_health)).await
-            },
-            async {
+            }),
+            Box::pin(async {
                 let client = self.clickhouse.as_deref()?;
                 if !clickhouse.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("clickhouse")));
@@ -904,36 +930,63 @@ impl PgInstallationHealthFindings {
                 let cache = self.cache.as_deref().filter(|_| valkey.reachable);
                 let read = read_clickhouse_health(client, &self.clickhouse_cluster, cache);
                 Some(within_deadline(read).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
                 within_deadline(read_receiving_history(&self.pool, 1)).await
-            },
-            async {
+            }),
+            Box::pin(async {
                 let cache = self.cache.as_ref().filter(|_| valkey.reachable);
                 Some(within_deadline(read_own_check_runs(cache?)).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
                 within_deadline(read_global_runners(&self.pool, &self.server_products)).await
-            },
-            async {
+            }),
+            Box::pin(async {
                 let source = self.scheduled_jobs.as_ref()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 Some(within_deadline(source.read(Utc::now())).await)
-            },
-            read_clocks(
+            }),
+            Box::pin(read_clocks(
                 postgres.reachable.then_some(&self.pool),
                 self.clickhouse.as_deref().filter(|_| clickhouse.reachable),
                 self.cache.as_deref().filter(|_| valkey.reachable),
-            ),
-            async {
+            )),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let ledger = DeliveryLedger::new(Arc::new(backend.clone()))
+                    .with_prefix(&self.delivery_ledger_prefix);
+                let now = Utc::now();
+                let read = async {
+                    ledger
+                        .read_last_hour(now)
+                        .await
+                        .map(|minutes| delivery_facts(&minutes, now))
+                };
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = read_probe_fleet(&self.pool, backend, Utc::now());
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -949,7 +1002,7 @@ impl PgInstallationHealthFindings {
                     crate::health_catalogue::install_kind_name(self.install_kind),
                 );
                 Some(within_deadline(read).await)
-            },
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
@@ -981,6 +1034,8 @@ impl PgInstallationHealthFindings {
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
         self.judge_processes(&mut checks, processes);
+        self.judge_delivery(&mut checks, delivery);
+        self.judge_probe_fleet(&mut checks, probe_fleet);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1721,6 +1776,60 @@ impl PgInstallationHealthFindings {
         choices
             .flatten()
             .is_some_and(|choices| choices["choices"]["probes"]["kind"] == "skipped")
+    }
+
+    /// The on-call pages of the last hour (`notification-delivery`, the Node
+    /// release's `notificationDeliveryFindings`): as each process counted
+    /// them in Valkey. Not made where the server has no Valkey.
+    fn judge_delivery(
+        &self,
+        checks: &mut Checks,
+        delivery: Option<Result<Result<DeliveryFacts, String>, UncheckedReason>>,
+    ) {
+        match delivery {
+            Some(Ok(Ok(facts))) => {
+                for found in notification_delivery_findings(&facts, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(NOTIFICATION_DELIVERY_CHECK, err),
+            Some(Err(reason)) => checks.not_run(NOTIFICATION_DELIVERY_CHECK, reason),
+            None if self
+                .cache
+                .as_deref()
+                .and_then(|cache| cache.as_valkey())
+                .is_some() =>
+            {
+                checks.not_run(
+                    NOTIFICATION_DELIVERY_CHECK,
+                    UncheckedReason::DatastoreDown("valkey"),
+                );
+            }
+            None => checks.not_made(
+                NOTIFICATION_DELIVERY_CHECK,
+                "Valkey is not set up on this server",
+            ),
+        }
+    }
+
+    /// The global probes' copies (`probe-fleet`, the Node release's
+    /// `probeFleetFindings`): what each reported in Valkey. Not made where
+    /// the server has no Valkey.
+    fn judge_probe_fleet(
+        &self,
+        checks: &mut Checks,
+        fleet: Option<Result<Result<Vec<FleetProbe>, String>, UncheckedReason>>,
+    ) {
+        match fleet {
+            Some(Ok(Ok(fleet))) => {
+                for found in probe_fleet_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROBE_FLEET_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROBE_FLEET_CHECK, reason),
+            None => checks.not_made(PROBE_FLEET_CHECK, "Valkey is not set up on this server"),
+        }
     }
 
     /// The server's processes (`processes`, the Node release's
@@ -2807,7 +2916,8 @@ mod tests {
                 CLICKHOUSE_HEALTH_CHECK,
             ))
             .chain(of_check(&RECEIVING_FINDINGS, RECEIVING_CHECK))
-            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK));
+            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK))
+            .chain(of_check(&PROBE_FLEET_FINDINGS, PROBE_FLEET_CHECK));
         for (kind, check) in kinds {
             assert!(
                 catalogue.findings.contains_key(kind),
