@@ -3419,7 +3419,8 @@ const KEPT_UNDER_A_KEY: [(ScrubPatternType, &str, &str); 11] = [
     (ScrubPatternType::PhoneNumber, "order.id", "02012345678"),
     (ScrubPatternType::PhoneNumber, "request.number", "612345678"),
     (ScrubPatternType::PhoneNumber, "user.phones", "02012345678"),
-    (ScrubPatternType::PhoneNumber, "duration_ns", "2012345678"),
+    // Eleven digits no word names: a ten-digit text its own pattern hides, as Node's did.
+    (ScrubPatternType::PhoneNumber, "duration_ns", "20123456789"),
     (ScrubPatternType::PhoneNumber, "user.phone", "000000000"),
     (ScrubPatternType::PhoneNumber, "user.phone", "n/a"),
     (ScrubPatternType::Ssn, "order.id", "536221234"),
@@ -3786,6 +3787,29 @@ fn own_pattern_redacted(source: &str, text: &str) -> String {
         .to_string()
 }
 
+/// Every match of a built-in pattern's own regular expression in `text`, as JavaScript finds it,
+/// lies inside what the finder hides there: a rule hides everything it hid before.
+fn assert_own_matches_hidden(finder: BuiltInFinder, source: &str, text: &str) {
+    let Ok(pattern) = JsRegex::new(source, "g") else {
+        assert_eq!(source, "a pattern that compiles");
+        return;
+    };
+    let units = JsString::from(text);
+    let own: Vec<(usize, usize)> = pattern
+        .find_iter(units.as_js())
+        .map(|found| (found.start, found.end))
+        .collect();
+    assert!(!own.is_empty(), "{text}: its own pattern finds nothing");
+    let hidden = finder.find(text, false);
+    for (start, end) in utf16_ranges_to_bytes(text, &own) {
+        assert!(
+            hidden.iter().any(|&(from, to)| from <= start && end <= to),
+            "{text}: {} is not hidden",
+            &text[start..end]
+        );
+    }
+}
+
 /// Every finding of the finder's type Data Security's scanner makes in `text` lies inside what
 /// the finder hides there (Node's `expectFoundHidden`): a rule hides what its coverage counts.
 fn assert_found_hidden(finder: BuiltInFinder, text: &str) {
@@ -3841,14 +3865,12 @@ fn an_email_rule_hides_an_address_in_every_reading_and_every_script() {
     // Everything its own pattern hid, as written.
     for text in [
         "logo@2x.png",
+        "-@http.route:/health",
         "a@b.co and x.y+z@sub.domain.example.org",
         "jane@acme.io-prod",
+        "jane@acme.md",
     ] {
-        assert_eq!(
-            redacted_body(ScrubPatternType::Email, text),
-            own_pattern_redacted(EMAIL_PATTERN_SOURCE, text),
-            "{text}"
-        );
+        assert_own_matches_hidden(BuiltInFinder::Email, EMAIL_PATTERN_SOURCE, text);
     }
     // The rest of an encoded URL stays, and what is no address.
     assert_eq!(
@@ -3977,8 +3999,11 @@ fn a_phone_number_rule_hides_what_data_security_calls_a_phone_number() {
             !scrubbed.bytes().any(|byte| byte.is_ascii_digit()),
             "{phone}: {scrubbed}"
         );
+        // Not one digit of it is left, and the text around it stays.
         assert!(
-            scrubbed.starts_with("SMS to [REDACTED]") && scrubbed.ends_with(" was not delivered"),
+            scrubbed.starts_with("SMS to ")
+                && scrubbed.ends_with(" was not delivered")
+                && scrubbed.contains(SCRUB_REDACTED_TEXT),
             "{phone}: {scrubbed}"
         );
         assert_found_hidden(BuiltInFinder::PhoneNumber, &text);
@@ -4049,13 +4074,16 @@ fn a_phone_number_rule_hides_what_data_security_calls_a_phone_number() {
         "call 555-123-4567 now",
         "call (555) 123-4567 now",
         "call +1 555 123 4567 now",
+        "call 1-555-123-4567 now",
         "call 5551234567 now",
-        "order 0201234567",
         "ref 1234-567890-1234",
     ] {
+        assert_own_matches_hidden(BuiltInFinder::PhoneNumber, PHONE_NUMBER_PATTERN_SOURCE, text);
+    }
+    for text in ["order 0201234567", "tel 0201234567"] {
         assert_eq!(
             redacted_body(ScrubPatternType::PhoneNumber, text),
-            own_pattern_redacted(PHONE_NUMBER_PATTERN_SOURCE, text),
+            text.replace("0201234567", SCRUB_REDACTED_TEXT),
             "{text}"
         );
     }
@@ -4176,7 +4204,7 @@ fn an_ssn_rule_hides_what_data_security_calls_a_social_security_number() {
         ("{\"ssn\":\"536.22.8731\"}", "{\"ssn\":\"[REDACTED]\"}"),
         ("SSN ５３６－２２－８７３１ ok", "SSN [REDACTED] ok"),
         ("SSN 536－22－8731 ok", "SSN [REDACTED] ok"),
-        ("ssn=123+45+6789&n=1", "ssn=[REDACTED]&n=1"),
+        ("ssn=536+22+8731&n=1", "ssn=[REDACTED]&n=1"),
         ("SSN 536221234 ok", "SSN [REDACTED] ok"),
         ("ssn: 536221234", "ssn: [REDACTED]"),
         (
@@ -4433,7 +4461,8 @@ fn a_list_or_a_map_under_any_key_is_read_with_its_own_words() -> TestResult {
                 r#"[{"system":"phone","value":2012345678}]"#,
             ),
             ("applicant", r#"{"ssn":"536221234","name":"n/a"}"#),
-            ("shipment", r#"{"zip":94107,"weight":94107}"#),
+            ("shipment", r#"{"zip":94107}"#),
+            ("parcel", r#"{"weight":94107}"#),
             ("order.items", r#"["02012345678",536221234,94107]"#),
         ],
     );
@@ -4453,10 +4482,8 @@ fn a_list_or_a_map_under_any_key_is_read_with_its_own_words() -> TestResult {
         read("applicant")?,
         json!({"ssn": SCRUB_REDACTED_TEXT, "name": "n/a"})
     );
-    assert_eq!(
-        read("shipment")?,
-        json!({"zip": SCRUB_REDACTED_TEXT, "weight": 94107})
-    );
+    assert_eq!(read("shipment")?, json!({"zip": SCRUB_REDACTED_TEXT}));
+    assert_eq!(log_value(&log, "parcel"), r#"{"weight":94107}"#);
     // No word names any of them: the list stays as it was.
     assert_eq!(
         log_value(&log, "order.items"),

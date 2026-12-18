@@ -66,18 +66,41 @@ pub const SSN_PATTERN_SOURCE: &str = r"\b\d{3}-\d{2}-\d{4}\b";
 pub const PHONE_NUMBER_PATTERN_SOURCE: &str =
     r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b";
 
-/// A built-in pattern, compiled once as JavaScript compiles it, global: none only for a source that
-/// does not compile, which the tests hold none of to be.
-fn compiled(source: &str) -> Option<Regex> {
-    Regex::new(source, "g").ok()
+/// A built-in pattern, compiled twice: as JavaScript compiles it, for a reading of any characters,
+/// and by the linear-time matcher, for a reading of ASCII alone - where both find the very same
+/// matches at the same places, since the patterns hold no look-around and no reference back, and
+/// `\b`, `\d` and `\s` read ASCII as JavaScript reads it - in time in line with its length, a
+/// 16 MiB log line among them.
+#[derive(Debug)]
+struct BuiltInPattern {
+    javascript: Option<Regex>,
+    ascii: Option<regex_automata::meta::Regex>,
 }
 
-static EMAIL_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| compiled(EMAIL_PATTERN_SOURCE));
-static CREDIT_CARD_PATTERN: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compiled(CREDIT_CARD_PATTERN_SOURCE));
-static SSN_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| compiled(SSN_PATTERN_SOURCE));
-static PHONE_NUMBER_PATTERN: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compiled(PHONE_NUMBER_PATTERN_SOURCE));
+impl BuiltInPattern {
+    /// The pattern of `source`; a matcher that does not compile matches nothing, which the tests
+    /// hold none of to do.
+    fn new(source: &str) -> Self {
+        Self {
+            javascript: Regex::new(source, "g").ok(),
+            ascii: regex_automata::meta::Regex::new(source).ok(),
+        }
+    }
+
+    /// Whether both matchers compiled.
+    fn is_compiled(&self) -> bool {
+        self.javascript.as_ref().is_some_and(Regex::is_compiled) && self.ascii.is_some()
+    }
+}
+
+static EMAIL_PATTERN: LazyLock<BuiltInPattern> =
+    LazyLock::new(|| BuiltInPattern::new(EMAIL_PATTERN_SOURCE));
+static CREDIT_CARD_PATTERN: LazyLock<BuiltInPattern> =
+    LazyLock::new(|| BuiltInPattern::new(CREDIT_CARD_PATTERN_SOURCE));
+static SSN_PATTERN: LazyLock<BuiltInPattern> =
+    LazyLock::new(|| BuiltInPattern::new(SSN_PATTERN_SOURCE));
+static PHONE_NUMBER_PATTERN: LazyLock<BuiltInPattern> =
+    LazyLock::new(|| BuiltInPattern::new(PHONE_NUMBER_PATTERN_SOURCE));
 
 /// Whether every built-in pattern compiled: what the tests hold.
 pub fn every_pattern_compiles() -> bool {
@@ -88,13 +111,29 @@ pub fn every_pattern_compiles() -> bool {
         &PHONE_NUMBER_PATTERN,
     ]
     .into_iter()
-    .all(|pattern| pattern.as_ref().is_some_and(Regex::is_compiled))
+    .all(|pattern| pattern.is_compiled())
 }
 
 /// Every match of a built-in pattern in a text, as `String.prototype.replace` finds them
-/// (`BuiltInScrubRegExp.matchRanges`): left to right, none overlapping.
-fn own_matches(pattern: Option<&Regex>, text: JsStr<'_>) -> Vec<TextRange> {
+/// (`BuiltInScrubRegExp.matchRanges`): left to right, none overlapping, in UTF-16 code units -
+/// which are the bytes of a text of ASCII alone.
+fn own_matches(pattern: &BuiltInPattern, text: JsStr<'_>) -> Vec<TextRange> {
+    if text.is_ascii() {
+        let bytes: Vec<u8> = text.units().iter().filter_map(|&unit| u8::try_from(unit).ok()).collect();
+        return pattern
+            .ascii
+            .as_ref()
+            .map(|ascii| {
+                ascii
+                    .find_iter(bytes.as_slice())
+                    .map(|found| (found.start(), found.end()))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     pattern
+        .javascript
+        .as_ref()
         .map(|pattern| {
             pattern
                 .find_iter(text)
@@ -217,11 +256,11 @@ pub fn find_email_address_ranges(text: JsStr<'_>) -> Vec<TextRange> {
     // On plain ASCII with no "%", no "+" and no "--", the text has one reading, as written, and
     // both email detectors find nothing the pattern does not.
     if !has_non_ascii && !has_percent_or_plus && !has_double_dash {
-        return own_matches(EMAIL_PATTERN.as_ref(), text);
+        return own_matches(&EMAIL_PATTERN, text);
     }
     let readings = TextReadings::new(text);
     let mut found = find_in_every_reading(&readings, EVERY_READING_OF_AN_ADDRESS, |reading| {
-        own_matches(EMAIL_PATTERN.as_ref(), reading)
+        own_matches(&EMAIL_PATTERN, reading)
     });
     found.extend(find_detector_ranges(
         built_in_detectors_of(EMAIL_ADDRESS),
@@ -235,7 +274,7 @@ pub fn find_email_address_ranges(text: JsStr<'_>) -> Vec<TextRange> {
 /// detectors find, ranges two of them share made one.
 fn find_number_ranges(
     text: JsStr<'_>,
-    pattern: Option<&Regex>,
+    pattern: &BuiltInPattern,
     data_type: &str,
     hinted: bool,
 ) -> Vec<TextRange> {
@@ -276,7 +315,7 @@ pub fn find_phone_number_ranges(text: JsStr<'_>, hinted: bool) -> Vec<TextRange>
     if text.is_empty() || !has_enough_digits_or_special(text, min_digits) {
         return Vec::new();
     }
-    find_number_ranges(text, PHONE_NUMBER_PATTERN.as_ref(), PHONE_NUMBER, hinted)
+    find_number_ranges(text, &PHONE_NUMBER_PATTERN, PHONE_NUMBER, hinted)
 }
 
 /// Where an SSN rule's matches are (`findSsnRanges`): its pattern's in every reading of a number,
@@ -286,7 +325,7 @@ pub fn find_ssn_ranges(text: JsStr<'_>, hinted: bool) -> Vec<TextRange> {
     if text.is_empty() || !has_enough_digits_or_special(text, 9) {
         return Vec::new();
     }
-    find_number_ranges(text, SSN_PATTERN.as_ref(), US_SSN, hinted)
+    find_number_ranges(text, &SSN_PATTERN, US_SSN, hinted)
 }
 
 /// What a type's detectors alone find in a text (`findDetectorRanges` with no readings handed in).
@@ -504,6 +543,49 @@ mod tests {
     #[test]
     fn every_built_in_pattern_compiles() {
         assert!(every_pattern_compiles());
+    }
+
+    /// The linear-time matcher finds in a text of ASCII alone what JavaScript finds there.
+    #[test]
+    fn the_ascii_matcher_finds_what_javascript_finds() {
+        let texts = [
+            "call 555-123-4567, (555) 123-4567, +1 555 123 4567 or 5551234567 now",
+            "order 1234-567890-1234 at 2026-11-24 10:15:00 +0000, ts=1734220800000",
+            "card 4532 0151 1283 0366, 4532-0151-1283-0366, 4532015112830366x, n 1111222233334444",
+            "ssn 123-45-6789, 000-12-3456, ref 123-45-6789-01, a123-45-6789",
+            "mail jane@acme.io, logo@2x.png, a@b.co and x.y+z@sub.domain.example.org, -@http.route:/x",
+            "tabs\t555\t123\t4567 and\x0b4111\x0c1111\r1111\n1111 end",
+            "",
+        ];
+        for source in [
+            EMAIL_PATTERN_SOURCE,
+            CREDIT_CARD_PATTERN_SOURCE,
+            SSN_PATTERN_SOURCE,
+            PHONE_NUMBER_PATTERN_SOURCE,
+        ] {
+            let pattern = BuiltInPattern::new(source);
+            let Some(javascript) = pattern.javascript.as_ref() else {
+                panic_free_fail(source);
+                continue;
+            };
+            for text in texts {
+                let units = JsString::from(text);
+                let as_javascript: Vec<TextRange> = javascript
+                    .find_iter(units.as_js())
+                    .map(|found| (found.start, found.end))
+                    .collect();
+                assert_eq!(
+                    own_matches(&pattern, units.as_js()),
+                    as_javascript,
+                    "{source} in {text}"
+                );
+            }
+        }
+    }
+
+    /// A pattern that does not compile fails its test.
+    fn panic_free_fail(source: &str) {
+        assert_eq!(source, "a pattern that compiles");
     }
 
     #[test]
