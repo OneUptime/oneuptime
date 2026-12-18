@@ -20,6 +20,8 @@
 //!   - ensures an encrypted 43-character base64url `webhookSecretKey` exists whenever
 //!     `isWebhookEnabled == true` (preserving any existing valid key).
 
+use crate::cloud_cost_report::holds_any_of;
+use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
 use crate::js;
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -29,8 +31,8 @@ use chrono::{
 };
 use ou_db_pg::relation_id;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow,
-    UpdateBy,
+    CreateBy, DatabaseRequestType, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnUpdate, PgRow, UpdateBy,
 };
 use ou_tz::Tz;
 use rand::rngs::OsRng;
@@ -750,6 +752,148 @@ fn get_removed_credential_refusal(steps: &Value, held_ids: &[HashSet<String>]) -
     None
 }
 
+/// The step type whoever may create a runbook writes: a manual step runs nothing, a person ticks
+/// it off (`RUNBOOK_STEP_TYPES_THAT_RUN_NOTHING`).
+const STEP_TYPE_THAT_RUNS_NOTHING: &str = "Manual";
+
+/// Whether one entry of `Runbook.steps` runs nothing (`isStepThatRunsNothing`): a manual step,
+/// by every type field it carries - Node's `type`, and the engine's `stepType`.
+fn is_step_that_runs_nothing(step: &Value) -> bool {
+    let Some(step) = step.as_object() else {
+        return false;
+    };
+    let types: Vec<&Value> = ["type", "stepType"]
+        .iter()
+        .filter_map(|key| step.get(*key))
+        .collect();
+    !types.is_empty()
+        && types
+            .iter()
+            .all(|kind| kind.as_str() == Some(STEP_TYPE_THAT_RUNS_NOTHING))
+}
+
+/// Whether a value written to `Runbook.steps` holds a step that runs (`holdsStepThatRuns`): any
+/// entry that is not a manual step. Nothing written and an empty list hold none; a value that is
+/// not a list is read as holding one, as its steps cannot be read.
+pub fn holds_step_that_runs(steps: Option<&Value>) -> bool {
+    match steps {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(items)) => items.iter().any(|step| !is_step_that_runs_nothing(step)),
+        Some(_) => true,
+    }
+}
+
+/// What a create that gives a runbook a step that runs is refused with (`getStepsThatRunRefusal`).
+pub fn steps_that_run_refusal(permission_titles: &str) -> String {
+    format!(
+        "You may not write this runbook's JavaScript, HTTP request, Bash, SSH, kubectl or AI steps: they act for the project, on its Runners or from OneUptime, with the runbook secrets they name, so writing them takes permission to change runbooks. You need one of these permissions: {permission_titles}. Create the runbook with manual steps only, or ask someone who holds one of these permissions to add the others."
+    )
+}
+
+/// What a refused set-up of a runbook's schedule or webhook says (`RUNBOOK_TRIGGER_REFUSED_MESSAGE`).
+pub const RUNBOOK_TRIGGER_REFUSED_MESSAGE: &str = "You do not have permission to set up this runbook's schedule or webhook. They start runs of the runbook, so setting them up takes permission to run it as well as to edit it.";
+
+/// Who may start a run of a runbook (`RUNBOOK_RUN_PERMISSIONS`, RunbookExecution's create list).
+pub const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateRunbookExecution",
+    "ProjectMember",
+    "RunbookAdmin",
+    "RunbookMember",
+];
+
+/// The columns that set a runbook's triggers (`RUNBOOK_TRIGGER_COLUMNS`).
+const RUNBOOK_TRIGGER_COLUMNS: &[&str] = &[
+    "isScheduleEnabled",
+    "scheduleCron",
+    "scheduleTimezone",
+    "scheduleOverlapPolicy",
+    "scheduleMissedRunPolicy",
+    "isWebhookEnabled",
+];
+
+/// The switches among them: a write that only turns these off starts nothing.
+const RUNBOOK_TRIGGER_SWITCH_COLUMNS: &[&str] = &["isScheduleEnabled", "isWebhookEnabled"];
+
+/// A new runbook's steps that run are written by those who may change its steps
+/// (`RunbookService.assertMayWriteStepsThatRun`). `Runbook.steps`' create list is the table's,
+/// Project Member and Create Runbook among it, so that whoever may create a runbook may give it
+/// manual steps. A JavaScript, HTTP request, Bash, SSH, kubectl or AI step acts for the project on
+/// its Runners or from OneUptime, with the secrets it names, so a create that writes one takes
+/// what an update of the steps takes: the column's update list.
+fn assert_may_write_steps_that_run(
+    data: &PgRow,
+    props: &InteractionProps,
+    project_id: Option<&str>,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin || !holds_step_that_runs(data.get("steps")) {
+        return Ok(());
+    }
+    if holds_column_permission(
+        props,
+        project_id,
+        "Runbook",
+        "steps",
+        DatabaseRequestType::Update,
+    ) {
+        return Ok(());
+    }
+    Err(DbError::NotAuthorized(steps_that_run_refusal(
+        &permission_titles(&column_permissions(
+            "Runbook",
+            "steps",
+            DatabaseRequestType::Update,
+        )),
+    )))
+}
+
+/// Whether `data` turns one of the runbook's triggers on (`turnsATriggerOn`).
+fn turns_a_trigger_on(data: &PgRow) -> bool {
+    RUNBOOK_TRIGGER_SWITCH_COLUMNS
+        .iter()
+        .any(|column| data.get(*column) == Some(&Value::Bool(true)))
+}
+
+/// Whether `data` writes trigger columns other than turning switches off
+/// (`getTriggerColumnsWritten` and not `onlyTurnsTriggersOff`).
+fn sets_up_a_trigger(data: &PgRow) -> bool {
+    let written: Vec<&str> = RUNBOOK_TRIGGER_COLUMNS
+        .iter()
+        .copied()
+        .filter(|column| data.contains_key(*column))
+        .collect();
+    !written.is_empty()
+        && !written.iter().all(|column| {
+            RUNBOOK_TRIGGER_SWITCH_COLUMNS.contains(column)
+                && data.get(*column) == Some(&Value::Bool(false))
+        })
+}
+
+/// A schedule or a webhook starts runs of the runbook, so setting one up takes permission to run
+/// runbooks in the project as well as to edit it (`RunbookTriggerAccess.assertMayRunTriggersIn`).
+fn assert_may_run_triggers_in(
+    props: &InteractionProps,
+    project_id: Option<&str>,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    match project_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(project_id) if holds_any_of(props, project_id, RUNBOOK_RUN_PERMISSIONS) => Ok(()),
+        _ => Err(DbError::NotAuthorized(
+            RUNBOOK_TRIGGER_REFUSED_MESSAGE.to_string(),
+        )),
+    }
+}
+
+/// The project a create or an update is made in: the one it names, or the caller's.
+fn project_of(data: &PgRow, props: &InteractionProps) -> Option<String> {
+    data.get("projectId")
+        .and_then(relation_id::read)
+        .or_else(|| props.normalized_tenant_id())
+}
+
 #[async_trait]
 impl ModelHooks for RunbookHooks {
     async fn check_create_before_references(
@@ -757,6 +901,9 @@ impl ModelHooks for RunbookHooks {
         _ctx: HookContext<'_>,
         create_by: &mut CreateBy,
     ) -> Result<(), DbError> {
+        let project_id = project_of(&create_by.data, &create_by.props);
+        // Who may write a step that runs, before anything about the steps is read.
+        assert_may_write_steps_that_run(&create_by.data, &create_by.props, project_id.as_deref())?;
         if let Some(steps) = create_by.data.get("steps") {
             if let Some(refusal) = get_step_secret_field_refusal(steps) {
                 return Err(DbError::BadData(refusal));
@@ -787,6 +934,10 @@ impl ModelHooks for RunbookHooks {
             );
         }
 
+        if turns_a_trigger_on(&create_by.data) {
+            assert_may_run_triggers_in(&create_by.props, project_id.as_deref())?;
+        }
+
         Ok(())
     }
 
@@ -795,6 +946,14 @@ impl ModelHooks for RunbookHooks {
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
+        // Unless it only turns triggers off, a change of a runbook's triggers takes permission
+        // to start its runs (`RunbookService.checkTriggerUpdate`).
+        if sets_up_a_trigger(&update_by.data) {
+            assert_may_run_triggers_in(
+                &update_by.props,
+                update_by.props.normalized_tenant_id().as_deref(),
+            )?;
+        }
         if let Some(steps) = update_by.data.get("steps").cloned() {
             if let Some(refusal) = get_step_secret_field_refusal(&steps) {
                 return Err(DbError::BadData(refusal));
