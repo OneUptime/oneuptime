@@ -26,6 +26,7 @@ use ou_db_pg::server_products::{
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
     SERVER_PRODUCTS_ENV_VAR,
 };
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError,
     ModelEventEmitters, PgService, PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter,
@@ -365,19 +366,12 @@ impl PlatformConfig {
 }
 
 /// How many checked monitors a project on the Free plan may have
-/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), as the server reads it: an
-/// integer from 0, and 10 when it is not set or is not one. The server's own
-/// configuration warns of a value that is not one when it starts.
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), read as the core routes
+/// read it ([`ou_config::free_plan_active_monitor_limit`]): an integer from
+/// 0, and 10 when it is not set or is not one. The server warns of a value
+/// that is not one once, when it starts.
 pub fn free_plan_active_monitor_limit_from_env(env: &EnvSource) -> u64 {
-    const DEFAULT: i64 = 10;
-    let limit = env.parse_int(
-        "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
-        DEFAULT,
-        Some(0),
-        None,
-        &mut Vec::new(),
-    );
-    u64::try_from(limit).unwrap_or(10)
+    ou_config::free_plan_active_monitor_limit(env, &mut Vec::new())
 }
 
 /// Whether an address a project member names may not be on a private
@@ -4296,6 +4290,11 @@ pub struct PlatformDomainState {
     /// the tables' hooks and the Microsoft Teams app; where none is set, one made from the
     /// store's database for each request.
     pub workspace_bot_posts: Option<WorkspaceBotPosts>,
+    /// What a trial without a card is held back from
+    /// (`ou_db_pg::trial_features`): testing or querying a data source, and
+    /// the Data Observability actions that change what is watched. Nothing
+    /// where no server composed it.
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4372,6 +4371,7 @@ impl PlatformDomainState {
             import_query_converter: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
+            trial_gate: Arc::new(NothingHeldBack),
         }
     }
 
@@ -4496,6 +4496,13 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Holds a trial without a card back as `gate` says
+    /// (`ou_db_pg::trial_features`).
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
         self
     }
 

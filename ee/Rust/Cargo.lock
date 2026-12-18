@@ -2159,6 +2159,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -2198,6 +2199,7 @@ dependencies = [
  "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
+ "ou-domain-security",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-ingest",
@@ -2465,6 +2467,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "hex",
+ "log",
  "ou-cache",
  "ou-config",
  "ou-crypto",
@@ -2642,6 +2645,24 @@ dependencies = [
  "url",
  "uuid",
  "yaml-rust2",
+]
+
+[[package]]
+name = "ou-domain-security"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-db-pg",
+ "ou-domain-platform",
+ "ou-markdown",
+ "ou-model-hooks",
+ "ou-workers",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2848,6 +2869,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-model-hooks",
  "ou-monitor",
  "ou-network-events",
  "ou-runtime",
@@ -2981,6 +3003,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-kubectl-policy",
  "ou-markdown",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3234,6 +3257,7 @@ dependencies = [
  "ou-jobs",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -3457,6 +3481,7 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",
  "ou-workers",

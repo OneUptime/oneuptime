@@ -204,19 +204,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Queued custom data type discovery for projects with types to prove; nothing here discovers them.",
     ),
     not_run(
-        "DataSecurity:Discover",
-        14516,
-        "Queued store discovery for projects with cloud connections; nothing here discovers stores.",
-    ),
-    not_run(
         "DataSecurity:DiscoverDataTypes",
         14516,
         "Had OneUptime AI discover a project's custom data types; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DiscoverProject",
-        14516,
-        "Discovered a project's data stores through its cloud connections; nothing here calls a cloud.",
     ),
     not_run(
         "DataSecurity:DraftRecords",
@@ -229,24 +219,19 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Queued record drafting for projects with automatic AI on; nothing here drafts them.",
     ),
     partial(
-        "DataSecurity:EvaluateAll",
-        14516,
-        "Runs one posture check of its own over up to 500 stores; Node ran about 35 posture checks per project and opened and resolved issues.",
-    ),
-    not_run(
         "DataSecurity:GroupIssues",
         14516,
-        "Had OneUptime AI group related Data Security issues; nothing here does.",
+        "Groups a project's issues by what made their stores; Node also looked for the code that declares them, named each group and proposed its fix with OneUptime AI.",
     ),
     not_run(
         "DataSecurity:JudgeFindings",
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
     ),
-    not_run(
+    partial(
         "DataSecurity:NotifyOwners",
         14516,
-        "Told a store's owners about a new Data Security issue; the job here emailed project members instead.",
+        "Emails a store's owners about their issues still open; Node waited for OneUptime AI's analysis of them first and wrote it in the email.",
     ),
     not_run(
         "DataSecurity:ProposeOwnerRules",
@@ -486,7 +471,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityCases:SendNotification",
         14511,
-        "Tells people of a case at their priority, an assignment, a response target about to be missed or missed, a task and an AI hand-off, but not of a playbook step awaiting approval, a Response Plan step that stopped holding or the end of OneUptime AI's hold, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
+        "Tells people of a case at their priority, an assignment, a playbook step awaiting approval, a response target about to be missed or missed, a task and an AI hand-off, but not of a Response Plan step that stopped holding or the end of OneUptime AI's hold; an approval's Slack and Microsoft Teams messages to a person carry no Approve or Reject buttons and its email no evidence, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
     ),
     not_run(
         "SecurityCases:WorkCasesWithAi",
@@ -516,12 +501,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace and Cloudflare only; a poll of Google SecOps fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "The alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection, and the test of a CrowdSec or NeuVector one, only; one of Google SecOps fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "What a preview, import or poll stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -544,14 +529,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told a hunt's users and teams about new findings; nothing here sends it.",
     ),
     partial(
-        "SecurityPlaybooks:RecoverRuns",
-        14511,
-        "Re-runs queued and running playbook runs in place, so a crashed run's steps can repeat; Node re-queued queued runs and failed stale running ones.",
-    ),
-    not_run(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Ran about 40 playbook actions with approvals, conditions and continue-on-failure; the runner here loops on approved steps and fails most actions.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks) and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, email, data store owners, Slack, Microsoft Teams, status page announcements, webhooks, workflows, runbooks, threat intel, entity activity, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
@@ -566,7 +546,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, its global Runners, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, global probes behind or stopped, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
     ),
     partial(
         "Slo:EvaluateSlos",
@@ -592,16 +572,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
-        14510,
-        "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",
-    ),
-    partial(
-        "VideoCall:GetIncidentCallTranscripts",
-        14510,
-        "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",

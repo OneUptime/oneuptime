@@ -73,10 +73,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
     ("ANY", "/api/service-knowledge/{}", "#14411"),
-    ("POST", "/api/telemetry-ai/fix", "#14411"),
-    ("POST", "/api/telemetry-ai/fix-suggestion", "#14411"),
-    ("POST", "/api/telemetry-ai/logs", "#14411"),
-    ("POST", "/api/telemetry-ai/readiness", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
@@ -90,6 +86,8 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
     // #14929: Fix in code on a saving.
     ("POST", "/api/cloud-savings/fix-in-code", "#14929"),
+    // #15135: Fix with AI on a finding of a telemetry product's AI section.
+    ("POST", "/api/telemetry-ai/fix", "#15135"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),

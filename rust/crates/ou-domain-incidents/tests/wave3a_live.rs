@@ -1390,7 +1390,7 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     .execute(&pool)
     .await?;
     let out = provider
-        .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: DB pool hit 100%.")
+        .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: DB pool hit 100%.", None)
         .await?;
     assert_eq!(
         out.suggested_root_cause.as_deref(),
@@ -1430,7 +1430,12 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     })
     .to_string();
     let uncited = provider
-        .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: Still looking into it.")
+        .summarize_call_transcript(
+            PROJ,
+            &call_id.to_string(),
+            "Alice: Still looking into it.",
+            None,
+        )
         .await?;
     assert_eq!(uncited.suggested_root_cause, None);
     assert_eq!(

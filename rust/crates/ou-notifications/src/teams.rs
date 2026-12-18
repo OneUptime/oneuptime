@@ -1879,6 +1879,52 @@ impl MicrosoftTeamsClient {
             .await
     }
 
+    /// Deletes an activity the bot posted. One that is not there any more - somebody deleted
+    /// it - is deleted.
+    pub async fn delete_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+    ) -> Result<(), TeamsError> {
+        let url = format!(
+            "{}/v3/conversations/{}/activities/{}",
+            service_url.trim_end_matches('/'),
+            conversation_id.trim(),
+            activity_id.trim()
+        );
+        let response = self
+            .client
+            .delete(&url)
+            .bearer_auth(bot_token)
+            .send()
+            .await
+            .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let message = response.text().await.unwrap_or_default();
+        let answer: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+        let code = answer
+            .pointer("/error/code")
+            .or_else(|| answer.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if matches!(
+            code.as_deref(),
+            Some("NotFound" | "ActivityNotFoundInConversation")
+        ) {
+            return Ok(());
+        }
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code,
+            message,
+        })
+    }
+
     /// Says something in a channel's thread or a chat as the bot, in Markdown
     /// (`sendTextReplyToChannelThread`): its activity. A thread's `conversation_id` is
     /// `<channel>;messageid=<its first message>`.

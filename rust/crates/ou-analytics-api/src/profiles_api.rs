@@ -18,8 +18,7 @@
 
 use crate::caller::RequestCaller;
 use crate::pprof::{hydrate_profile_sample_rows, parse_frame};
-use crate::profile_frames::{frame_origin, FrameOrigin};
-use crate::scope::TelemetryServiceFilter;
+use crate::scope::{TelemetryReadScope, TelemetryServiceFilter};
 use crate::telemetry_api::{
     authorize_guarded_read, extract_opt_string_vec, json_to_u64, validate_attribute_key,
 };
@@ -33,6 +32,7 @@ use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, rows_with_attribute, ChParamType,
     ParamOptions, QuerySettings, Statement,
 };
+use ou_telemetry::profile_frames::{frame_origin, FrameOrigin};
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -544,7 +544,23 @@ pub async fn profiles_function_list(
         "Invalid Project ID",
     )
     .await?;
-    let safe = copy_safe_json_value(&raw_body);
+    let list = function_list_of(&st, &project_id, &scope, &raw_body, FUNCTION_LIST_LIMIT).await?;
+    Ok((StatusCode::OK, Json(list)).into_response())
+}
+
+/// The most functions `POST /telemetry/profiles/function-list` answers with.
+const FUNCTION_LIST_LIMIT: u64 = 500;
+
+/// What `POST /telemetry/profiles/function-list` answers for a caller held to the profiles' read
+/// scope in `project_id`, with at most `max_limit` functions.
+pub(crate) async fn function_list_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    scope: &TelemetryReadScope,
+    raw_body: &Value,
+    max_limit: u64,
+) -> Result<Value, AnalyticsApiError> {
+    let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let profile_id = opt_non_empty_str(&body, "profileId");
@@ -564,12 +580,12 @@ pub async fn profiles_function_list(
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(100)
-        .clamp(1, 500) as usize;
+        .clamp(1, max_limit.max(1)) as usize;
 
     let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-        &st,
+        st,
         &SampleQueryFilter {
-            project_id: &project_id,
+            project_id,
             service_filter: &service_filter,
             profile_id: profile_id.as_deref(),
             trace_id: trace_id.as_deref(),
@@ -585,16 +601,12 @@ pub async fn profiles_function_list(
     sort_functions(&mut funcs, sort_by);
     funcs.truncate(limit);
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "functions": funcs.iter().map(function_agg_to_json).collect::<Vec<_>>(),
-            "windowTotal": window_total,
-            "windowSampleCount": window_sample_count,
-            "truncated": truncated,
-        })),
-    )
-        .into_response())
+    Ok(json!({
+        "functions": funcs.iter().map(function_agg_to_json).collect::<Vec<_>>(),
+        "windowTotal": window_total,
+        "windowSampleCount": window_sample_count,
+        "truncated": truncated,
+    }))
 }
 
 /// `POST /telemetry/profiles/service-hot-spots`
@@ -829,7 +841,19 @@ pub async fn profiles_function_focus(
         "Invalid Project ID",
     )
     .await?;
-    let safe = copy_safe_json_value(&raw_body);
+    let focus = function_focus_of(&st, &project_id, &scope, &raw_body).await?;
+    Ok((StatusCode::OK, Json(focus)).into_response())
+}
+
+/// What `POST /telemetry/profiles/function-focus` answers for a caller held to the profiles'
+/// read scope in `project_id`.
+pub(crate) async fn function_focus_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    scope: &TelemetryReadScope,
+    raw_body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let target_fn = opt_non_empty_str(&body, "functionName").unwrap_or_default();
@@ -851,9 +875,9 @@ pub async fn profiles_function_focus(
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 
     let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-        &st,
+        st,
         &SampleQueryFilter {
-            project_id: &project_id,
+            project_id,
             service_filter: &service_filter,
             profile_id: profile_id.as_deref(),
             trace_id: trace_id.as_deref(),
@@ -905,23 +929,19 @@ pub async fn profiles_function_focus(
         callees.insert_stack(callee_chain, grp.total_value);
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "functionName": target_fn,
-            "fileName": resolved_file,
-            "lineNumber": resolved_line,
-            "totalValue": total_value,
-            "selfValue": self_value,
-            "sampleCount": sample_count,
-            "windowTotal": window_total,
-            "windowSampleCount": window_sample_count,
-            "callers": callers.to_json(),
-            "callees": callees.to_json(),
-            "truncated": truncated,
-        })),
-    )
-        .into_response())
+    Ok(json!({
+        "functionName": target_fn,
+        "fileName": resolved_file,
+        "lineNumber": resolved_line,
+        "totalValue": total_value,
+        "selfValue": self_value,
+        "sampleCount": sample_count,
+        "windowTotal": window_total,
+        "windowSampleCount": window_sample_count,
+        "callers": callers.to_json(),
+        "callees": callees.to_json(),
+        "truncated": truncated,
+    }))
 }
 
 /// `POST /telemetry/profiles/breakdown`
@@ -1236,7 +1256,19 @@ pub async fn profiles_profile_types(
 ) -> Result<Response, AnalyticsApiError> {
     let (project_id, scope) =
         authorize_guarded_read(&h, Some(&raw_body), "ProfileItemV3", "Invalid Project ID").await?;
-    let safe = copy_safe_json_value(&raw_body);
+    let types = profile_types_of(&st, &project_id, &scope, &raw_body).await?;
+    Ok((StatusCode::OK, Json(types)).into_response())
+}
+
+/// What `POST /telemetry/profiles/profile-types` answers for a caller held to the profiles' read
+/// scope in `project_id`.
+pub(crate) async fn profile_types_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    scope: &TelemetryReadScope,
+    raw_body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let now = Utc::now();
@@ -1292,7 +1324,7 @@ pub async fn profiles_profile_types(
         })
         .collect();
 
-    Ok((StatusCode::OK, Json(json!({ "profileTypes": types }))).into_response())
+    Ok(json!({ "profileTypes": types }))
 }
 
 /// `POST /telemetry/profiles/monitor-preview`

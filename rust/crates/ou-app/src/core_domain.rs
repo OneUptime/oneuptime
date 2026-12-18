@@ -15,10 +15,10 @@ use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::BillingProvider;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
-use ou_config::{AppConfig, EnvSource};
-use ou_domain_core::custom_domain_certificates::domains::CnameTargets;
+use ou_config::{AppConfig, ConfigWarning, EnvSource};
+use ou_domain_core::server_config::CoreLimits;
 use ou_domain_core::state::{CoreDomainConfig, CoreDomainState};
-use ou_domain_core::{build_router_without_webauthn, PgCoreStore};
+use ou_domain_core::{build_router_without_webauthn, PgCoreStore, ServerSettings};
 use ou_frontend_host::acme::{AcmeOrderExecutor, PgAcmeStorage};
 use ou_frontend_host::dns01;
 use ou_frontend_host::tls::{AcmeChallengeStore, AcmeConfig, TlsError, DEFAULT_ACME_DIRECTORY_URL};
@@ -35,44 +35,36 @@ use crate::keys;
 use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
-/// read their environment.
+/// read their environment ([`CoreDomainConfig::for_server`]), with the
+/// host, protocol and version this server runs as. What is wrong with the
+/// settings only these routes read is said once, as the server starts
+/// ([`setting_warnings`]): this runs for each part of the server that serves
+/// them.
 pub fn config(app: &AppConfig, env: &EnvSource) -> CoreDomainConfig {
-    let http_protocol = if app.http_protocol == "https" {
-        HttpProtocol::Https
-    } else {
-        HttpProtocol::Http
-    };
-    let server_version = env
-        .get_non_empty("APP_VERSION")
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    let update_check = ou_workers::update_check::UpdateCheckSettings::from_env(env);
-    let free_plan_active_monitor_limit = env
-        .get_non_empty("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN")
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(10);
-    let cname_targets = CnameTargets::from_env(env);
-    CoreDomainConfig {
+    let server = ServerSettings {
         encryption_secret: keys::encryption_secret(env),
-        previous_encryption_secret: env.previous_encryption_secret(),
-        github_webhook_secret: env.get_non_empty("GITHUB_APP_WEBHOOK_SECRET"),
-        ip_whitelist_csv: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
-        // As the certificate jobs read them (Node's `StatusPageCNameRecord`,
-        // `DashboardCNameRecord`, `FormCNameRecord`): HOST's name for the shipped
-        // placeholder, and the status pages' record for forms without one of their own.
-        status_page_cname_record: cname_targets.status_page,
-        dashboard_cname_record: cname_targets.dashboard,
-        form_cname_record: cname_targets.form,
-        verification_code_expiry_minutes: 15,
-        verification_max_attempts: 5,
-        verification_resend_cooldown_seconds: 60,
-        free_plan_active_monitor_limit,
-        billing_enabled: crate::billing_enabled(env),
-        server_version,
+    };
+    let config = CoreDomainConfig::for_server(server, env, &mut Vec::new());
+    CoreDomainConfig {
         host: app.host.clone(),
-        http_protocol,
-        update_check_disabled: update_check.is_disabled,
-        update_channel: update_check.channel,
+        http_protocol: if app.http_protocol == "https" {
+            HttpProtocol::Https
+        } else {
+            HttpProtocol::Http
+        },
+        server_version: env.app_version(),
+        ..config
     }
+}
+
+/// What is wrong with the settings only the core routes read
+/// (`NOTIFICATION_VERIFICATION_*`, `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`),
+/// in Node's words. The rest of [`config`]'s settings are said where the
+/// server reads them first.
+pub fn setting_warnings(env: &EnvSource) -> Vec<ConfigWarning> {
+    let mut warnings = Vec::new();
+    CoreLimits::from_env(env, &mut warnings);
+    warnings
 }
 
 /// Builds the shared [`CoreDomainState`] on PostgreSQL (`PgCoreStore`) and
@@ -216,7 +208,8 @@ fn server_alert_tests(
             .with_env(env.clone())
             .with_billing_enabled(crate::billing_enabled(env))
             .with_enterprise_edition(edition.is_enterprise())
-            .with_mail_service(mail_service);
+            .with_mail_service(mail_service)
+            .with_trial_gate(database.trial_gate());
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
 }
 
@@ -363,6 +356,118 @@ mod tests {
 
     fn env(pairs: &[(&str, &str)]) -> EnvSource {
         EnvSource::from_pairs(pairs.iter().copied())
+    }
+
+    /// The core routes' config of a server whose environment is `pairs`.
+    fn core_config(pairs: &[(&str, &str)]) -> Result<CoreDomainConfig, ou_config::ConfigError> {
+        let env = env(pairs);
+        let app = AppConfig::from_env(&env, None, None)?;
+        Ok(config(&app, &env))
+    }
+
+    #[test]
+    fn the_verification_codes_and_the_free_plan_follow_their_settings(
+    ) -> Result<(), ou_config::ConfigError> {
+        // As Node shipped them when nothing is set.
+        let unset = core_config(&[])?;
+        assert_eq!(
+            (
+                unset.verification_code_expiry_minutes,
+                unset.verification_max_attempts,
+                unset.verification_resend_cooldown_seconds,
+                unset.free_plan_active_monitor_limit,
+            ),
+            (15, 5, 60, 10)
+        );
+        assert!(setting_warnings(&env(&[])).is_empty());
+
+        // As set, as the routes that verify a person's methods and count a
+        // project's monitors read them (#14955).
+        let set = [
+            ("NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES", "30"),
+            ("NOTIFICATION_VERIFICATION_MAX_ATTEMPTS", "3"),
+            ("NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS", "120"),
+            ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", " 2 "),
+        ];
+        let configured = core_config(&set)?;
+        assert_eq!(
+            (
+                configured.verification_code_expiry_minutes,
+                configured.verification_max_attempts,
+                configured.verification_resend_cooldown_seconds,
+                configured.free_plan_active_monitor_limit,
+            ),
+            (30, 3, 120, 2)
+        );
+        // The platform's routes hold a project to the same count.
+        assert_eq!(
+            ou_domain_platform::state::free_plan_active_monitor_limit_from_env(&env(&set)),
+            2
+        );
+
+        // A value Node would not take is the default, said once at start in Node's words.
+        let wrong = [
+            ("NOTIFICATION_VERIFICATION_MAX_ATTEMPTS", "0"),
+            ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "ten"),
+        ];
+        let defaulted = core_config(&wrong)?;
+        assert_eq!(
+            (
+                defaulted.verification_max_attempts,
+                defaulted.free_plan_active_monitor_limit
+            ),
+            (5, 10)
+        );
+        assert_eq!(
+            ou_domain_platform::state::free_plan_active_monitor_limit_from_env(&env(&wrong)),
+            10
+        );
+        let said: Vec<(String, String)> = setting_warnings(&env(&wrong))
+            .into_iter()
+            .map(|warning| (warning.key, warning.message))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "NOTIFICATION_VERIFICATION_MAX_ATTEMPTS".to_string(),
+                    "Invalid environment variable NOTIFICATION_VERIFICATION_MAX_ATTEMPTS=\"0\" (must be at least 1). Falling back to default 5.".to_string()
+                ),
+                (
+                    "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN".to_string(),
+                    "Invalid environment variable ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN=\"ten\" (expected an integer >= 0). Falling back to default 10.".to_string()
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_core_routes_run_as_the_server_runs() -> Result<(), ou_config::ConfigError> {
+        let served = core_config(&[
+            ("HOST", "oneuptime.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+            ("APP_VERSION", "18.8.1"),
+            ("STATUS_PAGE_CNAME_RECORD", "oneuptime.yourcompany.com"),
+            ("BILLING_ENABLED", "true"),
+            ("DISABLE_UPDATE_CHECK", "true"),
+            ("IP_WHITELIST", "10.0.0.0/8"),
+        ])?;
+        assert_eq!(served.host, "oneuptime.example.com");
+        assert_eq!(served.http_protocol, HttpProtocol::Https);
+        assert_eq!(served.server_version, "18.8.1");
+        // The placeholder the examples ship is HOST's name.
+        assert_eq!(served.status_page_cname_record, "oneuptime.example.com");
+        assert_eq!(served.form_cname_record, "oneuptime.example.com");
+        assert!(served.billing_enabled);
+        assert!(served.update_check_disabled);
+        assert_eq!(served.ip_whitelist_csv, "10.0.0.0/8");
+        // Without APP_VERSION, the version this server was built as.
+        assert_eq!(
+            core_config(&[])?.server_version,
+            EnvSource::new().app_version()
+        );
+        Ok(())
     }
 
     #[test]

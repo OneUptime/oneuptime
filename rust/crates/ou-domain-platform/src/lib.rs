@@ -19,6 +19,7 @@ pub mod caller;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
+pub mod data_security;
 pub mod detection_reads;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
@@ -56,7 +57,7 @@ pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
 pub mod security_case_targets;
-mod security_case_values;
+pub mod security_case_values;
 pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
@@ -644,7 +645,7 @@ fn routes(
 /// `registry` (overriding default stubs in `ou-workers`):
 /// - Security SIEM, Detection Rules, Threat Intel, Hunts, Watchlists, Entity Risk,
 ///   Security Cases ops, and Blocklist Feed Health (`#14474`, `#14475`)
-/// - Security Playbook Engine & Blocklist Reconciler (`#14476`)
+/// - Security Blocklist Reconciler (`#14476`); the playbook runs are `ou-domain-security`'s
 /// - Data Security content scanning & Data Observability table health (`#14477`)
 /// - Unified SLO evaluation, burn-rate rules, and error-budget policy tiers (`#14461`)
 /// - GDPR Personal Data & RUM Session Erasure (`#14442`)
@@ -688,8 +689,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let playbooks_blocks: Arc<dyn DomainJobExecutor> =
         Arc::new(security_playbook_blocklist::SecurityPlaybookBlocklistExecutor::new(deps.clone()));
     for job_name in [
-        "SecurityPlaybooks:RunPlaybook",
-        "SecurityPlaybooks:RecoverRuns",
         "SecurityBlocklist:ReconcileSecurityBlocklist",
         "SecurityBlocklist:ReconcileProject",
         "SecurityBlocklist:ExpireSecurityBlocks",
@@ -706,12 +705,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     for job_name in [
         "DataSecurity:ScanDueStores",
         "DataSecurity:ScanStore",
-        "DataSecurity:Discover",
-        "DataSecurity:DiscoverProject",
         "DataSecurity:ScanTelemetry",
         "DataSecurity:ScanProjectTelemetry",
-        "DataSecurity:EvaluateAll",
-        "DataSecurity:EvaluateProject",
         "DataSecurity:ReadDueConnections",
         "DataSecurity:ReadConnection",
         "DataObservability:CollectDueStores",
@@ -722,6 +717,13 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "DataObservability:CountWatchedTables",
     ] {
         registry.register_job(job_name, Arc::clone(&data_stores));
+    }
+
+    let data_security: Arc<dyn DomainJobExecutor> = Arc::new(
+        data_security::executor::DataSecurityExecutor::new(deps.clone()),
+    );
+    for job_name in data_security::executor::JOBS {
+        registry.register_job(job_name, Arc::clone(&data_security));
     }
 
     registry.register_job(

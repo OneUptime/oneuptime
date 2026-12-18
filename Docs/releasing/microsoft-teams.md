@@ -244,7 +244,7 @@ balance is 0 USD, so a page cannot reach the test user by SMS or phone call.
 In the Node.js releases, a 👍 or 👎 on an AI answer reached the operator's
 Slack channel set with `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`, so that
 reports of inappropriate AI content reached the team, who act on them. The
-Rust server does not answer in Microsoft Teams with AI yet (#14510), nor post
+Rust server does not answer in Microsoft Teams with AI yet (#15091), nor post
 that feedback (#14691), and reads no such setting until it does.
 
 ## Microsoft Graph permissions

@@ -9,6 +9,8 @@
 //!   (`ExceptionDuplicateCheckPrompt`).
 //! - [`explanation`]: what happened, why, and what to change, from the exception and what
 //!   OneUptime holds about it (`ExceptionExplanationPrompt`, `ExceptionAIExplanation`).
+//! - [`lanes`]: the telemetry products whose own AI section works on the problems found in them
+//!   (`Types/AI/TelemetryAi`), which the Code routes' `/telemetry-ai/*` read.
 //! - [`text`]: the exception's values as a prompt and a page may hold them
 //!   (`ExceptionSanitizer.sanitizeExceptionMessage`, `boundedSimilarText`), and the JSON object
 //!   in a model's answer (`extractJsonObject`).
@@ -16,6 +18,7 @@
 pub mod digest;
 pub mod duplicate_check;
 pub mod explanation;
+pub mod lanes;
 pub mod text;
 
 pub use duplicate_check::{
