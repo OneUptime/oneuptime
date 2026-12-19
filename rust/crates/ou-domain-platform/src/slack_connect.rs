@@ -676,7 +676,7 @@ fn record_ids(record: &WorkspaceOAuthStateRecord) -> Result<(Uuid, Uuid), Refusa
 }
 
 /// The code Slack sent back, once neither the person nor Slack said no.
-fn code_of<'a>(query: &'a HashMap<String, String>) -> Result<&'a str, Refusal> {
+fn code_of(query: &HashMap<String, String>) -> Result<&str, Refusal> {
     if let Some(error) = oauth_state::provider_error_from_query(query) {
         return Err(refused(error, "Slack answered with an error."));
     }
