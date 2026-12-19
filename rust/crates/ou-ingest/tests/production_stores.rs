@@ -365,6 +365,62 @@ async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_fee
 }
 
 #[tokio::test]
+async fn kubernetes_cost_ingest_keeps_rows_by_cluster_or_project_retention_from_window_start(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    sqlx::query(r#"UPDATE "Project" SET "defaultTelemetryRetentionInDays" = 25, "maxTelemetryRetentionInDays" = 50 WHERE _id = $1"#)
+        .bind(project_id).execute(&pool).await?;
+    let project_str = project_id.to_string();
+    let own_id = resolve_kubernetes_cluster_id(Some(&pool), &project_str, "prod-own").await;
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster" SET "retainTelemetryDataForDays" = 60 WHERE _id = $1::uuid"#,
+    )
+    .bind(&own_id)
+    .execute(&pool)
+    .await?;
+    let (keys, buf) = (
+        Arc::new(InMemoryTelemetryKeyStore::new()),
+        Arc::new(MemoryIngestBuffer::new()),
+    );
+    keys.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project_str,
+        "k8s-ret-secret",
+    ));
+    let app = secondary::router(TelemetryState::postgres(
+        keys,
+        buf.clone(),
+        pool.clone(),
+        None,
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    ));
+    for (i, cluster) in ["prod-own", "prod-default", "prod-own"]
+        .into_iter()
+        .enumerate()
+    {
+        if i == 2 {
+            sqlx::query(r#"UPDATE "KubernetesCluster" SET "telemetryRetentionConfig" = '{"metrics":{"default":40}}'::jsonb WHERE _id = $1::uuid"#)
+                .bind(&own_id).execute(&pool).await?;
+        }
+        let body = json!({ "clusterName": cluster, "allocations": [{ "namespace": "app", "windowStart": "2026-10-01T14:30:00Z", "totalCost": 1.0 }] });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/kubernetes-cost/ingest")
+            .header("x-oneuptime-token", "k8s-ret-secret")
+            .body(Body::from(body.to_string()))?;
+        assert_eq!(app.clone().oneshot(req).await?.status(), StatusCode::OK);
+    }
+    let rows = buf.rows_for_table("KubernetesCostAllocationV1");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["retentionDate"], "2026-11-20 14:30:00");
+    assert_eq!(rows[1]["retentionDate"], "2026-10-26 14:30:00");
+    assert_eq!(rows[2]["retentionDate"], "2026-11-10 14:30:00");
+    Ok(())
+}
+
+#[tokio::test]
 async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = insert_project(&pool, false).await?;
