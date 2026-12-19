@@ -3719,9 +3719,7 @@ pub(crate) fn code_tasks_for_jobs(
         composition.datastores.postgres.clone(),
         composition.database.emitters().realtime,
     ))
-    .with_clickhouse(composition.datastores.clickhouse.clone())
-    // A task OneUptime starts on its own is linked on its record's feed: the Dashboard's page.
-    .with_dashboard_url(parts.dashboard_url.clone());
+    .with_clickhouse(composition.datastores.clickhouse.clone());
     if let Some(github_app) = github_app(&composition.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
     }
