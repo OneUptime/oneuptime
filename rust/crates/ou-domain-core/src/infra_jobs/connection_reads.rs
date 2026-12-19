@@ -744,6 +744,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     } else if provider == Some("azure") {
