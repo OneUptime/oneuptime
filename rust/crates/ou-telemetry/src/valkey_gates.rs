@@ -8,7 +8,8 @@
 //! - [`ValkeyQueueShedder`]: implements [`QueueShedder`] by periodically
 //!   refreshing an in-memory snapshot from PostgreSQL `ou_jobs` telemetry queue
 //!   depths (per `(project_id, signal)` with 80% hysteresis) and Valkey
-//!   `INFO memory` + `ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`.
+//!   `INFO memory`, as Node's `TelemetryIngestShedding` decided; and on each
+//!   request from the local `WalBatchWriter`'s fill.
 //! - [`TelemetryInsertBackpressure`] — records
 //!   [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey with Node's
 //!   exact 2-minute TTL and 10-second per-process throttle whenever ClickHouse
@@ -22,7 +23,7 @@ use crate::wal_writer::WalBatchWriter;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::clients::Client;
-use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
+use fred::interfaces::{ClientLike, LuaInterface};
 use fred::types::{ClusterHash, CustomCommand};
 use ou_admin::telemetry_refusals::{
     TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
@@ -391,8 +392,6 @@ pub struct QueueShedderSettings {
     pub refresh_interval: Duration,
     /// Maximum age of a snapshot before failing open.
     pub stale_after: Duration,
-    /// When `true`, an active [`TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey also sheds bulk telemetry.
-    pub shed_on_clickhouse_backpressure: bool,
     /// Local WAL disk+memory utilization percentage at which bulk signals shed early
     /// (with 80% hysteresis release; `0` disables).
     pub wal_high_water_percent: u64,
@@ -409,7 +408,6 @@ impl Default for QueueShedderSettings {
             retry_after_seconds: DEFAULT_SHED_RETRY_AFTER_SECONDS,
             refresh_interval: DEFAULT_SHED_REFRESH_INTERVAL,
             stale_after: DEFAULT_SHED_STALE_AFTER,
-            shed_on_clickhouse_backpressure: false,
             wal_high_water_percent: DEFAULT_WAL_HIGH_WATER_PERCENT,
             project_wal_share_percent: DEFAULT_PROJECT_WAL_SHARE_PERCENT,
         }
@@ -454,8 +452,6 @@ pub struct SheddingSnapshot {
     pub refused_projects: HashMap<(String, BudgetSignal), u64>,
     /// `true` when Valkey `used_memory >= maxmemory * limit_percent / 100`.
     pub is_valkey_over_memory_limit: bool,
-    /// `true` when [`TELEMETRY_INSERT_BACKPRESSURE_KEY`] is present in Valkey.
-    pub is_clickhouse_backpressure_active: bool,
     /// Monotonic instant when this snapshot was captured (`None` before first refresh).
     pub read_at: Option<Instant>,
 }
@@ -574,10 +570,6 @@ impl fmt::Debug for ValkeyQueueShedder {
             .field("refused_count", &snap.refused_projects.len())
             .field("valkey_over_memory", &snap.is_valkey_over_memory_limit)
             .field(
-                "clickhouse_backpressure",
-                &snap.is_clickhouse_backpressure_active,
-            )
-            .field(
                 "wal_shedding_active",
                 &self.wal_shedding_active.load(Ordering::Relaxed),
             )
@@ -606,9 +598,8 @@ impl ValkeyQueueShedder {
     /// Writes what this process refuses after each refresh, where OneUptime
     /// Health reads it (`TelemetryIngestRefusalsFleet`, #12764): while it
     /// refuses a project's signal for its backlog, every project's for
-    /// Valkey's memory, for its WAL or for ClickHouse's backpressure, or a
-    /// project that holds most of its WAL, and taken back once it refuses
-    /// none of them.
+    /// Valkey's memory or for its WAL, or a project that holds most of its
+    /// WAL, and taken back once it refuses none of them.
     pub fn with_refusals_fleet(self, fleet: Arc<TelemetryIngestRefusalsFleet>) -> Self {
         *self.refusals_fleet.write() = Some(fleet);
         self
@@ -784,14 +775,6 @@ impl ValkeyQueueShedder {
         self.snapshot.read().clone()
     }
 
-    /// Returns whether ClickHouse insert backpressure was observed on the latest fresh refresh.
-    pub fn is_clickhouse_backpressure_active(&self) -> bool {
-        let snap = self.snapshot.read();
-        snap.read_at
-            .is_some_and(|at| at.elapsed() <= self.settings.stale_after)
-            && snap.is_clickhouse_backpressure_active
-    }
-
     /// Refreshes the shedding snapshot from PostgreSQL `ou_jobs` and Valkey.
     /// Never panics; keeps previous state until stale if backends cannot be read.
     pub async fn refresh(&self) {
@@ -840,7 +823,6 @@ impl ValkeyQueueShedder {
         }
 
         let mut is_over_memory = false;
-        let mut is_ch_backpressure = false;
         // Valkey's memory as last read: `used_memory` and `maxmemory`.
         let mut memory: (Option<u64>, Option<u64>) = (None, None);
 
@@ -868,22 +850,10 @@ impl ValkeyQueueShedder {
                         );
                     }
                 }
-            }
-
-            match client
-                .get::<Option<String>, _>(TELEMETRY_INSERT_BACKPRESSURE_KEY)
-                .await
-            {
-                Ok(val) => {
-                    read_any = true;
-                    is_ch_backpressure = val.is_some();
-                }
-                Err(err) => {
-                    tracing::debug!(
-                        error = %err,
-                        "ValkeyQueueShedder: backpressure key check failed"
-                    );
-                }
+            } else {
+                // Nothing to read of it, as Node's read was then: what this
+                // process refuses is still written where it answers.
+                read_any = true;
             }
         }
 
@@ -912,7 +882,6 @@ impl ValkeyQueueShedder {
             }
             snap.refused_projects = next_refused;
             snap.is_valkey_over_memory_limit = is_over_memory;
-            snap.is_clickhouse_backpressure_active = is_ch_backpressure;
             snap.read_at = Some(Instant::now());
             self.refusals_write(&snap, memory, wal)
         };
@@ -929,8 +898,7 @@ impl ValkeyQueueShedder {
     /// refuses for their backlog, whether it refuses everyone's for Valkey's
     /// memory, and that memory as read. Then, in fields of this release's
     /// own (#15526): whether it refuses everyone's for its WAL, the projects
-    /// that hold most of it, how full it is and the lines it refuses from,
-    /// and whether it refuses everyone's while ClickHouse pushes back.
+    /// that hold most of it, how full it is and the lines it refuses from.
     fn refusals_write(
         &self,
         snap: &SheddingSnapshot,
@@ -973,8 +941,6 @@ impl ValkeyQueueShedder {
             wal_used_bytes: wal.used_bytes,
             wal_max_bytes: wal.max_bytes,
             wal_projects: wal.projects,
-            is_refusing_all_for_clickhouse: self.settings.shed_on_clickhouse_backpressure
-                && snap.is_clickhouse_backpressure_active,
         }
     }
 
@@ -1021,10 +987,7 @@ impl QueueShedder for ValkeyQueueShedder {
         let retry = self.settings.retry_after_seconds.max(1);
         let resets_at = Utc::now() + ChronoDuration::seconds(i64::try_from(retry).unwrap_or(30));
 
-        if snap.is_valkey_over_memory_limit
-            || (self.settings.shed_on_clickhouse_backpressure
-                && snap.is_clickhouse_backpressure_active)
-        {
+        if snap.is_valkey_over_memory_limit {
             return Some(BudgetRefusal {
                 kind: BudgetRefusalKind::RateLimited,
                 scope: BudgetScope::QueueFull,
@@ -1081,16 +1044,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_writes_the_lines_it_refuses_from_and_clickhouses_backpressure_only_where_it_sheds_for_it(
-    ) {
-        let pushing_back = SheddingSnapshot {
-            is_clickhouse_backpressure_active: true,
+    fn a_refresh_writes_the_lines_it_refuses_from_and_what_its_wal_refuses() {
+        let read = SheddingSnapshot {
             read_at: Some(Instant::now()),
             ..SheddingSnapshot::default()
         };
         let by_default = shedder(QueueShedderSettings::default());
-        let written = by_default.refusals_write(&pushing_back, (None, None), WalRefusals::default());
-        assert!(!written.is_refusing_all_for_clickhouse);
+        let written = by_default.refusals_write(&read, (None, None), WalRefusals::default());
         assert!(!written.is_refusing_anything());
         assert_eq!(
             (
@@ -1100,23 +1060,35 @@ mod tests {
             ),
             (85, 68, 50)
         );
-        assert_eq!((written.wal_used_bytes, written.wal_max_bytes), (None, None));
-
-        let sheds = shedder(QueueShedderSettings {
-            shed_on_clickhouse_backpressure: true,
-            ..QueueShedderSettings::default()
-        });
-        *sheds.snapshot.write() = pushing_back.clone();
-        // It sheds, and writes that it does.
-        assert!(sheds.check_shed(NOISY, BudgetSignal::Logs).is_some());
-        let written = sheds.refusals_write(&pushing_back, (None, None), WalRefusals::default());
-        assert!(written.is_refusing_all_for_clickhouse);
-        assert!(written.is_refusing_anything());
-        assert!(
-            !sheds
-                .refusals_write(&SheddingSnapshot::default(), (None, None), WalRefusals::default())
-                .is_refusing_all_for_clickhouse
+        assert_eq!(
+            (written.wal_used_bytes, written.wal_max_bytes),
+            (None, None)
         );
+
+        // What the WAL refuses is written as it was read.
+        let written = by_default.refusals_write(
+            &read,
+            (None, None),
+            WalRefusals {
+                is_refusing_all: true,
+                used_bytes: Some(900),
+                max_bytes: Some(1_000),
+                projects: vec![TelemetryIngestWalRefusedProjectSnapshot {
+                    project_id: NOISY.to_string(),
+                    share_percent: 91,
+                }],
+            },
+        );
+        assert!(written.is_refusing_anything());
+        assert!(written.is_refusing_all_for_wal);
+        // Nothing a Node release's reader would take for Valkey's memory or the queue.
+        assert!(!written.is_refusing_all);
+        assert!(written.projects.is_empty());
+        assert_eq!(
+            (written.wal_used_bytes, written.wal_max_bytes),
+            (Some(900), Some(1_000))
+        );
+        assert_eq!(written.wal_projects[0].project_id, NOISY);
 
         // The WAL's lines off: none written.
         let off = shedder(QueueShedderSettings {
@@ -1124,7 +1096,7 @@ mod tests {
             project_wal_share_percent: 0,
             ..QueueShedderSettings::default()
         })
-        .refusals_write(&pushing_back, (None, None), WalRefusals::default());
+        .refusals_write(&read, (None, None), WalRefusals::default());
         assert_eq!(
             (
                 off.wal_high_water_percent,
@@ -1148,8 +1120,7 @@ mod tests {
         let mut wal = WalConfig::new(dir.path().join("wal"));
         wal.max_total_bytes = 1_000;
         let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(wal))?);
-        let shedder =
-            shedder(QueueShedderSettings::default()).with_wal_writer(Arc::clone(&writer));
+        let shedder = shedder(QueueShedderSettings::default()).with_wal_writer(Arc::clone(&writer));
         // About 73% full, the noisy project holding 91% of it.
         commit(&writer, NOISY, 631).await?;
         commit(&writer, QUIET, 61).await?;
@@ -1157,7 +1128,8 @@ mod tests {
         assert!(!read.is_refusing_all);
         assert_eq!(read.max_bytes, Some(1_000));
         assert!(
-            read.used_bytes.is_some_and(|used| (700..850).contains(&used)),
+            read.used_bytes
+                .is_some_and(|used| (700..850).contains(&used)),
             "{:?}",
             read.used_bytes
         );

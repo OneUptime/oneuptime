@@ -30,8 +30,9 @@ import {
  *     TELEMETRY_REFUSED_LISTED_PROJECTS projects with the most waiting; one
  *     more finding counts the rest.
  *
- * This release refuses for reasons of its own too (#15526), each its own
- * finding, as Node's words speak of Valkey and the queue:
+ * This release refuses for a reason of its own too (#15526), its telemetry
+ * buffer on disk, with findings of their own, as Node's words speak of
+ * Valkey and the queue:
  *
  *   - telemetry-refused-buffer, something to fix: every project's telemetry
  *     is refused on the hosts whose processes' telemetry buffer on disk is
@@ -40,9 +41,7 @@ import {
  *   - telemetry-refused-buffer-project-<project>, worth a look: a project
  *     holding most of a half-full buffer is refused, for the
  *     TELEMETRY_REFUSED_LISTED_PROJECTS with the largest share; one more
- *     finding counts the rest;
- *   - telemetry-refused-clickhouse, something to fix: every project's
- *     telemetry is refused while ClickHouse refuses inserts.
+ *     finding counts the rest.
  *
  * Each clears within a minute of the refusal ending: a process takes back
  * what it said once it refuses nothing, and what it said lasts a minute.

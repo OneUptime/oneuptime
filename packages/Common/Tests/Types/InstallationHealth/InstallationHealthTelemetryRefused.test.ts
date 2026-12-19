@@ -555,10 +555,9 @@ describe("one project's telemetry refused", () => {
 });
 
 /*
- * WHAT THIS RELEASE REFUSES FOR REASONS OF ITS OWN (#15526): every
- * project's while a process's telemetry buffer on disk is nearly full, a
- * project holding most of a half-full buffer, and every project's while
- * ClickHouse refuses inserts.
+ * WHAT THIS RELEASE REFUSES FOR A REASON OF ITS OWN (#15526): every
+ * project's while a process's telemetry buffer on disk is nearly full, and
+ * a project holding most of a half-full buffer.
  */
 
 // A process whose buffer on disk holds `walUsedBytes` of the 1000 it may.
@@ -777,32 +776,7 @@ describe("a project holding most of a buffer on disk", () => {
   });
 });
 
-describe("every project's telemetry refused while ClickHouse refuses inserts", () => {
-  test("the card is a fix, with ClickHouse's own guide", () => {
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.telemetryRefusedFindings(
-        facts({
-          telemetryIngestRefusals: refusals([
-            snapshot({ isRefusingAllForClickhouse: true }),
-          ]),
-        }),
-      );
-
-    expect(ids(findings)).toEqual([
-      InstallationHealthFindingId.TelemetryRefusedClickhouse,
-    ]);
-    expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
-    expect(findings[0]!.sentence).toBe(
-      "OneUptime is refusing every project's logs, traces, metrics and other telemetry while ClickHouse refuses its inserts. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
-    );
-    expect(findings[0]!.adminPath).toBe(
-      INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
-    );
-    expect(findings[0]!.guidePath).toBe(
-      ONEUPTIME_HEALTH_GUIDES.clickhouseInsertBackpressure,
-    );
-  });
-
+describe("every refusal together", () => {
   test("with every other refusal, what to fix comes first, and none is said while unread", () => {
     const all: TelemetryIngestRefusals = refusals([
       snapshot({
@@ -812,7 +786,6 @@ describe("every project's telemetry refused while ClickHouse refuses inserts", (
         projects: [flood(BETA, TelemetryIngestRefusalSignal.Logs, 12_000)],
       }),
       bufferHeldBy("app-1:7", { [ACME]: 80 }),
-      snapshot({ process: "app-2:7", isRefusingAllForClickhouse: true }),
     ]);
 
     expect(
@@ -823,7 +796,6 @@ describe("every project's telemetry refused while ClickHouse refuses inserts", (
       ),
     ).toEqual([
       InstallationHealthFindingId.TelemetryRefusedAll,
-      InstallationHealthFindingId.TelemetryRefusedClickhouse,
       InstallationHealthFindingId.TelemetryRefusedBuffer,
       `telemetry-refused-project-${BETA}-logs`,
       `telemetry-refused-buffer-project-${ACME}`,

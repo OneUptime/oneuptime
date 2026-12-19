@@ -705,10 +705,8 @@ async fn a_wal_filled_past_its_high_water_mark_is_said_by_oneuptime_health() -> 
         return Ok(());
     };
     let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let keys = TelemetryRefusalsKeys::prefixed(&format!(
-        "ou-telemetry-test:{}:",
-        uuid::Uuid::new_v4()
-    ));
+    let keys =
+        TelemetryRefusalsKeys::prefixed(&format!("ou-telemetry-test:{}:", uuid::Uuid::new_v4()));
     let fleet = Arc::new(
         TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
             .with_keys(keys.clone())

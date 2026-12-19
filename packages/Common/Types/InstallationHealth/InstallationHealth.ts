@@ -612,17 +612,15 @@ export enum InstallationHealthFindingId {
   // What the processes that take telemetry refuse could not be read.
   TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
   /*
-   * Telemetry this release refuses for reasons the Node release never had
+   * Telemetry this release refuses for a reason the Node release never had
    * (#15526): every project's on the processes whose telemetry buffer on
    * disk is nearly full; a project holding most of a half-full buffer -
    * "telemetry-refused-buffer-project-<project id>", one finding a project -
-   * and how many more are refused than are named; and every project's while
-   * ClickHouse refuses inserts, where a process is set to.
+   * and how many more are refused than are named.
    */
   TelemetryRefusedBuffer = "telemetry-refused-buffer",
   TelemetryRefusedBufferProject = "telemetry-refused-buffer-project",
   TelemetryRefusedBufferMoreProjects = "telemetry-refused-buffer-more-projects",
-  TelemetryRefusedClickhouse = "telemetry-refused-clickhouse",
   /*
    * The clock of the app that checked and a datastore's, apart by more than
    * CLOCK_SKEW_WARN_MS (#12781, ClockSkew): the pair furthest apart.
@@ -2364,17 +2362,6 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
-    ),
-  },
-  // What ClickHouse's insert backpressure says is what to fix here too.
-  [InstallationHealthFindingId.TelemetryRefusedClickhouse]: {
-    title: translationKey("Telemetry refused"),
-    guide: ONEUPTIME_HEALTH_GUIDES.clickhouseInsertBackpressure,
-    words: translationKey(
-      "OneUptime is refusing every project's logs, traces, metrics and other telemetry while ClickHouse refuses its inserts. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
-    ),
-    fix: translationKey(
-      "Check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health.",
     ),
   },
   // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
@@ -9704,12 +9691,11 @@ export default class InstallationHealthUtil {
    * its batches wait and the limit - one finding however many processes
    * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
    * most waiting, and one more counting the rest. This release's own
-   * (#15526): every project's while ClickHouse refuses inserts, or on the
-   * hosts whose processes' buffer on disk is nearly full, something to fix;
-   * each project holding most of a half-full buffer, worth a look, the
-   * largest share first, and one more counting those past the named. What
-   * the processes say that could not be read is said, never "nothing
-   * refused".
+   * (#15526): every project's on the hosts whose processes' buffer on disk
+   * is nearly full, something to fix; each project holding most of a
+   * half-full buffer, worth a look, the largest share first, and one more
+   * counting those past the named. What the processes say that could not be
+   * read is said, never "nothing refused".
    */
   public static telemetryRefusedFindings(
     facts: InstallationHealthFacts,
@@ -9764,16 +9750,6 @@ export default class InstallationHealthUtil {
       }
 
       return findings;
-    }
-
-    if (refusals.isRefusingAllForClickhouse) {
-      findings.push(
-        InstallationHealthUtil.ofCatalogue({
-          id: InstallationHealthFindingId.TelemetryRefusedClickhouse,
-          level: InstallationHealthLevel.Fix,
-          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
-        }),
-      );
     }
 
     const buffer: TelemetryRefusedBufferVerdict | null =

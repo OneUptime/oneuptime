@@ -817,12 +817,6 @@
       "fix": "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. The buffer fills while ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running under Mutations and merges, on the ClickHouse page of OneUptime Health.",
       "guide": "/docs/self-hosted/oneuptime-health#telemetry-buffer-nearly-full"
     },
-    "telemetry-refused-clickhouse": {
-      "title": "Telemetry refused",
-      "words": "OneUptime is refusing every project's logs, traces, metrics and other telemetry while ClickHouse refuses its inserts. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
-      "fix": "Check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health.",
-      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-insert-backpressure"
-    },
     "telemetry-refused-more-projects": {
       "title": "A project's telemetry refused",
       "words": "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",

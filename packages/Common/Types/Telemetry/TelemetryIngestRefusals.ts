@@ -22,13 +22,12 @@
  * reads every process's and adds them up here: a project that every pod
  * refuses is one refusal, not one a pod.
  *
- * This release refuses for three more reasons the Node release never had
- * (#15526), written in the same snapshot under fields of their own, which a
- * Node release's reader ignores: every project's bulk telemetry while the
- * process's own telemetry buffer on disk is nearly full; one project's
- * while that buffer is half full and the project holds most of it; and
- * every project's while ClickHouse refuses inserts, where the process is
- * set to. A snapshot without them, as a Node release's process writes it,
+ * This release refuses for a reason the Node release never had, its own
+ * telemetry buffer on disk (#15526), written in the same snapshot under
+ * fields of its own, which a Node release's reader ignores: every project's
+ * bulk telemetry while the process's buffer is nearly full, and one
+ * project's while that buffer is half full and the project holds most of
+ * it. A snapshot without them, as a Node release's process writes it,
  * still reads, and refuses none of them.
  *
  * Pure, with no Node or browser APIs.
@@ -89,9 +88,8 @@ export interface TelemetryIngestRefusalsSnapshot {
   isQueueValkeySeparate: boolean;
   projects: Array<TelemetryIngestRefusedProjectSnapshot>;
   /*
-   * This release's own (#15526): the Node release had no buffer on disk and
-   * never refused for ClickHouse, so its processes write none of these, and
-   * its readers ignore them. The share of the process's telemetry buffer on
+   * This release's own (#15526): the Node release had no buffer on disk, so
+   * its processes write none of these, and its readers ignore them. The share of the process's telemetry buffer on
    * disk from which it refuses every project's bulk telemetry, and the share
    * under which it takes it again (0: that refusal is off).
    */
@@ -106,8 +104,6 @@ export interface TelemetryIngestRefusalsSnapshot {
   walMaxBytes?: number | null;
   // The projects it refuses for holding most of its half-full buffer.
   walProjects?: Array<TelemetryIngestWalRefusedProjectSnapshot>;
-  // Every project's bulk telemetry is refused while ClickHouse refuses inserts.
-  isRefusingAllForClickhouse?: boolean;
 }
 
 // Every project's bulk telemetry refused, with the Valkey memory it is refused for.
@@ -177,8 +173,6 @@ export interface TelemetryIngestRefusals {
   refusingAllForWal?: TelemetryIngestRefusingAllForWal | null;
   // Each project refused for holding most of a buffer, the largest share first.
   walProjects?: Array<TelemetryIngestWalRefusedProject>;
-  // Every project's refused while ClickHouse refuses inserts.
-  isRefusingAllForClickhouse?: boolean;
 }
 
 // The most refusals one snapshot is read with: a sample of the queue names far fewer.
@@ -396,7 +390,6 @@ export default class TelemetryIngestRefusalsUtil {
       walUsedBytes: readBytes(row["walUsedBytes"]),
       walMaxBytes: readBytes(row["walMaxBytes"]),
       walProjects: readWalProjects(row["walProjects"], walProjectSharePercent),
-      isRefusingAllForClickhouse: row["isRefusingAllForClickhouse"] === true,
     };
   }
 
@@ -408,8 +401,7 @@ export default class TelemetryIngestRefusalsUtil {
       snapshot.isRefusingAll ||
       snapshot.projects.length > 0 ||
       snapshot.isRefusingAllForWal === true ||
-      (snapshot.walProjects || []).length > 0 ||
-      snapshot.isRefusingAllForClickhouse === true
+      (snapshot.walProjects || []).length > 0
     );
   }
 
@@ -435,13 +427,8 @@ export default class TelemetryIngestRefusalsUtil {
     let fullestWalShare: number = -1;
     const walProjects: Map<string, TelemetryIngestWalRefusedProject> =
       new Map();
-    let isRefusingAllForClickhouse: boolean = false;
 
     for (const snapshot of data.snapshots) {
-      isRefusingAllForClickhouse =
-        isRefusingAllForClickhouse ||
-        snapshot.isRefusingAllForClickhouse === true;
-
       if (snapshot.isRefusingAllForWal === true) {
         const host: string = hostOf(snapshot.process);
 
@@ -557,7 +544,6 @@ export default class TelemetryIngestRefusalsUtil {
           );
         },
       ),
-      isRefusingAllForClickhouse: isRefusingAllForClickhouse,
     };
   }
 
@@ -574,7 +560,6 @@ export default class TelemetryIngestRefusalsUtil {
       projects: [],
       refusingAllForWal: null,
       walProjects: [],
-      isRefusingAllForClickhouse: false,
     };
   }
 }

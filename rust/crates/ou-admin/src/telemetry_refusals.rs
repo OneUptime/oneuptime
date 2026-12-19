@@ -30,15 +30,13 @@
 //! - `telemetry-refused-unchecked`, worth a look: what the processes wrote
 //!   could not be read.
 //!
-//! This release also refuses telemetry for reasons Node never had
-//! (`ValkeyQueueShedder`'s WAL pressure, and ClickHouse's backpressure):
+//! This release also refuses telemetry for a reason Node never had: its
+//! own telemetry buffer on disk (`ValkeyQueueShedder`'s WAL pressure).
 //!
-//! - every project's bulk telemetry, while the process's own telemetry
-//!   buffer on disk (its write-ahead log) is nearly full;
+//! - every project's bulk telemetry, while the process's buffer (its
+//!   write-ahead log) is nearly full;
 //! - one project's, while the buffer is half full and that project holds
-//!   most of it;
-//! - every project's bulk telemetry while ClickHouse refuses inserts, where
-//!   the process is set to.
+//!   most of it.
 //!
 //! A process writes those in the same snapshot, under fields of their own
 //! (`walHighWaterPercent` and the rest), which a Node release's reader
@@ -50,9 +48,7 @@
 //!   refused on the processes whose buffer is nearly full;
 //! - `telemetry-refused-buffer-project-<project>`, worth a look: a project
 //!   that holds most of a buffer is refused, for the 10 with the largest
-//!   share, and `telemetry-refused-buffer-more-projects` counts the rest;
-//! - `telemetry-refused-clickhouse`, to fix: every project's telemetry is
-//!   refused while ClickHouse refuses inserts.
+//!   share, and `telemetry-refused-buffer-more-projects` counts the rest.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,11 +84,8 @@ pub const TELEMETRY_REFUSED_BUFFER_PROJECT: &str = "telemetry-refused-buffer-pro
 /// The projects refused for the buffer not named one by one
 /// (`TelemetryRefusedBufferMoreProjects`).
 pub const TELEMETRY_REFUSED_BUFFER_MORE_PROJECTS: &str = "telemetry-refused-buffer-more-projects";
-/// Every project's telemetry refused while ClickHouse refuses inserts
-/// (`TelemetryRefusedClickhouse`).
-pub const TELEMETRY_REFUSED_CLICKHOUSE: &str = "telemetry-refused-clickhouse";
 /// The findings of the check.
-pub const TELEMETRY_REFUSALS_FINDINGS: [&str; 8] = [
+pub const TELEMETRY_REFUSALS_FINDINGS: [&str; 7] = [
     TELEMETRY_REFUSED_ALL,
     TELEMETRY_REFUSED_PROJECT,
     TELEMETRY_REFUSED_MORE_PROJECTS,
@@ -100,7 +93,6 @@ pub const TELEMETRY_REFUSALS_FINDINGS: [&str; 8] = [
     TELEMETRY_REFUSED_BUFFER,
     TELEMETRY_REFUSED_BUFFER_PROJECT,
     TELEMETRY_REFUSED_BUFFER_MORE_PROJECTS,
-    TELEMETRY_REFUSED_CLICKHOUSE,
 ];
 
 /// Each process's snapshot is at this, then its name (`TELEMETRY_INGEST_REFUSALS_KEY_PREFIX`).
@@ -198,8 +190,8 @@ pub struct TelemetryIngestRefusalsWrite {
     /// Whether that is a separate queue Valkey: never, in this release.
     pub is_queue_valkey_separate: bool,
     pub projects: Vec<TelemetryIngestRefusedProjectSnapshot>,
-    // This release's own, below: Node had no buffer on disk and never refused
-    // for ClickHouse, and its readers ignore the fields they do not know.
+    // This release's own, below: Node had no buffer on disk, and its readers
+    // ignore the fields they do not know.
     /// The share of its telemetry buffer on disk from which it refuses every
     /// project's bulk telemetry, and the share under which it takes it again
     /// (0: that refusal is off).
@@ -216,8 +208,6 @@ pub struct TelemetryIngestRefusalsWrite {
     pub wal_max_bytes: Option<u64>,
     /// The projects it refuses for holding most of its half-full buffer.
     pub wal_projects: Vec<TelemetryIngestWalRefusedProjectSnapshot>,
-    /// Every project's bulk telemetry is refused while ClickHouse refuses inserts.
-    pub is_refusing_all_for_clickhouse: bool,
 }
 
 impl TelemetryIngestRefusalsWrite {
@@ -228,7 +218,6 @@ impl TelemetryIngestRefusalsWrite {
             || !self.projects.is_empty()
             || self.is_refusing_all_for_wal
             || !self.wal_projects.is_empty()
-            || self.is_refusing_all_for_clickhouse
     }
 }
 
@@ -375,8 +364,6 @@ pub fn parse_snapshot(raw: &str) -> Option<TelemetryIngestRefusalsSnapshot> {
             wal_used_bytes: bytes(row.get("walUsedBytes")),
             wal_max_bytes: bytes(row.get("walMaxBytes")),
             wal_projects: wal_projects(row, wal_project_share_percent),
-            is_refusing_all_for_clickhouse: row.get("isRefusingAllForClickhouse")
-                == Some(&Value::Bool(true)),
         },
     })
 }
@@ -610,8 +597,6 @@ pub struct TelemetryIngestRefusals {
     pub refusing_all_for_wal: Option<TelemetryIngestRefusingAllForWal>,
     /// Each project refused for holding most of a buffer, the largest share first.
     pub wal_projects: Vec<TelemetryIngestWalRefusedProject>,
-    /// Every project's refused while ClickHouse refuses inserts.
-    pub is_refusing_all_for_clickhouse: bool,
 }
 
 impl TelemetryIngestRefusals {
@@ -624,7 +609,6 @@ impl TelemetryIngestRefusals {
             projects: Vec::new(),
             refusing_all_for_wal: None,
             wal_projects: Vec::new(),
-            is_refusing_all_for_clickhouse: false,
         }
     }
 }
@@ -658,10 +642,8 @@ pub fn merge(
     let mut wal_hosts: Vec<String> = Vec::new();
     let mut fullest_wal: Option<(f64, &TelemetryIngestRefusalsWrite)> = None;
     let mut wal_projects: HashMap<String, TelemetryIngestWalRefusedProject> = HashMap::new();
-    let mut is_refusing_all_for_clickhouse = false;
     for snapshot in snapshots {
         let write = &snapshot.write;
-        is_refusing_all_for_clickhouse |= write.is_refusing_all_for_clickhouse;
         if write.is_refusing_all_for_wal {
             let host = host_of(&snapshot.process).to_string();
             if !wal_hosts.contains(&host) {
@@ -754,7 +736,6 @@ pub fn merge(
         projects,
         refusing_all_for_wal,
         wal_projects,
-        is_refusing_all_for_clickhouse,
     }
 }
 
@@ -809,7 +790,12 @@ pub async fn read_telemetry_ingest_refusals(
         .projects
         .iter()
         .map(|project| &project.project_id)
-        .chain(refusals.wal_projects.iter().map(|project| &project.project_id));
+        .chain(
+            refusals
+                .wal_projects
+                .iter()
+                .map(|project| &project.project_id),
+        );
     for project_id in refused_ids {
         if !project_ids.contains(project_id) && project_ids.len() < MAX_PROJECT_NAMES {
             project_ids.push(project_id.clone());
@@ -1019,9 +1005,8 @@ pub fn listed_wal_projects(
 /// project's, while Valkey is at the line: to fix. Then each refused
 /// project's signal, worth a look, naming the project, the signal, about how
 /// many of its batches wait and the limit, for the projects with the most
-/// waiting, and one more counting the rest. Every project's while ClickHouse
-/// refuses inserts, or on the processes whose buffer on disk is nearly full:
-/// to fix. Each project refused for holding most of a buffer, worth a look,
+/// waiting, and one more counting the rest. Every project's on the processes
+/// whose buffer on disk is nearly full: to fix. Each project refused for holding most of a buffer, worth a look,
 /// naming its share and the share it is refused from, and one more counting
 /// those past the named. `refusals` is none when it could not be read in
 /// time; what could not be read is said, never "nothing refused".
@@ -1064,17 +1049,6 @@ pub fn telemetry_refused_findings(
         }
         return findings;
     };
-    if refusals.is_refusing_all_for_clickhouse {
-        findings.push(
-            finding(
-                TELEMETRY_REFUSED_CLICKHOUSE,
-                InstallationHealthLevel::Fix,
-                install_kind,
-            )
-            .admin_path(catalogue.admin_path("clickhouse"))
-            .build(),
-        );
-    }
     if let Some(buffer) = refusing_all_for_buffer(refusals) {
         findings.push(
             finding(
@@ -1498,18 +1472,10 @@ mod tests {
         }
     }
 
-    fn refusing_for_clickhouse() -> TelemetryIngestRefusalsWrite {
-        TelemetryIngestRefusalsWrite {
-            is_refusing_all_for_clickhouse: true,
-            ..write(&[])
-        }
-    }
-
     #[test]
-    fn the_buffers_and_clickhouses_refusals_are_written_under_fields_of_their_own_and_read_back() {
+    fn the_buffers_refusals_are_written_under_fields_of_their_own_and_read_back() {
         let mut written = buffer_full(910);
         written.wal_projects = buffer_projects(&[(PROJECT_A, 62)]).wal_projects;
-        written.is_refusing_all_for_clickhouse = true;
         let raw = serde_json::to_string(&Written {
             write: &written,
             process: "app-0:7",
@@ -1529,7 +1495,6 @@ mod tests {
             value["walProjects"],
             serde_json::json!([{ "projectId": PROJECT_A, "sharePercent": 62 }])
         );
-        assert_eq!(value["isRefusingAllForClickhouse"], true);
         assert_eq!(
             parse_snapshot(&raw),
             Some(TelemetryIngestRefusalsSnapshot {
@@ -1540,12 +1505,8 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_refuses_only_for_its_buffer_or_for_clickhouse_writes_what() {
-        for refusing in [
-            buffer_full(900),
-            buffer_projects(&[(PROJECT_A, 70)]),
-            refusing_for_clickhouse(),
-        ] {
+    fn a_process_that_refuses_only_for_its_buffer_writes_what() {
+        for refusing in [buffer_full(900), buffer_projects(&[(PROJECT_A, 70)])] {
             assert!(refusing.is_refusing_anything(), "{refusing:?}");
         }
         assert!(!write(&[]).is_refusing_anything());
@@ -1561,12 +1522,10 @@ mod tests {
         assert!(!parsed.write.is_refusing_all_for_wal);
         assert_eq!(parsed.write.wal_used_bytes, None);
         assert!(parsed.write.wal_projects.is_empty());
-        assert!(!parsed.write.is_refusing_all_for_clickhouse);
         let merged = merge(&[parsed], 85);
         assert!(merged.refusing_all.is_some());
         assert_eq!(merged.refusing_all_for_wal, None);
         assert!(merged.wal_projects.is_empty());
-        assert!(!merged.is_refusing_all_for_clickhouse);
         Ok(())
     }
 
@@ -1596,7 +1555,10 @@ mod tests {
         assert!(full.is_refusing_all_for_wal);
         assert_eq!(full.wal_high_water_percent, 100);
         assert_eq!(full.wal_release_percent, 68);
-        assert_eq!((full.wal_used_bytes, full.wal_max_bytes), (None, Some(1000)));
+        assert_eq!(
+            (full.wal_used_bytes, full.wal_max_bytes),
+            (None, Some(1000))
+        );
         // A project that cannot be read is left out; without the share they
         // are refused from, every one is.
         let projects = format!(
@@ -1607,11 +1569,11 @@ mod tests {
             read(&projects)?.wal_projects,
             buffer_projects(&[(PROJECT_A, 62), (PROJECT_B, 100)]).wal_projects
         );
-        assert!(read(&projects.replace(r#""walProjectSharePercent":50,"#, ""))?
-            .wal_projects
-            .is_empty());
-        assert!(!read(r#""isRefusingAllForClickhouse":1"#)?.is_refusing_all_for_clickhouse);
-        assert!(read(r#""isRefusingAllForClickhouse":true"#)?.is_refusing_all_for_clickhouse);
+        assert!(
+            read(&projects.replace(r#""walProjectSharePercent":50,"#, ""))?
+                .wal_projects
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -1629,7 +1591,6 @@ mod tests {
                     buffer_projects(&[(PROJECT_A, 55), (PROJECT_B, 50)]),
                 ),
                 snapshot("app-3:7", buffer_projects(&[(PROJECT_A, 72)])),
-                snapshot("app-4:7", refusing_for_clickhouse()),
             ],
             85,
         );
@@ -1652,7 +1613,6 @@ mod tests {
             })
             .collect();
         assert_eq!(projects, vec![(PROJECT_A, 72, 50), (PROJECT_B, 50, 50)]);
-        assert!(merged.is_refusing_all_for_clickhouse);
         // Node's refusals are none of these.
         assert_eq!(merged.refusing_all, None);
         assert!(merged.projects.is_empty());
@@ -1672,11 +1632,9 @@ mod tests {
             found[0].sentence,
             "OneUptime is refusing every project's logs, traces, metrics and other telemetry on app-0: the buffer on disk there, where telemetry waits to be stored in ClickHouse, is 91% full, and OneUptime refuses telemetry from 85% until it is under 68% again. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking."
         );
-        assert!(found[0]
-            .fix_sentence
-            .as_deref()
-            .is_some_and(|fix| fix.contains("TELEMETRY_FANIN_MAX_PENDING_BYTES in config.env")
-                && fix.contains("app.telemetryFanInMaxPendingBytes on Kubernetes")));
+        assert!(found[0].fix_sentence.as_deref().is_some_and(|fix| fix
+            .contains("TELEMETRY_FANIN_MAX_PENDING_BYTES in config.env")
+            && fix.contains("app.telemetryFanInMaxPendingBytes on Kubernetes")));
         assert_eq!(
             found[0].admin_path.as_deref(),
             Some("/admin/health/clickhouse")
@@ -1700,11 +1658,15 @@ mod tests {
 
         // Still refusing under the line, until under the release share: both are said.
         let draining = merge(&[snapshot("app-0:7", buffer_full(700))], 85);
-        let found = telemetry_refused_findings(Some(&draining), None, true, InstallKind::Kubernetes);
-        assert_eq!(found[0].values.get("percent").map(String::as_str), Some("70"));
-        assert!(found[0]
-            .sentence
-            .contains("is 70% full, and OneUptime refuses telemetry from 85% until it is under 68% again"));
+        let found =
+            telemetry_refused_findings(Some(&draining), None, true, InstallKind::Kubernetes);
+        assert_eq!(
+            found[0].values.get("percent").map(String::as_str),
+            Some("70")
+        );
+        assert!(found[0].sentence.contains(
+            "is 70% full, and OneUptime refuses telemetry from 85% until it is under 68% again"
+        ));
 
         // Five hosts named, the rest counted; with what it holds in memory, never past 100%.
         let many: Vec<TelemetryIngestRefusalsSnapshot> = (0..7)
@@ -1720,7 +1682,10 @@ mod tests {
             found[0].values.get("hosts").map(String::as_str),
             Some("app-0, app-1, app-2, app-3, app-4, +2")
         );
-        assert_eq!(found[0].values.get("percent").map(String::as_str), Some("100"));
+        assert_eq!(
+            found[0].values.get("percent").map(String::as_str),
+            Some("100")
+        );
 
         // A process that wrote no reading of its buffer, nor a release share.
         let mut unread_buffer = buffer_full(0);
@@ -1732,9 +1697,9 @@ mod tests {
             true,
             InstallKind::Kubernetes,
         );
-        assert!(found[0]
-            .sentence
-            .contains("is 85% full, and OneUptime refuses telemetry from 85% until it is under 85% again"));
+        assert!(found[0].sentence.contains(
+            "is 85% full, and OneUptime refuses telemetry from 85% until it is under 85% again"
+        ));
     }
 
     #[test]
@@ -1799,29 +1764,6 @@ mod tests {
     }
 
     #[test]
-    fn every_projects_refusal_while_clickhouse_refuses_inserts_is_to_fix() {
-        let merged = merge(&[snapshot("app-0:7", refusing_for_clickhouse())], 85);
-        let found =
-            telemetry_refused_findings(Some(&merged), None, true, InstallKind::Kubernetes);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].id, "telemetry-refused-clickhouse");
-        assert_eq!(found[0].level, InstallationHealthLevel::Fix);
-        assert_eq!(found[0].title, "Telemetry refused");
-        assert_eq!(
-            found[0].sentence,
-            "OneUptime is refusing every project's logs, traces, metrics and other telemetry while ClickHouse refuses its inserts. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking."
-        );
-        assert_eq!(
-            found[0].admin_path.as_deref(),
-            Some("/admin/health/clickhouse")
-        );
-        assert_eq!(
-            found[0].guide_path.as_deref(),
-            Some("/docs/self-hosted/oneuptime-health#clickhouse-insert-backpressure")
-        );
-    }
-
-    #[test]
     fn every_refusal_is_said_together_what_to_fix_first_and_none_while_unread() {
         let mut both = buffer_full(950);
         both.is_refusing_all = true;
@@ -1831,7 +1773,6 @@ mod tests {
         let snapshots = [
             snapshot("app-0:7", both),
             snapshot("app-1:7", buffer_projects(&[(PROJECT_A, 80)])),
-            snapshot("app-2:7", refusing_for_clickhouse()),
         ];
         let found = telemetry_refused_findings(
             Some(&merge(&snapshots, 85)),
@@ -1844,7 +1785,6 @@ mod tests {
             ids,
             vec![
                 "telemetry-refused-all".to_string(),
-                "telemetry-refused-clickhouse".to_string(),
                 "telemetry-refused-buffer".to_string(),
                 format!("telemetry-refused-project-{PROJECT_B}-logs"),
                 format!("telemetry-refused-buffer-project-{PROJECT_A}"),

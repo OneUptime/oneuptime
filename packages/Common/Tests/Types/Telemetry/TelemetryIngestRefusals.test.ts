@@ -39,7 +39,6 @@ function snapshot(
     walUsedBytes: 100,
     walMaxBytes: 1_000,
     walProjects: [],
-    isRefusingAllForClickhouse: false,
     ...overrides,
   };
 }
@@ -47,11 +46,10 @@ function snapshot(
 const LIMITS: { valkeyMemoryLimitPercent: number; projectQueueLimit: number } =
   { valkeyMemoryLimitPercent: 85, projectQueueLimit: 10_000 };
 
-// Nothing this release refuses for its buffer or ClickHouse.
+// Nothing this release refuses for its buffer.
 const NONE_OF_ITS_OWN: Partial<TelemetryIngestRefusals> = {
   refusingAllForWal: null,
   walProjects: [],
-  isRefusingAllForClickhouse: false,
 };
 
 describe("reading what a process wrote", () => {
@@ -296,12 +294,12 @@ describe("adding up every process's", () => {
 });
 
 /*
- * WHAT THIS RELEASE REFUSES FOR REASONS OF ITS OWN (#15526): a process's
- * telemetry buffer on disk nearly full, a project holding most of it, and
- * ClickHouse refusing inserts - in the same snapshot, under fields of their
- * own, which a Node release's process does not write.
+ * WHAT THIS RELEASE REFUSES FOR A REASON OF ITS OWN (#15526): a process's
+ * telemetry buffer on disk nearly full, and a project holding most of it -
+ * in the same snapshot, under fields of their own, which a Node release's
+ * process does not write.
  */
-describe("the buffer on disk, and ClickHouse", () => {
+describe("the buffer on disk", () => {
   test("a Node release's snapshot, without this release's fields, reads, and refuses none of them", () => {
     const node: Record<string, unknown> = {
       process: "node-app:9",
@@ -326,7 +324,6 @@ describe("the buffer on disk, and ClickHouse", () => {
       walUsedBytes: null,
       walMaxBytes: null,
       walProjects: [],
-      isRefusingAllForClickhouse: false,
     });
 
     const merged: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge({
@@ -337,7 +334,6 @@ describe("the buffer on disk, and ClickHouse", () => {
     expect(merged.refusingAll).not.toBeNull();
     expect(merged.refusingAllForWal).toBeNull();
     expect(merged.walProjects).toEqual([]);
-    expect(merged.isRefusingAllForClickhouse).toBe(false);
   });
 
   test("its fields are read strictly, and a refusal for the buffer only with the line it is past", () => {
@@ -356,7 +352,6 @@ describe("the buffer on disk, and ClickHouse", () => {
           walUsedBytes: undefined,
           walMaxBytes: undefined,
           walProjects: undefined,
-          isRefusingAllForClickhouse: undefined,
           ...fields,
         });
 
@@ -406,19 +401,12 @@ describe("the buffer on disk, and ClickHouse", () => {
     expect(
       read({ ...projects, walProjectSharePercent: undefined }).walProjects,
     ).toEqual([]);
-    expect(
-      read({ isRefusingAllForClickhouse: 1 }).isRefusingAllForClickhouse,
-    ).toBe(false);
-    expect(
-      read({ isRefusingAllForClickhouse: true }).isRefusingAllForClickhouse,
-    ).toBe(true);
   });
 
-  test("a process that refuses only for its buffer, or for ClickHouse, refuses something", () => {
+  test("a process that refuses only for its buffer refuses something", () => {
     for (const refusing of [
       snapshot({ isRefusingAllForWal: true, walUsedBytes: 900 }),
       snapshot({ walProjects: [{ projectId: FLOODING, sharePercent: 70 }] }),
-      snapshot({ isRefusingAllForClickhouse: true }),
     ]) {
       expect(TelemetryIngestRefusalsUtil.isRefusingAnything(refusing)).toBe(
         true,
@@ -458,7 +446,6 @@ describe("the buffer on disk, and ClickHouse", () => {
             process: "app-3:7",
             walProjects: [{ projectId: FLOODING, sharePercent: 72 }],
           }),
-          snapshot({ process: "app-4:7", isRefusingAllForClickhouse: true }),
         ],
         ...LIMITS,
       },
@@ -485,7 +472,6 @@ describe("the buffer on disk, and ClickHouse", () => {
         shareLimitPercent: 50,
       },
     ]);
-    expect(refusals.isRefusingAllForClickhouse).toBe(true);
     // Node's refusals are none of these.
     expect(refusals.refusingAll).toBeNull();
     expect(refusals.projects).toEqual([]);

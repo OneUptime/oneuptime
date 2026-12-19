@@ -208,9 +208,6 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
     InstallationHealthComponent.Processes,
   [InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects]:
     InstallationHealthComponent.Processes,
-  // Every project refused while ClickHouse refuses inserts.
-  [InstallationHealthFindingId.TelemetryRefusedClickhouse]:
-    InstallationHealthComponent.Clickhouse,
   [InstallationHealthFindingId.ClockSkew]:
     InstallationHealthComponent.Processes,
   [InstallationHealthFindingId.ClockSkewUnchecked]:
