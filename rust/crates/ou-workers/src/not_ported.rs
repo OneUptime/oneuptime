@@ -196,7 +196,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:GroupIssues",
         14516,
-        "Groups a project's issues by what made their stores; Node also looked for the code that declares them, named each group and proposed its fix with OneUptime AI.",
+        "Groups a project's issues by what made their stores and has OneUptime AI name each open group; Node also looked for the code that declares them, and proposed each group's fix with OneUptime AI.",
     ),
     not_run(
         "DataSecurity:JudgeFindings",
