@@ -18,16 +18,19 @@ use ou_db_pg::{
     AuditEmitter, ModelEventEmitters, RealtimeEventEmitter, RecordingAuditEmitter,
     RecordingRealtimeEmitter, RecordingWorkflowEmitter, WorkflowTriggerEmitter,
 };
+use ou_domain_platform::calendar_feed_cache::FeedCacheKeys;
+use ou_domain_platform::ical_shortlink_import_ops::hash_calendar_feed_token;
 use ou_domain_platform::not_served::{
     NotServed, VideoCallApps, STATUS_CHECKS_ELSEWHERE, ZOOM_EVENTS_NOT_SET_UP,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    DataSourceExecutor, DataSourceQueryRequest, DataSourceRecord, HealthProbe,
-    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, RecordingSubscriberNotifier,
-    ServerSettings,
+    CalendarFeedKind, CalendarFeedSchedule, CalendarShiftEvent, DataSourceExecutor,
+    DataSourceQueryRequest, DataSourceRecord, HealthProbe, InMemoryPlatformStore, PlatformConfig,
+    PlatformDomainState, PlatformStore as _, RecordingSubscriberNotifier, ServerSettings,
 };
 use ou_domain_platform::{build_router_without_probes, PlatformAuth};
+use ou_runtime::app_metrics::notification::ON_CALL_CALENDAR_RENDER_DURATION;
 use ou_security::{
     CacheRateLimitStore, DistinctRefusal, InMemoryRateLimitStore, RateLimitStore,
     RateLimitStoreError,
@@ -734,6 +737,109 @@ async fn a_servers_connect_flows_keep_their_oauth_states_in_valkey() -> TestResu
     let held = held.ok_or("the state is not in Valkey")?;
     let record: serde_json::Value = serde_json::from_str(&held)?;
     assert_eq!(record["projectId"], json!(project_id), "{record}");
+    Ok(())
+}
+
+/// An on-call feed rendered by one replica is served by every other for its five minutes,
+/// without rendering it again: its body is kept in Valkey under Node's namespace, as Node
+/// kept it in Redis (`OnCallCalendarFeedCache`).
+#[tokio::test]
+async fn a_servers_calendar_feeds_are_rendered_once_for_every_replica() -> TestResult {
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let store = Arc::new(InMemoryPlatformStore::new());
+    let now = Utc::now();
+    let mut replicas = Vec::new();
+    for _ in 0..2 {
+        let state = PlatformDomainState::for_server(
+            PlatformConfig::default(),
+            store.clone(),
+            Arc::new(InMemoryRateLimitStore::new()),
+            Arc::new(ValkeyCacheBackend::connect(&url).await?),
+            ModelEventEmitters::recording(),
+            &EnvSource::new(),
+        );
+        assert!(state
+            .wiring()
+            .contains(&("calendar_feeds_cached_in_valkey", true)));
+        state.config.set_now(Some(now));
+        replicas.push(common::router(Arc::new(state)));
+    }
+    let project_id = Uuid::new_v4().to_string();
+    let user_id = "user-replicas";
+    store.seed_calendar_shifts(
+        &project_id,
+        vec![CalendarShiftEvent {
+            uid: "replicas@x".to_string(),
+            schedule_id: "schedule-replicas".to_string(),
+            schedule_name: "Primary".to_string(),
+            user_id: user_id.to_string(),
+            user_name: "Rey".to_string(),
+            start: now + Duration::hours(1),
+            end: now + Duration::hours(2),
+            summary: "On call".to_string(),
+            description: None,
+            url: None,
+            last_modified: now,
+        }],
+    );
+    let minted = send(
+        &replicas[0],
+        Method::POST,
+        "/api/on-call-calendar/feed/rotate",
+        &user_headers(user_id, &project_id),
+        None,
+    )
+    .await?;
+    let token = minted.json()?["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/on-call-calendar/user/").nth(1))
+        .and_then(|t| t.strip_suffix("/shifts.ics"))
+        .ok_or("no feed url")?
+        .to_string();
+    let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+    let renders = || {
+        ON_CALL_CALENDAR_RENDER_DURATION
+            .count_of(&[("oneuptime.oncall_calendar.feed_kind", "user")])
+    };
+
+    let rendered = send(&replicas[0], Method::GET, &feed, &[], None).await?;
+    let served = send(&replicas[1], Method::GET, &feed, &[], None).await?;
+
+    // What the test kept in Valkey goes, whatever the answers were.
+    let hash = hash_calendar_feed_token(&token);
+    let (row, _) = store
+        .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallUser, &hash)
+        .await?
+        .ok_or("the feed")?;
+    let keys = FeedCacheKeys::new(
+        &row,
+        &hash,
+        None,
+        2,
+        90,
+        &[CalendarFeedSchedule {
+            id: "schedule-replicas".to_string(),
+            shift_config_version: 0,
+        }],
+        now,
+    );
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    let kept = valkey
+        .get(&format!("oncall-calendar-{}", keys.body))
+        .await?;
+    for key in [&keys.body, &keys.last_good] {
+        valkey.delete(&format!("oncall-calendar-{key}")).await?;
+    }
+
+    assert_eq!(rendered.status, StatusCode::OK);
+    assert_eq!(served.status, StatusCode::OK);
+    let body = rendered.text()?;
+    assert!(body.contains("UID:replicas@x"), "{body}");
+    assert_eq!(served.text()?, body);
+    assert_eq!(renders(), 1);
+    assert!(kept.is_some_and(|kept| kept.contains("replicas@x")));
     Ok(())
 }
 

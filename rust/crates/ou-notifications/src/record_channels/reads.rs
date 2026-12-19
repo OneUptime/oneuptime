@@ -10,9 +10,10 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::destination::{Destination, Routing};
+use super::destination::{Destination, Place, Routing};
 use super::record::{owner_ids_for, RecordFacts};
 use super::rule::ChannelRule;
+use crate::workspace_broken_state::PayloadRule;
 use crate::workspace_connection::ProjectAuth;
 use crate::workspace_user_groups::organization;
 
@@ -23,7 +24,8 @@ pub(crate) async fn rules_for(
     event_type: WorkspaceEventType,
 ) -> Result<Vec<ChannelRule>, sqlx::Error> {
     let rows = sqlx::query(
-        r#"SELECT "_id", "name", "workspaceType", "notificationRule"
+        r#"SELECT "_id", "name", "workspaceType", "notificationRule",
+                  "brokenSince" IS NOT NULL AS "isBroken"
            FROM "WorkspaceNotificationRule"
            WHERE "projectId" = $1 AND "eventType" = $2 AND "deletedAt" IS NULL
            ORDER BY "createdAt", "_id""#,
@@ -45,6 +47,7 @@ pub(crate) async fn rules_for(
                     json: row
                         .try_get::<Option<Value>, _>("notificationRule")?
                         .unwrap_or(Value::Null),
+                    is_broken: row.try_get::<Option<bool>, _>("isBroken")?.unwrap_or(false),
                 })
             })())
         })
@@ -167,6 +170,26 @@ impl Reads {
     /// were set up, and it is not over (`mayOpenChannelsLaterFor`).
     pub(crate) fn may_open_channels_later(&self) -> bool {
         self.facts.is_set_up(Utc::now()) && !self.facts.is_over
+    }
+
+    /// The rules whose existing channel `place` is, for a post there to be written down on them
+    /// (`WorkspaceRuleChannel.notificationRules`, #12939): only a channel a rule names by its name
+    /// carries them - not one OneUptime opened for the record, not a chat.
+    pub(crate) fn payload_rules(&self, place: &Destination) -> Vec<PayloadRule> {
+        if !matches!(place.place, Place::ChannelName(_)) {
+            return Vec::new();
+        }
+        place
+            .rule_ids
+            .iter()
+            .filter_map(|id| {
+                let rule = self.rules.iter().find(|rule| &rule.id == id)?;
+                Some(PayloadRule {
+                    id: Uuid::try_parse(&rule.id).ok()?,
+                    is_broken: rule.is_broken,
+                })
+            })
+            .collect()
     }
 
     /// Where `message` goes, in the workspaces the project is connected to, with the channels the
