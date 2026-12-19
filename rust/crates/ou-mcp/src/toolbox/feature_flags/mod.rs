@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_ai::feature_flags::attributes::{js_round, Comparison, VariantMetrics, Verdict};
 use ou_ai::feature_flags::cohorts::{self, Request, ServiceFilter};
+use ou_analytics_api::scope::TelemetryServiceFilter;
 use serde_json::{json, Value};
 
 use super::args::Args;

@@ -70,7 +70,10 @@ fn normalize_fingerprint_segment(value: &str) -> String {
     if cleaned.is_empty() {
         return "unknown".to_string();
     }
-    cleaned.chars().take(MAX_FINGERPRINT_SEGMENT_LENGTH).collect()
+    cleaned
+        .chars()
+        .take(MAX_FINGERPRINT_SEGMENT_LENGTH)
+        .collect()
 }
 
 /// `buildFingerprint`: one insight per service, flag and suspect variant.
@@ -120,7 +123,10 @@ fn variant_evidence(metrics: &VariantMetrics) -> Value {
     let mut evidence = Map::new();
     evidence.insert("variant".to_string(), json!(quoted(&metrics.variant)));
     evidence.insert("spanCount".to_string(), json!(metrics.span_count));
-    evidence.insert("errorSpanCount".to_string(), json!(metrics.error_span_count));
+    evidence.insert(
+        "errorSpanCount".to_string(),
+        json!(metrics.error_span_count),
+    );
     evidence.insert(
         "errorRatePercent".to_string(),
         number(round_percent(metrics.error_span_count, metrics.span_count)),
@@ -204,7 +210,12 @@ pub fn feature_flag_candidate(
     lines.push(String::new());
     lines.push("**Measured cohort degradation:**".to_string());
     lines.push(String::new());
-    lines.extend(regression.reasons.iter().map(|reason| format!("- {reason}")));
+    lines.extend(
+        regression
+            .reasons
+            .iter()
+            .map(|reason| format!("- {reason}")),
+    );
     lines.push(String::new());
     lines.push(format!(
         "| Metric | Baseline ({}) | Suspect ({}) |",
@@ -276,10 +287,7 @@ pub fn feature_flag_candidate(
     if let Some(trace_id) = &sample_trace_id {
         evidence.insert("sampleTraceId".to_string(), json!(trace_id));
     }
-    evidence.insert(
-        "variantCount".to_string(),
-        json!(comparison.variants.len()),
-    );
+    evidence.insert("variantCount".to_string(), json!(comparison.variants.len()));
 
     InsightCandidate {
         insight_type: FEATURE_FLAG_REGRESSION,
@@ -355,7 +363,8 @@ impl InsightDetector for FeatureFlagRegressionDetector {
             return Ok(Vec::new());
         };
         let window_end = ctx.now;
-        let window_start = window_end - ChronoDuration::minutes(FEATURE_FLAG_REGRESSION_WINDOW_MINUTES);
+        let window_start =
+            window_end - ChronoDuration::minutes(FEATURE_FLAG_REGRESSION_WINDOW_MINUTES);
         let project_id = ctx.project_id.to_string();
         let request = Request {
             project_id: &project_id,
@@ -476,7 +485,10 @@ mod tests {
             format!("feature-flag-regression:{SERVICE_ID}:checkout-v2:true")
         );
         assert_eq!(candidate.severity, "High");
-        assert_eq!(candidate.telemetry_service_id, Uuid::parse_str(SERVICE_ID).ok());
+        assert_eq!(
+            candidate.telemetry_service_id,
+            Uuid::parse_str(SERVICE_ID).ok()
+        );
         assert_eq!(candidate.trace_id.as_deref(), Some(TRACE_ID));
         assert_eq!(
             candidate.title,
@@ -570,8 +582,7 @@ mod tests {
             ..Cohorts::default()
         });
         let end = at("2026-12-07T16:00:00Z");
-        let candidates =
-            feature_flag_candidates(&[beta.clone(), alpha, beta], end, end);
+        let candidates = feature_flag_candidates(&[beta.clone(), alpha, beta], end, end);
         let fingerprints: Vec<&str> = candidates
             .iter()
             .map(|candidate| candidate.fingerprint.as_str())
@@ -608,7 +619,10 @@ mod tests {
             .collect();
         let end = at("2026-12-07T16:00:00Z");
         let candidates = feature_flag_candidates(&comparisons, end, end);
-        assert_eq!(candidates.len(), FEATURE_FLAG_REGRESSION_MAX_CANDIDATES_PER_SCAN);
+        assert_eq!(
+            candidates.len(),
+            FEATURE_FLAG_REGRESSION_MAX_CANDIDATES_PER_SCAN
+        );
         for candidate in &candidates {
             assert!(!candidate.title.contains('\n'), "{}", candidate.title);
             assert!(
