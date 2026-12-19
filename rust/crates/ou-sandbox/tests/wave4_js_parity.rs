@@ -850,3 +850,72 @@ async fn ignore_case_without_u_matches_letters_as_javascript_does() {
     )
     .await;
 }
+
+/// JavaScript's `\s` matches its WhiteSpace and LineTerminator characters: U+FEFF (ZERO WIDTH
+/// NO-BREAK SPACE), and not U+0085 (NEXT LINE), the other way round from Unicode's
+/// `White_Space`. `\w`, `\d`, `\s` and their negations match inside a class what they match
+/// outside it, and none is one end of a range, whichever engine runs the expression (#15805).
+/// The answers are V8's.
+#[tokio::test]
+async fn class_escapes_match_what_javascript_matches_by_them() {
+    assert_js(
+        r#"
+        const nel = "\u0085", bom = "﻿";
+        return {
+            space: [/\s/.test(nel), /\s/.test(bom)],
+            notSpace: [/\S/.test(nel), /\S/.test(bom)],
+            spaceInClass: [/[\s]/.test(nel), /[\s]/.test(bom)],
+            negatedSpaceClass: [/[^\s]/.test(nel), /[^\s]/.test(bom)],
+            notSpaceInClass: [/[\S]/.test(nel), /[\S]/.test(bom)],
+            unicodeSpace: [/\s/u.test(nel), /\s/u.test(bom)],
+            backtrackSpace: [
+                /(?=\s)\s/.test(nel),
+                /(?=\s)\s/.test(bom),
+                /(?=[^\S])./.test(bom),
+                /(?=[^\S])./.test(nel),
+            ],
+            split: "a\u0085b﻿c".split(/\s/),
+            replaced: "a\u0085b﻿c d".replace(/\s+/g, "_"),
+            wordInClass: [/[\W]/.test("a"), /[\W]/.test("-"), /[^\W]/.test("a")],
+            digitInClass: [
+                /[\D]/.test("5"),
+                /[\D]/.test("a"),
+                /[\D]/.test("٣"),
+                /[^\D]/.test("5"),
+            ],
+            backtrackInClass: [/(?=[\W])./.test("a"), /(?=[\D])./.test("5")],
+            mixed: [
+                /[a\S]/.test(" "),
+                /[\s\d]/.test(bom),
+                /[^\S\n]/.test("\n"),
+                /[^\S\n]/.test(" "),
+            ],
+            rangeAfterEscape: [
+                /[\w-]/.test("-"),
+                /^[\w-x]+$/.test("a-x"),
+                /[\w-x]/.test("`"),
+                /[\s-x]/.test("-"),
+            ],
+            caseless: [/[\W]/i.test("k"), /[^\S]/i.test(bom), /\s/i.test(nel)],
+        };
+        "#,
+        json!({
+            "space": [false, true],
+            "notSpace": [true, false],
+            "spaceInClass": [false, true],
+            "negatedSpaceClass": [true, false],
+            "notSpaceInClass": [true, false],
+            "unicodeSpace": [false, true],
+            "backtrackSpace": [false, true, true, false],
+            "split": ["a\u{85}b", "c"],
+            "replaced": "a\u{85}b_c_d",
+            "wordInClass": [false, true, true],
+            "digitInClass": [false, true, true, true],
+            "backtrackInClass": [false, false],
+            "mixed": [false, true, false, true],
+            "rangeAfterEscape": [true, true, false, true],
+            "caseless": [false, true, false],
+        }),
+    )
+    .await;
+}
