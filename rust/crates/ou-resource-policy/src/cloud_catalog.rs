@@ -44,8 +44,9 @@
 //!
 //! Pure and total: nothing here panics, and anything malformed is refused with a reason.
 
-use crate::core::{join_words, utf16_len};
+use crate::core::{is_js_whitespace, join_words, utf16_len};
 use crate::types::{AiResourceType, ResourceCommandTier};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -1858,6 +1859,64 @@ pub fn format_cloud_dry_run_verdict(verdict: CloudDryRunVerdict) -> String {
         "{CLOUD_DRY_RUN_PREFIX}{{\"verdict\":\"{}\"}}",
         verdict.as_str()
     )
+}
+
+/// The longest first line the server reads a replaced value or a dry run's verdict from
+/// (`MAX_REPLACED_VALUE_LINE_LENGTH`), in UTF-16 code units.
+const MAX_REPLACED_VALUE_LINE_LENGTH: usize = 2048;
+
+/// The JSON object on the first line of `output` after `prefix`, when that line starts with it,
+/// fits [`MAX_REPLACED_VALUE_LINE_LENGTH`] and holds one. Read with `find`, never a regex over
+/// the output.
+fn first_line_object(output: &str, prefix: &str) -> Option<Map<String, Value>> {
+    let rest = output.strip_prefix(prefix)?;
+    let line = rest
+        .split_once('\n')
+        .map_or(rest, |(line, _)| line)
+        .trim_end_matches(is_js_whitespace);
+    if utf16_len(line) > MAX_REPLACED_VALUE_LINE_LENGTH {
+        return None;
+    }
+    match serde_json::from_str(line) {
+        Ok(Value::Object(object)) => Some(object),
+        _ => None,
+    }
+}
+
+/// The value a change's output says it replaced (`readCloudReplacedValue`): its first line,
+/// when that is the replaced-value line, as the known keys whose values have their pattern;
+/// nothing otherwise.
+pub fn read_cloud_replaced_value(output: &str) -> BTreeMap<String, String> {
+    first_line_object(output, CLOUD_REPLACED_VALUE_PREFIX)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| match value {
+            Value::String(value) if is_replaced_value(&key, &value) => Some((key, value)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A dry run's verdict, from its output's first line (`readCloudDryRunVerdict`); none when the
+/// output is not a dry run's, or cannot be read.
+pub fn read_cloud_dry_run_verdict(output: &str) -> Option<CloudDryRunVerdict> {
+    match first_line_object(output, CLOUD_DRY_RUN_PREFIX)?
+        .get("verdict")
+        .and_then(Value::as_str)?
+    {
+        "would-run" => Some(CloudDryRunVerdict::WouldRun),
+        "would-be-refused" => Some(CloudDryRunVerdict::WouldBeRefused),
+        _ => None,
+    }
+}
+
+/// A dry run's output without its verdict line (`withoutCloudDryRunVerdict`): what is left starts
+/// with the replaced-value line when the change would run.
+pub fn without_cloud_dry_run_verdict(output: &str) -> &str {
+    if !output.starts_with(CLOUD_DRY_RUN_PREFIX) {
+        return output;
+    }
+    output.split_once('\n').map_or("", |(_, rest)| rest)
 }
 
 /// The line `cloud whoami` starts its output with: whether a change can run as the agent is set

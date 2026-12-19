@@ -542,6 +542,12 @@ export const renderReadByEnterprise: (
  * takes, whether it is a secret, whose it is, and the setting that replaced
  * it. A setting's other spellings are pairs, in their order. With it each
  * server process tells the others the settings it runs with (#14998).
+ *
+ * And what Admin Dashboard > Settings > Configuration says of it, as
+ * ConfigurationPage.ts said it (#15575): its group, its description, what it
+ * takes in words, what a change needs, its guide, the page that holds or
+ * that it overrides, and the Helm value that sets it; with the groups, in
+ * their order.
  */
 export const renderSettingList: (
   groups: ReadonlyArray<SettingGroupDefinition>,
@@ -553,6 +559,7 @@ export const renderSettingList: (
       const entry: Record<string, unknown> = {
         name: setting.name,
         type: setting.type,
+        group: group.id,
       };
 
       if (setting.defaultValue !== undefined) {
@@ -589,13 +596,46 @@ export const renderSettingList: (
         entry["replacedBy"] = setting.replacedBy;
       }
 
+      // What the Configuration page says of it (#15575).
+      if (setting.description) {
+        entry["description"] = setting.description;
+      }
+
+      entry["takes"] = describeSettingValues(setting);
+      entry["restart"] = getSettingRestart(setting);
+
+      for (const key of [
+        "guide",
+        "startingValueOf",
+        "overridesPage",
+      ] as const) {
+        if (setting[key] !== undefined) {
+          entry[key] = setting[key];
+        }
+      }
+
+      const helmValue: string | undefined = getSettingHelmValues(setting)[0];
+
+      if (helmValue !== undefined) {
+        entry["helmValue"] = helmValue;
+      }
+
       settings.push(`    ${JSON.stringify(entry)}`);
     }
   }
 
+  const groupEntries: Array<string> = groups.map(
+    (group: SettingGroupDefinition): string => {
+      return `    ${JSON.stringify({ id: group.id, title: group.title })}`;
+    },
+  );
+
   return [
     "{",
-    `  "about": "Every setting of the list, as the Rust services read its value: made by ${GENERATE_SETTINGS_COMMAND} from Scripts/Settings/Config/Settings.ts, never edit it.",`,
+    `  "about": "Every setting of the list, as the Rust services read its value and the Configuration page says it: made by ${GENERATE_SETTINGS_COMMAND} from Scripts/Settings/Config/Settings.ts, never edit it.",`,
+    `  "groups": [`,
+    groupEntries.join(",\n"),
+    "  ],",
     `  "settings": [`,
     settings.join(",\n"),
     "  ]",

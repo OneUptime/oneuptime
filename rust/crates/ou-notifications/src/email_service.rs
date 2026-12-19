@@ -22,14 +22,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
 use ou_db_pg::DbError;
-use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_delivery_ledger::{
+    reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider,
+};
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
 };
@@ -107,36 +108,6 @@ impl MailTransport for PooledSmtpTransport {
             .await
             .map_err(|_| EmailError::Transport("SMTP connection pool closed".to_owned()))?;
         self.inner.send_mail(message).await
-    }
-}
-
-/// Process-level notification delivery telemetry counters matching Node's
-/// `NotificationDeliveryMetrics.ts` (`notification.send.count`, `notification.time_to_send`,
-/// `#14452` Finding 6).
-#[derive(Debug, Default)]
-pub struct MailDeliveryMetrics {
-    pub sent_total: AtomicU64,
-    pub failed_total: AtomicU64,
-    pub total_duration_ms: AtomicU64,
-}
-
-impl MailDeliveryMetrics {
-    pub fn record(&self, succeeded: bool, elapsed: Duration) {
-        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        self.total_duration_ms.fetch_add(ms, Ordering::Relaxed);
-        if succeeded {
-            self.sent_total.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.failed_total.fetch_add(1, Ordering::Relaxed);
-        }
-        tracing::info!(
-            target: "notification.delivery.metrics",
-            metric = "notification.send.count",
-            channel = "email",
-            outcome = if succeeded { "success" } else { "error" },
-            time_to_send_ms = ms,
-            "Recorded email delivery metric"
-        );
     }
 }
 
@@ -662,9 +633,11 @@ struct Prepared {
     inline_images: Vec<EmailInlineImage>,
 }
 
-/// The mail server an email goes out with, and whether it is the server's own.
+/// The mail server an email goes out with, what it is, and whether it is the server's own.
 struct Sender {
     transport: Box<dyn MailTransport>,
+    /// The mail service, as `notification.send.count` names it (`getMailProvider`).
+    provider: DeliveryProvider,
     from_email: String,
     from_name: String,
     is_server_settings: bool,
@@ -764,7 +737,6 @@ pub struct MailService {
     admin_dashboard_url: String,
     blocked_projects: Arc<BlockedProjectCache>,
     branding_cache: Arc<Mutex<Option<CachedBranding>>>,
-    metrics: Arc<MailDeliveryMetrics>,
 }
 
 impl MailService {
@@ -787,13 +759,7 @@ impl MailService {
             admin_dashboard_url,
             blocked_projects: Arc::default(),
             branding_cache: Arc::new(Mutex::new(None)),
-            metrics: Arc::new(MailDeliveryMetrics::default()),
         }
-    }
-
-    /// Delivery telemetry metrics recorded by this `MailService`.
-    pub fn delivery_metrics(&self) -> &Arc<MailDeliveryMetrics> {
-        &self.metrics
     }
 
     async fn effective_render_settings(&self) -> EmailRenderSettings {
@@ -891,10 +857,8 @@ impl MailService {
         {
             // Never reaches the sender that counts the rest (`getRefusal`'s `deliveryChannel`).
             ou_delivery_ledger::count_not_sent(
-                DeliveryChannel::Email,
-                DeliveryConfig::Server,
-                options.about.user_on_call_log_timeline_id.is_some(),
-                None,
+                DeliveryDispatch::start(DeliveryChannel::Email)
+                    .on_call_page(options.about.user_on_call_log_timeline_id.is_some()),
             );
             return Err(EmailSendError::ProjectBlocked(reason));
         }
@@ -957,7 +921,6 @@ impl MailService {
         });
         let mut server_log_subject = email.envelope.subject.clone();
         let timeline = options.about.user_on_call_log_timeline_id.as_deref();
-        let started_at = Instant::now();
         let attempt = self
             .attempt(
                 email,
@@ -968,11 +931,9 @@ impl MailService {
             )
             .await;
         let Err(error) = attempt else {
-            self.metrics.record(true, started_at.elapsed());
             self.record_sending_outcome(options, true, None).await;
             return Ok(());
         };
-        self.metrics.record(false, started_at.elapsed());
         let status_message = failure_status(&error);
         self.record_sending_outcome(options, false, Some(&status_message))
             .await;
@@ -1110,7 +1071,13 @@ impl MailService {
         let render_settings = self.effective_render_settings().await;
         let prepared = self.prepare(&email.envelope, &render_settings)?;
         server_log_subject.clone_from(&prepared.subject);
+        // The server's SendGrid is its provider before its settings are read, as Node's
+        // `setProvider` made it: one left blank fails there.
+        if options.email_server.is_none() && server_type == Some(EmailServerType::Sendgrid) {
+            dispatch.set_provider(DeliveryProvider::SendGrid);
+        }
         let sender = self.sender(&read, server_type, options).await?;
+        dispatch.set_provider(sender.provider);
         if let Some(row) = email_log.as_mut() {
             row.from_email = Some(sender.from_email.clone());
         }
@@ -1211,6 +1178,7 @@ impl MailService {
                     })?;
                 return Ok(Sender {
                     transport: self.transports.server_sendgrid(&config),
+                    provider: DeliveryProvider::SendGrid,
                     from_email: config.from_email,
                     from_name: config.from_name,
                     is_server_settings: true,
@@ -1234,6 +1202,7 @@ impl MailService {
         };
         Ok(Sender {
             transport: self.transports.transport(&server, options.timeout).await?,
+            provider: server.transport_type.delivery_provider(),
             from_email: server.from_email,
             from_name: server.from_name,
             is_server_settings: options.email_server.is_none(),

@@ -256,6 +256,13 @@ pub(crate) struct Key {
     project_id: String,
 }
 
+impl Key {
+    /// The project the key belongs to: where a query of the billing export runs.
+    pub(crate) fn project_id(&self) -> &str {
+        &self.project_id
+    }
+}
+
 pub(crate) fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
     let raw = settings.secret_text("serviceAccountJson");
     if raw.is_empty() {
@@ -479,7 +486,7 @@ pub(crate) async fn request(
 /// `runQuery`: a read-only query over the window (`@start`, `@end` as named parameters), run
 /// as a job in `query_project`, followed to its last page - each row's cells as text. The
 /// second figure is `false` when it stopped at `GCP_COST_MAX_CALLS`.
-async fn run_query(
+pub(crate) async fn run_query(
     clouds: &Clouds,
     token: &str,
     query_project: &str,

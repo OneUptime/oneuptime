@@ -832,6 +832,12 @@ async fn a_command_lists_only_what_the_member_may_read() -> TestResult {
 
     let summary = command(&app, RESPONDER, "oncall").await?;
     assert!(summary.starts_with("Open incidents: *1*"), "{summary}");
+
+    // A question is not answered with OneUptime AI on this server yet, and says so rather than
+    // showing the member's records in its place (#15091).
+    let asked = command(&app, RESPONDER, "ask why is checkout slow?").await?;
+    assert_eq!(asked, ou_notifications::router::CHAT_AI_NOT_AVAILABLE);
+    assert!(!asked.contains("Open incidents"), "{asked}");
     Ok(())
 }
 

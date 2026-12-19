@@ -73,6 +73,14 @@ impl AiResourceType {
         }
     }
 
+    /// Whether it is a cloud account a Cloud AI agent serves (`isCloudAiResourceType`).
+    pub const fn is_cloud(self) -> bool {
+        matches!(
+            self,
+            Self::AwsAccount | Self::AzureSubscription | Self::GoogleCloudProject
+        )
+    }
+
     /// The table its rows are in.
     pub const fn table(self) -> &'static str {
         match self {

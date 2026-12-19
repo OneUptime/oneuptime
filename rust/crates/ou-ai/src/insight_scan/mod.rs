@@ -9,30 +9,38 @@
 //! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
-//! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right
-//! after a deploy ([`deploys`]), spikes of user frustration and Core Web Vitals regressions in
-//! web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), drops in their product funnels
-//! ([`product_funnel`]), and its metric and data drift
-//! (each one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's
-//! missing stack traces, the Profiles
-//! lane's slow code, the Traces lane's failing, slow and untraced operations (one look at the
-//! project's traces an hour, shared by the lane's three detectors, [`lane_look`]), the Logs
-//! lane's error, missing and noisy logs (one look at its logs an hour, [`logs`]) and the Metrics
-//! lane's high-cardinality metrics, histogram buckets that do not fit, and missing metrics and
-//! request metrics (one look at its metrics an hour, [`metrics`]). Every other detector of
-//! Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI
-//! Insights and telemetry AI settings pages say so. Neither does what Node did with a new finding after
-//! filing it: its fix pull request, the priority ranking before the cap, the correlation of
-//! findings into one episode and the detector tuning learnt from verdicts.
+//! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
+//! deploy ([`deploys`]), the AI calls' bad answers, tool loops and cost regressions
+//! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), spikes of user frustration and Core
+//! Web Vitals regressions in web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), drops
+//! in their product funnels ([`product_funnel`]), its metric and data drift (each one look a day,
+//! [`metric_drift`], [`data_drift`]) and the feature flag variants that regressed a service
+//! ([`feature_flags`]); the Exceptions lane's missing stack traces, the Profiles lane's slow code,
+//! the Traces lane's failing, slow and untraced operations (one look at the project's traces an
+//! hour, shared by the lane's three detectors, [`lane_look`]), the Logs lane's error, missing and
+//! noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's high-cardinality
+//! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
+//! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
+//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`). A
+//! finding's fix pull request opens on its own as the product's AI rules or AI Insights' fix switch
+//! say ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]); what
+//! Node did besides with a new finding after filing it does not: a deploy regression's revert, the
+//! priority ranking before the cap, the correlation of findings into one episode and the detector
+//! tuning learnt from verdicts.
 
 pub mod data_drift;
 pub mod deploys;
 pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
+pub mod feature_flags;
 pub mod funnel_read;
 pub mod lane_look;
 pub mod latency;
+pub mod llm_bad_answers;
+pub mod llm_calls;
+pub mod llm_costs;
+pub mod llm_tool_loops;
 pub mod log_insight;
 pub mod log_pattern;
 pub mod logs;
@@ -89,6 +97,14 @@ pub const LOG_NOISY_PATTERN: &str = "LogNoisyPattern";
 pub const TRACE_LATENCY_REGRESSION: &str = "TraceLatencyRegression";
 /// `AIInsightType.DeployRegression`.
 pub const DEPLOY_REGRESSION: &str = "DeployRegression";
+/// `AIInsightType.LlmBadAnswerSpike`.
+pub const LLM_BAD_ANSWER_SPIKE: &str = "LlmBadAnswerSpike";
+/// `AIInsightType.LlmToolLoop`.
+pub const LLM_TOOL_LOOP: &str = "LlmToolLoop";
+/// `AIInsightType.LlmCostRegression`.
+pub const LLM_COST_REGRESSION: &str = "LlmCostRegression";
+/// `AIInsightType.FeatureFlagRegression`.
+pub const FEATURE_FLAG_REGRESSION: &str = "FeatureFlagRegression";
 /// `AIInsightType.MetricDrift`.
 pub const METRIC_DRIFT: &str = "MetricDrift";
 /// `AIInsightType.DataDrift`.
@@ -109,17 +125,21 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 26] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
     ERROR_LOG_SPIKE,
     DEPLOY_REGRESSION,
+    LLM_BAD_ANSWER_SPIKE,
+    LLM_TOOL_LOOP,
+    LLM_COST_REGRESSION,
     RUM_FRUSTRATION_SPIKE,
     RUM_WEB_VITALS_REGRESSION,
     PRODUCT_FUNNEL_DROP,
     METRIC_DRIFT,
     DATA_DRIFT,
+    FEATURE_FLAG_REGRESSION,
     EXCEPTION_MISSING_STACK_TRACE,
     PROFILE_HOTSPOT,
     TRACE_FAILING_OPERATION,
@@ -132,16 +152,6 @@ pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
     METRIC_HISTOGRAM_BUCKETS,
     METRIC_MISSING_METRICS,
     METRIC_MISSING_REQUEST_METRICS,
-];
-
-/// Node's detectors that do not run on this server, by the insight type each files: AI
-/// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
-/// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 4] = [
-    "LlmBadAnswerSpike",
-    "LlmToolLoop",
-    "LlmCostRegression",
-    "FeatureFlagRegression",
 ];
 
 /// `AIInsightSeverity.High`.
@@ -280,8 +290,9 @@ pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
     ou_db_ch::format_clickhouse_datetime64(at)
 }
 
-/// JavaScript's `toFixed`: `digits` decimals.
+/// JavaScript's `toFixed`: `digits` decimals, an exact half of the last one away from zero
+/// (where Rust's formatting breaks it to even).
 pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
     let value = if value.is_finite() { value } else { 0.0 };
-    format!("{value:.digits$}")
+    crate::production_review::composer::text::to_fixed(value, digits)
 }

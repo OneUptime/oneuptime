@@ -74,7 +74,7 @@ Runbook は、その **ステップ** ページでステップの順序付きリ
 
 ### JavaScript
 
-OneUptime Worker ではなく [Runbook エージェント](/docs/runbooks/agents) 上の `isolated-vm` サンドボックスで実行される JavaScript です。自社の Runner で実行されるか、ステップが Runner を選ばない場合は [グローバル Runner](/docs/runbooks/agents#グローバル-runner) で実行されます。
+OneUptime Worker ではなく [Runbook エージェント](/docs/runbooks/agents) の JavaScript サンドボックスで実行される JavaScript です。自社の Runner で実行されるか、ステップが Runner を選ばない場合は [グローバル Runner](/docs/runbooks/agents#グローバル-runner) で実行されます。
 
 | 項目 | 内容 | 既定値 |
 | --- | --- | --- |
