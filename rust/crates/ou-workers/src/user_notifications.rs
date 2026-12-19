@@ -40,6 +40,13 @@ use ou_notifications::messaging_push::{
     send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPlatform,
     ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient, WhatsAppClient,
 };
+// A project's paid messaging - its channel switches, its balance and what each message costs -
+// which the Notification service's internal send routes and the workflows check too.
+pub use ou_notifications::project_messaging::{
+    check_project_channel_gate, check_project_channel_gate_with_notice,
+    deduct_project_messaging_balance, AutoRechargeHandler, ChannelGateOutcome, MessagingCostConfig,
+    PaidMessagingChannel,
+};
 use ou_notifications::push_support::{
     build_expo_push_client, deactivate_gone_push_device, enqueue_pending_expo_push_receipts,
     load_or_create_vapid_keys_with_pool, push_failure_reason, send_push_to_device,
@@ -59,10 +66,10 @@ use ou_notifications::slack::{
 };
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+pub use ou_notifications::telephony_config::count_sms_segments as sms_segment_count;
 use ou_notifications::telephony_config::{
-    fit_notification_sms_for_sending, is_high_risk_phone_number,
-    load_server_telephony_config_with_pool, record_or_defer_owner_email, EmailRollupDecision,
-    ServerTelephonyConfig,
+    fit_notification_sms_for_sending, load_server_telephony_config_with_pool,
+    record_or_defer_owner_email, EmailRollupDecision, ServerTelephonyConfig,
 };
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, AlternativeTelephonyDispatcher,
@@ -228,151 +235,6 @@ pub const EVENT_INCOMING_CALL_POLICY_OWNER_ADDED: &str =
 pub const EVENT_EXCEPTION_ASSIGNED: &str =
     "Send notification when an exception is assigned to me or to a team I am on";
 
-/// Per-channel messaging costs in integer US cents parsed from environment variables.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MessagingCostConfig {
-    /// `SMS_DEFAULT_COST_IN_CENTS` (per segment).
-    pub sms_default_cents: i32,
-    /// `SMS_HIGH_RISK_COST_IN_CENTS` (per segment).
-    pub sms_high_risk_cents: i32,
-    /// `CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE`.
-    pub call_default_cents_per_min: i32,
-    /// `CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE`.
-    pub call_high_risk_cents_per_min: i32,
-    /// `WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS` (per message).
-    pub whatsapp_default_cents: i32,
-    /// `TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS` (per message).
-    pub telegram_default_cents: i32,
-}
-
-impl MessagingCostConfig {
-    /// Reads whole-cent messaging costs from `env` (defaulting to `0`).
-    pub fn from_env(env: &EnvSource) -> Self {
-        let read_i32 = |key: &str| -> i32 {
-            env.get_non_empty(key)
-                .and_then(|v| v.trim().parse::<i32>().ok())
-                .unwrap_or(0)
-                .max(0)
-        };
-        Self {
-            sms_default_cents: read_i32("SMS_DEFAULT_COST_IN_CENTS"),
-            sms_high_risk_cents: read_i32("SMS_HIGH_RISK_COST_IN_CENTS"),
-            call_default_cents_per_min: read_i32("CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE"),
-            call_high_risk_cents_per_min: read_i32("CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE"),
-            whatsapp_default_cents: read_i32("WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS"),
-            telegram_default_cents: read_i32("TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS"),
-        }
-    }
-}
-
-/// Counts SMS segments using GSM-7 (160 single / 153 multi) vs UCS-2 (70 single / 67 multi).
-pub fn sms_segment_count(text: &str) -> u32 {
-    if text.is_empty() {
-        return 1;
-    }
-    let mut is_gsm7 = true;
-    let mut gsm_units: usize = 0;
-    let mut utf16_units: usize = 0;
-    for ch in text.chars() {
-        utf16_units = utf16_units.saturating_add(ch.len_utf16());
-        if is_gsm7_basic(ch) {
-            gsm_units = gsm_units.saturating_add(1);
-        } else if is_gsm7_extended(ch) {
-            gsm_units = gsm_units.saturating_add(2);
-        } else {
-            is_gsm7 = false;
-        }
-    }
-    let (units, single, multi) = if is_gsm7 {
-        (gsm_units, 160usize, 153usize)
-    } else {
-        (utf16_units, 70usize, 67usize)
-    };
-    if units <= single {
-        1
-    } else {
-        let segs = units.div_ceil(multi);
-        u32::try_from(segs.max(1)).unwrap_or(u32::MAX)
-    }
-}
-
-fn is_gsm7_basic(ch: char) -> bool {
-    matches!(
-        ch,
-        '@' | '£'
-            | '$'
-            | '¥'
-            | 'è'
-            | 'é'
-            | 'ù'
-            | 'ì'
-            | 'ò'
-            | 'Ç'
-            | '\n'
-            | 'Ø'
-            | 'ø'
-            | '\r'
-            | 'Å'
-            | 'å'
-            | 'Δ'
-            | '_'
-            | 'Φ'
-            | 'Γ'
-            | 'Λ'
-            | 'Ω'
-            | 'Π'
-            | 'Ψ'
-            | 'Σ'
-            | 'Θ'
-            | 'Ξ'
-            | 'Æ'
-            | 'æ'
-            | 'ß'
-            | 'É'
-            | ' '
-            | '!'
-            | '"'
-            | '#'
-            | '¤'
-            | '%'
-            | '&'
-            | '\''
-            | '('
-            | ')'
-            | '*'
-            | '+'
-            | ','
-            | '-'
-            | '.'
-            | '/'
-            | '0'..='9'
-            | ':'
-            | ';'
-            | '<'
-            | '='
-            | '>'
-            | '?'
-            | '¡'
-            | 'A'..='Z'
-            | 'Ä'
-            | 'Ö'
-            | 'Ñ'
-            | 'Ü'
-            | '§'
-            | '¿'
-            | 'a'..='z'
-            | 'ä'
-            | 'ö'
-            | 'ñ'
-            | 'ü'
-            | 'à'
-    )
-}
-
-fn is_gsm7_extended(ch: char) -> bool {
-    matches!(ch, '^' | '{' | '}' | '\\' | '[' | '~' | ']' | '|' | '€')
-}
-
 /// Correlation IDs recorded on every channel log table.
 #[derive(Debug, Clone, Default)]
 pub struct NotificationAbout {
@@ -455,57 +317,6 @@ pub enum NotificationChannelsScope {
     ChatOnly,
     /// Deliver on every enabled channel except workspace chat.
     AllButChat,
-}
-
-/// Paid channel subject to per-project enable switches and balance accounting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaidMessagingChannel {
-    /// SMS messaging (`enableSmsNotifications`).
-    Sms,
-    /// Voice call (`enableCallNotifications`).
-    Call,
-    /// WhatsApp messaging (`enableWhatsAppNotifications`).
-    WhatsApp,
-    /// Telegram messaging (`enableTelegramNotifications`).
-    Telegram,
-}
-
-impl PaidMessagingChannel {
-    fn project_flag_column(self) -> &'static str {
-        match self {
-            Self::Sms => "enableSmsNotifications",
-            Self::Call => "enableCallNotifications",
-            Self::WhatsApp => "enableWhatsAppNotifications",
-            Self::Telegram => "enableTelegramNotifications",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Sms => "SMS",
-            Self::Call => "Call",
-            Self::WhatsApp => "WhatsApp",
-            Self::Telegram => "Telegram",
-        }
-    }
-}
-
-/// Result of checking a project's channel gate and messaging balance before send.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChannelGateOutcome {
-    /// Delivery may proceed.
-    Allowed,
-    /// Project is blocked (`Project.isBlocked = TRUE`).
-    ProjectBlocked,
-    /// Channel switch is disabled on the project.
-    ChannelDisabled(String),
-    /// Project messaging balance is lower than `cost_cents`.
-    LowBalance {
-        /// Current balance in US cents.
-        current_cents: i32,
-        /// Required cost in US cents.
-        required_cents: i32,
-    },
 }
 
 /// Outcome of a single channel delivery attempt.
@@ -608,335 +419,6 @@ pub async fn record_timeline_send_result_from(
 pub trait SendResultObserver: Send + Sync + fmt::Debug {
     /// The notification `timeline_id` was given `status`, having `status_before`.
     async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str);
-}
-
-/// Optional hook invoked when a project's messaging balance falls below its
-/// auto-recharge threshold (`Project.enableAutoRechargeSmsOrCallBalance = TRUE`).
-/// Returns the updated balance in cents after attempting recharge.
-#[async_trait]
-pub trait AutoRechargeHandler: Send + Sync + fmt::Debug {
-    async fn attempt_auto_recharge(
-        &self,
-        project_id: Uuid,
-        current_balance_cents: i32,
-        recharge_amount_usd: i32,
-    ) -> Result<i32, String>;
-}
-
-/// Checks whether a project allows sending on `channel` and has sufficient
-/// messaging balance when `should_charge && cost_cents > 0`.
-pub async fn check_project_channel_gate(
-    pool: &PgPool,
-    project_id: Uuid,
-    channel: PaidMessagingChannel,
-    cost_cents: i32,
-    should_charge: bool,
-) -> Result<ChannelGateOutcome, sqlx::Error> {
-    check_project_channel_gate_with_notice(
-        pool,
-        project_id,
-        channel,
-        cost_cents,
-        should_charge,
-        None,
-        "",
-        None,
-    )
-    .await
-}
-
-/// Full parity project channel gate (`#14454` Finding 5):
-/// - Attempts auto-recharge when `enableAutoRechargeSmsOrCallBalance = TRUE` and balance
-///   is below threshold/cost.
-/// - Emails project owners BEFORE keeping `notEnabledSmsOrCallNotificationSentToOwners` or
-///   `lowCallAndSMSBalanceNotificationSentToOwners` set to `TRUE` (resetting the flag to
-///   `FALSE` if emailing fails so owners aren't silenced on transient SMTP failure).
-#[allow(clippy::too_many_arguments)]
-pub async fn check_project_channel_gate_with_notice(
-    pool: &PgPool,
-    project_id: Uuid,
-    channel: PaidMessagingChannel,
-    cost_cents: i32,
-    should_charge: bool,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
-    auto_recharge: Option<&Arc<dyn AutoRechargeHandler>>,
-) -> Result<ChannelGateOutcome, sqlx::Error> {
-    let col = channel.project_flag_column();
-    let sql = format!(
-        r#"SELECT "name",
-                  COALESCE("isBlocked", FALSE) AS "isBlocked",
-                  COALESCE("{col}", FALSE) AS "enabled",
-                  COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) AS "balance",
-                  COALESCE("enableAutoRechargeSmsOrCallBalance", FALSE) AS "autoRecharge",
-                  COALESCE("autoRechargeSmsOrCallByBalanceInUSD", 0) AS "rechargeAmountUsd",
-                  COALESCE("autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD", 0) AS "rechargeThresholdUsd"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await?;
-    let Some(row) = row else {
-        return Ok(ChannelGateOutcome::ChannelDisabled(
-            "Project not found.".to_string(),
-        ));
-    };
-
-    let project_name: String = row
-        .try_get::<Option<String>, _>("name")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "your project".to_owned());
-    let is_blocked: bool = row.try_get("isBlocked").unwrap_or(false);
-    if is_blocked {
-        return Ok(ChannelGateOutcome::ProjectBlocked);
-    }
-
-    let enabled: bool = row.try_get("enabled").unwrap_or(false);
-    if !enabled {
-        let claimed: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "Project"
-               SET "notEnabledSmsOrCallNotificationSentToOwners" = TRUE,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-                 AND COALESCE("notEnabledSmsOrCallNotificationSentToOwners", FALSE) = FALSE
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await?;
-
-        if claimed.is_some() {
-            if let Some(mailer) = mail_service {
-                let sent_any = email_project_owners_billing_notice(
-                    pool,
-                    mailer,
-                    project_id,
-                    &project_name,
-                    public_base_url,
-                    &format!("Action Required: {} notifications are not enabled", channel.label()),
-                    &format!(
-                        "{} notifications could not be sent for project \"{project_name}\" because {} notifications are currently disabled. Enable them in Project Settings > Usage & Notification Settings.",
-                        channel.label(),
-                        channel.label()
-                    ),
-                )
-                .await;
-                if !sent_any {
-                    let _ = sqlx::query(
-                        r#"UPDATE "Project"
-                           SET "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
-                               "updatedAt" = NOW()
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(project_id)
-                    .execute(pool)
-                    .await;
-                }
-            }
-        }
-        return Ok(ChannelGateOutcome::ChannelDisabled(format!(
-            "{} notifications are not enabled for this project.",
-            channel.label()
-        )));
-    }
-
-    if should_charge && cost_cents > 0 {
-        let mut balance: i32 = row.try_get("balance").unwrap_or(0);
-        let auto_recharge_enabled: bool = row.try_get("autoRecharge").unwrap_or(false);
-        let recharge_amount_usd: i32 = row.try_get("rechargeAmountUsd").unwrap_or(0);
-        let recharge_threshold_cents: i32 = row
-            .try_get::<i32, _>("rechargeThresholdUsd")
-            .unwrap_or(0)
-            .saturating_mul(100);
-
-        if auto_recharge_enabled
-            && recharge_amount_usd > 0
-            && (balance < cost_cents || balance <= recharge_threshold_cents)
-        {
-            if let Some(handler) = auto_recharge {
-                match handler
-                    .attempt_auto_recharge(project_id, balance, recharge_amount_usd)
-                    .await
-                {
-                    Ok(new_balance) => {
-                        balance = new_balance;
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            project_id = %project_id,
-                            error = %err,
-                            "Auto-recharge of SMS/Call balance failed"
-                        );
-                    }
-                }
-            }
-        }
-
-        if balance < cost_cents {
-            let claimed: Option<Uuid> = sqlx::query_scalar(
-                r#"UPDATE "Project"
-                   SET "lowCallAndSMSBalanceNotificationSentToOwners" = TRUE,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL
-                     AND COALESCE("lowCallAndSMSBalanceNotificationSentToOwners", FALSE) = FALSE
-                   RETURNING "_id""#,
-            )
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await?;
-
-            if claimed.is_some() {
-                if let Some(mailer) = mail_service {
-                    let balance_usd = format!("${:.2}", f64::from(balance) / 100.0);
-                    let sent_any = email_project_owners_billing_notice(
-                        pool,
-                        mailer,
-                        project_id,
-                        &project_name,
-                        public_base_url,
-                        "Action Required: Low SMS & Call Balance",
-                        &format!(
-                            "Your OneUptime project \"{project_name}\" has a low messaging balance ({balance_usd}), so {} notifications cannot be sent. Add funds or configure auto-recharge in Project Settings.",
-                            channel.label()
-                        ),
-                    )
-                    .await;
-                    if !sent_any {
-                        let _ = sqlx::query(
-                            r#"UPDATE "Project"
-                               SET "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE,
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(project_id)
-                        .execute(pool)
-                        .await;
-                    }
-                }
-            }
-            return Ok(ChannelGateOutcome::LowBalance {
-                current_cents: balance,
-                required_cents: cost_cents,
-            });
-        }
-    }
-
-    Ok(ChannelGateOutcome::Allowed)
-}
-
-async fn email_project_owners_billing_notice(
-    pool: &PgPool,
-    mail_service: &Arc<MailService>,
-    project_id: Uuid,
-    project_name: &str,
-    public_base_url: &str,
-    subject: &str,
-    message: &str,
-) -> bool {
-    let owner_emails: Vec<String> = sqlx::query_scalar(
-        r#"SELECT DISTINCT u."email"
-           FROM "TeamMember" tm
-           JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
-           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-           WHERE tm."projectId" = $1
-             AND tm."deletedAt" IS NULL
-             AND COALESCE(tm."hasAcceptedInvitation", FALSE) = TRUE
-             AND tp."permission" = 'ProjectOwner'
-             AND u."email" IS NOT NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    if owner_emails.is_empty() {
-        return false;
-    }
-
-    let settings_url = if public_base_url.is_empty() {
-        format!("/dashboard/{project_id}/settings/usage-history")
-    } else {
-        format!(
-            "{}/dashboard/{project_id}/settings/usage-history",
-            public_base_url.trim_end_matches('/')
-        )
-    };
-    let mut sent_any = false;
-    for email in owner_emails {
-        let mut vars = Map::new();
-        vars.insert("subject".to_owned(), Value::String(subject.to_owned()));
-        vars.insert("title".to_owned(), Value::String(subject.to_owned()));
-        vars.insert("message".to_owned(), Value::String(message.to_owned()));
-        vars.insert(
-            "projectName".to_owned(),
-            Value::String(project_name.to_owned()),
-        );
-        vars.insert("ctaUrl".to_owned(), Value::String(settings_url.clone()));
-        vars.insert(
-            "ctaText".to_owned(),
-            Value::String("Manage Notification Settings".to_owned()),
-        );
-        let envelope = EmailEnvelope {
-            subject: subject.to_owned(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_owned()),
-            vars,
-            body: None,
-            language: None,
-        };
-        let outgoing = OutgoingEmail {
-            to_email: email.clone(),
-            envelope,
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            about: EmailAbout::default(),
-            ..EmailSendOptions::default()
-        };
-        if mail_service.send(&outgoing, &options).await.is_ok() {
-            sent_any = true;
-        }
-    }
-    sent_any
-}
-
-/// Atomically deducts `cost_cents` from `"Project"."smsOrCallCurrentBalanceInUSDCents"`
-/// after a provider accepted a billed message. Never fails the send on DB error.
-pub async fn deduct_project_messaging_balance(
-    pool: &PgPool,
-    project_id: Uuid,
-    cost_cents: i32,
-) -> Option<i32> {
-    if cost_cents <= 0 {
-        return None;
-    }
-    let res: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
-        r#"UPDATE "Project"
-           SET "smsOrCallCurrentBalanceInUSDCents" = "smsOrCallCurrentBalanceInUSDCents" - $2,
-               "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           RETURNING "smsOrCallCurrentBalanceInUSDCents""#,
-    )
-    .bind(project_id)
-    .bind(cost_cents)
-    .fetch_optional(pool)
-    .await;
-    match res {
-        Ok(balance) => balance,
-        Err(err) => {
-            tracing::warn!(
-                project_id = %project_id,
-                cost_cents,
-                "Failed to deduct messaging balance after delivery: {err}"
-            );
-            None
-        }
-    }
 }
 
 /// The words of a call's or an SMS's failure, `delivery` told why it failed as OneUptime
@@ -1048,7 +530,7 @@ impl ChannelDispatcher {
     ) -> Self {
         let encryption_secret = env.encryption_secret_or_default();
         let previous_encryption_secret = env.previous_encryption_secret();
-        let costs = MessagingCostConfig::from_env(env);
+        let costs = MessagingCostConfig::from_settings(|key| env.get_non_empty(key));
         let global_twilio = match (
             env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID"),
             env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN"),
@@ -1783,16 +1265,7 @@ impl ChannelDispatcher {
         let has_custom_provider = project_cfg.is_some();
         // A project's own provider account, or the server's (`setProvider`).
         delivery.set_on_project_settings(has_custom_provider);
-        let segments = sms_segment_count(sms_text);
-        let cost_per_seg =
-            if is_high_risk_phone_number(to_number) && self.costs.sms_high_risk_cents > 0 {
-                self.costs.sms_high_risk_cents
-            } else {
-                self.costs.sms_default_cents
-            };
-        let cost_cents = i32::try_from(segments)
-            .unwrap_or(1)
-            .saturating_mul(cost_per_seg);
+        let cost_cents = self.costs.sms_cost_cents(to_number, sms_text);
         let should_charge = self.billing_enabled && !has_custom_provider;
         let logged_text = redact_subscription_credentials(sms_text);
 
@@ -1864,7 +1337,7 @@ impl ChannelDispatcher {
                     };
                 }
                 Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                    let msg = "Cannot send SMS because of low balance.".to_string();
+                    let msg = PaidMessagingChannel::Sms.low_balance_message().to_string();
                     let _ = self
                         .insert_sms_log(
                             to_number,
@@ -2373,13 +1846,7 @@ impl ChannelDispatcher {
         let has_custom_provider = project_cfg.is_some();
         // A project's own provider account, or the server's (`setProvider`).
         delivery.set_on_project_settings(has_custom_provider);
-        let cost_cents = if is_high_risk_phone_number(to_number)
-            && self.costs.call_high_risk_cents_per_min > 0
-        {
-            self.costs.call_high_risk_cents_per_min
-        } else {
-            self.costs.call_default_cents_per_min
-        };
+        let cost_cents = self.costs.call_cost_cents(to_number);
         let should_charge = self.billing_enabled && !has_custom_provider;
         let call_data = json!({
             "message": plain_message,
@@ -2437,7 +1904,7 @@ impl ChannelDispatcher {
                     };
                 }
                 Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                    let msg = "Cannot make a call because of low balance.".to_string();
+                    let msg = PaidMessagingChannel::Call.low_balance_message().to_string();
                     let _ = self
                         .insert_call_log(
                             to_number,
@@ -3229,7 +2696,9 @@ impl ChannelDispatcher {
                     };
                 }
                 Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                    let msg = "Cannot send WhatsApp message because of low balance.".to_string();
+                    let msg = PaidMessagingChannel::WhatsApp
+                        .low_balance_message()
+                        .to_string();
                     let _ = self
                         .insert_whatsapp_log(
                             to_number,
@@ -3611,7 +3080,9 @@ impl ChannelDispatcher {
                     };
                 }
                 Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                    let msg = "Cannot send Telegram message because of low balance.".to_string();
+                    let msg = PaidMessagingChannel::Telegram
+                        .low_balance_message()
+                        .to_string();
                     let _ = self
                         .insert_telegram_log(
                             chat_id,

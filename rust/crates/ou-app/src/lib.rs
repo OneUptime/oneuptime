@@ -195,7 +195,9 @@ pub struct ServerInputs<'a> {
 pub use ou_admin::health_actions::MigrationsRunner;
 /// Says that this process is a server process, which keeps its record in
 /// Valkey for Health > Processes (#14998): the `oneuptime` binary says so.
-pub use ou_admin::process_registry::record_this_process;
+/// And, as it ends on an error, how: its boot failed or it crashed, with the
+/// error's first line.
+pub use ou_admin::process_registry::{record_fatal_end, record_this_process, FatalEnd};
 
 impl std::fmt::Debug for ServerInputs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
