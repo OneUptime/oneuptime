@@ -11,7 +11,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
-use ou_crypto::encrypt;
+use ou_crypto::{decrypt, encrypt};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::props::InteractionProps;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -555,6 +555,28 @@ async fn an_mcp_server_saved_through_the_api_signs_in_with_its_own_token() -> Te
         stored.as_deref().is_some_and(|value| value != token),
         "the bearer token is encrypted at rest"
     );
+    // So are the saved headers, value by value, as Node stored them; the names stay readable
+    // (#14588).
+    let stored: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "headers" FROM "ExternalMcpServer" WHERE "_id" = $1"#)
+            .bind(saved_ids[1])
+            .fetch_one(&pool)
+            .await?;
+    let stored = stored.ok_or("the headers are saved")?;
+    let value = stored["X-Api-Key"].as_str().ok_or("the header is kept by its name")?;
+    assert!(!value.contains(&token), "{stored}");
+    assert_eq!(decrypt(value, ENCRYPTION_SECRET)?, token);
+    // A server whose headers were saved before they were kept encrypted signs in with them.
+    let legacy = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" ("_id", "version", "projectId", "name", "url", "authType", "headers", "isEnabled")
+           VALUES ($1, 1, $2, 'Legacy', 'http://mcp.internal:8080/mcp', 'Headers', $3, true)"#,
+    )
+    .bind(legacy)
+    .bind(project_id)
+    .bind(json!({ "X-Api-Key": token }))
+    .execute(&pool)
+    .await?;
 
     for (server_id, expected_headers) in [
         (
@@ -562,6 +584,7 @@ async fn an_mcp_server_saved_through_the_api_signs_in_with_its_own_token() -> Te
             json!({ "Authorization": format!("Bearer {token}") }),
         ),
         (saved_ids[1], json!({ "X-Api-Key": token })),
+        (legacy, json!({ "X-Api-Key": token })),
     ] {
         let job = runner_job(
             project_id,

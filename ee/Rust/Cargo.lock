@@ -3133,6 +3133,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3398,6 +3399,7 @@ name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
