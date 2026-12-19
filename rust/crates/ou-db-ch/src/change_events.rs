@@ -278,6 +278,11 @@ fn parse_entry_time(value: Option<&Value>) -> Option<f64> {
     (!time.is_nan()).then_some(time)
 }
 
+/// [`parse_entry_time`] as a date: none past the last one a `DateTime` holds.
+fn parse_entry_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    parse_entry_time(value).and_then(|ms| DateTime::<Utc>::from_timestamp_millis(ms as i64))
+}
+
 /// The first of `fields` with a value (`readTopLevelField`): a string that is not blank, trimmed
 /// and cut at 1,000 characters, or a finite number as JavaScript writes it.
 fn read_top_level_field(entry: &Map<String, Value>, fields: &[&str]) -> Option<String> {
@@ -428,8 +433,7 @@ pub fn parse_change_event_entry(entry: &Map<String, Value>) -> Option<ParsedChan
     }
 
     // `entry["time"] ?? entry["timestamp"]`.
-    let time = parse_entry_time(non_nullish(entry, "time").or_else(|| entry.get("timestamp")))
-        .and_then(|ms| DateTime::<Utc>::from_timestamp_millis(ms as i64));
+    let time = parse_entry_date(non_nullish(entry, "time").or_else(|| entry.get("timestamp")));
 
     Some(ParsedChangeEventEntry {
         time,
@@ -635,7 +639,7 @@ pub fn parse_github_deployment_status(payload: &Value) -> Option<GitHubDeploymen
     );
     let pull_request_numbers =
         extract_linked_pr_numbers(&[description.as_deref(), git_ref.as_deref()]);
-    let created_at = parse_entry_time(ds.get("created_at").or_else(|| ds.get("updated_at")));
+    let created_at = parse_entry_date(ds.get("created_at").or_else(|| ds.get("updated_at")));
 
     Some(GitHubDeploymentStatusEvent {
         state,
@@ -689,7 +693,7 @@ pub fn parse_github_release(payload: &Value) -> Option<GitHubReleaseEvent> {
         MAX_RELEASE_BODY_LENGTH,
     );
     let pull_request_numbers = extract_linked_pr_numbers(&[body.as_deref(), Some(name.as_str())]);
-    let published_at = parse_entry_time(
+    let published_at = parse_entry_date(
         release
             .get("published_at")
             .or_else(|| release.get("created_at")),
