@@ -65,6 +65,7 @@ pub mod reconciliation;
 pub mod reconciliation_compare;
 pub mod reconciliation_sync;
 pub mod skipped_tables;
+pub mod staging_comparison;
 pub mod store_routes;
 pub mod store_scanner;
 pub mod store_settings;

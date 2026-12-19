@@ -977,6 +977,19 @@ async fn drain_handles(
         }
     }
 
+    // What the drop filters discarded since the last write (`flushDroppedCounts`).
+    if let Some(recorder) = ou_telemetry::drop_filter_drops::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the drop filters' counts of what they dropped were not written within budget"
+            );
+        }
+    }
+
     // Every SMPP session kept bound unbinds from its SMSC (`SmppConnectionPool.closeAll`, at
     // `ShutdownPriority.DataStores`): one dropped without an unbind leaves its SMSC holding the
     // bind until it times out, and some take no new one from the account meanwhile.
