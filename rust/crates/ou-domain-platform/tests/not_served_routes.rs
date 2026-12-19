@@ -1009,11 +1009,9 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "/api/data-security-issue-group/{id}/{action}"
         )));
     }
-    for action in ["draft", "edit", "read-logs"] {
-        routes.push(data_security(&format!(
-            "/api/security-case/{case}/exposure-assessment/{action}"
-        )));
-    }
+    routes.push(data_security(&format!(
+        "/api/security-case/{case}/exposure-assessment/read-logs"
+    )));
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());
@@ -1212,9 +1210,9 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         );
     }
 
-    // An action none of Node's routes is: a path Node does not serve.
+    // An action none of Node's routes is: a path Node does not serve. Every Data Observability
+    // action is served, so a path of none of them is the app's to answer as Node's 404.
     for uri in [
-        "/api/data-observability/everything".to_string(),
         format!("/api/data-store/{id}/everything"),
         "/api/security-case/setup/everything".to_string(),
     ] {

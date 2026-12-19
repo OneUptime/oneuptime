@@ -14,7 +14,7 @@ use ou_db_pg::{
 use ou_model_hooks::{
     register_model_hooks, InvitationCount, InvitationDecision, ModelHookDeps,
     PrivateUserInvitation, PrivateUserInvitations, PrivateUserInvitationsRelay,
-    PrivateUserResource,
+    PrivateUserResource, StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -1747,14 +1747,32 @@ async fn monitor_initial_timeline_owners_and_status_page_defaults() -> TestResul
     Ok(())
 }
 
+/// The subscribers a status page domain was handed to send their own messages to.
+#[derive(Default)]
+struct HandedSubscribers(parking_lot::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl StatusPageSubscriberMessages for HandedSubscribers {
+    async fn subscriber_created(&self, subscriber_id: &str) {
+        self.0.lock().push(subscriber_id.to_string());
+    }
+}
+
 #[tokio::test]
 async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
 
+    // A new subscriber is handed to the status page domain, which sends it its confirmation or
+    // welcome (#15673, `onCreateSuccess`).
+    let handed = Arc::new(HandedSubscribers::default());
+    let subscriber_messages = StatusPageSubscriberMessagesRelay::new();
+    assert!(subscriber_messages.fill(Arc::clone(&handed) as Arc<dyn StatusPageSubscriberMessages>));
     let mut hooks = PgHookRegistry::new();
-    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_status_page_subscriber_messages(subscriber_messages);
     register_model_hooks(&mut hooks, &deps)?;
 
     let cfg = PgServiceConfig {
@@ -2040,6 +2058,16 @@ async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestR
     assert_eq!(sub["language"], json!("da"));
     assert_eq!(sub["isSubscriptionConfirmed"], json!(false));
     assert_eq!(sub["sendYouHaveSubscribedMessage"], json!(true));
+    // Handed on once it is created, without the create waiting for it; the refused one never
+    // was.
+    let created_id = sub["_id"].as_str().ok_or("subscriber id")?.to_string();
+    for _ in 0..100 {
+        if !handed.0.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(handed.0.lock().clone(), vec![created_id]);
     assert!(sub["unsubscribeToken"]
         .as_str()
         .is_some_and(|s| !s.is_empty()));

@@ -294,6 +294,43 @@ fn the_process_is_the_first_matched_event_s_and_its_parent() {
     );
 }
 
+/// Through the ingest (`GoogleSecOpsAlertNormalizerSeverity.test.ts`, "through the ingest entry
+/// point"): a webhook body sniffed as a SecOps alert, or sent with the detection format named, is
+/// read as the connection reads it - graded by its rule's label.
+#[test]
+fn a_detection_sent_to_the_ingest_is_read_as_the_connection_reads_it() {
+    use ou_security::event_normalizer::{
+        detect_format, normalize_connection_event, normalize_security_event, SecurityEventFormat,
+    };
+    let high = custom_rule_detection(
+        json!({ "ruleLabels": [{ "key": "severity", "value": "High" }] }),
+        json!({}),
+    );
+    assert_eq!(
+        detect_format(&high, None),
+        SecurityEventFormat::GoogleSecOpsAlert
+    );
+    let row = normalize_security_event("project", "service", &high, None, 30, Some(0));
+    assert_eq!((row.severity_name.as_str(), row.severity_id), ("High", 4));
+    assert_eq!(row.rule_name, "rq_003096_Suspicious_LLMNR_Traffic_Observed");
+    assert_eq!(
+        (row.class_uid, row.class_name.as_str()),
+        (2004, "Detection Finding")
+    );
+    // Who and what it is about is of the first event it matched.
+    assert_eq!(row.principal_host, "ws-042");
+    assert_eq!(row.principal_ip, "10.20.0.42");
+
+    let named = Some(SecurityEventFormat::GoogleSecOpsAlert);
+    let medium = custom_rule_detection(json!({}), json!({}));
+    let row = normalize_security_event("project", "service", &medium, named, 30, Some(0));
+    assert_eq!(row.severity_name, "Medium");
+    // Through a connection that pushes its alerts, the same.
+    let pushed = normalize_connection_event(&medium, None).map(|event| event.severity_name);
+    assert_eq!(pushed.as_deref(), Some("Medium"));
+    assert_eq!(normalized(&medium).severity_name, "Medium");
+}
+
 /// A custom YARA-L rule's detection: its severity only in the rule's meta labels.
 fn custom_rule_detection(detection_changes: Value, collection_changes: Value) -> Value {
     let mut detection = json!({

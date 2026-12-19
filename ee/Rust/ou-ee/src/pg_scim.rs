@@ -326,8 +326,7 @@ fn is_plan_below_scim(is_billing_enabled: bool, plan_name: Option<&str>) -> bool
 }
 
 pub(crate) fn db_fail(err: sqlx::Error) -> ScimFailure {
-    tracing::error!(%err, "SCIM PostgreSQL query failed");
-    ScimFailure::internal("SCIM storage query failed")
+    ScimFailure::internal(&format!("SCIM PostgreSQL query failed: {err}"))
 }
 
 pub(crate) fn parse_uuid_or_not_found(raw: &str, detail: &str) -> Result<Uuid, ScimFailure> {
@@ -1601,6 +1600,8 @@ mod wave3f_pg_scim_unit_tests {
     fn a_password_that_cannot_be_hashed_fails_the_request() {
         let fail = password_hash_fail(ou_auth::AuthError::Internal("scrypt error".to_string()));
         assert_eq!(fail.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(fail.detail.contains("Password hash failed: scrypt error"));
+        // Why is logged; the identity provider is told Node's sentence alone.
+        assert_eq!(fail.detail, crate::scim::SCIM_INTERNAL_ERROR_MESSAGE);
+        assert!(!fail.body().to_string().contains("scrypt"));
     }
 }

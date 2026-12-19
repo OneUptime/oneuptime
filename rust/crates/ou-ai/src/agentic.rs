@@ -1360,6 +1360,12 @@ pub trait ObservabilityToolExecutor: Send + Sync + std::fmt::Debug {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String>;
+
+    /// The same tools reading the company AI tools' chats too, for someone who may read them
+    /// (`LlmConversationPrivacy`); none where these tools leave nothing out.
+    fn for_company_ai_chat_readers(&self) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        None
+    }
 }
 
 /// External read-only MCP tool passed into `AgenticStepRunner`.
