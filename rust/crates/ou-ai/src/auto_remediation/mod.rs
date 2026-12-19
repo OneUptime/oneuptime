@@ -44,7 +44,8 @@
 //!   ([`crate::code_task`], `DeclaredCodeChanges`).
 //! - [`cloud_change_words`]: a cloud change in plain words (`CloudChangeWords`); a step that sets
 //!   a value of a cloud resource its code declares is asked for in that code too
-//!   ([`declared_code_change`]).
+//!   ([`declared_code_change`]), and the pull request a task asked from a fix opens is linked on
+//!   its record's feed ([`pull_request_notes`]: `DeclaredCodeChanges.onPullRequestOpened`).
 //! - [`resource_type`]: the resources an AI agent gives OneUptime AI access to
 //!   (`AiResourceType`).
 //! - [`round_name`]: the name a round on a cluster or a resource carries
@@ -120,6 +121,7 @@ pub mod mcp_fix_runner;
 pub mod mcp_plan;
 pub mod mcp_rollback;
 pub mod plan_runner;
+pub mod pull_request_notes;
 pub mod read_audience;
 pub mod resource_type;
 pub mod revert_watch;
