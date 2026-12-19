@@ -19,6 +19,7 @@
 //! others still come.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use futures::future::BoxFuture;
 use ou_config::settings_list::{
     effective_settings, setting_definition, SecretState, SettingSource, SettingType,
     SettingValueState,
@@ -41,17 +42,13 @@ pub const NOT_COLLECTED_SECTIONS: &[&str] = &[
     "components",
     "globalProbesBehind",
     "logs",
-    "outboundProxy",
     "postgres",
     "postgresClusterHealth",
     "postgresDiagnostics",
     "postgresSessionDiagnostics",
     "probeFleetDiagnostics",
-    "probeWorkRefusals",
     "queueDiagnostics",
     "tlsCertificates",
-    "trustedCaCertificates",
-    "twilioCallbacks",
 ];
 
 /// What a section this server does not fill yet holds: that it is not
@@ -227,6 +224,10 @@ pub struct BundleSettings {
     /// where that comes from; a secret only as set, a placeholder or unset
     /// (`getSupportBundleSettings`).
     pub settings: Vec<Value>,
+    /// `outboundProxy`: the proxy each scheme goes through, as host:port and
+    /// never its user name or password, `NO_PROXY`, and what goes directly
+    /// whatever `NO_PROXY` says (`OutboundProxySummary.read`).
+    pub outbound_proxy: Value,
 }
 
 impl BundleSettings {
@@ -281,6 +282,7 @@ impl BundleSettings {
             config,
             config_warnings,
             settings,
+            outbound_proxy: outbound_proxy(env),
         }
     }
 
@@ -344,6 +346,405 @@ fn config_warning(env_var: &str, raw: &str, setting: &str, reason: &str) -> Valu
         "message": scrubbed(&format!(
             "Invalid environment variable {env_var}=\"{raw}\" ({reason}). Falling back to default {fallback_text}."
         )),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// `outboundProxy`
+// ---------------------------------------------------------------------------
+
+/// The settings that name a host of OneUptime's own, as "host" or
+/// "host:port" (`OWN_SERVICE_HOST_SETTINGS`).
+const OWN_SERVICE_HOST_SETTINGS: [&str; 10] = [
+    "SERVER_APP_HOSTNAME",
+    "SERVER_HOME_HOSTNAME",
+    "DATABASE_HOST",
+    "DATABASE_READ_REPLICA_HOST",
+    "CLICKHOUSE_HOST",
+    "CLICKHOUSE_READ_HOST",
+    "VALKEY_HOST",
+    "REDIS_HOST",
+    "VALKEY_QUEUE_HOST",
+    "REDIS_QUEUE_HOST",
+];
+
+/// The settings that name one of OneUptime's own services by its URL
+/// (`OWN_SERVICE_URL_SETTINGS`).
+const OWN_SERVICE_URL_SETTINGS: [&str; 1] = ["TELEMETRY_WRITER_URL"];
+
+/// This machine, as the summary names it (`THIS_MACHINE_ENTRIES`).
+const THIS_MACHINE_ENTRIES: [&str; 4] = ["localhost", "*.localhost", "127.0.0.0/8", "::1"];
+
+/// A host as a URL's hostname has it: lower case, no brackets, no final dot.
+fn normalized_host(host: &str) -> String {
+    let mut host = host.trim().to_lowercase();
+    if host.len() >= 2 && host.starts_with('[') && host.ends_with(']') {
+        host = host[1..host.len() - 1].to_string();
+    }
+    host.trim_end_matches('.').to_string()
+}
+
+/// Whether `host`, a URL's hostname, is this machine, by name or address
+/// (`OwnServiceHosts.isThisMachine`): 127.0.0.0/8, 0.0.0.0, ::1 and ::, an
+/// IPv4 address written as IPv6 included.
+fn is_this_machine(host: &str) -> bool {
+    let host = normalized_host(host);
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    let is_this_machine_v4 =
+        |address: std::net::Ipv4Addr| address.is_loopback() || address.is_unspecified();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => is_this_machine_v4(address),
+        Ok(std::net::IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.to_ipv4_mapped().is_some_and(is_this_machine_v4)
+        }
+        Err(_) => false,
+    }
+}
+
+/// OneUptime's own hosts on this server, and the name endings that are its
+/// own too (`OwnServiceHosts.read`).
+fn own_service_hosts(env: &EnvSource) -> (Vec<String>, Vec<String>) {
+    let mut hosts: Vec<String> = Vec::new();
+    for setting in OWN_SERVICE_HOST_SETTINGS {
+        for entry in env.get(setting).unwrap_or_default().split(',') {
+            let entry = entry.trim();
+            let host = match entry
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+            {
+                Some((inside, port))
+                    if port.is_empty()
+                        || port
+                            .strip_prefix(':')
+                            .is_some_and(|port| port.bytes().all(|byte| byte.is_ascii_digit())) =>
+                {
+                    normalized_host(inside)
+                }
+                // A port after a name or an IPv4 address; an IPv6 address has more colons.
+                _ if entry.matches(':').count() == 1 => {
+                    let (name, port) = entry.rsplit_once(':').unwrap_or((entry, ""));
+                    if port.bytes().all(|byte| byte.is_ascii_digit()) {
+                        normalized_host(name)
+                    } else {
+                        normalized_host(entry)
+                    }
+                }
+                _ => normalized_host(entry),
+            };
+            if !host.is_empty() {
+                hosts.push(host);
+            }
+        }
+    }
+    for setting in OWN_SERVICE_URL_SETTINGS {
+        let value = env.get(setting).unwrap_or_default().trim();
+        if let Some(host) = url::Url::parse(value)
+            .ok()
+            .and_then(|url| url.host_str().map(normalized_host))
+            .filter(|host| !host.is_empty())
+        {
+            hosts.push(host);
+        }
+    }
+    let mut unique: Vec<String> = Vec::new();
+    for host in hosts {
+        if !unique.contains(&host) {
+            unique.push(host);
+        }
+    }
+    // A Kubernetes Service's name: <name>.<namespace>.svc.<cluster domain>.
+    let mut cluster_domains = vec!["cluster.local".to_string()];
+    for host in &unique {
+        let parts: Vec<&str> = host.splitn(4, '.').collect();
+        if let [name, namespace, "svc", domain] = parts.as_slice() {
+            if !name.is_empty()
+                && !namespace.is_empty()
+                && !domain.is_empty()
+                && !cluster_domains.iter().any(|known| known == domain)
+            {
+                cluster_domains.push((*domain).to_string());
+            }
+        }
+    }
+    let mut suffixes = vec![".svc".to_string()];
+    suffixes.extend(
+        cluster_domains
+            .iter()
+            .map(|domain| format!(".svc.{domain}")),
+    );
+    (unique, suffixes)
+}
+
+/// A variable as the outbound proxy reads it: lower case first, its value
+/// trimmed; none when empty.
+fn proxy_variable(env: &EnvSource, name: &str) -> Option<(String, String)> {
+    [name.to_lowercase(), name.to_uppercase()]
+        .into_iter()
+        .find_map(|written| {
+            let value = env.get(&written).unwrap_or_default().trim().to_string();
+            (!value.is_empty()).then_some((written, value))
+        })
+}
+
+/// The proxy `scheme`'s requests go through (`readScheme`): as host:port,
+/// whether its URL holds credentials - never shown - and why the server
+/// cannot send through it.
+fn proxy_of_scheme(env: &EnvSource, scheme: &str) -> Value {
+    let Some((set_in, value)) = proxy_variable(env, &format!("{scheme}_proxy"))
+        .or_else(|| proxy_variable(env, "all_proxy"))
+    else {
+        return json!({
+            "scheme": scheme,
+            "setIn": null,
+            "proxy": null,
+            "hasCredentials": false,
+            "problem": null,
+        });
+    };
+    let written = if value.contains("://") {
+        value
+    } else {
+        format!("{scheme}://{value}")
+    };
+    let Some(proxy) = url::Url::parse(&written)
+        .ok()
+        .filter(|proxy| proxy.host_str().is_some_and(|host| !host.is_empty()))
+    else {
+        // Not a URL: whatever it holds is not shown.
+        return json!({
+            "scheme": scheme,
+            "setIn": set_in,
+            "proxy": null,
+            "hasCredentials": false,
+            "problem": "It is not a URL.",
+        });
+    };
+    let host = proxy.host_str().unwrap_or_default();
+    let port = proxy
+        .port()
+        .map(|port| port.to_string())
+        .or_else(|| match proxy.scheme() {
+            "https" => Some("443".to_string()),
+            "http" => Some("80".to_string()),
+            _ => None,
+        });
+    json!({
+        "scheme": scheme,
+        "setIn": set_in,
+        "proxy": port.map_or_else(|| host.to_string(), |port| format!("{host}:{port}")),
+        "hasCredentials": !proxy.username().is_empty()
+            || proxy.password().is_some_and(|password| !password.is_empty()),
+        "problem": if matches!(proxy.scheme(), "http" | "https") {
+            Value::Null
+        } else {
+            json!("It is not an http or https proxy.")
+        },
+    })
+}
+
+/// The outbound proxy as the server's settings say it (`OutboundProxySummary.read`).
+fn outbound_proxy(env: &EnvSource) -> Value {
+    let schemes = [proxy_of_scheme(env, "https"), proxy_of_scheme(env, "http")];
+    let is_set = schemes.iter().any(|scheme| !scheme["setIn"].is_null());
+    let no_proxy: Vec<String> = proxy_variable(env, "no_proxy")
+        .map(|(_, value)| {
+            value
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !is_set {
+        return json!({
+            "isSet": false,
+            "schemes": schemes,
+            "noProxy": no_proxy,
+            "directWhateverNoProxySays": [],
+        });
+    }
+    let (hosts, suffixes) = own_service_hosts(env);
+    // The host of a proxy as summarized: "proxy.corp:3128" or "[::1]:3128".
+    let host_of = |proxy: &str| -> String {
+        if let Some((inside, _)) = proxy
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+        {
+            return inside.to_string();
+        }
+        match proxy.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => {
+                host.to_string()
+            }
+            _ => proxy.to_string(),
+        }
+    };
+    let is_any_proxy_elsewhere = schemes.iter().any(|scheme| {
+        scheme["proxy"]
+            .as_str()
+            .is_some_and(|proxy| !is_this_machine(&host_of(proxy)))
+    });
+    let mut direct: Vec<String> = hosts;
+    direct.extend(suffixes.iter().map(|suffix| format!("*{suffix}")));
+    if is_any_proxy_elsewhere {
+        direct.extend(
+            THIS_MACHINE_ENTRIES
+                .iter()
+                .map(|entry| (*entry).to_string()),
+        );
+    }
+    json!({
+        "isSet": true,
+        "schemes": schemes,
+        "noProxy": no_proxy,
+        "directWhateverNoProxySays": direct,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// `trustedCaCertificates`, `twilioCallbacks` and `probeWorkRefusals`
+// ---------------------------------------------------------------------------
+
+/// The certificate authorities of your own the server trusts, from the file
+/// `NODE_EXTRA_CA_CERTS` names: each one's subject, issuer, validity and
+/// fingerprint, never the file's contents (`TrustedCaCertificates.read`).
+fn trusted_ca_certificates(state: &AdminState, now: DateTime<Utc>) -> Value {
+    let Some(file) = state
+        .health_settings()
+        .runtime_config
+        .trusted_ca_file
+        .as_deref()
+    else {
+        return json!({
+            "isSet": false,
+            "file": null,
+            "certificates": [],
+            "unreadableBlocks": 0,
+            "problem": null,
+            "reason": null,
+        });
+    };
+    let read = crate::runtime_config::read_trusted_ca_certificates(file, now);
+    if read.is_unreadable {
+        return json!({
+            "isSet": true,
+            "file": file,
+            "certificates": [],
+            "unreadableBlocks": 0,
+            "problem": "unreadable",
+            "reason": read.reason,
+        });
+    }
+    let certificates: Vec<Value> = read
+        .certificates
+        .iter()
+        .map(|certificate| {
+            json!({
+                "subject": certificate.subject,
+                "issuer": certificate.issuer,
+                "validFrom": iso(certificate.valid_from),
+                "expiresAt": iso(certificate.expires_at),
+                "daysUntilExpiry": certificate.days_until_expiry,
+                "fingerprint": certificate.fingerprint,
+                "isCertificateAuthority": certificate.is_certificate_authority,
+            })
+        })
+        .collect();
+    json!({
+        "isSet": true,
+        "file": file,
+        "unreadableBlocks": read.unreadable_blocks,
+        "problem": if certificates.is_empty() { json!("no-certificates") } else { Value::Null },
+        "certificates": certificates,
+        "reason": null,
+    })
+}
+
+/// Twilio's callbacks refused in the last day, by kind, and the SMS and
+/// calls still waiting for theirs (`readScrubbedTwilioCallbacks`): each
+/// refusal's reason scrubbed as every message in the bundle is; the kinds
+/// null when Valkey cannot be read, those waiting when PostgreSQL cannot.
+async fn twilio_callbacks(state: &AdminState, now: DateTime<Utc>) -> Value {
+    use crate::twilio_callbacks::{read_callback_kinds, read_callback_logs};
+    let (kinds, logs) = tokio::join!(
+        async {
+            match state.cache_backend() {
+                Some(cache) => read_callback_kinds(cache.as_ref(), now).await.ok(),
+                None => None,
+            }
+        },
+        async {
+            match state.postgres_pool() {
+                Some(pool) => read_callback_logs(pool, now)
+                    .await
+                    .map_err(|err| {
+                        tracing::error!(
+                            "OneUptime Health could not read the SMS and calls waiting for Twilio's callbacks: {err}"
+                        );
+                    })
+                    .ok(),
+                None => None,
+            }
+        }
+    );
+    let kinds = kinds.map(|kinds| {
+        kinds
+            .iter()
+            .map(|kind| {
+                json!({
+                    "kind": kind.kind,
+                    "refused": kind.refused,
+                    "lastRefusedAt": kind.last_refused_at.map(iso),
+                    "lastRefusalReason": kind.last_refusal_reason.as_deref().map(scrubbed),
+                    "lastAcceptedAt": kind.last_accepted_at.map(iso),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    json!({
+        "kinds": kinds,
+        "unanswered": logs.as_ref().map(|(unanswered, _)| json!({
+            "sms": unanswered.sms,
+            "calls": unanswered.calls,
+            "newestUnansweredAt": unanswered.newest_unanswered_at.map(iso),
+            "newestAnsweredAt": unanswered.newest_answered_at.map(iso),
+        })),
+        "isOnCallCallsInUse": logs.is_some_and(|(_, is_in_use)| is_in_use),
+        "readAt": iso(now),
+    })
+}
+
+/// The App replicas refusing the probes their work, and how many report
+/// (`ProbeSchedulingFleetMetrics.readWorkRefusals`): null without Valkey, or
+/// when it cannot be read.
+async fn probe_work_refusals(state: &AdminState, now: DateTime<Utc>) -> Value {
+    let Some(cache) = state.cache_backend() else {
+        return Value::Null;
+    };
+    let Some(refusals) = crate::probe_work_refusals::read_work_refusals(
+        cache.as_ref(),
+        state.probe_scheduling_cache_key(),
+        now,
+    )
+    .await
+    else {
+        return Value::Null;
+    };
+    json!({
+        "replicas": refusals.replicas.iter().map(|replica| json!({
+            "replica": replica.replica,
+            "since": iso(replica.since),
+            "lastRefusingAt": iso(replica.last_refusing_at),
+            "isRefusingNow": replica.is_refusing_now,
+            "asked": replica.asked,
+            "refused": replica.refused,
+            "probes": replica.probes,
+        })).collect::<Vec<_>>(),
+        "replicasReporting": refusals.replicas_reporting,
     })
 }
 
@@ -885,104 +1286,197 @@ pub(crate) async fn visitor_addresses(
 // The bundle
 // ---------------------------------------------------------------------------
 
-/// The bundle (`answerSupportBundle`): every section Node's held, each read
-/// at once and on its own; the network check and the address check are not
-/// run, only what they last found is read.
-pub async fn build(state: &AdminState) -> Value {
-    use crate::admin_health_routes as routes;
+/// A section that is read, boxed where it is made: the reads' state lives
+/// on the heap, so reading every section at once takes little stack.
+type Section<'a> = BoxFuture<'a, Value>;
 
-    let now = Utc::now();
-    let pool = state.postgres_pool();
-    let network = state.network_check_store().read(now).await;
-    let (
-        doctor,
-        capacity,
-        doctor_history,
-        network_and_domains,
-        notification_delivery,
-        visitor_addresses,
-        migrations,
-        running_processes,
-        processes,
-        versions,
-        receiving_history,
-        postgres_read_replica,
-        admin_dashboard_settings,
-        history,
-        instance,
-    ) = tokio::join!(
-        crate::admin_health::build_admin_health_summary(state),
-        crate::instance_capacity_read::read_capacity_answer(state),
-        // The last 30 days, counted in UTC; whoever saved settings named by
-        // their id alone: the bundle leaves the server.
-        routes::read_findings_history(
+/// A section's answer, or null when it could not be read, said in the log
+/// (`readOr`).
+fn read_or_null<T: serde::Serialize, E: std::fmt::Display>(
+    read: Result<T, E>,
+    what: &str,
+) -> Value {
+    match read {
+        Ok(answer) => serde_json::to_value(answer).unwrap_or(Value::Null),
+        Err(err) => {
+            tracing::error!("AdminHealth: could not read {what} for the support bundle: {err}");
+            Value::Null
+        }
+    }
+}
+
+fn doctor_section(state: &AdminState) -> Section<'_> {
+    Box::pin(async move {
+        serde_json::to_value(crate::admin_health::build_admin_health_summary(state).await)
+            .unwrap_or(Value::Null)
+    })
+}
+
+fn capacity_section(state: &AdminState) -> Section<'_> {
+    Box::pin(async move {
+        serde_json::to_value(crate::instance_capacity_read::read_capacity_answer(state).await)
+            .unwrap_or(Value::Null)
+    })
+}
+
+/// The last 30 days, counted in UTC; whoever saved settings named by their
+/// id alone: the bundle leaves the server.
+fn doctor_history_section(state: &AdminState) -> Section<'_> {
+    Box::pin(async move {
+        let history = crate::admin_health_routes::read_findings_history(
             state,
             crate::health_history::DEFAULT_DAYS,
             crate::health_history::history_timezone(None),
             false,
-        ),
-        routes::read_network_page(state, network.clone(), None),
-        routes::collect_delivery_bundle(state),
-        visitor_addresses(state, now),
-        routes::collect_migrations(state),
-        routes::collect_running_processes(state),
-        // Without the settings' fingerprints, which never leave the server.
-        routes::collect_processes(state),
-        routes::collect_versions(state),
-        routes::collect_receiving(state, RECEIVING_HISTORY_BUNDLE_DAYS),
-        crate::read_replica::read_replica_diagnostics(state.read_replica()),
-        async {
-            match pool {
-                Some(pool) => admin_dashboard_settings(pool).await.unwrap_or_else(|err| {
-                    tracing::error!(
-                        "AdminHealth: could not read the Admin Dashboard's settings for the support bundle: {err}"
-                    );
-                    Value::Null
-                }),
-                None => Value::Null,
-            }
-        },
-        history(pool, now),
-        instance(state),
-    );
-    let settings = &state.config_snapshot().bundle;
-    let mut bundle = json!({
-        "generatedAt": iso(now),
-        "instance": instance,
-        "runningProcesses": running_processes,
-        "runtime": runtime(state),
-        "config": settings.config,
-        "configWarnings": settings.config_warnings(),
-        "settings": settings.settings,
-        "adminDashboardSettings": admin_dashboard_settings,
-        "doctor": serde_json::to_value(doctor).unwrap_or(Value::Null),
-        "capacity": serde_json::to_value(capacity).unwrap_or(Value::Null),
-        "doctorHistory": doctor_history
-            .ok()
-            .and_then(|answer| serde_json::to_value(answer).ok())
-            .unwrap_or(Value::Null),
-        "network": serde_json::to_value(network).unwrap_or(Value::Null),
-        "networkAndDomains": serde_json::to_value(network_and_domains).unwrap_or(Value::Null),
-        "notificationDelivery": notification_delivery,
-        "visitorAddresses": visitor_addresses.unwrap_or_else(|err| {
-            tracing::error!(
-                "AdminHealth: could not read the visitor addresses for the support bundle: {err}"
-            );
-            Value::Null
-        }),
-        "postgresReadReplica": postgres_read_replica,
-        "processes": processes,
-        "versions": versions,
-        "migrations": migrations,
-        "receivingHistory": receiving_history,
-        "history": history,
-    });
-    if let Some(sections) = bundle.as_object_mut() {
-        for section in NOT_COLLECTED_SECTIONS {
-            sections.insert((*section).to_string(), not_collected_yet());
+        )
+        .await;
+        read_or_null(history, "the history of what needed attention")
+    })
+}
+
+fn network_and_domains_section(
+    state: &AdminState,
+    network: Option<crate::network_check::NetworkCheckResult>,
+) -> Section<'_> {
+    Box::pin(async move {
+        serde_json::to_value(
+            crate::admin_health_routes::read_network_page(state, network, None).await,
+        )
+        .unwrap_or(Value::Null)
+    })
+}
+
+fn notification_delivery_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::admin_health_routes::collect_delivery_bundle(state))
+}
+
+fn visitor_addresses_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(
+        async move { read_or_null(visitor_addresses(state, now).await, "the visitor addresses") },
+    )
+}
+
+fn migrations_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::admin_health_routes::collect_migrations(state))
+}
+
+fn running_processes_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::admin_health_routes::collect_running_processes(state))
+}
+
+/// Without the settings' fingerprints, which never leave the server.
+fn processes_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::admin_health_routes::collect_processes(state))
+}
+
+fn versions_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::admin_health_routes::collect_versions(state))
+}
+
+fn receiving_history_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::admin_health_routes::collect_receiving(
+        state,
+        RECEIVING_HISTORY_BUNDLE_DAYS,
+    ))
+}
+
+fn postgres_read_replica_section(state: &AdminState) -> Section<'_> {
+    Box::pin(crate::read_replica::read_replica_diagnostics(
+        state.read_replica(),
+    ))
+}
+
+fn admin_dashboard_settings_section(state: &AdminState) -> Section<'_> {
+    Box::pin(async move {
+        match state.postgres_pool() {
+            Some(pool) => read_or_null(
+                admin_dashboard_settings(pool).await,
+                "the Admin Dashboard's settings",
+            ),
+            None => Value::Null,
         }
+    })
+}
+
+fn history_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(history(state.postgres_pool(), now))
+}
+
+fn instance_section(state: &AdminState) -> Section<'_> {
+    Box::pin(instance(state))
+}
+
+fn twilio_callbacks_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(twilio_callbacks(state, now))
+}
+
+fn probe_work_refusals_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(probe_work_refusals(state, now))
+}
+
+/// The bundle (`answerSupportBundle`): every section Node's held, each read
+/// at once and on its own; the network check and the address check are not
+/// run, only what they last found is read.
+pub async fn build(state: &AdminState) -> Value {
+    let now = Utc::now();
+    let network = state.network_check_store().read(now).await;
+    let read: Vec<(&str, Section<'_>)> = vec![
+        ("doctor", doctor_section(state)),
+        ("capacity", capacity_section(state)),
+        ("doctorHistory", doctor_history_section(state)),
+        (
+            "networkAndDomains",
+            network_and_domains_section(state, network.clone()),
+        ),
+        ("notificationDelivery", notification_delivery_section(state)),
+        ("visitorAddresses", visitor_addresses_section(state, now)),
+        ("migrations", migrations_section(state)),
+        ("runningProcesses", running_processes_section(state)),
+        ("processes", processes_section(state)),
+        ("versions", versions_section(state)),
+        ("receivingHistory", receiving_history_section(state)),
+        ("postgresReadReplica", postgres_read_replica_section(state)),
+        (
+            "adminDashboardSettings",
+            admin_dashboard_settings_section(state),
+        ),
+        ("history", history_section(state, now)),
+        ("instance", instance_section(state)),
+        ("twilioCallbacks", twilio_callbacks_section(state, now)),
+        ("probeWorkRefusals", probe_work_refusals_section(state, now)),
+    ];
+    let (names, sections): (Vec<&str>, Vec<Section<'_>>) = read.into_iter().unzip();
+    let answers = futures::future::join_all(sections).await;
+
+    let settings = &state.config_snapshot().bundle;
+    let mut bundle = Map::new();
+    bundle.insert("generatedAt".to_string(), json!(iso(now)));
+    bundle.insert("runtime".to_string(), runtime(state));
+    bundle.insert("config".to_string(), Value::Object(settings.config.clone()));
+    bundle.insert(
+        "configWarnings".to_string(),
+        Value::Array(settings.config_warnings()),
+    );
+    bundle.insert(
+        "settings".to_string(),
+        Value::Array(settings.settings.clone()),
+    );
+    bundle.insert(
+        "network".to_string(),
+        serde_json::to_value(network).unwrap_or(Value::Null),
+    );
+    bundle.insert("outboundProxy".to_string(), settings.outbound_proxy.clone());
+    bundle.insert(
+        "trustedCaCertificates".to_string(),
+        trusted_ca_certificates(state, now),
+    );
+    for (name, answer) in names.into_iter().zip(answers) {
+        bundle.insert(name.to_string(), answer);
     }
-    bundle
+    for section in NOT_COLLECTED_SECTIONS {
+        bundle.insert((*section).to_string(), not_collected_yet());
+    }
+    Value::Object(bundle)
 }
 
 #[cfg(test)]
@@ -1150,6 +1644,119 @@ mod tests {
             summarize_admin_dashboard_settings(None)["numbers"]["sessionLengthInMinutes"],
             Value::Null
         );
+    }
+
+    /// The proxy each scheme goes through as host:port, never its user name
+    /// or password, and what goes directly whatever NO_PROXY says:
+    /// OneUptime's own services and, with the proxy on another machine, this
+    /// one (`OutboundProxySummary.read`).
+    #[test]
+    fn the_outbound_proxy_is_said_without_its_credentials() {
+        let summary = outbound_proxy(&EnvSource::from_pairs([
+            (
+                "https_proxy",
+                " http://someone:proxy-password@Proxy.Corp:3128 ",
+            ),
+            ("NO_PROXY", "localhost, .corp internal.example"),
+            ("DATABASE_HOST", "postgres.oneuptime.svc.cluster.example"),
+            ("VALKEY_HOST", "Valkey:6379"),
+            ("CLICKHOUSE_HOST", "[fd00::5]:8123"),
+            ("TELEMETRY_WRITER_URL", "http://telemetry:3403/ingest"),
+        ]));
+        assert_eq!(
+            summary,
+            json!({
+                "isSet": true,
+                "schemes": [
+                    {
+                        "scheme": "https",
+                        "setIn": "https_proxy",
+                        "proxy": "proxy.corp:3128",
+                        "hasCredentials": true,
+                        "problem": null,
+                    },
+                    {
+                        "scheme": "http",
+                        "setIn": null,
+                        "proxy": null,
+                        "hasCredentials": false,
+                        "problem": null,
+                    },
+                ],
+                "noProxy": ["localhost", ".corp", "internal.example"],
+                "directWhateverNoProxySays": [
+                    "postgres.oneuptime.svc.cluster.example",
+                    "fd00::5",
+                    "valkey",
+                    "telemetry",
+                    "*.svc",
+                    "*.svc.cluster.local",
+                    "*.svc.cluster.example",
+                    "localhost",
+                    "*.localhost",
+                    "127.0.0.0/8",
+                    "::1",
+                ],
+            })
+        );
+        assert!(!summary.to_string().contains("proxy-password"));
+    }
+
+    #[test]
+    fn a_proxy_on_this_machine_or_of_another_kind_is_said_so() {
+        let summary = outbound_proxy(&EnvSource::from_pairs([(
+            "ALL_PROXY",
+            "socks5://127.0.0.1:1080",
+        )]));
+        assert_eq!(summary["schemes"][0]["setIn"], "ALL_PROXY");
+        assert_eq!(summary["schemes"][0]["proxy"], "127.0.0.1:1080");
+        assert_eq!(
+            summary["schemes"][0]["problem"],
+            "It is not an http or https proxy."
+        );
+        // The proxy is this machine: what is this machine's goes through it.
+        assert_eq!(
+            summary["directWhateverNoProxySays"],
+            json!(["*.svc", "*.svc.cluster.local"])
+        );
+
+        let summary = outbound_proxy(&EnvSource::from_pairs([("HTTP_PROXY", "http://")]));
+        assert_eq!(summary["schemes"][1]["problem"], "It is not a URL.");
+        assert_eq!(summary["schemes"][1]["proxy"], Value::Null);
+
+        let summary = outbound_proxy(&EnvSource::from_pairs([("no_proxy", "*")]));
+        assert_eq!(
+            summary,
+            json!({
+                "isSet": false,
+                "schemes": [
+                    { "scheme": "https", "setIn": null, "proxy": null, "hasCredentials": false, "problem": null },
+                    { "scheme": "http", "setIn": null, "proxy": null, "hasCredentials": false, "problem": null },
+                ],
+                "noProxy": ["*"],
+                "directWhateverNoProxySays": [],
+            })
+        );
+    }
+
+    #[test]
+    fn this_machine_is_its_names_and_addresses() {
+        for host in [
+            "localhost",
+            "app.localhost",
+            "127.0.0.1",
+            "127.8.0.1",
+            "0.0.0.0",
+            "::1",
+            "[::1]",
+            "::",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(is_this_machine(host), "{host}");
+        }
+        for host in ["proxy.corp", "10.0.0.1", "::2", "fd00::1"] {
+            assert!(!is_this_machine(host), "{host}");
+        }
     }
 
     #[test]
