@@ -1,0 +1,786 @@
+//! What changed in an AWS connection's accounts (`AwsChanges.ts`, `AwsCloudConnector.readChanges`):
+//! CloudTrail's written calls in each Region the account is read in, and AWS Health's events
+//! about it every quarter hour.
+//!
+//! - **CloudTrail.** `LookupEvents` of the calls that are not read-only, from where the last
+//!   read stopped (the change window), five pages of fifty a Region at most, newest first.
+//!   What AWS does on its own (signing in, KMS, network interfaces of managed services, tags)
+//!   is left out. A snapshot shared with another account says it grants access; a DynamoDB
+//!   table's encryption, deletion protection, replicas or stream changed says it changes the
+//!   table's posture.
+//! - **AWS Health.** `DescribeEvents` of the issues, scheduled changes and investigations
+//!   updated since the last read, each with its latest description. An account without a
+//!   Business or Enterprise support plan has no Health API: it is asked again a day later.
+//!
+//! An organization's accounts are each read through their own role, the least recently read
+//! first; one whose role cannot be assumed is passed over.
+
+use super::aws_inventory::active_regions;
+use super::aws_read::{configured_regions, settings_for_account};
+use super::change_window::is_older_than;
+use super::change_window::{
+    change_place, health_window_start, is_health_paused, keep_new_changes, mark_health_read,
+    pause_health, window_start, LogOrder,
+};
+use super::changes::{describe_aws_health_event_type, ChangeKind, CloudChange, TouchedResource};
+use crate::cloud_costs::aws::{
+    is_organization, organization_accounts, send_json, sts_region, JsonCall,
+};
+use crate::cloud_costs::records::{order_least_recently_read, ReadBudget, ReadError};
+use crate::cloud_savings::aws::{caller_identity, error_code, sign_in, AwsKeys};
+use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::clouds::Clouds;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use futures::stream::{self, StreamExt};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+const PROVIDER_TITLE: &str = "AWS";
+const CLOUDTRAIL_TARGET: &str =
+    "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents";
+const HEALTH_EVENTS_TARGET: &str = "AWSHealth_20160804.DescribeEvents";
+const HEALTH_DETAILS_TARGET: &str = "AWSHealth_20160804.DescribeEventDetails";
+/// The most pages of CloudTrail one Region is read for, each read (`AWS_CHANGE_MAX_PAGES`).
+pub const AWS_CHANGE_MAX_PAGES: usize = 5;
+const HEALTH_MAX_PAGES: usize = 3;
+/// How many Regions of an account are read at once (`CHANGE_REGION_CONCURRENCY`).
+const CHANGE_REGION_CONCURRENCY: usize = 4;
+/// How often AWS Health is read (`HEALTH_INTERVAL_MS`).
+pub const HEALTH_INTERVAL_MINUTES: i64 = 15;
+/// How long an account without the Health API is left before it is asked again.
+pub const HEALTH_PAUSE_HOURS: i64 = 24;
+
+/// What AWS does on its own, never a change anyone made (`NOISY_SOURCES`).
+const NOISY_SOURCES: [&str; 7] = [
+    "sts.amazonaws.com",
+    "signin.amazonaws.com",
+    "sso.amazonaws.com",
+    "kms.amazonaws.com",
+    "notifications.amazonaws.com",
+    "health.amazonaws.com",
+    "cloudshell.amazonaws.com",
+];
+
+/// Calls services make for themselves, and OneUptime's own reads (`NOISY_OPERATIONS`).
+const NOISY_OPERATIONS: [&str; 16] = [
+    "ecs:SubmitTaskStateChange",
+    "ecs:SubmitContainerStateChange",
+    "ecs:SubmitAttachmentStateChanges",
+    "ecs:RegisterContainerInstance",
+    "ssm:UpdateInstanceInformation",
+    "ssm:UpdateInstanceAssociationStatus",
+    "logs:CreateLogStream",
+    "logs:CreateLogGroup",
+    "logs:PutRetentionPolicy",
+    "ec2:CreateNetworkInterface",
+    "ec2:DeleteNetworkInterface",
+    "ec2:AttachNetworkInterface",
+    "ec2:DetachNetworkInterface",
+    "ec2:CreateTags",
+    "ec2:DeleteTags",
+    "cloudtrail:LookupEvents",
+];
+
+/// The calls that share an RDS snapshot (`AWS_SNAPSHOT_SHARING_EVENTS`).
+pub const AWS_SNAPSHOT_SHARING_EVENTS: [&str; 2] = [
+    "ModifyDBSnapshotAttribute",
+    "ModifyDBClusterSnapshotAttribute",
+];
+/// The DynamoDB call whose parameters may change a table's posture.
+pub const AWS_TABLE_UPDATE_EVENT: &str = "UpdateTable";
+/// What an `UpdateTable` changes of a table's posture (`AWS_TABLE_POSTURE_PARAMETERS`).
+pub const AWS_TABLE_POSTURE_PARAMETERS: [&str; 4] = [
+    "SSESpecification",
+    "DeletionProtectionEnabled",
+    "ReplicaUpdates",
+    "StreamSpecification",
+];
+
+/// `readText`: a string, trimmed; anything else "".
+fn read_text(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| ou_model_hooks::js::trim(text).to_string())
+        .unwrap_or_default()
+}
+
+fn read_object(value: Option<&Value>) -> Map<String, Value> {
+    value
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn read_array(value: Option<&Value>) -> &[Value] {
+    value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// `awsOperationOf`: "ec2.amazonaws.com" and "RunInstances" are "ec2:RunInstances".
+pub fn aws_operation_of(event_source: &str, event_name: &str) -> String {
+    let service = event_source
+        .split('.')
+        .next()
+        .filter(|service| !service.is_empty())
+        .unwrap_or(event_source);
+    format!("{service}:{event_name}")
+}
+
+/// `isAwsChangeNoise`: what AWS does on its own, or a call services make for themselves.
+pub fn is_aws_change_noise(event_source: &str, event_name: &str) -> bool {
+    NOISY_SOURCES.contains(&event_source.to_lowercase().as_str())
+        || NOISY_OPERATIONS.contains(&aws_operation_of(event_source, event_name).as_str())
+}
+
+/// `parseTrailEvent`: the record CloudTrail keeps of the call, `{}` when it is none.
+pub fn parse_trail_event(value: Option<&Value>) -> Map<String, Value> {
+    let Some(text) = value.and_then(Value::as_str) else {
+        return Map::new();
+    };
+    if !ou_model_hooks::js::trim(text).starts_with('{') {
+        return Map::new();
+    }
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|parsed| parsed.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// A request parameter, whatever the case of its name (`parameterOf`).
+fn parameter_of<'a>(parameters: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    let wanted = name.to_lowercase();
+    parameters
+        .iter()
+        .find(|(candidate, _)| candidate.to_lowercase() == wanted)
+        .map(|(_, value)| value)
+}
+
+/// How many values a parameter names (`countValues`): `None` when it is absent.
+fn count_values(value: Option<&Value>) -> Option<usize> {
+    let value = value.filter(|value| !value.is_null())?;
+    let values: Vec<&Value> = match value {
+        Value::Array(values) => values.iter().collect(),
+        other => vec![other],
+    };
+    Some(
+        values
+            .iter()
+            .filter(|item| {
+                item.as_str()
+                    .is_some_and(|text| !ou_model_hooks::js::trim(text).is_empty())
+            })
+            .count(),
+    )
+}
+
+/// Whether a call shared an RDS snapshot with another account or with everyone
+/// (`readSnapshotSharingGrant`): true when it added someone, false when it only took someone
+/// off, `None` when it is no such call or says nothing.
+pub fn read_snapshot_sharing_grant(
+    event_source: &str,
+    event_name: &str,
+    trail: &Map<String, Value>,
+) -> Option<bool> {
+    if event_source.to_lowercase() != "rds.amazonaws.com"
+        || !AWS_SNAPSHOT_SHARING_EVENTS.contains(&event_name)
+    {
+        return None;
+    }
+    let parameters = read_object(trail.get("requestParameters"));
+    let attribute_name = read_text(parameter_of(&parameters, "attributeName"));
+    if !attribute_name.is_empty() && attribute_name.to_lowercase() != "restore" {
+        return None;
+    }
+    let added = count_values(parameter_of(&parameters, "valuesToAdd"));
+    let removed = count_values(parameter_of(&parameters, "valuesToRemove"));
+    if added.unwrap_or(0) > 0 {
+        return Some(true);
+    }
+    (removed.unwrap_or(0) > 0).then_some(false)
+}
+
+/// Whether a DynamoDB `UpdateTable` changed the table's posture (`readTableUpdatePosture`):
+/// its encryption, deletion protection, replicas or stream. `None` when it is no such call or
+/// its parameters were not recorded.
+pub fn read_table_update_posture(
+    event_source: &str,
+    event_name: &str,
+    trail: &Map<String, Value>,
+) -> Option<bool> {
+    if event_source.to_lowercase() != "dynamodb.amazonaws.com"
+        || event_name != AWS_TABLE_UPDATE_EVENT
+    {
+        return None;
+    }
+    let parameters = read_object(trail.get("requestParameters"));
+    if parameters.is_empty() {
+        return None;
+    }
+    Some(
+        AWS_TABLE_POSTURE_PARAMETERS
+            .iter()
+            .any(|name| parameter_of(&parameters, name).is_some_and(|value| !value.is_null())),
+    )
+}
+
+/// A time AWS gives in seconds since 1970, or as text (`new Date(...)`).
+fn aws_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    match value {
+        Some(Value::Number(number)) => {
+            let millis = (number.as_f64()? * 1000.0).trunc();
+            if !millis.is_finite() {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            DateTime::from_timestamp_millis(millis as i64)
+        }
+        other => {
+            let text = read_text(other);
+            DateTime::parse_from_rfc3339(&text)
+                .ok()
+                .map(|time| time.with_timezone(&Utc))
+        }
+    }
+}
+
+/// One CloudTrail event as a change (`readAwsTrailEvent`); none for noise or a record without
+/// its id, its call or its time.
+pub fn read_aws_trail_event(event: &Value, account_id: &str, region: &str) -> Option<CloudChange> {
+    let event_id = read_text(event.get("EventId"));
+    let event_name = read_text(event.get("EventName"));
+    let event_source = read_text(event.get("EventSource"));
+    let time = aws_time(event.get("EventTime"));
+    let time = match time {
+        Some(time) if !event_id.is_empty() && !event_name.is_empty() => time,
+        _ => return None,
+    };
+    if is_aws_change_noise(&event_source, &event_name) {
+        return None;
+    }
+    let trail = parse_trail_event(event.get("CloudTrailEvent"));
+    let grants_access = read_snapshot_sharing_grant(&event_source, &event_name, &trail);
+    let changes_posture = read_table_update_posture(&event_source, &event_name, &trail);
+    let trail_region = read_text(trail.get("awsRegion"));
+    Some(CloudChange {
+        kind: ChangeKind::Change,
+        provider: "aws".to_string(),
+        account_id: account_id.to_string(),
+        region: if trail_region.is_empty() {
+            region.to_string()
+        } else {
+            trail_region
+        },
+        time,
+        event_id,
+        operation: aws_operation_of(&event_source, &event_name),
+        actor: read_text(event.get("Username")),
+        grants_access,
+        changes_posture,
+        resources: read_array(event.get("Resources"))
+            .iter()
+            .map(|resource| TouchedResource {
+                id: read_text(resource.get("ResourceName")),
+                resource_type: Some(read_text(resource.get("ResourceType")))
+                    .filter(|resource_type| !resource_type.is_empty()),
+            })
+            .filter(|resource| !resource.id.is_empty())
+            .collect(),
+        failed: !read_text(trail.get("errorCode")).is_empty(),
+        title: None,
+        description: None,
+    })
+}
+
+/// What a Region's CloudTrail recorded between `start` and `end` (`lookupAwsChanges`).
+#[derive(Debug)]
+pub struct TrailListing {
+    pub changes: Vec<CloudChange>,
+    /// Every page was read: nothing older was left out.
+    pub complete: bool,
+}
+
+/// `lookupAwsChanges`: the written calls of the window, newest first, five pages at most.
+pub async fn lookup_aws_changes(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    account_id: &str,
+    region: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    budget: &ReadBudget,
+) -> Result<TrailListing, ReadError> {
+    let mut changes = Vec::new();
+    let mut token = String::new();
+    let step = format!("activity request in {region}");
+    for _ in 0..AWS_CHANGE_MAX_PAGES {
+        let mut body = json!({
+            "LookupAttributes": [{ "AttributeKey": "ReadOnly", "AttributeValue": "false" }],
+            "StartTime": start.timestamp_millis().div_euclid(1000),
+            "EndTime": (end.timestamp_millis() + 999).div_euclid(1000),
+            "MaxResults": 50,
+        });
+        if !token.is_empty() {
+            body["NextToken"] = Value::from(token.clone());
+        }
+        let call = JsonCall {
+            service: "cloudtrail",
+            region,
+            target: CLOUDTRAIL_TARGET,
+            step: &step,
+            json_version: "1.1",
+            provider_title: PROVIDER_TITLE,
+        };
+        let answer = send_json(clouds, keys, call, &body, budget).await?;
+        changes.extend(
+            read_array(answer.get("Events"))
+                .iter()
+                .filter_map(|event| read_aws_trail_event(event, account_id, region)),
+        );
+        let next = read_text(answer.get("NextToken"));
+        if next.is_empty() || next == token {
+            return Ok(TrailListing {
+                changes,
+                complete: true,
+            });
+        }
+        token = next;
+    }
+    Ok(TrailListing {
+        changes,
+        complete: false,
+    })
+}
+
+fn iso(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// AWS Health's events about the account updated since `start` (`readAwsHealthEvents`); `None`
+/// when the account has no Health API (no Business or Enterprise support plan).
+pub async fn read_aws_health_events(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    account_id: &str,
+    region: &str,
+    start: DateTime<Utc>,
+    budget: &ReadBudget,
+) -> Result<Option<Vec<CloudChange>>, ReadError> {
+    let health_region = if region.is_empty() {
+        "us-east-1"
+    } else {
+        region
+    };
+    let mut events: Vec<Value> = Vec::new();
+    let mut token = String::new();
+    for _ in 0..HEALTH_MAX_PAGES {
+        let mut body = json!({
+            "filter": {
+                "lastUpdatedTimes": [{ "from": start.timestamp_millis().div_euclid(1000) }],
+                "eventTypeCategories": ["issue", "scheduledChange", "investigation"],
+            },
+            "maxResults": 100,
+        });
+        if !token.is_empty() {
+            body["nextToken"] = Value::from(token.clone());
+        }
+        let call = JsonCall {
+            service: "health",
+            region: health_region,
+            target: HEALTH_EVENTS_TARGET,
+            step: "health events request",
+            json_version: "1.1",
+            provider_title: PROVIDER_TITLE,
+        };
+        let answer = match send_json(clouds, keys, call, &body, budget).await {
+            Ok(answer) => answer,
+            Err(ReadError::Cloud(error))
+                if error_code(&error.body) == "SubscriptionRequiredException" =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        events.extend(read_array(answer.get("events")).iter().cloned());
+        let next = read_text(answer.get("nextToken"));
+        if next.is_empty() || next == token {
+            break;
+        }
+        token = next;
+    }
+
+    // Each event's latest description, ten at a time; one that cannot be read is told without it.
+    let mut descriptions: HashMap<String, String> = HashMap::new();
+    for chunk in events.chunks(10) {
+        let arns: Vec<String> = chunk
+            .iter()
+            .map(|event| read_text(event.get("arn")))
+            .filter(|arn| !arn.is_empty())
+            .collect();
+        if arns.is_empty() || budget.is_spent() {
+            continue;
+        }
+        let call = JsonCall {
+            service: "health",
+            region: health_region,
+            target: HEALTH_DETAILS_TARGET,
+            step: "health event details request",
+            json_version: "1.1",
+            provider_title: PROVIDER_TITLE,
+        };
+        match send_json(clouds, keys, call, &json!({ "eventArns": arns }), budget).await {
+            Ok(answer) => {
+                for detail in read_array(answer.get("successfulSet")) {
+                    let arn = read_text(detail.get("event").and_then(|event| event.get("arn")));
+                    let description = read_text(
+                        detail
+                            .get("eventDescription")
+                            .and_then(|description| description.get("latestDescription")),
+                    );
+                    if !arn.is_empty() && !description.is_empty() {
+                        descriptions.insert(arn, description);
+                    }
+                }
+            }
+            Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
+                return Err(ReadError::Cloud(error))
+            }
+            Err(_) => {}
+        }
+    }
+
+    Ok(Some(
+        events
+            .iter()
+            .filter_map(|event| {
+                let arn = read_text(event.get("arn"));
+                let status = read_text(event.get("statusCode"));
+                let time = aws_time(event.get("lastUpdatedTime"))?;
+                if arn.is_empty() {
+                    return None;
+                }
+                let code = read_text(event.get("eventTypeCode"));
+                let event_region = read_text(event.get("region"));
+                Some(CloudChange {
+                    kind: ChangeKind::Health,
+                    provider: "aws".to_string(),
+                    account_id: account_id.to_string(),
+                    region: if event_region == "global" {
+                        String::new()
+                    } else {
+                        event_region
+                    },
+                    time,
+                    event_id: format!("{arn}|{status}|{}", iso(time)),
+                    operation: code.clone(),
+                    actor: String::new(),
+                    grants_access: None,
+                    changes_posture: None,
+                    resources: Vec::new(),
+                    failed: false,
+                    title: Some(format!(
+                        "AWS Health: {}{}",
+                        describe_aws_health_event_type(&code),
+                        if status.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({status})")
+                        }
+                    )),
+                    description: descriptions.get(&arn).cloned(),
+                })
+            })
+            .collect(),
+    ))
+}
+
+/// What one read found of the accounts' changes (`CloudChangesResult`).
+#[derive(Debug, Default)]
+pub struct ChangesResult {
+    pub changes: Vec<CloudChange>,
+    pub warnings: Vec<String>,
+    /// Every account and Region was read to its end.
+    pub complete: bool,
+}
+
+fn account_state<'a>(
+    state: &'a Map<String, Value>,
+    account_id: &str,
+) -> Option<&'a Map<String, Value>> {
+    state
+        .get("accountStates")
+        .and_then(|states| states.get(account_id))
+        .and_then(Value::as_object)
+}
+
+fn changes_read_at(state: &Map<String, Value>, account_id: &str) -> Option<DateTime<Utc>> {
+    account_state(state, account_id)
+        .and_then(|account| account.get("changesReadAt"))
+        .and_then(Value::as_str)
+        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .map(|time| time.with_timezone(&Utc))
+}
+
+/// `markChangesRead`: an organization's account read now, so the others go first next time.
+fn mark_changes_read(state: &mut Map<String, Value>, account_id: &str, now: DateTime<Utc>) {
+    if account_id.is_empty() {
+        return;
+    }
+    if let Some(account) = state
+        .get_mut("accountStates")
+        .and_then(|states| states.get_mut(account_id))
+        .and_then(Value::as_object_mut)
+    {
+        account.insert("changesReadAt".to_string(), Value::from(iso(now)));
+    }
+}
+
+/// An account whose changes are read (`getChangeAccounts`).
+struct ChangeAccount {
+    account_id: String,
+    name: String,
+    settings: ConnectionSettings,
+    regions: Vec<String>,
+}
+
+/// `getChangeAccounts`: the connection's own account, or an organization's accounts the least
+/// recently read first, each in the Regions it is read in and the partition's home Region.
+fn change_accounts(
+    settings: &ConnectionSettings,
+    state: &Map<String, Value>,
+) -> Vec<ChangeAccount> {
+    let configured = configured_regions(settings);
+    let home_region = sts_region(settings).to_string();
+    let regions_of = |account_state: &Map<String, Value>| -> Vec<String> {
+        let active = if configured.is_empty() {
+            active_regions(account_state)
+        } else {
+            configured.clone()
+        };
+        let mut regions: Vec<String> = Vec::new();
+        for region in active
+            .into_iter()
+            .chain(std::iter::once(home_region.clone()))
+        {
+            if !region.is_empty() && !regions.contains(&region) {
+                regions.push(region);
+            }
+        }
+        regions
+    };
+    if !is_organization(settings) {
+        let account_id = state
+            .get("accounts")
+            .and_then(Value::as_array)
+            .and_then(|accounts| accounts.first())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        return vec![ChangeAccount {
+            account_id,
+            name: String::new(),
+            settings: settings.clone(),
+            regions: regions_of(state),
+        }];
+    }
+    let empty = Map::new();
+    order_least_recently_read(organization_accounts(state), |(id, _)| {
+        changes_read_at(state, id)
+    })
+    .into_iter()
+    .map(|(id, name)| ChangeAccount {
+        settings: settings_for_account(settings, &id),
+        regions: regions_of(account_state(state, &id).unwrap_or(&empty)),
+        account_id: id,
+        name,
+    })
+    .collect()
+}
+
+/// `AwsCloudConnector.readChanges`: each account's CloudTrail in its Regions, and AWS Health
+/// when it is due. Only a credential refused in the connection's own account fails the read.
+pub async fn read_changes(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    now: DateTime<Utc>,
+    budget: &ReadBudget,
+) -> Result<ChangesResult, CloudError> {
+    let mut result = ChangesResult {
+        complete: true,
+        ..ChangesResult::default()
+    };
+    let organization = is_organization(settings);
+    let home_region = sts_region(settings);
+    let mut refused_trail = false;
+    let mut busy_places: Vec<String> = Vec::new();
+    let health_due = is_older_than(state, "healthReadAt", HEALTH_INTERVAL_MINUTES, now);
+
+    for account in change_accounts(settings, state) {
+        if budget.is_spent() {
+            result.complete = false;
+            break;
+        }
+        let signed_in = match sign_in(clouds, &account.settings, home_region, "").await {
+            Ok(call) => call,
+            Err(_) if organization => {
+                // A member whose role cannot be assumed is passed over, its turn taken.
+                mark_changes_read(state, &account.account_id, now);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let keys = signed_in.keys();
+        let mut account_id = account.account_id.clone();
+        if account_id.is_empty() {
+            account_id = match caller_identity(clouds, keys, home_region).await {
+                Ok(identity) => identity.account,
+                Err(_) if organization => {
+                    mark_changes_read(state, &account.account_id, now);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+        }
+
+        let starts: Vec<DateTime<Utc>> = account
+            .regions
+            .iter()
+            .map(|region| window_start(state, &change_place(&account_id, region), now, None))
+            .collect();
+        let outcomes: Vec<Result<TrailListing, ReadError>> = stream::iter(
+            account
+                .regions
+                .iter()
+                .zip(starts)
+                .map(|(region, start)| {
+                    lookup_aws_changes(clouds, keys, &account_id, region, start, now, budget)
+                })
+                .collect::<Vec<_>>(),
+        )
+        .buffered(CHANGE_REGION_CONCURRENCY)
+        .collect()
+        .await;
+        for (region, outcome) in account.regions.iter().zip(outcomes) {
+            match outcome {
+                Ok(listing) => {
+                    result.changes.extend(keep_new_changes(
+                        state,
+                        &change_place(&account_id, region),
+                        listing.changes,
+                        now,
+                        listing.complete,
+                        false,
+                        LogOrder::NewestFirst,
+                    ));
+                    if !listing.complete {
+                        busy_places.push(if account.name.is_empty() {
+                            region.clone()
+                        } else {
+                            format!("{}, {region}", account.name)
+                        });
+                    }
+                }
+                Err(ReadError::BudgetSpent) => result.complete = false,
+                Err(ReadError::Cloud(error)) => {
+                    result.complete = false;
+                    match error.kind {
+                        FailureKind::Authentication => {
+                            // A Region not opted in refuses every key; the home Region does not.
+                            if region == home_region && !organization {
+                                return Err(error);
+                            }
+                        }
+                        FailureKind::Permission => refused_trail = true,
+                        _ => result.warnings.push(format!(
+                            "Could not read what changed in {}, {region}: {}",
+                            if account.name.is_empty() {
+                                account_id.as_str()
+                            } else {
+                                account.name.as_str()
+                            },
+                            error.message
+                        )),
+                    }
+                }
+            }
+        }
+
+        if health_due && !budget.is_spent() && !is_health_paused(state, &account_id, now) {
+            let start = health_window_start(state, &account_id, now);
+            match read_aws_health_events(clouds, keys, &account_id, home_region, start, budget)
+                .await
+            {
+                Ok(None) => pause_health(
+                    state,
+                    &account_id,
+                    now,
+                    ChronoDuration::hours(HEALTH_PAUSE_HOURS),
+                ),
+                Ok(Some(health)) => {
+                    result.changes.extend(keep_new_changes(
+                        state,
+                        &change_place(&account_id, "health"),
+                        health,
+                        now,
+                        true,
+                        false,
+                        // Read whole: its cursor moves to now whatever the order.
+                        LogOrder::NewestFirst,
+                    ));
+                    mark_health_read(state, &account_id, now);
+                }
+                Err(ReadError::Cloud(error))
+                    if error.kind == FailureKind::Authentication && !organization =>
+                {
+                    return Err(error)
+                }
+                Err(ReadError::Cloud(error)) if error.kind == FailureKind::Permission => {
+                    pause_health(
+                        state,
+                        &account_id,
+                        now,
+                        ChronoDuration::hours(HEALTH_PAUSE_HOURS),
+                    );
+                }
+                Err(_) => {}
+            }
+        }
+        mark_changes_read(state, &account_id, now);
+    }
+
+    if health_due {
+        state.insert("healthReadAt".to_string(), Value::from(iso(now)));
+    }
+    if !busy_places.is_empty() {
+        result.warnings.push(format!(
+            "More changed in {} than one read takes: the newest changes are kept, and some older ones were left out.",
+            busy_places.iter().take(5).cloned().collect::<Vec<_>>().join("; ")
+        ));
+    }
+    if refused_trail {
+        result.warnings.push(
+            "The role may not read CloudTrail (cloudtrail:LookupEvents). Run the setup command again to allow it."
+                .to_string(),
+        );
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::changes::json::or_null;
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_trail_event_becomes_the_change_node_made_of_it() -> TestResult {
+        let node: Value = serde_json::from_str(super::super::changes::tests_fixture())?;
+        let trails = node["trails"].as_array().ok_or("no trails")?;
+        assert_eq!(trails.len(), 15);
+        for case in trails {
+            let read = read_aws_trail_event(&case[0], "123456789012", "eu-west-1");
+            assert_eq!(or_null(read), case[1], "{}", case[0]);
+        }
+        Ok(())
+    }
+}
