@@ -409,7 +409,14 @@ pub fn can_grant_every_permission(props: &InteractionProps) -> bool {
     }
     props
         .normalized_tenant_id()
-        .is_some_and(|project| holds_unblocked_project_owner(props, &project))
+        .is_some_and(|project| can_grant_every_permission_in(props, &project))
+}
+
+/// [`can_grant_every_permission`] in `project_id`, named rather than read from the project
+/// `props` acts in: for a reader that weighs one project's teams (the tool import's invite
+/// teams).
+pub fn can_grant_every_permission_in(props: &InteractionProps, project_id: &str) -> bool {
+    props.is_root || props.is_master_admin || holds_unblocked_project_owner(props, project_id)
 }
 
 /// Whether `props` may give a team of the project it acts in `permission` at `scope` with
@@ -431,9 +438,24 @@ pub fn may_give_team_permission(
     let Some(project) = props.normalized_tenant_id() else {
         return false;
     };
-    if holds_unblocked_project_owner(props, &project) {
+    may_give_team_permission_in(props, &project, permission, scope, labels, joined_team)
+}
+
+/// [`may_give_team_permission`] for a team of `project_id`, named rather than read from the
+/// project `props` acts in: one ceiling for every reader that weighs a team's rows, the tool
+/// import's invite teams among them.
+pub fn may_give_team_permission_in(
+    props: &InteractionProps,
+    project_id: &str,
+    permission: &str,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+    joined_team: Option<&str>,
+) -> bool {
+    if can_grant_every_permission_in(props, project_id) {
         return true;
     }
+    let project = project_id.trim().to_ascii_lowercase();
     let can_delegate = caller_rows(props, &project, false)
         .iter()
         .filter(|held| held.permission == permission)
@@ -2003,6 +2025,58 @@ mod tests {
             PROJECT,
             "MonitorViewer",
             &labels(&[L1])
+        ));
+    }
+
+    /// A reader that names the project it weighs (the tool import's invite teams) is held to
+    /// the same ceiling as a write in the project the caller acts in: their rows of that
+    /// project, whatever project their session names.
+    #[test]
+    fn a_named_project_is_weighed_with_the_callers_rows_of_that_project() {
+        let other = "b1000000-0000-4000-8000-000000000002";
+        let mut admin = person_holding(vec![UserPermission::allow("ProjectAdmin")]);
+        admin.tenant_id = Some(other.to_string());
+        assert!(!can_grant_every_permission_in(&admin, PROJECT));
+        assert!(!may_give_team_permission_in(
+            &admin,
+            PROJECT,
+            "ProjectOwner",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        assert!(may_give_team_permission_in(
+            &admin,
+            &PROJECT.to_ascii_uppercase(),
+            "ProjectAdmin",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        // Nothing is held in a project the caller has no rows of.
+        assert!(!may_give_team_permission_in(
+            &admin,
+            other,
+            "ProjectAdmin",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        let mut owner = person_holding(vec![UserPermission::allow("ProjectOwner")]);
+        owner.tenant_id = Some(other.to_string());
+        assert!(can_grant_every_permission_in(&owner, PROJECT));
+        assert!(!can_grant_every_permission_in(&owner, other));
+        assert!(may_give_team_permission_in(
+            &owner,
+            PROJECT,
+            "DeleteProject",
+            None,
+            &[],
+            None
+        ));
+        assert!(can_grant_every_permission_in(
+            &InteractionProps::root(),
+            other
         ));
     }
 
