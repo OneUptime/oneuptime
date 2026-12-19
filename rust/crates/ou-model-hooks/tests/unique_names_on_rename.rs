@@ -11,7 +11,7 @@
 
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
-    UpdateBy, UserPermission, UserTenantAccessPermission,
+    TakenBy, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
@@ -105,6 +105,16 @@ async fn name_of(pool: &PgPool, tbl: &str, id: Uuid) -> Result<String, sqlx::Err
     .await
 }
 
+/// Who a refusal says holds the name (#15074).
+fn holder_of(result: &Result<u64, DbError>) -> Option<TakenBy> {
+    match result {
+        Err(DbError::NameTaken { taken_by, .. } | DbError::ValueTaken { taken_by, .. }) => {
+            taken_by.as_deref().cloned()
+        }
+        _ => None,
+    }
+}
+
 fn refused_with(result: Result<u64, DbError>) -> String {
     match result {
         Err(DbError::NameTaken { message, .. } | DbError::BadData(message)) => message,
@@ -154,14 +164,32 @@ async fn a_labels_name_is_held_unique_in_its_project_in_its_own_words() -> TestR
         other => return Err(format!("not refused: {other:?}").into()),
     }
 
-    // A rename onto another label's name is refused in the label's words.
+    // A rename onto another label's name is refused in the label's words, naming the label
+    // that has it (#15074).
+    let onto_taken = rename(&service, labels, staging, json!({ "name": "PRODUCTION" })).await;
     assert_eq!(
-        refused_with(rename(&service, labels, staging, json!({ "name": "PRODUCTION" })).await),
+        holder_of(&onto_taken),
+        Some(TakenBy {
+            is_archived: false,
+            id: Some(production.to_string())
+        })
+    );
+    assert_eq!(
+        refused_with(onto_taken),
         "There is already a label called PRODUCTION in this project. Pick another name."
     );
-    // Onto an archived label's name: where to unarchive it.
+    // Onto an archived label's name: where to unarchive it, and the code that says only an
+    // archived label has it.
+    let onto_archived = rename(&service, labels, staging, json!({ "name": "old  west" })).await;
     assert_eq!(
-        refused_with(rename(&service, labels, staging, json!({ "name": "old  west" })).await),
+        holder_of(&onto_archived),
+        Some(TakenBy {
+            is_archived: true,
+            id: Some(old.to_string())
+        })
+    );
+    assert_eq!(
+        refused_with(onto_archived),
         "An archived label is already called \"old west\". Unarchive it in Project Settings > Labels, or choose another name."
     );
     assert_eq!(name_of(&pool, "Label", staging).await?, "Staging");
@@ -237,9 +265,17 @@ async fn an_incident_custom_field_is_renamed_alone_onto_a_free_name() -> TestRes
     )
     .await?;
 
-    // Onto another field's name, whatever the case.
+    // Onto another field's name, whatever the case, naming the field that has it (#15074).
+    let onto_taken = rename(&service, fields, region, json!({ "name": "customer" })).await;
     assert_eq!(
-        refused_with(rename(&service, fields, region, json!({ "name": "customer" })).await),
+        holder_of(&onto_taken),
+        Some(TakenBy {
+            is_archived: false,
+            id: Some(customer.to_string())
+        })
+    );
+    assert_eq!(
+        refused_with(onto_taken),
         "Another incident custom field already has this name. Choose a different name."
     );
     assert_eq!(

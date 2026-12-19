@@ -76,6 +76,7 @@ impl Parts {
             signing_key: &self.key,
             database: &self.database,
             auth: self.auth.as_ref(),
+            identity: None,
         }
     }
 }

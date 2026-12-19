@@ -402,14 +402,21 @@ impl ModelHooks for LabelHooks {
         archivable_value_guard::before_create(ctx, &archivable_values::LABEL, &create_by).await?;
 
         if let Some(name) = create_by.data.get("name").and_then(Value::as_str) {
-            if unique_name::find_namesake(&ctx, &project_id, name, None, false)
-                .await?
-                .is_some()
+            if let Some(namesake) =
+                unique_name::find_namesake(&ctx, &project_id, name, None, true).await?
             {
+                // Node named the label in service that has it (`NameTakenBy.find`, `isArchived:
+                // false`): the archived ones were answered by the guard above.
+                let taken_by = if namesake.get("isArchived") == Some(&Value::Bool(true)) {
+                    ou_db_pg::TakenBy::default()
+                } else {
+                    unique_name::holder_of(&ctx, &namesake, &create_by.props).await
+                };
                 return Err(DbError::NameTaken {
                     message: label_name_taken_refusal(&unique_name::normalize_name(name)),
                     key_columns: vec!["projectId".to_string(), "name".to_string()],
                     constraint: None,
+                    taken_by: Some(Box::new(taken_by)),
                 });
             }
         }

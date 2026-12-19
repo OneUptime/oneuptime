@@ -677,8 +677,8 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         StatusCode::OK
     );
 
-    // Vercel SSO signs nobody in on what the request says of itself: Vercel's ID
-    // token is not checked yet, so every sign-in is refused alike.
+    // Vercel SSO signs nobody in on what the request says of itself: the in-memory
+    // module has no accounts to sign anybody in to, so every sign-in is refused alike.
     for forged in [
         &[("x-vercel-email-verified", "false")][..],
         &[
