@@ -128,8 +128,14 @@ struct LiveAction {
 /// # Errors
 ///
 /// The records cannot be read.
-pub async fn record_blocks_taking_hold(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, String> {
-    let acted: Vec<String> = ACTED_OUTCOMES.iter().map(|outcome| (*outcome).to_string()).collect();
+pub async fn record_blocks_taking_hold(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let acted: Vec<String> = ACTED_OUTCOMES
+        .iter()
+        .map(|outcome| (*outcome).to_string())
+        .collect();
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
                   "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
@@ -154,7 +160,9 @@ pub async fn record_blocks_taking_hold(deps: &ExecutorDeps, now: DateTime<Utc>) 
                 project_id: row.try_get("projectId")?,
                 case_id: row.try_get("securityCaseId")?,
                 policy_name: row.try_get("policyName")?,
-                value: row.try_get::<Option<String>, _>("value")?.unwrap_or_default(),
+                value: row
+                    .try_get::<Option<String>, _>("value")?
+                    .unwrap_or_default(),
                 duration: row.try_get("duration")?,
                 prior_block_count: row.try_get("priorBlockCount")?,
                 first_request_at: row.try_get("firstRequestAt")?,
@@ -172,7 +180,10 @@ pub async fn record_blocks_taking_hold(deps: &ExecutorDeps, now: DateTime<Utc>) 
             }
             continue;
         }
-        by_project.entry(action.project_id).or_default().push(action);
+        by_project
+            .entry(action.project_id)
+            .or_default()
+            .push(action);
     }
     let mut held = 0;
     for (project_id, actions) in by_project {
@@ -188,7 +199,11 @@ pub async fn record_blocks_taking_hold(deps: &ExecutorDeps, now: DateTime<Utc>) 
 
 /// A record whose block was never made within half an hour - its run failed before the step, or
 /// was lost - is failed, with the run's words (`failIfNeverMade`).
-async fn fail_if_never_made(pool: &PgPool, action: &LiveAction, now: DateTime<Utc>) -> Result<(), String> {
+async fn fail_if_never_made(
+    pool: &PgPool,
+    action: &LiveAction,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
     if now - action.created_at < Duration::minutes(BLOCK_MADE_WITHIN_MINUTES) {
         return Ok(());
     }
@@ -245,9 +260,15 @@ fn can_challenge_of(by_key: &BTreeMap<String, bool>, key: &str) -> bool {
     if let Some(known) = by_key.get(key) {
         return *known;
     }
-    !["Feed:", "AzureWaf:", "CloudArmor:", "MicrosoftDefender:", "CrowdStrike:"]
-        .iter()
-        .any(|prefix| key.starts_with(prefix))
+    ![
+        "Feed:",
+        "AzureWaf:",
+        "CloudArmor:",
+        "MicrosoftDefender:",
+        "CrowdStrike:",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 /// The records of one project whose block holds now: each stamped once, compare-and-set, with
@@ -259,7 +280,10 @@ async fn record_if_held(
     actions: &[LiveAction],
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
-    let block_ids: Vec<Uuid> = actions.iter().filter_map(|action| action.block_id).collect();
+    let block_ids: Vec<Uuid> = actions
+        .iter()
+        .filter_map(|action| action.block_id)
+        .collect();
     if block_ids.is_empty() {
         return Ok(0);
     }
@@ -286,7 +310,10 @@ async fn record_if_held(
                 .try_get::<Option<String>, _>("destinationName")
                 .ok()?
                 .unwrap_or_default(),
-            state: row.try_get::<Option<String>, _>("state").ok()?.unwrap_or_default(),
+            state: row
+                .try_get::<Option<String>, _>("state")
+                .ok()?
+                .unwrap_or_default(),
             applied_at: row.try_get("appliedAt").ok()?,
             last_confirmed_at: row.try_get("lastConfirmedAt").ok()?,
         })
@@ -295,21 +322,19 @@ async fn record_if_held(
     if !rows.iter().any(|row| row.state == APPLIED) {
         return Ok(0);
     }
-    let blocks: BTreeMap<Uuid, (Option<String>, Option<String>, bool)> = sqlx::query_as::<
-        _,
-        (Uuid, Option<String>, Option<String>, bool),
-    >(
-        r#"SELECT "_id", "value", "action", "challengeFallsBackToBlock" FROM "SecurityBlock"
+    let blocks: BTreeMap<Uuid, (Option<String>, Option<String>, bool)> =
+        sqlx::query_as::<_, (Uuid, Option<String>, Option<String>, bool)>(
+            r#"SELECT "_id", "value", "action", "challengeFallsBackToBlock" FROM "SecurityBlock"
            WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&block_ids)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|error| error.to_string())?
-    .into_iter()
-    .map(|(id, value, action, falls_back)| (id, (value, action, falls_back)))
-    .collect();
+        )
+        .bind(project_id)
+        .bind(&block_ids)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|(id, value, action, falls_back)| (id, (value, action, falls_back)))
+        .collect();
     let can_challenge = read_can_challenge(&deps.pool, project_id).await;
     let mut held = 0;
     for action in actions {
@@ -379,7 +404,11 @@ async fn record_if_held(
             .filter(|name| !name.is_empty())
             .unwrap_or("automatic response");
         let line = blocked_markdown(&BlockedLine {
-            action: if is_challenge { ACTION_CHALLENGE } else { ACTION_BLOCK },
+            action: if is_challenge {
+                ACTION_CHALLENGE
+            } else {
+                ACTION_BLOCK
+            },
             address: &address,
             enforced_at: &enforced_names,
             held_as_block_at: &held_as_block,
@@ -434,7 +463,8 @@ mod tests {
     }
 
     #[test]
-    fn a_block_holds_from_its_first_destination_and_a_challenge_is_held_as_a_block_where_one_cannot_challenge() {
+    fn a_block_holds_from_its_first_destination_and_a_challenge_is_held_as_a_block_where_one_cannot_challenge(
+    ) {
         let rows = [
             row("Cloudflare", "Cloudflare:a", "Applied", 2),
             row("Firewall feed", "Feed:b", "Applied", 5),
@@ -442,21 +472,37 @@ mod tests {
         ];
         let refs: Vec<&EnforcementRow> = rows.iter().collect();
         let by_key = BTreeMap::new();
-        let (applied_at, held_at) =
-            read_hold(&refs, &|key| can_challenge_of(&by_key, key), true, Utc::now())
-                .unwrap_or_else(|| (Utc::now(), Vec::new()));
+        let (applied_at, held_at) = read_hold(
+            &refs,
+            &|key| can_challenge_of(&by_key, key),
+            true,
+            Utc::now(),
+        )
+        .unwrap_or_else(|| (Utc::now(), Vec::new()));
         assert_eq!(rows[1].applied_at, Some(applied_at));
         assert_eq!(
             held_at,
             [
-                HeldAt { name: "Cloudflare".to_string(), held_as_block: false },
-                HeldAt { name: "Firewall feed".to_string(), held_as_block: true },
+                HeldAt {
+                    name: "Cloudflare".to_string(),
+                    held_as_block: false
+                },
+                HeldAt {
+                    name: "Firewall feed".to_string(),
+                    held_as_block: true
+                },
             ]
         );
         assert!(read_hold(&refs[2..], &|_| true, true, Utc::now()).is_none());
         let first = Utc::now();
-        assert_eq!(time_to_block_in_seconds(Some(first), first + Duration::milliseconds(41_499)), Some(41));
-        assert_eq!(time_to_block_in_seconds(Some(first), first - Duration::seconds(5)), Some(0));
+        assert_eq!(
+            time_to_block_in_seconds(Some(first), first + Duration::milliseconds(41_499)),
+            Some(41)
+        );
+        assert_eq!(
+            time_to_block_in_seconds(Some(first), first - Duration::seconds(5)),
+            Some(0)
+        );
         assert_eq!(time_to_block_in_seconds(None, first), None);
     }
 }

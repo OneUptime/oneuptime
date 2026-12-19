@@ -63,7 +63,8 @@ pub struct SummaryRow {
 /// A trial run's actions, as its summary counts them: each address once
 /// (`summarizeSecurityAutomaticResponseTrial`).
 pub fn summarize_trial(rows: &[SummaryRow]) -> TrialSummary {
-    let is_acted = |row: &SummaryRow| matches!(row.outcome.as_deref(), Some("Challenged" | "Blocked"));
+    let is_acted =
+        |row: &SummaryRow| matches!(row.outcome.as_deref(), Some("Challenged" | "Blocked"));
     let distinct = |test: &dyn Fn(&SummaryRow) -> bool| -> usize {
         rows.iter()
             .filter(|row| test(row))
@@ -71,7 +72,8 @@ pub fn summarize_trial(rows: &[SummaryRow]) -> TrialSummary {
             .collect::<BTreeSet<&str>>()
             .len()
     };
-    let outcome_is = |outcome: &'static str| move |row: &SummaryRow| row.outcome.as_deref() == Some(outcome);
+    let outcome_is =
+        |outcome: &'static str| move |row: &SummaryRow| row.outcome.as_deref() == Some(outcome);
     TrialSummary {
         would_act_on: distinct(&is_acted),
         would_have_lifted: distinct(&|row: &SummaryRow| is_acted(row) && row.has_doubt),
@@ -351,7 +353,12 @@ async fn finish_trial(deps: &ExecutorDeps, trial: &DueTrial) -> Result<bool, Str
         deps,
         trial.project_id,
         &format!("Your {name} policy finished its trial run"),
-        &describe_trial_finished(name, trial.block_action.as_deref(), &summary, link.as_deref()),
+        &describe_trial_finished(
+            name,
+            trial.block_action.as_deref(),
+            &summary,
+            link.as_deref(),
+        ),
     )
     .await;
     Ok(true)
@@ -417,6 +424,8 @@ mod tests {
         assert!(said.contains("It left 2 addresses alone because signed-in users had used them, and 0 addresses because they are yours."));
         assert!(said.contains("It left 1 address for a person: it came through"));
         assert!(said.contains("in an hour once, and paged your security owners."));
-        assert!(said.ends_with("Turn it on from Security Events -> Playbooks -> Automatic Response."));
+        assert!(
+            said.ends_with("Turn it on from Security Events -> Playbooks -> Automatic Response.")
+        );
     }
 }
