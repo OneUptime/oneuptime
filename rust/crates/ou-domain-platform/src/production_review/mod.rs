@@ -11,7 +11,10 @@
 //! time in line with it; [`js_regex`] reads Node's own patterns as JavaScript does.
 
 pub mod data_changes;
+pub mod data_impact;
+pub mod data_reads;
 pub mod js_regex;
+pub mod leak_review;
 pub mod sensitive_data;
 
 /// Whether a reader takes time in line with what it reads, whatever the machine's load and the

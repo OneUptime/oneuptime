@@ -7,6 +7,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
   INSTALLATION_HEALTH_CHECK_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
@@ -205,6 +207,8 @@ import {
   DATASTORE_VERSIONS_GUIDE,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { getClickhouseTableTitle } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   GLOBAL_PROBE_RELEASE_FIXES,
   GLOBAL_PROBE_RELEASE_WORDS,
@@ -796,6 +800,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
         }),
       ],
+      // What to set when ClickHouse refuses OneUptime's password (clickhouse_insert_refusals.rs).
+      [
+        "clickhouseAuthenticationFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        }),
+      ],
       [
         "postgresConnectionsBehindPgBouncer",
         installWords(INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX),
@@ -1021,6 +1033,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // OneUptime's ClickHouse tables by what they hold, as a finding names them (clickhouse_retention.rs).
+    clickhouseTableTitles: sortedObject(
+      Object.values(AnalyticsTableName).map(
+        (table: string): [string, string] => {
+          return [table, getClickhouseTableTitle(table)];
+        },
+      ),
+    ),
     // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
     datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
       (support: DatastoreSupport): Record<string, unknown> => {
