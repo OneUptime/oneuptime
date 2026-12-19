@@ -13,13 +13,13 @@
 //! service for none or `OpenTelemetry`, else the record that kind keeps its retention on - and
 //! only one of the row's own project.
 //!
-//! Read afresh for each row, where Node keeps what it read for up to five minutes. The overrides
-//! count whether or not an Enterprise license covers them, as they do where ingest stamps the
-//! rows a pipeline posts; Node used only the project's default retention without one
-//! (`applyRetentionOverrideEdition`, #14678).
+//! Read afresh for each row, where Node keeps what it read for up to five minutes. The resource's
+//! and the project's overrides count only while the Enterprise feature `telemetry-retention` is
+//! active: without it the row gets the project's default (`applyRetentionOverrideEdition`).
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS;
+use ou_telemetry::retention_edition::overrides_count;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -252,11 +252,31 @@ pub fn metrics_retention_days(
     project: &ProjectRetention,
     max: Option<f64>,
 ) -> f64 {
+    metrics_retention_days_where(resource, project, max, overrides_count())
+}
+
+/// [`metrics_retention_days`] where the overrides count (`overrides_count`) or not: without
+/// them, the project's default alone.
+pub fn metrics_retention_days_where(
+    resource: &ResourceRetention,
+    project: &ProjectRetention,
+    max: Option<f64>,
+    overrides_count: bool,
+) -> f64 {
     let held = |days: f64| max.map_or(days, |max| days.min(max));
+    let (resource_config, resource_days, project_config) = if overrides_count {
+        (
+            resource.config.as_ref(),
+            resource.days,
+            project.config.as_ref(),
+        )
+    } else {
+        (None, None, None)
+    };
     [
-        metrics_default(resource.config.as_ref()),
-        resource.days,
-        metrics_default(project.config.as_ref()),
+        metrics_default(resource_config),
+        resource_days,
+        metrics_default(project_config),
         Some(project.days),
     ]
     .into_iter()
@@ -338,6 +358,28 @@ mod tests {
         assert_eq!(
             metrics_retention_days(&unset, &project(-3.0, Some(json!([1])), None), None),
             15.0
+        );
+    }
+
+    #[test]
+    fn without_the_feature_only_the_projects_default_counts() {
+        let service = ResourceRetention {
+            days: Some(30.0),
+            config: Some(json!({ "metrics": { "default": 7 } })),
+        };
+        let project_settings = project(20.0, Some(json!({ "metrics": { "default": 40 } })), None);
+        assert_eq!(
+            metrics_retention_days_where(&service, &project_settings, None, true),
+            7.0
+        );
+        assert_eq!(
+            metrics_retention_days_where(&service, &project_settings, None, false),
+            20.0
+        );
+        // Still held to the project's maximum.
+        assert_eq!(
+            metrics_retention_days_where(&service, &project_settings, Some(10.0), false),
+            10.0
         );
     }
 

@@ -27,8 +27,9 @@
 //! - `POST /auto-remediation/declared-code-owner`, `/declared-code-change` and
 //!   `/declared-code-changes` ([`declared_code_changes`], Node's `DeclaredCodeChanges` behind
 //!   `AutoRemediationAPI`): a step of OneUptime AI's fix that a GitOps controller would put back,
-//!   asked for as a Code task in the repository that declares its workload - the repositories
-//!   that may, the task asked as asking in Code is, and each step's task as it stands.
+//!   or that sets a value of a cloud resource declared as code, asked for as a Code task in the
+//!   repository that declares it - the repositories that may, the task asked as asking in Code
+//!   is, and each step's task as it stands.
 //! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
 //!   the AI section of a telemetry product's menu - whether OneUptime AI can open pull requests
 //!   for the product's problems, and what it did with them.
@@ -45,6 +46,7 @@ pub(crate) mod brief;
 pub(crate) mod context;
 mod declared_code_changes;
 mod declared_code_owner;
+pub(crate) mod external_watch;
 mod filter;
 mod fix_retry;
 mod fix_runs;
@@ -57,6 +59,10 @@ pub mod readiness;
 pub(crate) mod reads;
 pub(crate) mod revert;
 mod round_two;
+pub use external_watch::{
+    EXTERNAL_PR_NOT_FOUND_MESSAGE, EXTERNAL_REPO_NOT_FOUND_MESSAGE,
+    EXTERNAL_REPO_WRITE_REFUSED_MESSAGE,
+};
 pub use round_two::AutomaticRoundTwo;
 mod routes;
 pub(crate) mod runner;
@@ -88,6 +94,7 @@ use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, R
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
 use ou_code_host::github::app::GitHubApp;
+use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
@@ -116,10 +123,10 @@ pub use access::{
 };
 pub use context::context_not_served_message;
 pub use declared_code_changes::{
-    DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE, DECLARED_CODE_NOT_DECLARED_MESSAGE,
-    DECLARED_CODE_NOT_LASTING_MESSAGE, DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE,
-    DECLARED_CODE_ROLLED_BACK_MESSAGE, DECLARED_CODE_SEQUENCE_MESSAGE,
-    DECLARED_CODE_STEP_NOT_FOUND_MESSAGE, OPEN_FIX_PULL_REQUEST_ACTION,
+    DECLARED_CODE_NOT_DECLARED_MESSAGE, DECLARED_CODE_NOT_LASTING_MESSAGE,
+    DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE, DECLARED_CODE_ROLLED_BACK_MESSAGE,
+    DECLARED_CODE_SEQUENCE_MESSAGE, DECLARED_CODE_STEP_NOT_FOUND_MESSAGE,
+    OPEN_FIX_PULL_REQUEST_ACTION,
 };
 pub use fix_retry::{
     CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
@@ -172,6 +179,9 @@ pub struct CodeTaskApiState {
     /// Where Try again presses are counted (Valkey, or the process's own cache); none lets
     /// every press through, as Node does without Valkey.
     counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// What reads an outside pull request's state on its host when it is registered to be
+    /// followed (`LinkedPullRequestReader`); without it, it is registered as asked.
+    pub(crate) linked_pull_requests: Option<Arc<dyn LinkedPullRequestStates>>,
     /// The Dashboard's address (`DashboardClientUrl`), which a task's links start with: a
     /// revert's pull request and the feed of a pull request asked for from a fix link to their
     /// task. None when it is not known.
@@ -228,6 +238,7 @@ impl CodeTaskApiState {
             server_products,
             counters: None,
             dashboard_url: None,
+            linked_pull_requests: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
             live: None,
@@ -257,6 +268,13 @@ impl CodeTaskApiState {
     /// `fixes`; without them, such a fix is refused.
     pub fn with_exception_fixes(mut self, fixes: ExceptionFixes) -> Self {
         self.exception_fixes = Some(fixes);
+        self
+    }
+
+    /// Reads an outside pull request's state on its host with `reader` when it is registered
+    /// to be followed: a closed one is refused, a merged one waits for its deploy at once.
+    pub fn with_linked_pull_requests(mut self, reader: Arc<dyn LinkedPullRequestStates>) -> Self {
+        self.linked_pull_requests = Some(reader);
         self
     }
 
@@ -581,6 +599,14 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
         .route(
             "/ai-agent-task-pull-request/retry-regressed-fix",
             post(pull_requests::retry_regressed_fix),
+        )
+        .route(
+            "/ai-agent-task-pull-request/watch-pull-request",
+            post(pull_requests::external_pull_request_watch),
+        )
+        .route(
+            "/ai-agent-task-pull-request/get-production-verdict",
+            post(pull_requests::production_verdict),
         )
         .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
         .route("/telemetry-ai/logs", post(telemetry_ai::logs))

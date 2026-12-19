@@ -12,7 +12,7 @@ use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
     CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
     FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    InMemoryPlatformStore, PlatformConfig, PlatformStore, PlaybookRunStatus,
+    InMemoryPlatformStore, NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus,
     ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
     SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
@@ -1808,22 +1808,36 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .find_status_page_notice_recipients(status_page_id, creator_user_id)
                     .await
             }
             None => {
                 self.memory
-                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .find_status_page_notice_recipients(status_page_id, creator_user_id)
                     .await
             }
+        }
+    }
+
+    async fn find_user_name_or_email(&self, user_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_user_name_or_email(user_id).await,
+            None => self.memory.find_user_name_or_email(user_id).await,
+        }
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_status_page_name(status_page_id).await,
+            None => self.memory.find_status_page_name(status_page_id).await,
         }
     }
 
@@ -2091,6 +2105,14 @@ impl PlatformStore for TwinStore {
             Some(store) => store.hold_blocklist_feed_to_protections(feed).await,
             None => self.memory.hold_blocklist_feed_to_protections(feed).await,
         }
+    }
+
+    fn protected_addresses(
+        &self,
+    ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
+        self.postgres
+            .as_ref()
+            .and_then(crate::state::PlatformStore::protected_addresses)
     }
 
     async fn list_automatic_protections(

@@ -18,7 +18,8 @@
 //!    own-code share of its service's profiles ([`profile`]); whether what a telemetry
 //!    improvement adds arrives ([`telemetry_fix`]); a log problem's lines ([`log_fix`]); a
 //!    metric problem's data points ([`metric_fix`]); a right-sizing's cost, against its
-//!    workload's OOMKills, CPU throttling and p99 ([`cost_fix`]). A fix
+//!    workload's OOMKills, CPU throttling and p99 ([`cost_fix`]); a frontend UX problem's
+//!    frustration per session, Web Vital p75 or funnel step conversion ([`rum_ux_fix`]). A fix
 //!    whose target passed while the service got worse is regressed
 //!    ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
@@ -34,9 +35,9 @@
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 //!
 //! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (a frontend's UX, an AI app's LLM quality, a telemetry leak and a store's
-//! configuration) - a fix Node watched with one of them is left as it is, never decided here;
-//! and the pull requests people link to Data Security issues as their fixes.
+//! recipes (an AI app's LLM quality, a telemetry leak and a store's configuration) - a fix Node
+//! watched with one of them is left as it is, never decided here; and the pull requests people
+//! link to Data Security issues as their fixes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -91,6 +92,7 @@ mod metric_fix;
 mod performance;
 mod profile;
 mod recurrence;
+mod rum_ux_fix;
 mod telemetry_fix;
 
 pub use after_verdict::{demotion_record, VerdictCommentResult, VERDICT_COMMENT_DEDUPE_NAMESPACE};
@@ -100,6 +102,7 @@ pub use metric_fix::MetricHealthFixBaseline;
 pub use performance::PerformanceFixBaseline;
 pub use profile::ProfileFixBaseline;
 pub use recurrence::RecurrenceFixBaseline;
+pub use rum_ux_fix::RumUxFixBaseline;
 pub use telemetry_fix::TelemetryFixBaseline;
 
 /// The job's name, as Node's `RunCron` knows it.
@@ -905,6 +908,10 @@ impl FixProductionVerifier {
             }
             Some(FixProductionCheck::CostOptimization) => {
                 self.verify_cost_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::RumUx) => {
+                self.verify_rum_ux_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
             Some(check) => {

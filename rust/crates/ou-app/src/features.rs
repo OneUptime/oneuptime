@@ -76,6 +76,7 @@ use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRou
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
+use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
@@ -1371,6 +1372,14 @@ pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLe
 /// Mounts what Node mounts for every role, then each feature set the role
 /// enables, in Node's order, then the Enterprise module's routers.
 pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
+    // Whether a resource's or a project's telemetry retention overrides count, asked each time a
+    // row's retention is worked out (`applyRetentionOverrideEdition`): the server's features, by
+    // its license, for the whole process.
+    ou_telemetry::retention_edition::install(Some(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    )));
     let mut builder = Builder::default();
     every_role(context, &mut builder);
     for (feature_set, mount) in FEATURE_SETS {
@@ -2300,7 +2309,13 @@ fn ai(
             context.env,
             context.datastores,
             context.database,
-        ));
+        ))
+        // An outside pull request registered to be followed is read on its host first, as
+        // Node's `LinkedPullRequestReader` reads it (#14464).
+        .with_linked_pull_requests(Arc::new(crate::database::linked_pull_request_reader(
+            context.env,
+            &context.database.service(),
+        )));
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2492,6 +2507,21 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // The pull request a task asked from a step of an AI fix opens is linked on the fix's
+    // incident's or alert's feed and channels, in the name the installation goes by.
+    let product_name: Option<Arc<dyn ou_ai::code_webhooks::ProductNameSource>> =
+        context.edition.module().map(|module| {
+            Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(module)))
+                as Arc<dyn ou_ai::code_webhooks::ProductNameSource>
+        });
+    state_builder = state_builder.with_pull_request_opened(Arc::new(
+        ou_ai::auto_remediation::pull_request_notes::FixPullRequestNotes::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            Arc::new(context.database.workspace_messaging()),
+            product_name,
+        ),
+    ));
     // A citation's telemetry loaded again for someone who may read only some resources' is read
     // from those alone, as the analytics routes work them out (#14462).
     state_builder = state_builder.with_telemetry_read_scopes(Arc::new(
@@ -3258,7 +3288,13 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         Default::default(),
         load_docs_locales(&docs.join("Locales")),
     )
-    .with_tailwind_directory(&docs.join("build").join("tailwind"));
+    .with_tailwind_directory(&docs.join("build").join("tailwind"))
+    // "Was this page helpful?" kept for this server's admins while a master admin keeps them
+    // (`DocsFeedbackStore.useKeeper(ProductFeedbackService)`).
+    .with_feedback_store(PgDocsFeedbackStore::new(
+        context.datastores.postgres.clone(),
+        app_version(context.env),
+    ));
     engine.google_tag_manager = google_tag_manager(context.env);
     builder.mount(
         Some(FeatureSet::Docs),
@@ -3677,10 +3713,11 @@ pub(crate) fn build_ai_service_for_composition(
 
 /// Code's tasks for the background jobs (`CodeTaskRuns` as the Workers start them): the state
 /// Code's own routes run on, built from the composition the jobs have - for the second round
-/// the production checks start on their own for a regressed fix (#14464), and the pull
-/// requests the AI Insights scan opens on its own (#14466), with the traces and profiles they
-/// carry read through `telemetry` and an exception's own AI task started through
-/// `project_llm`. It starts tasks as OneUptime, so its resolver is never asked who is calling.
+/// the production checks start on their own for a regressed fix (#14464), the pull requests the
+/// AI Insights scan opens on its own (#14466), with the traces and profiles they carry read
+/// through `telemetry` and an exception's own AI task started through `project_llm`, and the
+/// lasting pull request of a kubectl fix a GitOps controller puts back (#14900). It starts tasks
+/// as OneUptime, so its resolver is only asked for a project's plan.
 pub(crate) fn code_tasks_for_jobs(
     composition: &Composition,
     resolver: Arc<dyn AuthResolver>,

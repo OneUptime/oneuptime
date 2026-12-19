@@ -29,6 +29,11 @@ function readRepoSquashed(relative: string): string {
   return fs.readFileSync(repoPath(relative), "utf8").replace(/\s+/g, " ");
 }
 
+// A Rust routes file with each `.route(` followed by its path, however rustfmt broke the line.
+function readRoutesSquashed(relative: string): string {
+  return readRepoSquashed(relative).split(".route( ").join(".route(");
+}
+
 const DATA_OBSERVABILITY_MODELS: ReadonlyArray<string> = [
   "DataAsset",
   "DataAssetFeed",
@@ -42,6 +47,9 @@ const SECURITY_DATA_RS: string =
 // Data Observability's own routes, which security_data.rs merges.
 const DATA_OBSERVABILITY_ROUTES_RS: string =
   "rust/crates/ou-domain-platform/src/data_observability/store_routes.rs";
+// The BI tools' routes, which security_data.rs merges too.
+const DATA_OBSERVABILITY_BI_ROUTES_RS: string =
+  "rust/crates/ou-domain-platform/src/data_observability/bi/routes.rs";
 const WORKERS_CATALOG_RS: string = "rust/crates/ou-workers/src/catalog_data.rs";
 const SECONDARY_INGEST_RS: string = "rust/crates/ou-ingest/src/secondary.rs";
 const PROBE_INGEST_RS: string = "rust/crates/ou-ingest/src/probe_ingest.rs";
@@ -53,12 +61,10 @@ describe("Data Observability registry wiring", () => {
   const migrations: string = readRepoSquashed(MIGRATIONS_TSV);
   const schema: string = readRepoSquashed(SCHEMA_SQL);
   const platformApi: string = readRepoSquashed(SECURITY_DATA_RS);
-  // Each `.route(` followed by its path, however rustfmt broke the line.
-  const dataObservabilityRoutes: string = readRepoSquashed(
+  const dataObservabilityRoutes: string = readRoutesSquashed(
     DATA_OBSERVABILITY_ROUTES_RS,
-  )
-    .split(".route( ")
-    .join(".route(");
+  );
+  const biRoutes: string = readRoutesSquashed(DATA_OBSERVABILITY_BI_ROUTES_RS);
   const workersCatalog: string = readRepoSquashed(WORKERS_CATALOG_RS);
 
   test("every model is registered and present in the baseline Postgres schema", () => {
@@ -86,7 +92,6 @@ describe("Data Observability registry wiring", () => {
   });
 
   test("the assets' Rust API routes are mounted", () => {
-    expect(platformApi).toContain('"/data-observability/{action}"');
     expect(platformApi).toContain(
       ".merge(crate::data_observability::store_routes::routes())",
     );
@@ -96,6 +101,7 @@ describe("Data Observability registry wiring", () => {
       DATA_OBSERVABILITY_API_ROUTES.connectStore,
       DATA_OBSERVABILITY_API_ROUTES.collectNow("{id}"),
       DATA_OBSERVABILITY_API_ROUTES.storeWatch("{id}"),
+      DATA_OBSERVABILITY_API_ROUTES.watchedTables,
     ]) {
       expect(dataObservabilityRoutes).toContain(`.route("${route}",`);
     }
@@ -190,7 +196,10 @@ describe("Data Observability registry wiring", () => {
       "/data-observability/bi-connections/abc/refresh-alert",
     );
     expect(platformApi).toContain(
-      '"/data-observability/bi-connections/{id}/{action}"',
+      ".merge(crate::data_observability::bi::routes::routes())",
+    );
+    expect(biRoutes).toContain(
+      `.route("${DATA_OBSERVABILITY_API_ROUTES.biRefreshAlert("{id}")}",`,
     );
 
     // Saving a BI tool - Add or Edit - keeps its monitor as saved.

@@ -774,6 +774,8 @@ async fn serve_public_ics_feed(
         );
     };
 
+    // An on-call feed's render is timed for whoever runs OneUptime, from here to its body.
+    let render_started = std::time::Instant::now();
     if feed.simulate_render_delay_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(
             feed.simulate_render_delay_ms,
@@ -827,6 +829,21 @@ async fn serve_public_ics_feed(
         );
     };
 
+    // How long an on-call feed took to build on a cache miss, and how many events it holds
+    // (`OnCallCalendarFeedRenderer.recordMetrics`).
+    let on_call_feed = match kind {
+        CalendarFeedKind::OnCallUser => Some("user"),
+        CalendarFeedKind::OnCallSchedule => Some("schedule"),
+        CalendarFeedKind::OnCallProject => Some("project"),
+        CalendarFeedKind::ScheduledMaintenanceProject => None,
+    };
+    if let Some(feed_kind) = on_call_feed {
+        ou_runtime::app_metrics::notification::record_calendar_render(
+            feed_kind,
+            render_started.elapsed(),
+            events.len(),
+        );
+    }
     let etag = compute_strong_etag(&body);
     state.calendar_body_cache.write().insert(
         feed.id.clone(),

@@ -641,9 +641,10 @@ impl Cohorts {
             .collect()
     }
 
-    /// Each flag of each service compared, `names` naming the services: the regressions
-    /// first, the most severe first, then the busiest flag, then by flag and service.
-    pub fn compare(self, names: &HashMap<String, String>) -> Compared {
+    /// Each flag of each service compared, `names` naming the services, its ratios times
+    /// `sensitivity_multiplier` (a detector's tuning; 1 for the MCP tool): the regressions first,
+    /// the most severe first, then the busiest flag, then by flag and service.
+    pub fn compare(self, names: &HashMap<String, String>, sensitivity_multiplier: f64) -> Compared {
         let mut comparisons: Vec<Comparison> = self
             .groups
             .into_iter()
@@ -655,6 +656,7 @@ impl Cohorts {
                     provider_name: group.provider_name,
                     service_name: names.get(&group.service_id).cloned(),
                     service_id: Some(group.service_id),
+                    sensitivity_multiplier,
                 })
             })
             .collect();
@@ -828,7 +830,10 @@ mod tests {
         cohorts.add_span(&span("a", "on", true, 120, true));
         cohorts.add_span(&span("b", "on", false, 80, true));
         cohorts.add_span(&span("c", "off", false, 40, false));
-        let compared = cohorts.compare(&HashMap::from([("svc".to_owned(), "checkout".to_owned())]));
+        let compared = cohorts.compare(
+            &HashMap::from([("svc".to_owned(), "checkout".to_owned())]),
+            1.0,
+        );
         let comparison = &compared.comparisons[0];
         assert_eq!(comparison.service_name.as_deref(), Some("checkout"));
         let on = comparison
