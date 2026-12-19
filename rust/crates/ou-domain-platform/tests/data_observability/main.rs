@@ -12,3 +12,4 @@ mod product;
 mod reconciliation;
 mod support;
 mod table_usage;
+mod watched_tables;

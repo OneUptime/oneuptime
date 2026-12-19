@@ -4406,6 +4406,9 @@ pub struct PlatformDomainState {
     /// the Data Observability actions that change what is watched. Nothing
     /// where no server composed it.
     pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// What the install charges for watched tables, and how a project's way to pay is read
+    /// (`WatchedTableLimit`): nothing is charged where no server composed it.
+    pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4486,6 +4489,7 @@ impl PlatformDomainState {
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
+            watched_table_billing: Default::default(),
         }
     }
 
@@ -4624,6 +4628,15 @@ impl PlatformDomainState {
     /// (`ou_db_pg::trial_features`).
     pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
         self.trial_gate = gate;
+        self
+    }
+
+    /// Charges for watched tables as `billing` says (`WatchedTableLimit`).
+    pub fn with_watched_table_billing(
+        mut self,
+        billing: crate::data_observability::watched_tables::WatchedTableBilling,
+    ) -> Self {
+        self.watched_table_billing = billing;
         self
     }
 

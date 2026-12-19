@@ -7,6 +7,7 @@ use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_observability::watched_tables::WatchedTableBilling;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
@@ -43,6 +44,16 @@ impl Platform {
         trial_gate: Arc<dyn TrialFeatureGate>,
     ) -> TestResult<Option<Self>> {
         Self::start_composed(clickhouse, trial_gate, |state| state).await
+    }
+
+    /// The platform of a server that charges for watched tables as `billing` says.
+    pub async fn start_with_watched_table_billing(
+        billing: WatchedTableBilling,
+    ) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_watched_table_billing(billing)
+        })
+        .await
     }
 
     /// The platform of a server whose way out to the BI tools is `transport`: a test's fake tool.
