@@ -303,6 +303,35 @@ pub trait BillingMailer: Send + Sync + fmt::Debug {
         vars: Map<String, Value>,
         project_id: Option<Uuid>,
     ) -> Result<(), String>;
+
+    /// Emails `message` - HTML for the `SimpleMessage` info block - to `owner_id`, one of a
+    /// project's owners, under `subject` (`ProjectService.sendOwnerEmail`).
+    async fn send_owner_email(
+        &self,
+        recipient: &str,
+        owner_id: Uuid,
+        subject: &str,
+        message: &str,
+        project_id: Uuid,
+    ) -> Result<(), String> {
+        let _ = owner_id;
+        self.send_template(
+            recipient,
+            subject,
+            "SimpleMessage.hbs",
+            simple_message_vars(subject, message),
+            Some(project_id),
+        )
+        .await
+    }
+}
+
+/// What the `SimpleMessage` template is filled in with: its title and its info block.
+fn simple_message_vars(subject: &str, message: &str) -> Map<String, Value> {
+    let mut vars = Map::new();
+    vars.insert("subject".to_string(), Value::String(subject.to_string()));
+    vars.insert("message".to_string(), Value::String(message.to_string()));
+    vars
 }
 
 /// Production [`BillingMailer`] backed by `ou_notifications::email_service::MailService`.
@@ -390,6 +419,37 @@ impl BillingMailer for NotificationBillingMailer {
             project_id: project_id.map(|id| id.to_string()),
             ..EmailSendOptions::default()
         };
+        self.service
+            .send(&email, &options)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// The subject goes as it is written: a project's name in it is never read as a template.
+    async fn send_owner_email(
+        &self,
+        recipient: &str,
+        owner_id: Uuid,
+        subject: &str,
+        message: &str,
+        project_id: Uuid,
+    ) -> Result<(), String> {
+        let email = OutgoingEmail {
+            to_email: to_email(recipient)?,
+            envelope: EmailEnvelope {
+                subject: subject.to_string(),
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_string()),
+                vars: simple_message_vars(subject, message),
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
+        let mut options = EmailSendOptions {
+            project_id: Some(project_id.to_string()),
+            ..EmailSendOptions::default()
+        };
+        options.about.user_id = Some(owner_id.to_string());
         self.service
             .send(&email, &options)
             .await
@@ -5441,16 +5501,6 @@ pub fn evaluate_telemetry_spend_alert(
     }
 }
 
-/// Counts of active API keys and SCIM connections stopped by a plan downgrade
-/// (`PlanDowngradeOwnerNotice.ts`, `#14484` Finding 9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PlanDowngradeStoppedCounts {
-    /// Active API keys in the project stopped below Growth.
-    pub api_keys: usize,
-    /// Active ProjectSCIM + StatusPageSCIM connections stopped below Scale.
-    pub scim_connections: usize,
-}
-
 impl PgBillingStore {
     /// Evaluates and emails telemetry spend alerts (`TelemetrySpendAlert.hbs`) to project
     /// owners and `Project.financeAccountingEmail`, deduplicated via `cache` (`#14484` #1).
@@ -5691,161 +5741,6 @@ impl PgBillingStore {
         Ok(repaired)
     }
 
-    /// Atomic partial-column plan change preserving paid seats, replacing dead subscriptions,
-    /// invalidating PAYG cache, sending downgrade owner notices, and notifying the operator
-    /// Slack webhook (`#14483` #4 & #5, `#14484` #7 & #9).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn change_project_plan_atomic(
-        &self,
-        project_id: Uuid,
-        target_plan_id: &str,
-        require_payment_method: bool,
-        provider: &dyn BillingProvider,
-        plans: &SubscriptionPlans,
-        billing_settings: &BillingSettings,
-        payg: &PgPayAsYouGoService,
-        mailer: Option<&dyn BillingMailer>,
-        dashboard_url: &str,
-        slack_webhook_url: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Result<ChangePlanOutcome, BillingError> {
-        let target_plan = plans
-            .by_id(target_plan_id)
-            .ok_or_else(|| BillingError::BadData("Invalid plan.".to_string()))?;
-        type PlanRow = (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<i32>,
-            Option<DateTime<Utc>>,
-        );
-        let row: Option<PlanRow> = sqlx::query_as(
-            r#"SELECT name, "paymentProviderPlanId", "paymentProviderSubscriptionId",
-                      "paymentProviderMeteredSubscriptionId", "planName",
-                      "paymentProviderSubscriptionSeats", "trialEndsAt"
-               FROM "Project"
-               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_billing_err)?;
-        let Some((
-            project_name,
-            old_plan_id,
-            sub_id_opt,
-            metered_sub_id_opt,
-            old_plan_name,
-            stored_seats,
-            trial_ends_at,
-        )) = row
-        else {
-            return Err(BillingError::BadData("Project not found".to_string()));
-        };
-        let sub_id = sub_id_opt
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| BillingError::BadData("Subscription not found.".to_string()))?;
-        let seats = match stored_seats.filter(|&s| s > 0) {
-            Some(s) => u64::try_from(s).unwrap_or(1),
-            None => {
-                let count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(pg_billing_err)?;
-                u64::try_from(count.max(1)).unwrap_or(1)
-            }
-        };
-
-        let metered_plans = build_initial_metered_plans(billing_settings);
-        let pid_str = project_id.to_string();
-        let outcome = provider
-            .change_plan_full(ChangePlanRequest {
-                project_id: &pid_str,
-                subscription_id: &sub_id,
-                metered_subscription_id: metered_sub_id_opt.as_deref().filter(|s| !s.is_empty()),
-                server_metered_plans: &metered_plans,
-                new_plan: target_plan,
-                quantity: seats,
-                is_yearly: plans.is_yearly_plan(target_plan_id),
-                end_trial_at: trial_ends_at.filter(|dt| *dt > now),
-                require_payment_method,
-            })
-            .await?;
-
-        let flat_status = provider
-            .get_subscription_status(&outcome.subscription_id)
-            .await?;
-        let metered_status = provider
-            .get_subscription_status(&outcome.metered_subscription_id)
-            .await?;
-
-        // Update ONLY billing columns so concurrent balance/counter updates are never clobbered (#14484 #7).
-        sqlx::query(
-            r#"UPDATE "Project"
-               SET "paymentProviderPlanId" = $2,
-                   "planName" = $3,
-                   "paymentProviderSubscriptionId" = $4,
-                   "paymentProviderMeteredSubscriptionId" = $5,
-                   "paymentProviderSubscriptionStatus" = $6,
-                   "paymentProviderMeteredSubscriptionStatus" = $7,
-                   "paymentProviderSubscriptionSeats" = $8,
-                   "trialEndsAt" = $9,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(target_plan_id)
-        .bind(target_plan.name())
-        .bind(&outcome.subscription_id)
-        .bind(&outcome.metered_subscription_id)
-        .bind(flat_status.as_str())
-        .bind(metered_status.as_str())
-        .bind(i32::try_from(seats).unwrap_or(i32::MAX))
-        .bind(outcome.trial_ends_at)
-        .execute(&self.pool)
-        .await
-        .map_err(pg_billing_err)?;
-
-        payg.invalidate(project_id).await;
-
-        let from_plan = old_plan_id
-            .as_deref()
-            .and_then(|id| plans.by_id(id).map(|p| p.name().to_string()))
-            .or(old_plan_name);
-        if let (Some(mailer), Some(from)) = (mailer, from_plan.as_deref()) {
-            let _ = self
-                .notify_owners_of_plan_downgrade(
-                    project_id,
-                    &project_name,
-                    from,
-                    target_plan.name(),
-                    plans,
-                    mailer,
-                    dashboard_url,
-                    now,
-                )
-                .await;
-        }
-        if let Some(webhook) = slack_webhook_url.filter(|u| !u.trim().is_empty()) {
-            notify_operator_slack_subscription_update(
-                webhook,
-                &project_name,
-                project_id,
-                from_plan.as_deref().unwrap_or("Unknown"),
-                target_plan.name(),
-                seats,
-            )
-            .await;
-        }
-        Ok(outcome)
-    }
-
     /// Extends a project's trial via Node's 3-step `extend_trial_to_date` and updates ONLY
     /// the trial/status columns on `"Project"` (`#14484` Findings 5 & 7).
     pub async fn extend_project_trial(
@@ -5898,143 +5793,6 @@ impl PgBillingStore {
         .map_err(pg_billing_err)?;
         Ok(trial_ends_at)
     }
-
-    /// Node's `PlanDowngradeOwnerNotice.notifyIfStopped` (`#14484` Finding 9): emails project
-    /// owners which active API keys and/or SCIM connections stopped after downgrading from
-    /// `from_plan` to `to_plan`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn notify_owners_of_plan_downgrade(
-        &self,
-        project_id: Uuid,
-        project_name: &str,
-        from_plan: &str,
-        to_plan: &str,
-        plans: &SubscriptionPlans,
-        mailer: &dyn BillingMailer,
-        dashboard_url: &str,
-        now: DateTime<Utc>,
-    ) -> Result<PlanDowngradeStoppedCounts, sqlx::Error> {
-        let stopped_api = plans
-            .is_feature_accessible_on_current_plan("Growth", from_plan)
-            .unwrap_or(false)
-            && !plans
-                .is_feature_accessible_on_current_plan("Growth", to_plan)
-                .unwrap_or(true);
-        let stopped_scim = plans
-            .is_feature_accessible_on_current_plan("Scale", from_plan)
-            .unwrap_or(false)
-            && !plans
-                .is_feature_accessible_on_current_plan("Scale", to_plan)
-                .unwrap_or(true);
-
-        let api_keys = if stopped_api {
-            let count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "ApiKey" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .fetch_one(&self.pool)
-            .await?;
-            usize::try_from(count.max(0)).unwrap_or(0)
-        } else {
-            0
-        };
-        let scim_connections = if stopped_scim {
-            let p_count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "ProjectSCIM" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .fetch_one(&self.pool)
-            .await?;
-            let sp_count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "StatusPageSCIM" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .fetch_one(&self.pool)
-            .await?;
-            usize::try_from((p_count + sp_count).max(0)).unwrap_or(0)
-        } else {
-            0
-        };
-        let counts = PlanDowngradeStoppedCounts {
-            api_keys,
-            scim_connections,
-        };
-        if counts.api_keys == 0 && counts.scim_connections == 0 {
-            return Ok(counts);
-        }
-        let owners = self.find_project_owners(project_id).await?;
-        let mut parts: Vec<String> = Vec::new();
-        if counts.api_keys > 0 {
-            parts.push(format!(
-                "{} API key(s) stopped working because {project_name} moved from {from_plan} to {to_plan} (Growth plan required).",
-                counts.api_keys
-            ));
-        }
-        if counts.scim_connections > 0 {
-            parts.push(format!(
-                "{} SCIM connection(s) can no longer add or change people because {project_name} moved from {from_plan} to {to_plan} (Scale plan required).",
-                counts.scim_connections
-            ));
-        }
-        let subject =
-            format!("[{project_name}] Plan change stopped integrations on the {to_plan} plan");
-        let body = format!(
-            "{} Nothing was deleted. Upgrade the project in Project Settings > Billing and Invoices > Billing.",
-            parts.join(" ")
-        );
-        let billing_link = format!(
-            "{}/dashboard/{project_id}/settings/billing",
-            dashboard_url.trim_end_matches('/')
-        );
-        for (_, email) in owners {
-            let mut vars = Map::new();
-            vars.insert("title".to_string(), Value::String(subject.clone()));
-            vars.insert("message".to_string(), Value::String(body.clone()));
-            vars.insert(
-                "dashboardLink".to_string(),
-                Value::String(billing_link.clone()),
-            );
-            let _ = mailer
-                .send_template(
-                    &email,
-                    &subject,
-                    "SimpleMessage.hbs",
-                    vars,
-                    Some(project_id),
-                )
-                .await;
-        }
-        let _ = sqlx::query(
-            r#"UPDATE "Project" SET "planCutoffNoticeSentAt" = $2, "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(now)
-        .execute(&self.pool)
-        .await;
-        Ok(counts)
-    }
-}
-
-/// Posts a best-effort operator notification to `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`
-/// on plan changes (`#14484` Finding 9).
-pub async fn notify_operator_slack_subscription_update(
-    webhook_url: &str,
-    project_name: &str,
-    project_id: Uuid,
-    from_plan: &str,
-    to_plan: &str,
-    seats: u64,
-) {
-    let text = format!(
-        "Project {project_name} ({project_id}) changed plan from {from_plan} to {to_plan} ({seats} seat(s))."
-    );
-    let client = reqwest::Client::new();
-    let _ = client
-        .post(webhook_url)
-        .json(&json!({ "text": text }))
-        .send()
-        .await;
 }
 
 impl PgNotificationRechargeService {
