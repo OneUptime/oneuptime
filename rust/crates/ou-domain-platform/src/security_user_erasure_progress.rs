@@ -314,7 +314,9 @@ async fn read_open_requests(
         .map(|row| {
             Ok(OpenRequest {
                 id: row.try_get("_id")?,
-                status: row.try_get::<Option<String>, _>("status")?.unwrap_or_default(),
+                status: row
+                    .try_get::<Option<String>, _>("status")?
+                    .unwrap_or_default(),
                 progress: row.try_get("progress")?,
                 attempts: row.try_get("attempts")?,
                 failure_reason: row.try_get("failureReason")?,
@@ -403,7 +405,10 @@ mod tests {
             nanoseconds_to_iso("1766131200123456789").as_deref(),
             Some("2025-12-19T08:00:00.123Z")
         );
-        assert_eq!(nanoseconds_to_iso("0").as_deref(), Some("1970-01-01T00:00:00.000Z"));
+        assert_eq!(
+            nanoseconds_to_iso("0").as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
         assert_eq!(nanoseconds_to_iso("99999999999999999999"), None);
         assert_eq!(nanoseconds_to_iso("123456789012345678901"), None);
         assert_eq!(nanoseconds_to_iso("12a"), None);
@@ -416,7 +421,9 @@ mod tests {
         request.status = PENDING.to_string();
         assert_eq!(
             progress_line(&request, now()),
-            Some(json!({ "requestId": Uuid::nil().to_string(), "status": "Pending", "stage": null }))
+            Some(
+                json!({ "requestId": Uuid::nil().to_string(), "status": "Pending", "stage": null })
+            )
         );
         request.status = "Completed".to_string();
         assert_eq!(progress_line(&request, now()), None);
@@ -442,9 +449,8 @@ mod tests {
 
     #[test]
     fn each_step_of_an_erasing_request_reads_as_the_page_says_it() {
-        let stage_of = |progress: Value| {
-            progress_line(&erasing(progress), now()).unwrap_or_default()
-        };
+        let stage_of =
+            |progress: Value| progress_line(&erasing(progress), now()).unwrap_or_default();
         assert_eq!(stage_of(json!(null))["stage"], "starting");
         assert_eq!(stage_of(json!("not progress"))["stage"], "starting");
         assert_eq!(

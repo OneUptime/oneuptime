@@ -968,8 +968,8 @@ async fn the_erasure_requests_page_is_told_how_far_each_open_request_has_got() -
     let project = seed_project(&pool, "", false).await?;
     let project_id = Uuid::parse_str(&project)?;
     let none = json!(null);
-    let queued = seed_erasure_request(&pool, project_id, ("Pending", 1), (none.clone(), 0, None))
-        .await?;
+    let queued =
+        seed_erasure_request(&pool, project_id, ("Pending", 1), (none.clone(), 0, None)).await?;
     // Reading the findings: the time of the last one read, never its id.
     let reading = seed_erasure_request(
         &pool,
@@ -1017,8 +1017,13 @@ async fn the_erasure_requests_page_is_told_how_far_each_open_request_has_got() -
         .execute(&pool)
         .await?;
     let other = seed_project(&pool, "", false).await?;
-    seed_erasure_request(&pool, Uuid::parse_str(&other)?, ("Pending", 1), (none, 0, None))
-        .await?;
+    seed_erasure_request(
+        &pool,
+        Uuid::parse_str(&other)?,
+        ("Pending", 1),
+        (none, 0, None),
+    )
+    .await?;
 
     let state = pg_state(&pool);
     let path = "/api/security-user-erasure-request/progress";
