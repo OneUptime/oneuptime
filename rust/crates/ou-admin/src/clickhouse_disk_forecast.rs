@@ -69,7 +69,8 @@ pub fn soonest_to_fill(
         else {
             continue;
         };
-        if !(days < CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS) {
+        // Not a number of days, or not within two weeks.
+        if days.is_nan() || days >= CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS {
             continue;
         }
         if soonest.as_ref().is_none_or(|soonest| days < soonest.days) {
