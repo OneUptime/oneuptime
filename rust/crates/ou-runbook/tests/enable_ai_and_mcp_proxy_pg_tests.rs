@@ -563,7 +563,9 @@ async fn an_mcp_server_saved_through_the_api_signs_in_with_its_own_token() -> Te
             .fetch_one(&pool)
             .await?;
     let stored = stored.ok_or("the headers are saved")?;
-    let value = stored["X-Api-Key"].as_str().ok_or("the header is kept by its name")?;
+    let value = stored["X-Api-Key"]
+        .as_str()
+        .ok_or("the header is kept by its name")?;
     assert!(!value.contains(&token), "{stored}");
     assert_eq!(decrypt(value, ENCRYPTION_SECRET)?, token);
     // A server whose headers were saved before they were kept encrypted signs in with them.

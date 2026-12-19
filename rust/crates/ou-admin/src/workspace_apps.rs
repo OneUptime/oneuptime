@@ -15,8 +15,9 @@
 //! fix, as the apps are optional and OneUptime works without them.
 //!
 //! The Node release read these from the server setup checklist's Slack and
-//! Microsoft Teams check, under its `server-setup` check. This release does
-//! not make that check yet, so the apps are a check of their own: their
+//! Microsoft Teams check, under its `server-setup` check. This release reads
+//! them on their own, as a check of their own, and its `server-setup` check
+//! (`crate::server_setup`) leaves that step to it, as Node's did: their
 //! findings, ids and words are Node's.
 
 use std::fmt::Debug;

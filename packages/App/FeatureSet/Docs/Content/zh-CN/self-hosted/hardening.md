@@ -287,7 +287,7 @@ OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务运行在
 当 OneUptime 的 nginx 入口终止 TLS 时（用于自定义域名状态页，或通过 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` 为你的安装地址提供 HTTPS），它默认使用 `TLSv1.2 TLSv1.3`，并将后量子混合 ML-KEM 密钥交换组置于经典 ECDHE 回退之前：
 
 - **默认混合组：** `X25519MLKEM768`、`SecP256r1MLKEM768` 和 `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM 与经典 X25519 / NIST P-256 / P-384 结合），对未通告混合组的客户端自动回退到 `X25519`、`prime256v1`、`secp384r1` 和 `secp521r1`。
-- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。
+- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **可观测性与验证：** 入口访问日志中的每条 HTTPS 记录都会写入 `tls_proto`、`tls_cipher` 和 `tls_group`（`$ssl_curve`），便于审计使用混合 ML-KEM 与经典 ECDHE 的流量占比。你也可以使用 OpenSSL 3.5+ 测试实时端点：
 
 ```bash
