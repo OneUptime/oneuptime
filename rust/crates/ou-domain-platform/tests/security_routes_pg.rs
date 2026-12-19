@@ -1232,7 +1232,13 @@ async fn the_blocklist_page_is_told_where_the_blocklist_is_enforced_and_what_eac
         .collect();
     assert_eq!(
         names,
-        ["Cloudflare", "AWS WAF (prod-alb)", "Edge firewall", "Microsoft Defender", "CrowdStrike Falcon"]
+        [
+            "Cloudflare",
+            "AWS WAF (prod-alb)",
+            "Edge firewall",
+            "Microsoft Defender",
+            "CrowdStrike Falcon"
+        ]
     );
     assert_eq!(
         destinations[0],
@@ -1266,7 +1272,12 @@ async fn the_blocklist_page_is_told_where_the_blocklist_is_enforced_and_what_eac
 
     // One who may not read the blocklist is refused in Node's words.
     let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
-    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.text()?);
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
     assert_eq!(
         refused.json()?["error"],
         "Reading where the blocklist is enforced takes a role that can read the blocklist."
