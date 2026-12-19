@@ -22,7 +22,8 @@
 //! `DataObservability:CollectStore`): [`collection`] claims, queues and
 //! collects, [`table_health`] reads the catalog, [`check_planner`] and
 //! [`check_sql`] build the checks, [`table_health_ingest`] and
-//! [`check_ingest`] write down what was found.
+//! [`check_ingest`] write down what was found - no new table past a project's free ones where
+//! watched tables are charged and it has no way to pay ([`watched_tables`]).
 //!
 //! And what the product's pages ask of its databases, over HTTP: [`store_routes`] serves the
 //! lists of [`stores`], the settings and changes of [`store_settings`], the [`overview`] and what
@@ -37,6 +38,7 @@ pub mod bi_refresh;
 pub mod bi_refresh_check;
 pub mod check_alerts;
 pub mod check_apply;
+pub mod check_from_sentence;
 pub mod check_ingest;
 pub mod check_manifest;
 pub mod check_planner;
@@ -78,6 +80,7 @@ pub mod table_reads;
 pub mod table_usage;
 pub mod table_usage_jobs;
 pub mod table_usage_matching;
+pub mod watched_tables;
 
 use crate::data_observability::metric_rows::MetricWriteError;
 

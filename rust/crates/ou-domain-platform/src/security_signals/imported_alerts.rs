@@ -8,8 +8,8 @@ use super::entities::{
 };
 use super::matched_events::{build_matched_event, MatchedEvents};
 use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
+use crate::security_entity_risk::score::{entity_risk_key, risk_points_for_severity, Observation};
 use ou_markdown::FeedMarkdown;
-use ou_security::entity_risk::{entity_risk_key, risk_points_for_severity, EntityRiskObservation};
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{Map, Value};
@@ -207,7 +207,7 @@ pub fn imported_alert_signal(
 pub fn imported_alert_risk(
     source: AlertSource<'_>,
     event: &NormalizedEvent,
-) -> Option<EntityRiskObservation> {
+) -> Option<Observation> {
     let points = risk_points_for_severity(&event.severity_name);
     if points <= 0 {
         return None;
@@ -215,7 +215,7 @@ pub fn imported_alert_risk(
     let (connection, product) = (source.connection_id, source.product_name);
     let rule = event.rule_name.trim();
     let named = if rule.is_empty() { product } else { rule };
-    Some(EntityRiskObservation {
+    Some(Observation {
         source_key: format!("connection:{connection}:{}", named.to_lowercase()),
         source: SOURCE_CONNECTED_PRODUCT.to_string(),
         source_name: if rule.is_empty() {
@@ -225,13 +225,14 @@ pub fn imported_alert_risk(
         },
         severity: event.severity_name.clone(),
         points,
-        seen_at_ms: event.time.timestamp_millis(),
+        seen_at: event.time,
         mitre_tactics: event.mitre_tactics.clone(),
         mitre_techniques: event.mitre_techniques.clone(),
         detection_rule_id: None,
         threat_intel_feed_id: None,
         security_event_connection_id: Some(connection.to_string()),
         firing_key: None,
+        former_firing_keys: Vec::new(),
     })
 }
 

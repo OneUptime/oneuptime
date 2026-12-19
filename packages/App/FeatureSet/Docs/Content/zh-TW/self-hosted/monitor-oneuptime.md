@@ -336,7 +336,7 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP 請求
 
@@ -539,6 +539,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 每個 `notification.*` 指標計算的內容，以及其屬性的值，請參閱 [通知傳遞指標](/docs/self-hosted/notification-delivery-metrics)。
 
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, the on-call policies that could not start and the maintenance events that could not move on time, the on-call shift reminders and calendar feeds, and not yet how long after their trigger or the time they were due they went out: `notification.time_to_send` and `notification.send.lag`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | 計數器 | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | 建立後會通知人員的事件、警示和片段 |
@@ -548,7 +550,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `notification.send.lag` | 直方圖 | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 稍後傳送的通知在到期後多久送達其提供者 |
 | `notification.delivery.count` | 計數器 | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 提供者接受的通知最終結果如何，依提供者的回報 |
 | `notification.delivery.duration` | 直方圖 | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 每則通知在提供者接受後多久結束 |
-| `oneuptime.on_call.policy_start.failure.count` | 計數器 | `1` | `on_call.page.role` | 新的事件、警示或片段要呼叫、卻無法啟動的待命策略，因此沒有任何人被呼叫 |
+| `oneuptime.on_call.policy_start.failure.count` | 計數器 | `1` | `on_call.page.role`, `notification.trigger.type` | 新的事件、警示或片段要呼叫、卻無法啟動的待命策略，因此沒有任何人被呼叫 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 計數器 | `1` | `notification.trigger.type` | 伺服器停止時，其規則、呼叫和管道仍在執行中的事件、警示和片段 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 計數器 | `1` | `scheduled_maintenance.state_change` | 無法準時開始或結束的維護事件；每一個都會再試一次 |
 | `oncall_shift_reminders` | 計數器 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 待命輪班提醒和變更通知，依結果區分 |
@@ -559,7 +561,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 人們開啟的頁面會透過即時更新追蹤它們顯示的記錄。
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -601,7 +603,7 @@ This release records the workflow runs and components, the runbook runs and step
 
 ### 登入、限制、計費與整合
 
-This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
+This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

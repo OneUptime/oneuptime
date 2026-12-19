@@ -375,11 +375,13 @@ pub async fn start_with_auth(
     // handed to the runbooks.
     let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
     // Code's tasks, as Code's routes start them: the second round the production checks start
-    // on their own for a regressed fix.
+    // on their own for a regressed fix, and the pull requests the insight scan opens on its own.
     let jobs_code_tasks = crate::features::code_tasks_for_jobs(
         composition,
         Arc::clone(&auth_resolver),
         &runbook_signing_key,
+        Arc::clone(&insight_scan_reads),
+        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
     );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
@@ -414,6 +416,13 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
+    // A collection adds no table past a project's free ones where watched tables are charged and
+    // it has no way to pay, and the daily count reads the same billing (`WatchedTableLimit`).
+    ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
+        &mut executors,
+        &deps,
+        crate::data_observability_desk::watched_table_billing(env, &composition.database),
+    );
     ou_domain_security::register_executors(&mut executors, &deps);
     // OneUptime AI's work on Data Security's issues, asked through the project's AI.
     ou_domain_platform::data_security::ai::executor::register_executors(
@@ -433,20 +442,33 @@ pub async fn start_with_auth(
                     &composition.database.service(),
                 )),
             )
+            // A merged one is followed to the deploy that shipped it, which goes on its case's
+            // timeline.
+            .with_deploys(Arc::new(crate::database::linked_fix_deploys(
+                env,
+                &composition.database.service(),
+                &composition.datastores,
+            )))
+            .with_service(composition.database.service())
             .with_realtime(composition.database.emitters().realtime),
         ),
     );
+    let transcripts_of_calls = crate::call_transcripts::call_transcripts(
+        &pool,
+        &composition.database.service(),
+        env,
+        Arc::clone(&ai_service),
+        Arc::new(composition.database.workspace_messaging()),
+    );
+    // A call a job deletes takes back through it what was posted of its transcript.
+    composition
+        .database
+        .set_call_transcripts(transcripts_of_calls.clone());
     register_wave4_executors(
         &mut executors,
         pool.clone(),
         env.clone(),
-        crate::call_transcripts::call_transcripts(
-            &pool,
-            &composition.database.service(),
-            env,
-            Arc::clone(&ai_service),
-            Arc::new(composition.database.workspace_messaging()),
-        ),
+        transcripts_of_calls,
     );
     // The projects' MCP servers, as OneUptime AI's runs and fixes reach them.
     let external_mcp =
@@ -457,6 +479,7 @@ pub async fn start_with_auth(
         server_products.clone(),
         format!("{}/dashboard", composition.config.base_url()),
         external_mcp.clone(),
+        Arc::clone(&jobs_code_tasks),
     );
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
@@ -487,6 +510,9 @@ pub async fn start_with_auth(
             // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
             // once an hour for each project, claimed in the cache.
             .with_telemetry_reads(Arc::clone(&insight_scan_reads))
+            // The pull requests the products' AI rules and AI Insights' fix switch open on
+            // their own, through Code.
+            .with_code_fixes(Arc::clone(&jobs_code_tasks))
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -551,6 +577,28 @@ pub async fn start_with_auth(
                 Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
             ),
         }),
+    );
+    // Pull requests are reviewed against production here, on the server: GitLab's, Forgejo's
+    // and Gitea's found by a poll (GitHub's are asked by its webhooks), and each review that is
+    // due read against what production does with the code and the data it changes.
+    crate::production_reviews::register_executors(
+        &mut executors,
+        &deps,
+        crate::production_reviews::ReviewJobs {
+            env,
+            datastores: &composition.datastores,
+            database: &composition.database,
+            llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            profiles: Arc::clone(&insight_scan_reads),
+            server_products: server_products.clone(),
+            dashboard_url: format!("{}/dashboard", composition.config.base_url()),
+            product_name: deps
+                .branding
+                .product_name()
+                .await
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "OneUptime".to_string()),
+        },
     );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
     // started on another host, in its conversation, as the connection's account.
@@ -1309,7 +1357,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
         let text = match &summary.skipped {
             Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
             None => format!(
-                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, pull requests opened {}, suppressed {}, dropped by the cap {}",
                 spec.name,
                 summary.projects_scanned,
                 if summary.stopped_early {
@@ -1321,6 +1369,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
                 summary.refreshed,
                 summary.routed,
                 summary.triages,
+                summary.fixes,
                 summary.suppressed,
                 summary.dropped_by_cap
             ),

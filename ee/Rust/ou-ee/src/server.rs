@@ -81,16 +81,18 @@ use crate::pg_license::{
     PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore,
 };
 use crate::pg_marketplace::{
-    build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
-    PgCloudMarketplaceState, PgMarketplaceStore,
+    build_pg_cloud_marketplace_api_router, PgCloudMarketplaceState, PgMarketplaceStore,
 };
 use crate::pg_scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
     PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
+use crate::session_length_change::register_session_length_hooks;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
+use crate::vercel_marketplace_sign_in::build_vercel_sign_in_router;
+use crate::watched_table_billing::register_watched_table_count;
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
 
@@ -582,6 +584,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         register_model_hooks_with_marketing(registry, Arc::clone(&self.license_marketing))?;
         register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))?;
         register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))?;
+        register_session_length_hooks(registry)?;
         register_scim_model_hooks(registry, Arc::clone(&self.scim_encryption_secret))
     }
 
@@ -780,28 +783,19 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     );
                     build_pg_billing_router(billing_state, auth.clone())
                 }
-                EnterpriseRouterKind::CloudMarketplaceApi => {
-                    let cache = context.datastores.cache.as_ref();
-                    let vercel = VercelProvider::from_env(
-                        context.datastores.postgres.clone(),
-                        context.env,
-                        Arc::new(Semaphore::from_backend(cache.map(Arc::as_ref))),
-                        match cache {
-                            Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
-                            None => Arc::new(LocalCacheBackend::new(64)),
-                        },
-                    )
-                    // A resource's status page is made as one made in the Dashboard is.
-                    .with_records(context.database.service());
-                    build_pg_cloud_marketplace_api_router(
-                        Arc::clone(&marketplace_state),
-                        auth.clone(),
-                    )
-                    .merge(build_vercel_marketplace_router(Arc::new(vercel)))
-                }
-                EnterpriseRouterKind::CloudMarketplaceIdentity => {
-                    build_pg_cloud_marketplace_identity_router(Arc::clone(&marketplace_state))
-                }
+                EnterpriseRouterKind::CloudMarketplaceApi => build_pg_cloud_marketplace_api_router(
+                    Arc::clone(&marketplace_state),
+                    auth.clone(),
+                )
+                .merge(build_vercel_marketplace_router(Arc::new(vercel_provider(
+                    context,
+                )))),
+                // Sign-in from Vercel finds or makes the account and the session as the
+                // identity routes do.
+                EnterpriseRouterKind::CloudMarketplaceIdentity => build_vercel_sign_in_router(
+                    Arc::new(vercel_provider(context)),
+                    context.identity.cloned(),
+                ),
             };
             out.push(EnterpriseRouter::mounted(spec.mount, spec.name, router));
         }
@@ -903,7 +897,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
     fn register_worker_jobs(
         &self,
         executors: &mut DomainExecutorRegistry,
-        _deps: &ExecutorDeps,
+        deps: &ExecutorDeps,
         env: &EnvSource,
         datastores: &Datastores,
     ) {
@@ -915,10 +909,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let audit_recorder = self.audit_recorder_for(datastores, Some(env));
         let governance_store = self.governance_store_for(datastores);
         let billing_provider = self.stripe_for(env, datastores);
+        let tables_provider = billing_provider.clone();
         let cache = datastores
             .cache
             .as_ref()
             .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let tables_cache = cache.clone();
         let lock = datastores
             .cache
             .as_ref()
@@ -950,6 +946,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .with_dashboard_url(dashboard_url),
         );
         register_enterprise_worker_jobs(executors, job_ctx);
+        // The daily count of Data Observability's watched tables, with their cost told to Stripe
+        // (`WatchedTableMeteredPlan.reportCost`): the community server's count, handed the report.
+        register_watched_table_count(executors, deps, env, tables_provider, tables_cache);
     }
 }
 
@@ -965,6 +964,22 @@ fn resolve_ee_auth(context: &EnterpriseContext<'_>) -> EeAuth {
             EeAuth::new(Arc::new(resolver))
         }
     }
+}
+
+/// What answers Vercel and the people it sends here: the server's records, with every table's
+/// hooks, make a resource's status page, and a project's members, as the Dashboard makes them.
+fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
+    let cache = context.datastores.cache.as_ref();
+    VercelProvider::from_env(
+        context.datastores.postgres.clone(),
+        context.env,
+        Arc::new(Semaphore::from_backend(cache.map(Arc::as_ref))),
+        match cache {
+            Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
+            None => Arc::new(LocalCacheBackend::new(64)),
+        },
+    )
+    .with_records(context.database.service())
 }
 
 fn public_url_from_env(env: &EnvSource) -> String {

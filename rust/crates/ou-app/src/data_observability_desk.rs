@@ -4,6 +4,8 @@
 //! (`ou_domain_platform::data_observability::database_agents`).
 
 use async_trait::async_trait;
+use ou_billing::{BillingService, BillingSettings, ProductType};
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
 use ou_domain_platform::data_observability::database_agents::{
@@ -12,7 +14,9 @@ use ou_domain_platform::data_observability::database_agents::{
 use ou_domain_platform::data_observability::metric_rows::{
     ClickHouseMetricRowsWriter, MetricCatalog,
 };
-use ou_domain_platform::data_observability::table_health_ingest::NoWatchedTableLimit;
+use ou_domain_platform::data_observability::watched_tables::{
+    PaysAsItGoes, WatchedTableBilling, WatchedTablePricing, WatchedTableRoomOf,
+};
 use ou_runbook::DatabaseAgentDataObservability;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -22,6 +26,36 @@ use uuid::Uuid;
 /// Why a report comes from no agent of the project.
 const NO_SUCH_AGENT: &str = "Data store not found.";
 
+/// What the install charges for Data Observability's watched tables (`WatchedTableLimit`):
+/// billing on (`BILLING_ENABLED`), their price named (`WATCHED_TABLE_STRIPE_PRICE_ID`, or on a
+/// test key the test one), their rates, and how a project's way to pay is read where billing is
+/// on - what the collections, the daily count and the watched tables' page all decide by.
+pub fn watched_table_billing(
+    env: &EnvSource,
+    database: &crate::database::AppDatabase,
+) -> WatchedTableBilling {
+    let billing_enabled = crate::billing_enabled(env);
+    let settings = BillingSettings::new(
+        billing_enabled,
+        env.get("BILLING_PRIVATE_KEY").unwrap_or_default(),
+        env.get("WATCHED_TABLE_STRIPE_PRICE_ID").unwrap_or_default(),
+    );
+    let mut warnings = Vec::new();
+    let pricing = WatchedTablePricing::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    WatchedTableBilling {
+        billing_enabled,
+        has_price: BillingService::new(settings, None)
+            .has_metered_plan_price_id(ProductType::WatchedTables),
+        pricing,
+        pays_as_it_goes: database
+            .payg_admission()
+            .map(|admission| admission as Arc<dyn PaysAsItGoes>),
+    }
+}
+
 /// The server's half of the conversation: the agent's work handed out of the project's
 /// stores, and its reports recorded as a worker's collection is.
 #[derive(Debug, Clone)]
@@ -29,15 +63,18 @@ pub struct DataObservabilityDesk {
     pool: PgPool,
     service: Arc<PgService>,
     writer: ClickHouseMetricRowsWriter,
+    watched_tables: WatchedTableRoomOf,
 }
 
 impl DataObservabilityDesk {
-    /// Answers on `pool`, writing through `service`, metric rows to `clickhouse`.
+    /// Answers on `pool`, writing through `service`, metric rows to `clickhouse`, adding new
+    /// tables as `watched_tables` lets a project add them.
     pub fn new(
         pool: PgPool,
         service: Arc<PgService>,
         clickhouse: ClickHouseClient,
         valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
+        watched_tables: WatchedTableBilling,
     ) -> Self {
         let writer = ClickHouseMetricRowsWriter::new(
             clickhouse,
@@ -48,6 +85,10 @@ impl DataObservabilityDesk {
             }),
         );
         Self {
+            watched_tables: WatchedTableRoomOf {
+                pool: pool.clone(),
+                billing: watched_tables,
+            },
             pool,
             service,
             writer,
@@ -59,7 +100,7 @@ impl DataObservabilityDesk {
             pool: &self.pool,
             service: &self.service,
             writer: &self.writer,
-            watched_tables: &NoWatchedTableLimit,
+            watched_tables: &self.watched_tables,
         }
     }
 }

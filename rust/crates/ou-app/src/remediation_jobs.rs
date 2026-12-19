@@ -11,6 +11,7 @@ use chrono::Utc;
 use ou_ai::adaptive_autonomy::{self, AutonomyServices};
 use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::{stranded, verifier, RemediationServices};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_ai::remediation::RUN_APPROVED_PLAN_JOB;
 use ou_ai::store::pg::PgAiStore;
@@ -42,13 +43,15 @@ static QUEUED_JOBS: [JobSpec; 1] = [JobSpec {
 const START_RESERVE_MS: u64 = 2 * 60 * 1000;
 
 /// Registers the jobs over OneUptime AI's fixes, which read and write through `deps`, on a
-/// server with the products `products` has on and its dashboard at `dashboard_url`.
+/// server with the products `products` has on and its dashboard at `dashboard_url`, asking in
+/// Code through `code`.
 pub fn register_executors(
     executors: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,
     products: ServerProducts,
     dashboard_url: String,
     external_mcp: ExternalMcpAccess,
+    code: Arc<CodeTaskApiState>,
 ) {
     executors.register_job(
         adaptive_autonomy::JOB_NAME,
@@ -61,6 +64,7 @@ pub fn register_executors(
         deps: deps.clone(),
         products,
         external_mcp,
+        code,
     };
     executors.register_job(
         stranded::JOB_NAME,
@@ -72,12 +76,24 @@ pub fn register_executors(
 }
 
 /// What the jobs read, write and post through.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Stores {
     deps: ExecutorDeps,
     products: ServerProducts,
     /// What a fix of changes through MCP servers is made and undone through.
     external_mcp: ExternalMcpAccess,
+    /// What a kubectl fix a GitOps controller puts back gets its lasting pull request through.
+    code: Arc<CodeTaskApiState>,
+}
+
+impl std::fmt::Debug for Stores {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stores")
+            .field("deps", &self.deps)
+            .field("products", &self.products)
+            .field("external_mcp", &self.external_mcp)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Stores {
@@ -96,6 +112,7 @@ impl Stores {
         .with_clickhouse(telemetry)
         .with_server_products(self.products.clone())
         .with_external_mcp(Some(self.external_mcp.clone()))
+        .with_code(Some(Arc::clone(&self.code)))
     }
 }
 

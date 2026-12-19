@@ -26,7 +26,11 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
-use ou_domain_core::openstack_notice_writer::{prepare_for_incident, IncidentOnAPart};
+use ou_domain_core::openstack_notice_writer::{
+    describe_series, prepare_for_incident_in, IncidentOnAPart,
+};
+use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesMatch};
+use ou_domain_core::openstack_reach::AlertContext;
 use ou_workers::monitor_resources::{
     configured_resources, device_id_for_monitor, linked_resources, series_resources,
     ResolvedResources, ResourceKind,
@@ -599,7 +603,7 @@ fn misc_data_props(
     template: &Map<String, Value>,
     extra_owner_user_ids: &[Uuid],
     extra_owner_team_ids: &[Uuid],
-    open_stack_notices: Option<Value>,
+    (open_stack_rules, open_stack_notices): (&ScopedRulesMatch, Option<Value>),
 ) -> Map<String, Value> {
     let mut misc = Map::new();
     let users = merge_owner_ids(owner_ids(template, "ownerUserIds"), extra_owner_user_ids);
@@ -624,7 +628,8 @@ fn misc_data_props(
                 Some(json!({"userId": user, "roleId": role}))
             })
             .collect();
-        if !member_roles.is_empty() || open_stack_notices.is_some() {
+        let has_rules = open_stack_rules.has_anything();
+        if !member_roles.is_empty() || open_stack_notices.is_some() || has_rules {
             let mut additions = Map::new();
             if let Some(name) = opening
                 .monitor
@@ -637,6 +642,10 @@ fn misc_data_props(
             if !member_roles.is_empty() {
                 additions.insert("memberRoles".to_string(), Value::Array(member_roles));
             }
+            // What the rules on an OpenStack project or domain it reaches add (`openStackRules`).
+            if has_rules {
+                additions.insert("openStackRules".to_string(), open_stack_rules.to_json());
+            }
             // Who is to be told of an incident on an OpenStack part (`openStackNotices`).
             if let Some(notices) = open_stack_notices {
                 additions.insert("openStackNotices".to_string(), notices);
@@ -646,6 +655,10 @@ fn misc_data_props(
                 Value::Object(additions),
             );
         }
+    } else if open_stack_rules.has_anything() {
+        // An alert's: what the rules on an OpenStack project or domain it reaches add.
+        let additions = json!({ "openStackRules": open_stack_rules.to_json() });
+        misc.insert("monitorCreateAdditions".to_string(), additions);
     }
     misc
 }
@@ -1314,6 +1327,35 @@ impl MonitorRecords {
                 .await?;
             data.insert(relation.to_string(), json!(usable));
         }
+        // What a part of an OpenStack cloud takes with it, and whose that is
+        // (`OpenStackAlertContext.describeSeries`), and what the rules on the projects and domains
+        // it reaches add (`OpenStackScopedRules`): their labels beside the criteria's, now, so a
+        // rule further along that matches on labels sees them; their owners once it exists.
+        let open_stack_cloud = about
+            .ids(ResourceKind::OpenStackCloud)
+            .first()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let open_stack_series = describe_series(
+            &self.pool,
+            project_id,
+            open_stack_cloud,
+            series_labels,
+            opening.resources.monitor_steps(),
+        )
+        .await;
+        let reached = open_stack_series
+            .as_ref()
+            .map(AlertContext::projects_reached)
+            .unwrap_or_default();
+        let open_stack_rules = openstack_scoped_rules::read(
+            &self.service,
+            &self.pool,
+            project_id,
+            open_stack_cloud,
+            &reached,
+        )
+        .await;
+        openstack_scoped_rules::add_labels(&mut data, &open_stack_rules);
         data.insert("isCreatedAutomatically".to_string(), json!(true));
         if let (RecordKind::Incident, Some(shown)) =
             (kind, template.get("showIncidentOnStatusPage"))
@@ -1333,20 +1375,18 @@ impl MonitorRecords {
         // (`OpenStackProjectNotices.prepareForIncident`): decided now, written down by the
         // incident's first steps.
         let open_stack_notices = if kind == RecordKind::Incident {
-            prepare_for_incident(
+            prepare_for_incident_in(
                 &self.service,
                 &self.pool,
                 &IncidentOnAPart {
                     project_id,
-                    cloud_id: about
-                        .ids(ResourceKind::OpenStackCloud)
-                        .first()
-                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    cloud_id: open_stack_cloud,
                     is_private: template.get("isPrivate") == Some(&Value::Bool(true)),
                     series_labels,
                     monitor_steps: opening.resources.monitor_steps(),
                     now: Utc::now(),
                 },
+                open_stack_series.as_ref(),
             )
             .await
         } else {
@@ -1358,7 +1398,7 @@ impl MonitorRecords {
             template,
             &extra_owner_users,
             &extra_owner_teams,
-            open_stack_notices,
+            (&open_stack_rules, open_stack_notices),
         );
         let created = self.create(kind.table(), data, misc).await?;
         let id = created
@@ -1742,8 +1782,21 @@ impl MonitorRecords {
                 .await;
             if scheduled.is_err() {
                 // A run that never started pages nobody: counted for OneUptime Health >
-                // Delivery and Admin Health (`OnCallPolicyStartFailures.report`).
+                // Delivery and Admin Health, and for whoever runs OneUptime
+                // (`OnCallPolicyStartFailures.report`): a policy a record holds pages as
+                // responders.
                 ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
+                ou_runtime::app_metrics::notification::count_policy_start_failure(
+                    false,
+                    Some(match kind {
+                        RecordKind::Incident => {
+                            ou_runtime::app_metrics::notification::TriggerType::Incident
+                        }
+                        RecordKind::Alert => {
+                            ou_runtime::app_metrics::notification::TriggerType::Alert
+                        }
+                    }),
+                );
             }
             scheduled?;
         }

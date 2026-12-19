@@ -30,6 +30,7 @@ use crate::record_entries::RecordFeeds;
 use crate::record_follow_up;
 use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use crate::service_references::check_create_for_table;
+use crate::subscriber_messages::StatusPageSubscriberMessagesRelay;
 use async_trait::async_trait;
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat,
@@ -2773,18 +2774,35 @@ async fn refuse_custom_field_rename(
             json!({ "_type": "NotEqual", "value": field_id }),
         ),
     ]);
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
     let clashes = ctx
         .service
-        .count_by(ctx.table, query, Some(1), &InteractionProps::root(), false)
+        .find_by(
+            ctx.table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
         .await?;
-    if clashes.count > 0 {
-        return Err(DbError::NameTaken {
-            message: CUSTOM_FIELD_NAME_TAKEN_REFUSAL.to_string(),
-            key_columns: vec!["projectId".to_string(), "name".to_string()],
-            constraint: None,
-        });
-    }
-    Ok(())
+    let Some(clash) = clashes.rows.first() else {
+        return Ok(());
+    };
+    // The field that has the name, where the caller may read it (`NameTakenBy.find`).
+    let holder = clash.get("_id").and_then(relation_id::read);
+    let taken_by = ctx
+        .service
+        .taken_by(ctx.table, holder.as_deref(), false, &update_by.props)
+        .await;
+    Err(DbError::NameTaken {
+        message: CUSTOM_FIELD_NAME_TAKEN_REFUSAL.to_string(),
+        key_columns: vec!["projectId".to_string(), "name".to_string()],
+        constraint: None,
+        taken_by: Some(Box::new(taken_by)),
+    })
 }
 
 /// `IncidentCustomField` hooks (`IncidentCustomFieldService`): generates a unique
@@ -5632,6 +5650,8 @@ pub struct StatusPageSubscriberHooks {
     billing_enabled: bool,
     /// The app's PostgreSQL, where the hooks write when a subscription was cancelled.
     postgres: Option<PgPool>,
+    /// What sends a new subscriber its confirmation or its welcome (`onCreateSuccess`).
+    messages: StatusPageSubscriberMessagesRelay,
 }
 
 /// What an update that turns a cancelled subscription back on is told when another subscription
@@ -5678,7 +5698,14 @@ impl StatusPageSubscriberHooks {
         Self {
             billing_enabled,
             postgres,
+            messages: StatusPageSubscriberMessagesRelay::default(),
         }
+    }
+
+    /// The same, a new subscriber's confirmation or welcome sent through `messages`.
+    pub fn with_messages(mut self, messages: StatusPageSubscriberMessagesRelay) -> Self {
+        self.messages = messages;
+        self
     }
 
     /// Node's `checkContactsNotTakenWhenSubscribedAgain`: an update that turns cancelled
@@ -6228,6 +6255,17 @@ impl ModelHooks for StatusPageSubscriberHooks {
                     .delete_by(ctx.table, DeleteBy::new(dq, root_no_hooks()))
                     .await;
             }
+        }
+        // `onCreateSuccess`: the new subscriber is sent its confirmation, or its welcome - not
+        // waited for, as Node's create did not wait for the mail and the posts to go out.
+        if let (Some(messages), Some(subscriber_id)) = (
+            self.messages.get(),
+            created.get("_id").and_then(ou_db_pg::relation_id::read),
+        ) {
+            let messages = Arc::clone(messages);
+            tokio::spawn(async move {
+                messages.subscriber_created(&subscriber_id).await;
+            });
         }
         Ok(created)
     }

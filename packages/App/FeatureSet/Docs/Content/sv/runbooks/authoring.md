@@ -74,7 +74,7 @@ Använd det för det som bara en människa kan kontrollera eller göra: "Bekräf
 
 ### JavaScript
 
-Ett stycke JavaScript som körs i en `isolated-vm`-sandlåda på en [runbook-agent](/docs/runbooks/agents), inte på OneUptime Worker: på en av dina egna, eller på en [global Runner](/docs/runbooks/agents#globala-runners) när steget inte väljer någon.
+Ett stycke JavaScript som körs i JavaScript-sandlådan på en [runbook-agent](/docs/runbooks/agents), inte på OneUptime Worker: på en av dina egna, eller på en [global Runner](/docs/runbooks/agents#globala-runners) när steget inte väljer någon.
 
 | Fält | Vad det gör | Standard |
 | --- | --- | --- |

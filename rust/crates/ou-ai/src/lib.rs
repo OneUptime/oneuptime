@@ -15,6 +15,9 @@
 //!   model is given, each a note saying what it was, and a field held to its length.
 //! - `external_mcp_tools`: an external MCP server's tools as its row keeps them, and whether
 //!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
+//! - `feature_flags`: OpenTelemetry `feature_flag.*` cohorts - each flag's variants of each
+//!   service compared from a window of telemetry (Node's `FeatureFlagCohortAnalyzer`), for the
+//!   MCP tool and AI Insights alike.
 //! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
 //!   the background jobs: a fix its run left undone is settled, saying why.
 //! - `adaptive_autonomy`: how much OneUptime AI may do without asking, as its record earns it: a
@@ -66,8 +69,10 @@ pub mod code_webhooks;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub(crate) mod evidence_for_viewer;
 pub mod external_mcp;
 pub mod external_mcp_tools;
+pub mod feature_flags;
 pub mod fix_rules;
 pub mod governance;
 pub mod hooks;
@@ -118,6 +123,7 @@ pub mod store;
 pub mod suspect_commits;
 pub mod telemetry;
 pub mod telemetry_ai;
+pub mod telemetry_read_scope;
 pub mod tokens;
 pub(crate) mod tool_frame;
 pub mod toolbox;
@@ -171,21 +177,23 @@ pub use governance::{
     ReadAudience, ToolOutputPage, ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE,
     AI_AUTO_RECHARGE_FAILED_MESSAGE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
     AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
-    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE, AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
-    AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
-    AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
-    AI_DATA_SECURITY_RECORD_DRAFT_FEATURE, AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
-    AI_DATA_SECURITY_STORE_OWNERS_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE,
-    AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE,
-    AI_INVESTIGATION_GRADING_FEATURE, AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE,
-    AI_REMEDIATION_EXECUTION_FEATURE, AI_REMEDIATION_PLANNING_FEATURE,
-    AI_SECURITY_CASE_TRIAGE_FEATURE, ALERT_AI_INVESTIGATION_LIMITS_LOCATION,
-    AUTONOMOUS_AI_FEATURES, AUTO_RECHARGE_FAILURE_BACKOFF_SECS,
-    CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES, DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES,
-    INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION, LEGACY_AUTONOMOUS_AI_FEATURES,
-    MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS, NO_PROGRESS_ROUNDS_BEFORE_NUDGE,
-    NO_PROGRESS_ROUNDS_BEFORE_STOP, PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME,
-    REPEATED_FAILURE_LIMIT, RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
+    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
+    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE,
+    AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
+    AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
+    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_INVESTIGATION_GRADING_FEATURE,
+    AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    AI_REMEDIATION_PLANNING_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
+    ALERT_AI_INVESTIGATION_LIMITS_LOCATION, AUTONOMOUS_AI_FEATURES,
+    AUTO_RECHARGE_FAILURE_BACKOFF_SECS, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
+    DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES, INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION,
+    LEGACY_AUTONOMOUS_AI_FEATURES, MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS,
+    NO_PROGRESS_ROUNDS_BEFORE_NUDGE, NO_PROGRESS_ROUNDS_BEFORE_STOP,
+    PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
+    RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
 pub use hooks::ProjectAiDailyLimitsHooks;
 pub use investigation::{
@@ -244,8 +252,8 @@ pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
     ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, OpenPullRequestCapDecision,
+    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
@@ -281,6 +289,7 @@ pub use telemetry::{
     TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
     MAX_GEN_AI_METRIC_MODEL_LENGTH,
 };
+pub use telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
 pub use toolbox::{
     build_all_tool_metadata, build_full_toolbox_definitions, enqueue_kubectl_job,
     enqueue_resource_command_job, test_resource_ai_access, AiToolMetadata, ClickHouseQueryClient,

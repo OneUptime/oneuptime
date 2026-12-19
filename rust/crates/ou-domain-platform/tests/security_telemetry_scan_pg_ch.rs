@@ -13,6 +13,9 @@ use ou_db_ch::{
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_telemetry_scan::scan_telemetry_for_security_events;
+use ou_domain_platform::threat_intel::indicator_rows::{
+    indicator_row, insert_indicator_rows, IndicatorRow,
+};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -499,6 +502,112 @@ async fn a_scan_of_the_network_is_an_event_and_a_probe_polling_its_devices_is_se
     read_again(&pool, source, cursor).await?;
     scan_telemetry_for_security_events(&deps, BUDGET).await?;
     assert_eq!(events_of(&ch, project).await?.len(), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn traffic_with_an_address_a_feed_knows_is_an_event_stamped_with_the_indicator() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut tables = TABLES.to_vec();
+    tables.push("ThreatIntelIndicatorItemV1");
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now().trunc_subsecs(3);
+    let cursor = now - Duration::minutes(7);
+    let at = now - Duration::minutes(5);
+    turn_on(&pool, project, "network-flows", cursor).await?;
+
+    // A feed knows one address and a range.
+    let written_at = now - Duration::hours(1);
+    let feed = Uuid::new_v4();
+    let indicators: Vec<Value> = [("198.51.100.66", 90), ("203.0.113.0/24", 70)]
+        .iter()
+        .map(|(value, confidence)| {
+            indicator_row(&IndicatorRow {
+                project_id: project,
+                feed_id: feed,
+                feed_name: "Known bad",
+                stix_id: "list",
+                indicator_type: "ipv4-addr",
+                indicator_value: value,
+                indicator_name: "",
+                confidence: *confidence,
+                labels: &[],
+                valid_from: written_at,
+                valid_until: written_at + Duration::days(2),
+                revoked: false,
+                version: u64::try_from(written_at.timestamp_millis()).unwrap_or_default(),
+                retention_date: written_at + Duration::days(3),
+                now: written_at,
+            })
+        })
+        .collect();
+    insert_indicator_rows(&ch, &indicators).await?;
+
+    let flow = |src: &'static str, dst: &'static str, port: u32, octets: u64| Flow {
+        src,
+        dst,
+        port,
+        protocol: 6,
+        octets,
+    };
+    store(
+        &ch,
+        "NetworkFlowV1",
+        &[
+            // Out to the address the feed knows, in from an address inside its range, and out to
+            // one nobody knows.
+            flow_row(project, &flow("10.0.0.8", "198.51.100.66", 443, 5000), at),
+            flow_row(project, &flow("203.0.113.200", "10.0.0.8", 22, 900), at),
+            flow_row(project, &flow("10.0.0.8", "192.0.2.10", 443, 700), at),
+        ],
+    )
+    .await?;
+
+    let summary = scan_telemetry_for_security_events(&deps(&pool, &ch), BUDGET).await?;
+    assert_eq!(
+        (summary.sources_failed, summary.events_found),
+        (0, 2),
+        "{summary:?}"
+    );
+    let events = events_of(&ch, project).await?;
+    let known: Vec<&Value> = events
+        .iter()
+        .filter(|event| signal_of(event) == "threat-intel-traffic")
+        .collect();
+    let mut seen: Vec<(&str, &str, &str, &str)> = known
+        .iter()
+        .map(|event| {
+            let attributes = &event["attributes"];
+            (
+                text(event, "message"),
+                attributes["oneuptime.threat_intel.address"]
+                    .as_str()
+                    .unwrap_or(""),
+                attributes["threat.indicator_value"].as_str().unwrap_or(""),
+                text(event, "severityName"),
+            )
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "Traffic from a known-bad address: 203.0.113.200 → 10.0.0.8:22 (900 B)",
+                "203.0.113.200",
+                "203.0.113.0/24",
+                "High"
+            ),
+            (
+                "Traffic to a known-bad address: 10.0.0.8 → 198.51.100.66:443 (4.9 KB)",
+                "198.51.100.66",
+                "198.51.100.66",
+                "High"
+            ),
+        ]
+    );
     Ok(())
 }
 

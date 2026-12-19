@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 すべてのプロジェクトの場合: `valkey.master.resources.limits.memory` を引き上げてから、キューがそれほど多くを抱えている理由を突き止めます: 遅れているワーカー、またはワーカーが保存するものを ClickHouse が拒否していることです。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定するか、`telemetry.projectQueueLimit` を引き上げます。その後 `helm upgrade` を実行します。
 :::
 
+### テレメトリバッファーがほぼ満杯
+
+テレメトリを受け取る OneUptime の各プロセスは、ClickHouse が保存するまで、テレメトリを自分のディスク上のバッファーに保持します。ClickHouse がテレメトリの到着より遅くしか保存できないと、バッファーは埋まっていきます: 85% に達するとプロセスはすべてのプロジェクトのテレメトリを拒否し、バッファーが再び 68% を下回るまで拒否を続けます。また半分まで埋まると、バッファーの半分以上を占めるプロジェクトのテレメトリを拒否します。送信元には後で再試行するよう伝えます。どちらの場合も、モニターはチェックを続けます。
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+まず ClickHouse を遅くしている原因を解消してください: 方法は [ClickHouse 挿入バックプレッシャー](#clickhouse-挿入バックプレッシャー) と [ClickHouseディスク](#clickhouseディスク) にあります。バッファーの大半を占めるプロジェクトの場合: その **取り込み予算** ページで予算を設定します。ClickHouse が追いつくまでバッファーにより多く保持させるには、`config.env` の `TELEMETRY_FANIN_MAX_PENDING_BYTES` を引き上げます: バッファーはディスク上でその 4 倍まで大きくなることがあります。その後 `npm start` を実行します。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+まず ClickHouse を遅くしている原因を解消してください: 方法は [ClickHouse 挿入バックプレッシャー](#clickhouse-挿入バックプレッシャー) と [ClickHouseディスク](#clickhouseディスク) にあります。バッファーの大半を占めるプロジェクトの場合: その **取り込み予算** ページで予算を設定します。app の各ポッドはそれぞれ自分のバッファーを持ちます: ClickHouse が追いつくまでバッファーにより多く保持させるには、`app.telemetryFanInMaxPendingBytes` を引き上げます。バッファーはポッドのディスク上でその 4 倍まで大きくなることがあります。その後 `helm upgrade` を実行します。
+:::
+
 ### 時刻のずれ
 
 OneUptime のアプリの時計と、データストアの時計がずれています。OneUptime は両方が書き込む時刻を比べるため、モニターやプローブが遅れている、またはオフラインのように見えることがあり、グラフからデータが抜けることがあります。時計がずれている場所ではどこでも、chrony や systemd-timesyncd で時刻同期をオンにしてください。

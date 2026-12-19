@@ -78,6 +78,14 @@ export interface GlobalRunnerSandboxReport {
   userReason?: GlobalRunnerStepUserReason | undefined;
   network: GlobalRunnerStepNetwork;
   networkReason?: GlobalRunnerStepNetworkReason | undefined;
+  /*
+   * The file descriptors the Runner's own process inherited without
+   * close-on-exec, which every process it starts inherits too. A step's
+   * process runs beside its standard streams alone, so while there is one no
+   * JavaScript step runs (#15699): Node's launcher closed them, and the Rust
+   * Runner cannot without unsafe code, so it says so instead.
+   */
+  inheritedDescriptors?: Array<number> | undefined;
 }
 
 function isOneOf<T extends string>(
@@ -124,6 +132,20 @@ export function parseGlobalRunnerSandboxReport(
 
   const report: GlobalRunnerSandboxReport = { user, network };
 
+  const inherited: unknown = values["inheritedDescriptors"];
+
+  if (Array.isArray(inherited)) {
+    const descriptors: Array<number> = inherited.filter(
+      (descriptor: unknown): descriptor is number => {
+        return Number.isInteger(descriptor) && (descriptor as number) > 2;
+      },
+    );
+
+    if (descriptors.length > 0) {
+      report.inheritedDescriptors = descriptors;
+    }
+  }
+
   if (user === GlobalRunnerStepUser.RunnerUser) {
     report.userReason = isOneOf(GlobalRunnerStepUserReason, userReason)
       ? userReason
@@ -156,6 +178,11 @@ export enum GlobalRunnerSandboxShortfall {
   SharedNetworkCheckFailed = "shared-network-check-failed",
   // Both, for the one reason: a Runner run from its sources, not its image.
   NotInstalled = "not-installed",
+  /*
+   * No JavaScript step runs at all: the Runner holds descriptors it inherited
+   * without close-on-exec (#15699). Said first.
+   */
+  InheritedDescriptors = "inherited-descriptors",
 }
 
 /*
@@ -174,6 +201,11 @@ export function getGlobalRunnerSandboxShortfalls(
     report.user === GlobalRunnerStepUser.RunnerUser;
   const isNetworkShared: boolean =
     report.network === GlobalRunnerStepNetwork.Shared;
+  // What keeps every step from running, before what a step would get.
+  const blocked: Array<GlobalRunnerSandboxShortfall> =
+    report.inheritedDescriptors && report.inheritedDescriptors.length > 0
+      ? [GlobalRunnerSandboxShortfall.InheritedDescriptors]
+      : [];
 
   if (
     isOwnUserMissing &&
@@ -181,10 +213,10 @@ export function getGlobalRunnerSandboxShortfalls(
     report.userReason === GlobalRunnerStepUserReason.NotInstalled &&
     report.networkReason === GlobalRunnerStepNetworkReason.NotInstalled
   ) {
-    return [GlobalRunnerSandboxShortfall.NotInstalled];
+    return [...blocked, GlobalRunnerSandboxShortfall.NotInstalled];
   }
 
-  const shortfalls: Array<GlobalRunnerSandboxShortfall> = [];
+  const shortfalls: Array<GlobalRunnerSandboxShortfall> = [...blocked];
 
   if (isOwnUserMissing) {
     switch (report.userReason) {

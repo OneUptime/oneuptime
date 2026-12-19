@@ -19,11 +19,11 @@ use uuid::Uuid;
 use crate::support::{Entry, TestResult, World};
 
 /// How the agent answers a command: what it exits with, and what it prints.
-type Answers = HashMap<&'static str, (i32, &'static str)>;
+pub(crate) type Answers = HashMap<&'static str, (i32, &'static str)>;
 
 /// A cluster and its AI agent, taking commands while it is kept.
-struct Cluster {
-    id: Uuid,
+pub(crate) struct Cluster {
+    pub(crate) id: Uuid,
     agent_id: Uuid,
     ran: Arc<Mutex<Vec<String>>>,
     /// Its one deployment, "checkout", which Argo CD declares with two replicas.
@@ -40,7 +40,7 @@ impl Drop for Cluster {
 impl Cluster {
     /// The cluster "prod" of `world`, whose fixes run in `mode`, and its agent, which answers
     /// each command with `answers`, else that it did it.
-    async fn new(world: &World, mode: &str, answers: Answers) -> TestResult<Self> {
+    pub(crate) async fn new(world: &World, mode: &str, answers: Answers) -> TestResult<Self> {
         let id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "KubernetesCluster" (version, "projectId", name, slug,
                    "clusterIdentifier", "aiRemediationMode")
@@ -87,16 +87,16 @@ impl Cluster {
     }
 
     /// Argo CD applies git again: the deployment has the two replicas it declares.
-    fn sync(&self) {
+    pub(crate) fn sync(&self) {
         self.deployment.lock()["spec"]["replicas"] = json!(2);
     }
 
     /// The changes the agent made, the first first.
-    fn ran(&self) -> Vec<String> {
+    pub(crate) fn ran(&self) -> Vec<String> {
         self.ran.lock().clone()
     }
 
-    fn command(&self, sequence: i64, command: &str, undo: Option<&str>) -> Value {
+    pub(crate) fn command(&self, sequence: i64, command: &str, undo: Option<&str>) -> Value {
         json!({
             "sequence": sequence,
             "stepType": "Kubectl",
@@ -177,13 +177,13 @@ async fn work(
 }
 
 const RESTART: &str = "kubectl rollout restart deployment/checkout -n shop";
-const SCALE: &str = "kubectl scale deployment/checkout --replicas=4 -n shop";
-const SCALE_BACK: &str = "kubectl scale deployment/checkout --replicas=2 -n shop";
+pub(crate) const SCALE: &str = "kubectl scale deployment/checkout --replicas=4 -n shop";
+pub(crate) const SCALE_BACK: &str = "kubectl scale deployment/checkout --replicas=2 -n shop";
 const UNDO_RESTART: &str = "kubectl rollout undo deployment/checkout -n shop";
 
 /// The fix of the incident with `commands`, as the OneUptime AI run that composed it proposed
 /// it and a person approved it a moment ago.
-async fn approved(world: &World, commands: &[Value]) -> TestResult<Uuid> {
+pub(crate) async fn approved(world: &World, commands: &[Value]) -> TestResult<Uuid> {
     Ok(sqlx::query_scalar(
         r#"WITH run AS (
                INSERT INTO "AIRun" (version, "projectId", "runType", status, "attemptCount",

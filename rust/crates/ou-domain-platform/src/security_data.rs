@@ -603,7 +603,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route("/security-case/overview", post(security_case_overview))
         .route(
             "/security-case/entity-activity",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_entity_activity::post_entity_activity),
         )
         .route(
             "/security-case/connections",
@@ -623,7 +623,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case/incident-security",
-            refusing(MethodFilter::POST, &INCIDENT_SECURITY),
+            post(crate::security_incident_security::post_incident_security),
         )
         .route(
             "/security-case/setup/{action}",
@@ -687,6 +687,15 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-case/{caseId}/exposure-assessment/held-for",
             post(crate::data_security::exposure::routes::data_held_for),
         )
+        // OneUptime AI writes it up when a person asks, and a person writes a part themselves.
+        .route(
+            "/security-case/{caseId}/exposure-assessment/draft",
+            post(crate::data_security::exposure::routes::draft_exposure),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/edit",
+            post(crate::data_security::exposure::routes::edit_exposure),
+        )
         .route(
             "/security-case/{caseId}/exposure-assessment/{action}",
             refusing_actions(MethodFilter::POST, &EXPOSURE_ASSESSMENT_ACTIONS),
@@ -731,11 +740,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(playbook_run_block_campaign),
         )
         // -- SecurityWatchlistAPI --
-        .merge(refusing_each(
-            "/security-watchlist",
-            MethodFilter::POST,
-            &SECURITY_WATCHLIST_ACTIONS,
-        ))
+        .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
         .route(
             "/security-event/attack-campaigns",
@@ -805,7 +810,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-user-erasure-request/progress",
-            refusing(MethodFilter::POST, &ERASURE_PROGRESS),
+            post(crate::security_user_erasure_progress::post_progress),
         )
         // -- SecurityBlocklistFeedAPI (unauthenticated firewall routes + secret rotation) --
         .route("/blocklist-feed", any(blocklist_feed_fallback))
@@ -826,7 +831,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-observability/checks/suggest",
-            refusing(MethodFilter::POST, &DO_OPERATE),
+            post(crate::data_observability::check_from_sentence::post_check_suggest),
         )
         .route(
             "/data-observability/checks/apply",
@@ -834,10 +839,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .merge(crate::data_observability::bi::routes::routes())
         .merge(crate::data_observability::lineage::routes::routes())
-        .route(
-            "/data-observability/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
-        )
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
         .route(
@@ -3644,11 +3645,13 @@ static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
 /// `SecurityCaseAPI`'s reads of the events around a case or a resource:
 /// `/entity-activity`, `/connections`, `/connections/telemetry`,
 /// `/resource-security` and `/resource-security-scope`.
-static READING_SECURITY_EVENTS: Unserved =
+pub(crate) static READING_SECURITY_EVENTS: Unserved =
     Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
 
-/// `SecurityCaseAPI`'s `/incident-security`.
-static INCIDENT_SECURITY: Unserved = Unserved::thrown(
+/// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
+/// ([`crate::security_incident_security`]); only a server without the database to read it from
+/// answers that it does not serve it.
+pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Member,
@@ -3742,51 +3745,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     (
         "matches",
         Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-];
-
-/// `SecurityWatchlistAPI`'s routes. Who reads a list's readers need not be
-/// signed in to a session: that route has no sign-in middleware.
-static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "import",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreate(
-                    "SecurityWatchlistItem",
-                    "Importing values takes a role that can add values to watchlists.",
-                ),
-            ],
-            "Importing values into a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "readers",
-        Unserved::thrown(
-            &[Check::ProductOn(ProductKey::SecurityEvents), Check::Member],
-            "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "read-now",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Table("SecurityWatchlist"),
-                        DatabaseRequestType::Update,
-                    ),
-                    "Reading a list from its address takes a role that can edit watchlists.",
-                ),
-            ],
-            "Reading a list from its address is not served by this OneUptime server yet.",
-        ),
     ),
 ];
 
@@ -4003,20 +3961,6 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
     "Finding your trusted proxies is not served by this OneUptime server yet.",
 );
 
-/// `SecurityUserErasureRequestAPI`'s `/progress`.
-static ERASURE_PROGRESS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityUserErasureRequest",
-            "Reading how far an erasure has got takes a role that can read Erasure Requests.",
-        ),
-    ],
-    "Reading how far an erasure has got is not served by this OneUptime server yet.",
-);
-
 // ---- Data Observability ----------------------------------------------------
 
 /// What Data Observability's routes are refused with here.
@@ -4136,9 +4080,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
-
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
@@ -4208,7 +4149,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4271,14 +4212,7 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
-    ("compliance", DS_READ),
-    ("resource-scope", DS_READ),
-    ("resource-compliance", DS_READ),
-    ("ai-input", DS_READ),
-    ("audit-evidence", DS_READ_ISSUES),
-    ("issue-groups", DS_READ_ISSUES),
-];
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 1] = [("audit-evidence", DS_READ_ISSUES)];
 
 /// `/data-security/audit-evidence/:action`.
 static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =
@@ -4418,12 +4352,8 @@ pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
 );
 
 /// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
-/// `people` and `held-for` are, on paths of their own).
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 3] = [
-    ("draft", DS_ASSESS_EXPOSURE),
-    ("edit", DS_ASSESS_EXPOSURE),
-    ("read-logs", DS_ASSESS_EXPOSURE),
-];
+/// `people`, `held-for`, `draft` and `edit` are, on paths of their own).
+static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_ASSESS_EXPOSURE)];
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.

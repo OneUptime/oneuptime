@@ -62,6 +62,7 @@ pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod openstack_notice_deliveries;
+pub mod openstack_scoped_rules;
 pub mod owner_feeds;
 pub mod owner_picks;
 pub mod private_user_invitations;
@@ -100,6 +101,7 @@ pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
 pub mod status_page_lists;
+pub mod subscriber_messages;
 pub mod subscriber_templates;
 pub mod team_compliance;
 pub mod team_owned_rules;
@@ -123,6 +125,7 @@ pub use private_user_invitations::{
     PrivateUserInvitationsRelay, PrivateUserResource,
 };
 use std::sync::Arc;
+pub use subscriber_messages::{StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay};
 
 /// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
 /// and base-class hooks).
@@ -428,10 +431,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPageSubscriber",
-            Arc::new(resource_defaults::StatusPageSubscriberHooks::new(
-                deps.billing_enabled,
-                deps.postgres.clone(),
-            )),
+            Arc::new(
+                resource_defaults::StatusPageSubscriberHooks::new(
+                    deps.billing_enabled,
+                    deps.postgres.clone(),
+                )
+                .with_messages(deps.status_page_subscriber_messages.clone()),
+            ),
         ),
         (
             "IncidentCustomField",
