@@ -71,7 +71,7 @@ pub mod stores;
 pub mod twilio_callbacks;
 pub mod user_routes;
 mod whatsapp_admin;
-pub mod workspace_handlers;
+mod workspace_handlers;
 
 pub use admin_email::{
     AuthResolverSessions, PgUserEmails, RequestSession, RequestSessions, UserEmails,
@@ -119,6 +119,7 @@ pub use stores::{
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
+pub use workspace_handlers::CHAT_AI_NOT_AVAILABLE;
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
