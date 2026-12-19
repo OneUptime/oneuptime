@@ -148,10 +148,11 @@ spec:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
       {{- $sysctlTuning := and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
       {{- /*
-        The certificate sidecar connects until PostgreSQL answers, with its
-        status server up meanwhile (Nginx/Utils/PostgresConnection.ts). An
-        image older than 18.5.0 exits instead, and waits for PostgreSQL in an
-        init container (oneuptime.postgres.runtimeWaitInitContainer).
+        The certificate sidecar, oneuptime-ingress, connects until
+        PostgreSQL answers, with its status server up meanwhile
+        (connect_until_connected, rust/crates/ou-ingress/src/from_database.rs).
+        An image older than 18.5.0 exits instead, and waits for PostgreSQL in
+        an init container (oneuptime.postgres.runtimeWaitInitContainer).
       */}}
       {{- $postgresWait := include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "nginx" "Own" $.Values.nginx.containerSecurityContext) }}
       {{- if or $sysctlTuning $postgresWait }}

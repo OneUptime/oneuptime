@@ -4519,18 +4519,87 @@ static MATTERMOST_DEFAULT_TEAM: Unserved = Unserved::sent(
 /// `/account-suggestion` and `/sign-in-link`.
 static MATTERMOST_OF_A_MEMBER: Unserved = Unserved::sent(&[Check::Member], MATTERMOST_NOT_SERVED);
 
-/// `/mattermost/channels/test` (`TestSendAccess.assertMaySendTest`:
-/// member, writable credential, `WorkspaceNotificationRule` Growth plan,
-/// create permission).
-static MATTERMOST_TEST_SEND: Unserved = Unserved::sent(
-    &[
-        Check::Member,
-        Check::CanWrite,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
-    ],
-    MATTERMOST_NOT_SERVED,
-);
+/// What a test send asks of its caller (`TestSendAccess.assertMaySendTest`
+/// of a `WorkspaceNotificationRule`): a member, a writable credential, the
+/// rule's Growth plan and its create permission.
+const TEST_SEND_CHECKS: &[Check] = &[
+    Check::Member,
+    Check::CanWrite,
+    Check::OnPlan(PlanType::Growth),
+    Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
+];
+
+/// `/mattermost/channels/test`.
+static MATTERMOST_TEST_SEND: Unserved = Unserved::sent(TEST_SEND_CHECKS, MATTERMOST_NOT_SERVED);
+
+/// `SlackAPI.CONNECT_PERMISSION_MESSAGE`.
+const SLACK_CONNECT_REFUSED: &str = "You do not have permission to connect this project to Slack.";
+
+/// What `PUT /slack/channel-cache` refuses a caller who may not manage the
+/// connection with.
+const SLACK_CHANNEL_CACHE_REFUSED: &str =
+    "You do not have permission to edit this project's Slack channels.";
+
+/// What `PUT /slack/default-workspace` refuses a caller who may not manage
+/// the connection with.
+const SLACK_DEFAULT_WORKSPACE_REFUSED: &str =
+    "You do not have permission to change this project's Slack settings.";
+
+/// `MicrosoftTeamsAPI.CONNECT_PERMISSION_MESSAGE`.
+const TEAMS_CONNECT_REFUSED: &str =
+    "You do not have permission to connect this project to Microsoft Teams.";
+
+/// `MatrixAPI`'s `CONNECT_PERMISSION_MESSAGE`.
+const MATRIX_CONNECT_REFUSED: &str =
+    "You do not have permission to connect this project to Matrix. Ask a Project Admin to connect it.";
+
+/// What the Slack, Microsoft Teams and Matrix routes ask of their caller
+/// before their work, as Node's routes asked it (each answers what it
+/// refuses itself, `Response.sendErrorResponse`). Their refusals are the
+/// only answers these give: a caller who passes goes on to the route.
+mod workspace_callers {
+    use super::*;
+
+    /// `CommonAPI.assertAuthenticatedProjectMember`: a person of the
+    /// project. Signing in with Slack or Microsoft Teams, and the reads of
+    /// the project's workspaces, teams, channels and chats.
+    pub(super) static MEMBER: Unserved = Unserved::sent(&[Check::Member], "");
+
+    /// A member who may manage the project's workspace connections
+    /// (`WorkspaceOAuthState.MANAGE_CONNECTION_PERMISSIONS`), refused in
+    /// the words of the route.
+    macro_rules! managing {
+        ($refusal:expr) => {
+            Unserved::sent(
+                &[
+                    Check::Member,
+                    Check::Permitted(Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS), $refusal),
+                ],
+                "",
+            )
+        };
+    }
+
+    /// `GET /slack/install-url`.
+    pub(super) static SLACK_INSTALL: Unserved = managing!(SLACK_CONNECT_REFUSED);
+
+    /// `PUT /slack/channel-cache`.
+    pub(super) static SLACK_CHANNEL_CACHE: Unserved = managing!(SLACK_CHANNEL_CACHE_REFUSED);
+
+    /// `PUT /slack/default-workspace`.
+    pub(super) static SLACK_DEFAULT_WORKSPACE: Unserved =
+        managing!(SLACK_DEFAULT_WORKSPACE_REFUSED);
+
+    /// `GET /microsoft-teams/admin-consent`.
+    pub(super) static TEAMS_ADMIN_CONSENT: Unserved = managing!(TEAMS_CONNECT_REFUSED);
+
+    /// `POST /matrix/test` and `POST /matrix/connect`.
+    pub(super) static MATRIX_CONNECTING: Unserved = managing!(MATRIX_CONNECT_REFUSED);
+
+    /// `POST /slack/channels/test`, `/microsoft-teams/channels/test` and
+    /// `/microsoft-teams/chats/test`.
+    pub(super) static TEST_SEND: Unserved = Unserved::sent(TEST_SEND_CHECKS, "");
+}
 
 /// What a press of a Mattermost button, or a form it opened, is answered with when its context
 /// is not one OneUptime signed (`MattermostActions.UNVERIFIED_PRESS_MESSAGE`).
@@ -4900,6 +4969,9 @@ async fn slack_install_url(
     headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(refused) = workspace_callers::SLACK_INSTALL.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -4953,6 +5025,9 @@ async fn slack_sign_in_url(
     headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5302,6 +5377,9 @@ async fn slack_list_workspaces(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5345,6 +5423,11 @@ async fn slack_set_default_workspace(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
+    if let Some(refused) =
+        workspace_callers::SLACK_DEFAULT_WORKSPACE.refuse_caller(&headers, &Value::Null)
+    {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5377,6 +5460,9 @@ async fn slack_list_channels(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5442,6 +5528,11 @@ async fn slack_list_channels(
 }
 
 async fn slack_clear_channel_cache(headers: RequestHeaders) -> Response {
+    if let Some(refused) =
+        workspace_callers::SLACK_CHANNEL_CACHE.refuse_caller(&headers, &Value::Null)
+    {
+        return refused;
+    }
     if let Err(resp) = extract_project_and_user_from_headers(&headers) {
         return resp;
     }
@@ -5453,6 +5544,9 @@ async fn slack_test_channel(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
+    if let Some(refused) = workspace_callers::TEST_SEND.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5549,6 +5643,11 @@ async fn teams_admin_consent_url(
     headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(refused) =
+        workspace_callers::TEAMS_ADMIN_CONSENT.refuse_caller(&headers, &Value::Null)
+    {
+        return refused;
+    }
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5703,6 +5802,9 @@ async fn teams_sign_in_url(
     headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5899,6 +6001,9 @@ async fn teams_list_teams(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -5926,6 +6031,9 @@ async fn teams_refresh_teams(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -6008,6 +6116,9 @@ async fn teams_list_channels(
     headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -6057,6 +6168,9 @@ async fn teams_list_chats(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -6085,6 +6199,9 @@ async fn teams_test_channel(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
+    if let Some(refused) = workspace_callers::TEST_SEND.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -6148,6 +6265,11 @@ async fn teams_test_channel(
 // ---------- Matrix Connect / Test / Sign-in / Appservice ----------
 
 async fn matrix_test_connection(headers: RequestHeaders, body: Bytes) -> Response {
+    if let Some(refused) =
+        workspace_callers::MATRIX_CONNECTING.refuse_caller(&headers, &Value::Null)
+    {
+        return refused;
+    }
     if let Err(resp) = extract_project_and_user_from_headers(&headers) {
         return resp;
     }
@@ -6197,6 +6319,11 @@ async fn matrix_connect(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
+    if let Some(refused) =
+        workspace_callers::MATRIX_CONNECTING.refuse_caller(&headers, &Value::Null)
+    {
+        return refused;
+    }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,
@@ -6285,6 +6412,9 @@ async fn matrix_sign_in_link(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
         Err(resp) => return resp,

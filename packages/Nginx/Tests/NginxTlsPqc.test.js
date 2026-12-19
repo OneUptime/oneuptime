@@ -9,7 +9,8 @@
  *    ssl_ecdh_curve so every HTTPS server block inherits them.
  *  - envsubst-on-templates.sh normalizes NGINX_SSL_PROTOCOLS and
  *    NGINX_SSL_ECDH_CURVE and falls back safely on deprecated or malformed
- *    inputs.
+ *    inputs, and leaves out the groups the OpenSSL its nginx links does not
+ *    know (#13985), which a stand-in nginx on PATH (StubNginx.js) stands for.
  *  - docker-compose.base.yml and HelmChart/Public/oneuptime pass both settings
  *    through with safe defaults.
  *  - When a modern nginx binary (with OpenSSL 3.5+) is available (such as in
@@ -50,6 +51,12 @@ const {
   nginxSkipReason,
 } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
+const {
+  pathWith,
+  pathWithoutNginx,
+  scriptPath,
+  stubNginx,
+} = require("./StubNginx");
 
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 const SCRIPT_PATH = path.join(NGINX_DIRECTORY, "envsubst-on-templates.sh");
@@ -81,7 +88,12 @@ const nodeSupportsMlKem = (() => {
   }
 })();
 
-function renderWithRealScript(extraEnv = {}) {
+/*
+ * The real script over the template. `nginxPath` is the PATH it runs with,
+ * where it finds the nginx it asks whether it takes NGINX_SSL_ECDH_CURVE: by
+ * default one that takes every list, as the image's takes the default.
+ */
+function renderWithRealScript(extraEnv = {}, nginxPath = scriptPath()) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-pqc-"));
 
   try {
@@ -96,7 +108,7 @@ function renderWithRealScript(extraEnv = {}) {
     );
 
     const env = {
-      PATH: process.env.PATH,
+      PATH: nginxPath,
       NGINX_ENVSUBST_TEMPLATE_DIR: templateDir,
       NGINX_ENVSUBST_OUTPUT_DIR: outputDir,
       HOST: "oneuptime.example.com",
@@ -261,6 +273,222 @@ test(
         DEFAULT_NGINX_SSL_ECDH_CURVE,
       );
     }
+  },
+);
+
+/*
+ * OpenSSL refuses a whole group list for one group it does not know, and
+ * nginx then does not start (#13985): the default list's ML-KEM groups on an
+ * OpenSSL before 3.5, such as Iron Bank's nginx-alpine's, or a typo in an
+ * operator's list. envsubst-on-templates.sh asks the nginx in the image
+ * first, with `nginx -t` on a config of its own, and keeps the groups it
+ * takes. Here a stand-in nginx on PATH (StubNginx.js) knows the groups an
+ * OpenSSL 3.0 knows, and refuses a list with any other.
+ */
+const OPENSSL_3_0_GROUPS = [
+  "X25519",
+  "X448",
+  "prime256v1",
+  "secp384r1",
+  "secp521r1",
+  "P-256",
+  "P-384",
+  "P-521",
+  "ffdhe2048",
+  "ffdhe3072",
+];
+const ML_KEM_GROUPS = [
+  "X25519MLKEM768",
+  "SecP256r1MLKEM768",
+  "SecP384r1MLKEM1024",
+];
+
+// The script's render, with `nginx` (a StubNginx.js stand-in, or a PATH) as the nginx it asks.
+function renderAskingNginx(nginx, extraEnv = {}) {
+  return renderWithRealScript(
+    extraEnv,
+    typeof nginx === "string" ? nginx : pathWith(nginx.directory),
+  );
+}
+
+// What a stand-in nginx was asked: [{ args, config }].
+function callsOf(nginx) {
+  return fs
+    .readFileSync(nginx.log, "utf8")
+    .split("----\n")
+    .filter(Boolean)
+    .map((call) => {
+      const [first, ...rest] = call.split("\n");
+
+      return { args: first.replace(/^args: /, ""), config: rest.join("\n") };
+    });
+}
+
+function curveOf(rendered) {
+  return getDirectives(rendered, "ssl_ecdh_curve");
+}
+
+test(
+  "envsubst-on-templates.sh leaves out the default list's ML-KEM groups where nginx's OpenSSL does not know them, keeps the rest in order, and says which",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    const nginx = stubNginx({ knownGroups: OPENSSL_3_0_GROUPS });
+
+    try {
+      const { rendered, stderr } = renderAskingNginx(nginx);
+
+      assert.deepEqual(curveOf(rendered), [
+        "ssl_ecdh_curve X25519:prime256v1:secp384r1:secp521r1;",
+      ]);
+      assert.equal(
+        stderr.trim(),
+        `envsubst-on-templates.sh: WARNING: NGINX_SSL_ECDH_CURVE is "${DEFAULT_NGINX_SSL_ECDH_CURVE}", and the OpenSSL this nginx links does not know ${ML_KEM_GROUPS.join(", ")}, so the ingress leaves them out and offers "X25519:prime256v1:secp384r1:secp521r1".`,
+      );
+    } finally {
+      fs.rmSync(nginx.directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "envsubst-on-templates.sh leaves out a group of the operator's own that nginx does not know, such as a typo, and says it",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    const nginx = stubNginx({ knownGroups: OPENSSL_3_0_GROUPS });
+
+    try {
+      const { rendered, stderr } = renderAskingNginx(nginx, {
+        NGINX_SSL_ECDH_CURVE: "X25519:prime256v:secp384r1",
+      });
+
+      assert.deepEqual(curveOf(rendered), ["ssl_ecdh_curve X25519:secp384r1;"]);
+      assert.match(
+        stderr,
+        /WARNING: NGINX_SSL_ECDH_CURVE is "X25519:prime256v:secp384r1", and the OpenSSL this nginx links does not know prime256v, so the ingress leaves it out and offers "X25519:secp384r1"\./,
+      );
+    } finally {
+      fs.rmSync(nginx.directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "envsubst-on-templates.sh offers auto, OpenSSL's own choice, when nginx knows none of the list's groups",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    const nginx = stubNginx({ knownGroups: OPENSSL_3_0_GROUPS });
+
+    try {
+      const { rendered, stderr } = renderAskingNginx(nginx, {
+        NGINX_SSL_ECDH_CURVE: ML_KEM_GROUPS.join(":"),
+      });
+
+      assert.deepEqual(curveOf(rendered), ["ssl_ecdh_curve auto;"]);
+      assert.match(
+        stderr,
+        /WARNING: NGINX_SSL_ECDH_CURVE is "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024", and the OpenSSL this nginx links knows none of its groups, so the ingress offers "auto", OpenSSL's own choice\./,
+      );
+    } finally {
+      fs.rmSync(nginx.directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "envsubst-on-templates.sh keeps a list nginx takes as it is, and says nothing",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    const nginx = stubNginx({
+      knownGroups: OPENSSL_3_0_GROUPS.concat(ML_KEM_GROUPS),
+    });
+
+    try {
+      const { rendered, stderr } = renderAskingNginx(nginx);
+
+      assert.deepEqual(curveOf(rendered), [
+        `ssl_ecdh_curve ${DEFAULT_NGINX_SSL_ECDH_CURVE};`,
+      ]);
+      assert.equal(stderr.trim(), "");
+      // One question, the list itself.
+      assert.equal(callsOf(nginx).length, 1);
+    } finally {
+      fs.rmSync(nginx.directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "envsubst-on-templates.sh keeps the list as it is where nginx cannot be asked: none on PATH, or one that refuses even prime256v1",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    const broken = stubNginx({ knownGroups: [], brokenConfigs: true });
+
+    try {
+      for (const nginx of [broken, pathWithoutNginx()]) {
+        const { rendered, stderr } = renderAskingNginx(nginx);
+
+        assert.deepEqual(curveOf(rendered), [
+          `ssl_ecdh_curve ${DEFAULT_NGINX_SSL_ECDH_CURVE};`,
+        ]);
+        assert.equal(stderr.trim(), "");
+      }
+
+      // The list, then prime256v1: nothing more once that is refused too.
+      assert.deepEqual(
+        callsOf(broken).map((call) => {
+          return /ssl_ecdh_curve (.*);/.exec(call.config)[1];
+        }),
+        [DEFAULT_NGINX_SSL_ECDH_CURVE, "prime256v1"],
+      );
+    } finally {
+      fs.rmSync(broken.directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "envsubst-on-templates.sh asks nginx with `nginx -t` on a config of its own whose server takes no handshake, so it needs no certificate, and removes it after",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    const nginx = stubNginx({ knownGroups: OPENSSL_3_0_GROUPS });
+
+    try {
+      renderAskingNginx(nginx);
+
+      const calls = callsOf(nginx);
+
+      // The list, prime256v1, then each of its seven groups.
+      assert.equal(calls.length, 9);
+
+      for (const call of calls) {
+        assert.match(call.args, /(^| )-t( |$)/);
+        assert.match(call.config, /^\s*ssl_reject_handshake on;$/m);
+        assert.doesNotMatch(call.config, /ssl_certificate/);
+
+        const prefix = / -p (\S+)/.exec(call.args)[1];
+
+        assert.equal(fs.existsSync(prefix), false, `${prefix} left behind`);
+      }
+    } finally {
+      fs.rmSync(nginx.directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "with the image's nginx, envsubst-on-templates.sh leaves out a group no OpenSSL knows, and nginx takes the rest",
+  { skip: nginxSkipReason },
+  () => {
+    const { rendered, stderr } = renderWithRealScript(
+      { NGINX_SSL_ECDH_CURVE: "X25519:NotAGroupAnyOpenSslKnows:prime256v1" },
+      process.env.PATH,
+    );
+
+    assert.deepEqual(curveOf(rendered), ["ssl_ecdh_curve X25519:prime256v1;"]);
+    assert.match(
+      stderr,
+      /does not know NotAGroupAnyOpenSslKnows, so the ingress leaves it out and offers "X25519:prime256v1"/,
+    );
   },
 );
 
