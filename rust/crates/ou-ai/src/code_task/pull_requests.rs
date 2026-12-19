@@ -22,7 +22,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::table;
-use super::external_watch::get_pull_request_verdict;
+use super::external_watch::{get_pull_request_verdict, watch_pull_request};
 use super::filter::{carried_records_sql, readable_runs_sql};
 use super::present::PRODUCTION_CHECKS;
 use super::reads::fetch;
@@ -79,10 +79,6 @@ fn follow_up_of(props: &InteractionProps, body: &Map<String, Value>) -> Result<F
         pull_request_id,
     })
 }
-
-/// What registering an outside pull request answers past Node's checks
-/// (`ExternalPullRequestWatch.watchPullRequest`, #14464): this server does not register one yet.
-pub const EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE: &str = "Registering an outside pull request to be followed through its deploy to a production verdict is not served by this OneUptime server yet.";
 
 /// What a body that is not a JSON object is refused with (`readBodyObject`).
 const BODY_NOT_AN_OBJECT_MESSAGE: &str = "Request body must be a JSON object.";
@@ -144,9 +140,8 @@ pub(crate) async fn production_verdict(
 
 /// `POST /ai-agent-task-pull-request/watch-pull-request` (`ExternalPullRequestWatch
 /// .watchPullRequest`): a pull request OneUptime AI did not open - a person's, or an outside
-/// agent's - registered to be followed through its merge and deploy to a production verdict.
-/// This server does not register one yet: past Node's checks - a caller of a project, Code on, a
-/// JSON object asked - it says so.
+/// agent's - registered to be followed through its merge and deploy to a production verdict, by
+/// a person or a project's API key that may ask AI in its repository.
 pub(crate) async fn external_pull_request_watch(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -165,11 +160,9 @@ pub(crate) async fn external_pull_request_watch(
         return next_err(&error, &props);
     }
     let result: Result<Value, DbError> = async {
-        assert_tenant_scoped(&props)?;
-        read_body_object(&raw)?;
-        Err(DbError::BadData(
-            EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE.to_string(),
-        ))
+        let project_id = assert_tenant_scoped(&props)?;
+        let asked = read_body_object(&raw)?;
+        watch_pull_request(&state, &props, project_id, &asked, chrono::Utc::now()).await
     }
     .await;
     answer(result, &props)
