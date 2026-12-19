@@ -74,6 +74,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
+        "Importing values into a watchlist is not served by this OneUptime server yet.",
+        "only a server composed without its hooked database service or a PostgreSQL pool answers it",
+    ),
+    (
         "Issuing an AI agent key is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
@@ -102,12 +106,20 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production reads with LiveControllerProber",
     ),
     (
+        "Reading a list from its address is not served by this OneUptime server yet.",
+        "only a server composed without security connections, its hooked database service or a PostgreSQL pool answers it",
+    ),
+    (
         "Reading how far an erasure has got is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
     (
         "Reading what OneUptime protects is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
+    ),
+    (
+        "Reading which rules read a watchlist is not served by this OneUptime server yet.",
+        "only a server composed without its hooked database service or a PostgreSQL pool answers it",
     ),
     (
         "Refreshing a monitor's current status is not served by this OneUptime server yet.",
@@ -141,9 +153,8 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
 
 /// The refusals only the enterprise module (`ee/Rust/ou-ee`) answers, whose
 /// source this test, of the Community Edition, does not read: the module's own
-/// tests check it answers each as the register says.
-const ANSWERED_IN_THE_ENTERPRISE_MODULE: &[&str] =
-    &["Signing in from Vercel is not served by this OneUptime server yet."];
+/// tests check it answers each as the register says. None today.
+const ANSWERED_IN_THE_ENTERPRISE_MODULE: &[&str] = &[];
 
 /// The tables whose Node hooks the enterprise module ports
 /// (`ee/Rust/ou-ee`), which this test, of the Community Edition, does not

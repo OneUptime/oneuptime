@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 हर प्रोजेक्ट के लिए: `valkey.master.resources.limits.memory` बढ़ाएँ, फिर पता करें कि क्यू में इतना कुछ क्यों है: पीछे चल रहे वर्कर, या ClickHouse जो उनका सहेजा जाने वाला डेटा अस्वीकार कर रहा है। एक प्रोजेक्ट के लिए: उसके **इंजेशन बजट** पेज पर उसके बजट सेट करें, या `telemetry.projectQueueLimit` बढ़ाएँ। फिर `helm upgrade` चलाएँ।
 :::
 
+### टेलीमेट्री बफ़र लगभग भरा
+
+टेलीमेट्री लेने वाली OneUptime की हर प्रोसेस उसे अपनी डिस्क पर एक बफ़र में तब तक रखती है जब तक ClickHouse उसे संग्रहित न कर ले। जब ClickHouse टेलीमेट्री को उसके आने की रफ़्तार से धीमे संग्रहित करता है, तो बफ़र भरता जाता है: 85% से प्रोसेस हर प्रोजेक्ट की टेलीमेट्री अस्वीकार करती है जब तक बफ़र फिर से 68% से नीचे न आ जाए, और आधा भरने पर वह उस प्रोजेक्ट की टेलीमेट्री अस्वीकार करती है जिसका बफ़र में आधा या उससे ज़्यादा हिस्सा हो। भेजने वालों से बाद में फिर से प्रयास करने को कहा जाता है। दोनों ही स्थितियों में मॉनिटर जाँच करते रहते हैं।
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+पहले वह ठीक करें जो ClickHouse को धीमा कर रहा है: [ClickHouse इंसर्ट बैकप्रेशर](#clickhouse-इंसर्ट-बैकप्रेशर) और [ClickHouse डिस्क](#clickhouse-डिस्क) बताते हैं कि कैसे। बफ़र का ज़्यादातर हिस्सा रखने वाले प्रोजेक्ट के लिए: उसके **इंजेशन बजट** पेज पर उसके बजट सेट करें। ClickHouse के पकड़ लेने तक बफ़र को ज़्यादा रखने देने के लिए, `config.env` में `TELEMETRY_FANIN_MAX_PENDING_BYTES` बढ़ाएँ: बफ़र डिस्क पर इसके चार गुना तक बढ़ सकता है। फिर `npm start` चलाएँ।
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+पहले वह ठीक करें जो ClickHouse को धीमा कर रहा है: [ClickHouse इंसर्ट बैकप्रेशर](#clickhouse-इंसर्ट-बैकप्रेशर) और [ClickHouse डिस्क](#clickhouse-डिस्क) बताते हैं कि कैसे। बफ़र का ज़्यादातर हिस्सा रखने वाले प्रोजेक्ट के लिए: उसके **इंजेशन बजट** पेज पर उसके बजट सेट करें। हर ऐप पॉड का अपना बफ़र होता है: ClickHouse के पकड़ लेने तक उसे ज़्यादा रखने देने के लिए, `app.telemetryFanInMaxPendingBytes` बढ़ाएँ; बफ़र पॉड की डिस्क पर इसके चार गुना तक बढ़ सकता है। फिर `helm upgrade` चलाएँ।
+:::
+
 ### घड़ियाँ मेल नहीं खातीं
 
 OneUptime के ऐप की घड़ी और किसी डेटास्टोर की घड़ी में अंतर है। OneUptime दोनों के लिखे समय की तुलना करता है, इसलिए मॉनिटर और प्रोब देर से या ऑफ़लाइन दिख सकते हैं, और चार्ट से डेटा छूट सकता है। जहाँ भी घड़ी गलत हो, वहाँ chrony या systemd-timesyncd से समय सिंक चालू करें।

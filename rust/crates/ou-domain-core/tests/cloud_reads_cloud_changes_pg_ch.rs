@@ -318,7 +318,7 @@ async fn world(
     };
     let connection_id = Uuid::new_v4();
     // Listed just now, its costs and savings read an hour ago: only what changed is due.
-    let state = json!({ "inventoryListedAt": iso(now), "costsReadAt": iso(now - Duration::hours(1)),
+    let state = json!({ "inventoryListedAt": iso(now), "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)),
                         "costsVersion": 4, "savingsReadAt": iso(now - Duration::hours(1)) });
     let (name, config, secrets) = if provider == "azure" {
         (
