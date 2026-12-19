@@ -58,12 +58,12 @@ pub use catalog::{
     execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
     extract_update_data, find_closest_tool_names, normalize_toolset_name, not_run_message,
     parse_toolsets_param, sanitize_tool_suffix, takes_owners_on_create, unknown_toolsets_message,
-    BackendReadError, InMemoryMcpBackend, McpCatalog, McpOperation, McpToolAccess, McpToolBackend,
-    McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext, WritePolicy,
-    AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS,
-    CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, MAX_SELECT_COLUMN_RETRIES,
-    NOT_OFFERED_YET_SUGGESTION, OWNER_TEAMS_ON_CREATE_KEY, OWNER_USERS_ON_CREATE_KEY,
-    TABLES_TAKING_OWNERS_ON_CREATE, TOOLS_NOT_OFFERED_YET, TOOLS_NOT_OFFERED_YET_ISSUE,
+    waits_on, BackendReadError, InMemoryMcpBackend, McpCatalog, McpOperation, McpToolAccess,
+    McpToolBackend, McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext,
+    WaitsOn, WritePolicy, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES,
+    CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    MAX_SELECT_COLUMN_RETRIES, NOT_OFFERED_YET_SUGGESTION, OWNER_TEAMS_ON_CREATE_KEY,
+    OWNER_USERS_ON_CREATE_KEY, TABLES_TAKING_OWNERS_ON_CREATE, TOOLS_NOT_OFFERED_YET,
 };
 pub use closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, matches_mcp_event_filter,

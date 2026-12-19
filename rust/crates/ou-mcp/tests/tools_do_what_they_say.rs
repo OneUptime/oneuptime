@@ -270,16 +270,28 @@ fn each_of_nodes_tools_is_offered_or_refused_in_words() -> TestResult {
                 RUN_HERE.contains(name) || tool.table_name.is_some(),
                 "'{name}' is offered but nothing runs it"
             ),
-            Err(ToolCallRefusal::NotOfferedYet { name: refused, why }) => {
+            Err(ToolCallRefusal::NotOfferedYet {
+                name: refused,
+                waits_on: waiting,
+            }) => {
                 assert_eq!(&refused, name);
+                assert_eq!(waiting, waits_on(name));
                 let message = ToolCallRefusal::NotOfferedYet {
                     name: refused.clone(),
-                    why,
+                    waits_on: waiting,
                 }
                 .message();
                 assert!(message.contains("not available on this OneUptime server yet"));
                 assert!(message.contains("Nothing was done"));
-                assert!(message.contains(TOOLS_NOT_OFFERED_YET_ISSUE));
+                // Each of Node's tools names the open issue the work it waits on is tracked in.
+                let issue = waiting
+                    .issue
+                    .ok_or_else(|| format!("'{name}' names no issue"))?;
+                assert!(
+                    message.ends_with(&format!("It is tracked in {issue}.")),
+                    "{message}"
+                );
+                assert!(!issue.ends_with("/14784"), "{name}: #14784 is closed");
             }
             Err(other) => return Err(format!("'{name}' is refused as {other:?}").into()),
         }
@@ -1407,5 +1419,33 @@ fn confirm_or_dismiss_insight_is_offered_as_a_write_of_the_closed_loop_toolset()
     };
     assert!(!listed(Some(&["closed-loop"]), read_only));
     assert!(!listed(None, WritePolicy::default()));
+    Ok(())
+}
+
+#[test]
+fn a_name_this_server_offered_before_nodes_came_back_points_at_nodes_name() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    for (old, new) in [
+        ("sre_trace_waterfall", "get_trace"),
+        ("sre_metric_anomaly", "baseline_anomaly"),
+        ("sre_top_exceptions", "top_exceptions"),
+        ("sre_log_histogram", "log_histogram"),
+        ("sre_profile_hotspots", "get_profile_hotspots"),
+        ("sre_recent_changes", "recent_changes"),
+        (
+            "list_auto_remediations",
+            "list_auto_remediation_suggestions",
+        ),
+    ] {
+        assert!(catalog.find_tool(new).is_some(), "{new} is offered");
+        let refusal = catalog
+            .resolve_callable_tool(old, None, WritePolicy::default())
+            .err()
+            .ok_or_else(|| format!("'{old}' was offered"))?;
+        assert_eq!(
+            refusal.message(),
+            format!("The '{old}' tool is not available on this OneUptime server: it is this server's earlier name for {new}: call {new} instead. Nothing was done.")
+        );
+    }
     Ok(())
 }
