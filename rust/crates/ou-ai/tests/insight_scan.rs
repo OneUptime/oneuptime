@@ -2630,7 +2630,9 @@ async fn ai_insights_files_an_ai_service_whose_answers_went_bad() -> TestResult 
         Some(copilot)
     );
     assert_eq!(
-        spike.try_get::<Option<String>, _>("serviceName")?.as_deref(),
+        spike
+            .try_get::<Option<String>, _>("serviceName")?
+            .as_deref(),
         Some("support-copilot")
     );
     let evidence: Value = spike.try_get("evidence")?;
@@ -2791,14 +2793,19 @@ async fn ai_insights_files_an_ai_agent_that_loops_and_one_that_runs_long() -> Te
     let rows = insights(&pool, project_id).await?;
     let of = |fingerprint: &str| {
         rows.iter()
-            .find(|row| row.try_get::<String, _>("fingerprint").ok().as_deref() == Some(fingerprint))
+            .find(|row| {
+                row.try_get::<String, _>("fingerprint").ok().as_deref() == Some(fingerprint)
+            })
             .ok_or(format!("no {fingerprint} filed"))
     };
 
     let tool_loop = of(&format!(
         "llm-tool-loop:{billing}:billing-agent:tool:query_invoice"
     ))?;
-    assert_eq!(tool_loop.try_get::<String, _>("insightType")?, "LlmToolLoop");
+    assert_eq!(
+        tool_loop.try_get::<String, _>("insightType")?,
+        "LlmToolLoop"
+    );
     assert_eq!(
         tool_loop.try_get::<String, _>("title")?,
         "AI tool loop: query_invoice repeated 6x in billing-copilot (agent billing-agent)"
@@ -2835,7 +2842,10 @@ async fn ai_insights_files_an_ai_agent_that_loops_and_one_that_runs_long() -> Te
         .and_then(|row| row["digest"].as_str())
         .ok_or("no digest")?
         .to_string();
-    assert_eq!(looped["loopedSignatureHash"], json!(format!("sig:{digest}")));
+    assert_eq!(
+        looped["loopedSignatureHash"],
+        json!(format!("sig:{digest}"))
+    );
     let detail: String = tool_loop.try_get("detailMarkdown")?;
     assert!(
         detail.contains(&format!(
@@ -2889,7 +2899,12 @@ async fn ai_insights_files_ai_calls_that_got_dearer_naming_the_deploy() -> TestR
         trace += 1;
         format!("{trace:032x}")
     };
-    let call = |service_id: Uuid, trace_id: String, start: DateTime<Utc>, conversation: &str, cost: f64, tokens: i32| {
+    let call = |service_id: Uuid,
+                trace_id: String,
+                start: DateTime<Utc>,
+                conversation: &str,
+                cost: f64,
+                tokens: i32| {
         llm_call_row(
             project_id,
             LlmCallSeed {
@@ -3009,7 +3024,12 @@ async fn ai_insights_files_ai_calls_that_got_dearer_naming_the_deploy() -> TestR
     let mut changes = Vec::new();
     for (id, at, source, version) in [
         (deploy_id.as_str(), deployed, "github", "v3.1.0"),
-        ("own-fix", now - Duration::minutes(10), "oneuptime-ai", "v3.1.1"),
+        (
+            "own-fix",
+            now - Duration::minutes(10),
+            "oneuptime-ai",
+            "v3.1.1",
+        ),
     ] {
         changes.push(json!({
             "_id": id,
@@ -3047,12 +3067,17 @@ async fn ai_insights_files_ai_calls_that_got_dearer_naming_the_deploy() -> TestR
     assert_eq!(summary.created, 2, "{summary:?} {filed:?}");
     let of = |fingerprint: &str| {
         rows.iter()
-            .find(|row| row.try_get::<String, _>("fingerprint").ok().as_deref() == Some(fingerprint))
+            .find(|row| {
+                row.try_get::<String, _>("fingerprint").ok().as_deref() == Some(fingerprint)
+            })
             .ok_or(format!("no {fingerprint} filed: {filed:?}"))
     };
 
     let dearer = of(&format!("llm-cost-regression:{chat}:gpt-4o:chat"))?;
-    assert_eq!(dearer.try_get::<String, _>("insightType")?, "LlmCostRegression");
+    assert_eq!(
+        dearer.try_get::<String, _>("insightType")?,
+        "LlmCostRegression"
+    );
     assert_eq!(
         dearer.try_get::<String, _>("title")?,
         "AI cost per call jumped 4.0x on gpt-4o chat in chat-api after deploy v3.1.0"

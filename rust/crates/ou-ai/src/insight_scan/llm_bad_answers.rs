@@ -21,8 +21,7 @@ use uuid::Uuid;
 use super::llm_calls::{
     compare_ascii, excluded_service_ids, first_attribute_sql, is_valid_uuid, label_or_none,
     normalize_fingerprint_part, push_service_filter, query_settings, read_service_names,
-    read_string_value, round_to, sanitize_trace_id, to_non_negative_int, IS_ANSWER_SQL,
-    MODEL_SQL,
+    read_string_value, round_to, sanitize_trace_id, to_non_negative_int, IS_ANSWER_SQL, MODEL_SQL,
 };
 use super::{
     clickhouse_time, restricted_service_ids, to_fixed, DetectorContext, InsightCandidate,
@@ -464,7 +463,9 @@ pub fn bad_answer_statement(
     push_time(&mut statement, recent_start);
     statement.push_sql(") AS baselineCallCount, countIf(startTime < ");
     push_time(&mut statement, recent_start);
-    statement.push_sql(&format!(" AND {IS_BAD_ANSWER_SQL}) AS baselineBadAnswerCount, "));
+    statement.push_sql(&format!(
+        " AND {IS_BAD_ANSWER_SQL}) AS baselineBadAnswerCount, "
+    ));
     for (condition, alias) in [
         (IS_FAILED_SQL.to_string(), "failedCount"),
         ("has(llmIssues, 'refused')".to_string(), "refusedCount"),
@@ -620,7 +621,10 @@ pub fn bad_answer_candidate(
         to_fixed(decision.rate_delta_percentage_points, 1)
     ));
     if !issue_parts.is_empty() {
-        lines.push(format!("- Bad-answer breakdown: {}", issue_parts.join(", ")));
+        lines.push(format!(
+            "- Bad-answer breakdown: {}",
+            issue_parts.join(", ")
+        ));
     }
     if !finding.top_finish_reasons.is_empty() {
         lines.push(format!(
@@ -652,13 +656,19 @@ pub fn bad_answer_candidate(
             evidence.insert(key.to_string(), json!(value));
         }
     }
-    evidence.insert("windowStartTime".to_string(), json!(iso(windows.window_start)));
+    evidence.insert(
+        "windowStartTime".to_string(),
+        json!(iso(windows.window_start)),
+    );
     evidence.insert("windowEndTime".to_string(), json!(iso(windows.window_end)));
     evidence.insert(
         "baselineStartTime".to_string(),
         json!(iso(windows.baseline_start)),
     );
-    evidence.insert("baselineEndTime".to_string(), json!(iso(windows.baseline_end)));
+    evidence.insert(
+        "baselineEndTime".to_string(),
+        json!(iso(windows.baseline_end)),
+    );
     evidence.insert("recentCallCount".to_string(), json!(row.recent_call_count));
     evidence.insert(
         "recentBadAnswerCount".to_string(),
@@ -668,7 +678,10 @@ pub fn bad_answer_candidate(
         "recentBadAnswerRatePercent".to_string(),
         number(decision.recent_rate_percent),
     );
-    evidence.insert("baselineCallCount".to_string(), json!(row.baseline_call_count));
+    evidence.insert(
+        "baselineCallCount".to_string(),
+        json!(row.baseline_call_count),
+    );
     evidence.insert(
         "baselineBadAnswerCount".to_string(),
         json!(row.baseline_bad_answer_count),
@@ -677,7 +690,10 @@ pub fn bad_answer_candidate(
         "baselineBadAnswerRatePercent".to_string(),
         number(decision.baseline_rate_percent),
     );
-    evidence.insert("rateMultiplier".to_string(), number(decision.rate_multiplier));
+    evidence.insert(
+        "rateMultiplier".to_string(),
+        number(decision.rate_multiplier),
+    );
     evidence.insert(
         "rateDeltaPercentagePoints".to_string(),
         number(decision.rate_delta_percentage_points),
@@ -931,7 +947,10 @@ mod tests {
         assert!(evaluate_bad_answer_spike(100, 14, 500, 20, 1.5).is_spike);
         assert!(evaluate_bad_answer_spike(100, 10, 500, 20, f64::NAN).is_spike);
         // A quarter of the answers bad is High at 2.5x.
-        assert_eq!(evaluate_bad_answer_spike(100, 25, 200, 20, 1.0).severity, "High");
+        assert_eq!(
+            evaluate_bad_answer_spike(100, 25, 200, 20, 1.0).severity,
+            "High"
+        );
     }
 
     #[test]
@@ -985,8 +1004,14 @@ mod tests {
             parse_finish_reasons(&json!("[\"stop\", \"user prompt leaked here\", \"error\"]")),
             ["stop", "error"]
         );
-        assert_eq!(parse_finish_reasons(&json!("stop, LENGTH")), ["stop", "length"]);
-        assert_eq!(parse_finish_reasons(&json!(["Tool-Calls", 7])), ["tool-calls"]);
+        assert_eq!(
+            parse_finish_reasons(&json!("stop, LENGTH")),
+            ["stop", "length"]
+        );
+        assert_eq!(
+            parse_finish_reasons(&json!(["Tool-Calls", 7])),
+            ["tool-calls"]
+        );
         assert!(parse_finish_reasons(&json!("[not json")).is_empty());
         assert!(parse_finish_reasons(&json!("{\"a\":1}")).is_empty());
         assert!(parse_finish_reasons(&json!("")).is_empty());
@@ -1140,7 +1165,10 @@ mod tests {
         );
         assert_eq!(candidate.severity, "High");
         assert_eq!(candidate.service_name.as_deref(), Some("support-copilot"));
-        assert_eq!(candidate.telemetry_service_id, Uuid::parse_str(SERVICE_A).ok());
+        assert_eq!(
+            candidate.telemetry_service_id,
+            Uuid::parse_str(SERVICE_A).ok()
+        );
         assert_eq!(candidate.trace_id.as_deref(), Some(TRACE_ID));
         assert_eq!(
             candidate.detail_markdown,
@@ -1196,7 +1224,8 @@ mod tests {
             baseline_start: at("2026-12-06T14:00:00Z"),
             baseline_end: at("2026-12-07T14:00:00Z"),
         };
-        let candidate = bad_answer_candidate(&finding, Some("support-bot bob@corp.example"), windows);
+        let candidate =
+            bad_answer_candidate(&finding, Some("support-bot bob@corp.example"), windows);
         let serialized = format!(
             "{} {} {} {:?}",
             candidate.title, candidate.detail_markdown, candidate.evidence, candidate.service_name
@@ -1209,10 +1238,16 @@ mod tests {
         assert!(!operation.contains('\n'), "{operation}");
         // No trace worth naming: none named.
         assert_eq!(candidate.trace_id, None);
-        assert!(candidate.evidence["llmBadAnswer"].get("sampleTraceId").is_none());
+        assert!(candidate.evidence["llmBadAnswer"]
+            .get("sampleTraceId")
+            .is_none());
         // A service no longer known is named by its id.
         let unnamed = bad_answer_candidate(&finding, None, windows);
-        assert!(unnamed.title.ends_with(&format!(" in {SERVICE_B}")), "{}", unnamed.title);
+        assert!(
+            unnamed.title.ends_with(&format!(" in {SERVICE_B}")),
+            "{}",
+            unnamed.title
+        );
         assert_eq!(unnamed.service_name, None);
         assert_eq!(sanitize_label("a`b", MAX_LABEL_LENGTH), "a'b");
     }
@@ -1256,7 +1291,9 @@ mod tests {
             "chat",
             &[],
         );
-        assert!(reasons.sql.contains("attributes['gen_ai.response.finish_reasons']"));
+        assert!(reasons
+            .sql
+            .contains("attributes['gen_ai.response.finish_reasons']"));
         assert!(reasons.sql.contains(" AND ifNull(llmOperation, '') = "));
         assert!(!reasons.sql.contains(&format!(" AND {MODEL_SQL} = ")));
         assert!(!reasons.sql.contains("NOT IN"));

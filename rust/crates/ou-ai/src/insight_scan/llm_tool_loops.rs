@@ -67,8 +67,11 @@ pub const LLM_TOOL_LOOP_MAX_TOP_TOOLS: usize = 5;
 
 /// Where a tool call's arguments are recorded (`LlmToolCallArgumentsAttributeKeys`), the first
 /// that holds them.
-const TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS: [&str; 3] =
-    ["gen_ai.tool.call.arguments", "ai.toolCall.args", "input.value"];
+const TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS: [&str; 3] = [
+    "gen_ai.tool.call.arguments",
+    "ai.toolCall.args",
+    "input.value",
+];
 
 /// The tool a call ran: its `gen_ai.tool.name`, else the span's name.
 const TOOL_NAME_SQL: &str = "if(ifNull(llmToolName, '') != '', llmToolName, ifNull(name, ''))";
@@ -225,7 +228,11 @@ pub fn sanitize_signature_hash(raw: Option<&str>) -> Option<String> {
 }
 
 /// `buildFingerprint`: one insight per service's agent and looped tool, or its turns spike.
-pub fn tool_loop_fingerprint(service_id: &str, agent_name: &str, tool_name: Option<&str>) -> String {
+pub fn tool_loop_fingerprint(
+    service_id: &str,
+    agent_name: &str,
+    tool_name: Option<&str>,
+) -> String {
     let service = js::trim(service_id).to_lowercase();
     let agent = normalize_fingerprint_part(agent_name, "default");
     match tool_name.filter(|tool| !js::trim(tool).is_empty()) {
@@ -348,9 +355,7 @@ pub fn analyze_conversation_tool_sequence(
         b.max_consecutive_repeats
             .cmp(&a.max_consecutive_repeats)
             .then_with(|| b.total_repeats.cmp(&a.total_repeats))
-            .then_with(|| {
-                compare_ascii(&a.tool_name.to_lowercase(), &b.tool_name.to_lowercase())
-            })
+            .then_with(|| compare_ascii(&a.tool_name.to_lowercase(), &b.tool_name.to_lowercase()))
     });
     matches
 }
@@ -646,7 +651,10 @@ pub fn evaluate_tool_loop_data(
             model: first_non_empty([
                 primary.model.clone(),
                 scope.model.clone(),
-                turns_row.as_ref().map(|row| label(&row.model)).unwrap_or_default(),
+                turns_row
+                    .as_ref()
+                    .map(|row| label(&row.model))
+                    .unwrap_or_default(),
             ]),
             provider: first_non_empty([
                 primary.provider.clone(),
@@ -1085,14 +1093,20 @@ pub fn tool_loop_candidate(
         "detectionMode".to_string(),
         json!(finding.detection_mode.as_str()),
     );
-    evidence.insert("windowStartTime".to_string(), json!(iso(windows.window_start)));
+    evidence.insert(
+        "windowStartTime".to_string(),
+        json!(iso(windows.window_start)),
+    );
     evidence.insert("windowEndTime".to_string(), json!(iso(windows.window_end)));
     if finding.turns_decision.is_some() {
         evidence.insert(
             "baselineStartTime".to_string(),
             json!(iso(windows.baseline_start)),
         );
-        evidence.insert("baselineEndTime".to_string(), json!(iso(windows.baseline_end)));
+        evidence.insert(
+            "baselineEndTime".to_string(),
+            json!(iso(windows.baseline_end)),
+        );
     }
     if let Some(tool) = &finding.primary_tool {
         evidence.insert("loopedToolName".to_string(), json!(tool.tool_name));
@@ -1147,7 +1161,10 @@ pub fn tool_loop_candidate(
             "baselineAvgTurnsPerConversation".to_string(),
             number(turns.baseline_avg_turns),
         );
-        evidence.insert("turnsMultiplier".to_string(), number(turns.turns_multiplier));
+        evidence.insert(
+            "turnsMultiplier".to_string(),
+            number(turns.turns_multiplier),
+        );
     }
     if let Some(trace_id) = &safe_trace_id {
         evidence.insert("sampleTraceId".to_string(), json!(trace_id));
@@ -1235,9 +1252,13 @@ impl InsightDetector for LlmToolLoopDetector {
             .iter()
             .map(|finding| finding.service_id.clone())
             .collect();
-        let names =
-            read_service_names(ctx.pool, ctx.project_id, &service_ids, "LlmToolLoopDetector")
-                .await;
+        let names = read_service_names(
+            ctx.pool,
+            ctx.project_id,
+            &service_ids,
+            "LlmToolLoopDetector",
+        )
+        .await;
         let windows = ToolLoopWindows {
             window_start: recent_start,
             window_end: ctx.now,
@@ -1360,7 +1381,8 @@ mod tests {
         // The same tool with other arguments each time is paging, not a loop.
         let pages: Vec<ToolCallObservation> = (1..=4)
             .map(|page| {
-                let hash = hash_tool_call_signature("list_tickets", &format!("{{\"page\":{page}}}"));
+                let hash =
+                    hash_tool_call_signature("list_tickets", &format!("{{\"page\":{page}}}"));
                 call("list_tickets", Some(&hash), true, f64::from(page) * 1000.0)
             })
             .collect();
@@ -1420,8 +1442,9 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].max_consecutive_repeats, 4);
         // A call with no tool is no call.
-        let unnamed: Vec<ToolCallObservation> =
-            (1..=4).map(|n| call("  ", None, false, f64::from(n))).collect();
+        let unnamed: Vec<ToolCallObservation> = (1..=4)
+            .map(|n| call("  ", None, false, f64::from(n)))
+            .collect();
         assert!(analyze_conversation_tool_sequence(&unnamed, 4).is_empty());
     }
 
@@ -1450,7 +1473,10 @@ mod tests {
         // 3.1x.
         assert!(evaluate_turns_spike(10, 12.4, 50, 4.0, 1.5).is_spike);
         // Averages kept to two decimals, halves up.
-        assert_eq!(evaluate_turns_spike(14, 12.5, 140, 4.0, 1.0).turns_multiplier, 3.13);
+        assert_eq!(
+            evaluate_turns_spike(14, 12.5, 140, 4.0, 1.0).turns_multiplier,
+            3.13
+        );
     }
 
     #[test]
@@ -1546,13 +1572,29 @@ mod tests {
             provider: "openai".to_string(),
             sample_trace_id: TRACE_ID.to_string(),
             calls: (1..=count)
-                .map(|n| call("query_invoice", Some("1234567890abcdef"), true, f64::from(n)))
-                .chain(
-                    (1..=4).map(|n| call("lookup", Some("feedfacecafebeef"), true, f64::from(n) + 100.0)),
-                )
+                .map(|n| {
+                    call(
+                        "query_invoice",
+                        Some("1234567890abcdef"),
+                        true,
+                        f64::from(n),
+                    )
+                })
+                .chain((1..=4).map(|n| {
+                    call(
+                        "lookup",
+                        Some("feedfacecafebeef"),
+                        true,
+                        f64::from(n) + 100.0,
+                    )
+                }))
                 .collect(),
         };
-        let rows = vec![invoice("c:one", 4), invoice("c:two", 9), invoice("c:three", 3)];
+        let rows = vec![
+            invoice("c:one", 4),
+            invoice("c:two", 9),
+            invoice("c:three", 3),
+        ];
         let findings = evaluate_tool_loop_data(&rows, &[], &HashSet::new(), 1.0);
         assert_eq!(findings.len(), 1);
         let finding = &findings[0];
@@ -1574,7 +1616,10 @@ mod tests {
             ),
             (9, 9, 2, 13)
         );
-        assert_eq!(invoice_tool.signature_hash.as_deref(), Some("sig:1234567890abcdef"));
+        assert_eq!(
+            invoice_tool.signature_hash.as_deref(),
+            Some("sig:1234567890abcdef")
+        );
         // The severity is the primary tool's: four repeats in three conversations are Medium.
         // No model was named.
         assert_eq!(finding.severity, "Medium");
@@ -1584,13 +1629,16 @@ mod tests {
             candidate.title,
             format!("AI tool loop: lookup repeated 4x in {SERVICE_A} (agent billing-agent)")
         );
-        assert!(candidate.detail_markdown.contains(
-            "- Other looped tools: `query_invoice` (9x in 2 conversations)"
-        ));
+        assert!(candidate
+            .detail_markdown
+            .contains("- Other looped tools: `query_invoice` (9x in 2 conversations)"));
         let evidence = &candidate.evidence["llmToolLoop"];
         assert!(evidence.get("baselineStartTime").is_none());
         assert!(evidence.get("model").is_none());
-        assert_eq!(evidence["topLoopedTools"][1]["signatureHash"], "sig:1234567890abcdef");
+        assert_eq!(
+            evidence["topLoopedTools"][1]["signatureHash"],
+            "sig:1234567890abcdef"
+        );
     }
 
     #[test]
@@ -1648,7 +1696,9 @@ mod tests {
             "AI agent turns spiked 3.1x to 12.5 avg turns/conversation in research-agent (agent planner)"
         );
         assert_eq!(candidate.evidence["llmToolLoop"]["turnsMultiplier"], 3.13);
-        assert!(candidate.evidence["llmToolLoop"].get("loopedToolName").is_none());
+        assert!(candidate.evidence["llmToolLoop"]
+            .get("loopedToolName")
+            .is_none());
     }
 
     #[test]
