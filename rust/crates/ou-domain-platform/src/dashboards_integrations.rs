@@ -4573,10 +4573,7 @@ mod workspace_callers {
             Unserved::sent(
                 &[
                     Check::Member,
-                    Check::Permitted(
-                        Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
-                        $refusal,
-                    ),
+                    Check::Permitted(Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS), $refusal),
                 ],
                 "",
             )
@@ -5426,7 +5423,9 @@ async fn slack_set_default_workspace(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    if let Some(refused) = workspace_callers::SLACK_DEFAULT_WORKSPACE.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) =
+        workspace_callers::SLACK_DEFAULT_WORKSPACE.refuse_caller(&headers, &Value::Null)
+    {
         return refused;
     }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
@@ -5529,7 +5528,9 @@ async fn slack_list_channels(
 }
 
 async fn slack_clear_channel_cache(headers: RequestHeaders) -> Response {
-    if let Some(refused) = workspace_callers::SLACK_CHANNEL_CACHE.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) =
+        workspace_callers::SLACK_CHANNEL_CACHE.refuse_caller(&headers, &Value::Null)
+    {
         return refused;
     }
     if let Err(resp) = extract_project_and_user_from_headers(&headers) {
@@ -5642,7 +5643,9 @@ async fn teams_admin_consent_url(
     headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(refused) = workspace_callers::TEAMS_ADMIN_CONSENT.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) =
+        workspace_callers::TEAMS_ADMIN_CONSENT.refuse_caller(&headers, &Value::Null)
+    {
         return refused;
     }
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
@@ -6262,7 +6265,9 @@ async fn teams_test_channel(
 // ---------- Matrix Connect / Test / Sign-in / Appservice ----------
 
 async fn matrix_test_connection(headers: RequestHeaders, body: Bytes) -> Response {
-    if let Some(refused) = workspace_callers::MATRIX_CONNECTING.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) =
+        workspace_callers::MATRIX_CONNECTING.refuse_caller(&headers, &Value::Null)
+    {
         return refused;
     }
     if let Err(resp) = extract_project_and_user_from_headers(&headers) {
@@ -6314,7 +6319,9 @@ async fn matrix_connect(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    if let Some(refused) = workspace_callers::MATRIX_CONNECTING.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) =
+        workspace_callers::MATRIX_CONNECTING.refuse_caller(&headers, &Value::Null)
+    {
         return refused;
     }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
