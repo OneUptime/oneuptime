@@ -240,7 +240,9 @@ const LEVELS: [&str; 9] = [
 /// A logger's name holds a colon as well: oslo.messaging names a logger after what it notifies
 /// of, and Keystone's extensions name their records `OS-TRUST:trust`.
 fn is_logger_character(byte: Option<u8>) -> bool {
-    byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b':'))
+    byte.is_some_and(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b':')
+    })
 }
 
 /// `isOpenStackUuid`.
@@ -387,7 +389,8 @@ pub fn read_openstack_log_line(text: &str) -> Option<OpenStackLogLine> {
             Some(close) if close - position <= MAX_CONTEXT_LENGTH => &header[position + 1..close],
             _ => "",
         };
-        if let Some(close) = close.filter(|_| !content.is_empty() && !content.starts_with("instance:"))
+        if let Some(close) =
+            close.filter(|_| !content.is_empty() && !content.starts_with("instance:"))
         {
             read_context(content, &mut line);
             position = close + 1;
@@ -459,7 +462,10 @@ fn read_oslo_json(parsed: &Map<String, Value>) -> Option<(OpenStackLogLine, Stri
         format!("{raw}: {summary}")
     });
     line.process_id = read_string(Some(parsed), &["process"]);
-    line.hostname = cut(&read_string(Some(parsed), &["hostname"]), MAX_ATTRIBUTE_LENGTH);
+    line.hostname = cut(
+        &read_string(Some(parsed), &["hostname"]),
+        MAX_ATTRIBUTE_LENGTH,
+    );
     let from_context = |keys: &[&str]| cut(&read_string(context, keys), MAX_ATTRIBUTE_LENGTH);
     line.request_id = from_context(&["request_id"]);
     line.global_request_id = from_context(&["global_request_id"]);
@@ -490,7 +496,12 @@ fn read_oslo_json(parsed: &Map<String, Value>) -> Option<(OpenStackLogLine, Stri
     let body = match parsed.get("traceback") {
         Some(Value::Array(traceback)) => {
             let mut lines = vec![line.message.clone()];
-            lines.extend(traceback.iter().filter_map(Value::as_str).map(str::to_string));
+            lines.extend(
+                traceback
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string),
+            );
             scrub_openstack_secrets(&lines.join("\n"))
         }
         _ => line.message.clone(),
@@ -563,7 +574,10 @@ pub fn get_openstack_service_of_unit(unit: &str) -> String {
     DEVSTACK_UNIT_SERVICES
         .iter()
         .find(|(short, _)| *short == name)
-        .map_or_else(|| without_ending(name).to_string(), |(_, service)| (*service).to_string())
+        .map_or_else(
+            || without_ending(name).to_string(),
+            |(_, service)| (*service).to_string(),
+        )
 }
 
 /// A log file as a service (`getOpenStackServiceOfFile`): `/var/log/kolla/nova/nova-compute.log`
@@ -783,7 +797,10 @@ fn read_record_service(attributes: &BTreeMap<String, String>) -> String {
     without_ending(&identifier).to_string()
 }
 
-fn read_record_host(attributes: &BTreeMap<String, String>, line: Option<&OpenStackLogLine>) -> String {
+fn read_record_host(
+    attributes: &BTreeMap<String, String>,
+    line: Option<&OpenStackLogLine>,
+) -> String {
     let host = read_record_string(
         attributes,
         &[
@@ -812,15 +829,27 @@ fn fill_from_journal(line: &mut OpenStackLogLine, attributes: &BTreeMap<String, 
     };
     fill(&mut line.logger, "journald.logger_name", MAX_LOGGER_LENGTH);
     fill(&mut line.level, "journald.logger_level", 16);
-    fill(&mut line.request_id, "journald.request_id", MAX_ATTRIBUTE_LENGTH);
+    fill(
+        &mut line.request_id,
+        "journald.request_id",
+        MAX_ATTRIBUTE_LENGTH,
+    );
     fill(
         &mut line.global_request_id,
         "journald.global_request_id",
         MAX_ATTRIBUTE_LENGTH,
     );
     fill(&mut line.user_id, "journald.user_id", MAX_ATTRIBUTE_LENGTH);
-    fill(&mut line.user_name, "journald.user_name", MAX_ATTRIBUTE_LENGTH);
-    fill(&mut line.project_id, "journald.project_id", MAX_ATTRIBUTE_LENGTH);
+    fill(
+        &mut line.user_name,
+        "journald.user_name",
+        MAX_ATTRIBUTE_LENGTH,
+    );
+    fill(
+        &mut line.project_id,
+        "journald.project_id",
+        MAX_ATTRIBUTE_LENGTH,
+    );
     fill(
         &mut line.project_name,
         "journald.project_name",
@@ -829,7 +858,11 @@ fn fill_from_journal(line: &mut OpenStackLogLine, attributes: &BTreeMap<String, 
 }
 
 fn holds_oslo_journal_fields(attributes: &BTreeMap<String, String>) -> bool {
-    !read_record_string(attributes, &["journald.logger_name", "journald.logger_level"]).is_empty()
+    !read_record_string(
+        attributes,
+        &["journald.logger_name", "journald.logger_level"],
+    )
+    .is_empty()
 }
 
 /// `setIfPresent`.
@@ -922,10 +955,14 @@ pub fn stamp_openstack_log_record(
         fill_from_journal(line, record);
     }
 
-    let logger = line.as_ref().map(|line| line.logger.clone()).unwrap_or_default();
-    if let Some(read_line) = line.as_ref().filter(|_| {
-        notification.is_none() && logger.starts_with(NOTIFICATION_LOGGER_PREFIX)
-    }) {
+    let logger = line
+        .as_ref()
+        .map(|line| line.logger.clone())
+        .unwrap_or_default();
+    if let Some(read_line) = line
+        .as_ref()
+        .filter(|_| notification.is_none() && logger.starts_with(NOTIFICATION_LOGGER_PREFIX))
+    {
         let message = if raw_message.is_empty() {
             &read_line.message
         } else {
@@ -972,22 +1009,36 @@ pub fn stamp_openstack_log_record(
     let record_service = read_record_service(record);
     let service = if !record_service.is_empty() {
         record_service
-    } else if let Some(event) = event.as_ref().filter(|event| !event.publisher_service.is_empty()) {
+    } else if let Some(event) = event
+        .as_ref()
+        .filter(|event| !event.publisher_service.is_empty())
+    {
         event.publisher_service.clone()
     } else {
         get_component(&logger).to_string()
     };
     let record_host = read_record_host(record, line.as_ref());
     let host = if record_host.is_empty() {
-        event.as_ref().map(|event| event.host.clone()).unwrap_or_default()
+        event
+            .as_ref()
+            .map(|event| event.host.clone())
+            .unwrap_or_default()
     } else {
         record_host
     };
     let host = short_host_name(&host).to_string();
 
     set_if_present(&mut attributes, attribute::SERVICE, &service);
-    let component_of = if service.is_empty() { &logger } else { &service };
-    set_if_present(&mut attributes, attribute::COMPONENT, get_component(component_of));
+    let component_of = if service.is_empty() {
+        &logger
+    } else {
+        &service
+    };
+    set_if_present(
+        &mut attributes,
+        attribute::COMPONENT,
+        get_component(component_of),
+    );
     set_if_present(&mut attributes, attribute::HOST, &host);
     attributes.insert(
         attribute::FORMAT.to_string(),
@@ -1082,7 +1133,8 @@ pub fn stamp_openstack_log_record(
     }
 
     if stamped_severity.is_none() && severity_number == 0 {
-        stamped_severity = severity_of_priority(&read_record_string(record, &["journald.priority"]));
+        stamped_severity =
+            severity_of_priority(&read_record_string(record, &["journald.priority"]));
     }
 
     if let Some(event) = event.as_ref() {
@@ -1099,12 +1151,24 @@ pub fn stamp_openstack_log_record(
             event_attribute::IMPORTANCE.to_string(),
             event.importance.as_str().to_string(),
         );
-        set_if_present(&mut attributes, event_attribute::PUBLISHER, &event.publisher);
-        set_if_present(&mut attributes, event_attribute::MESSAGE_ID, &event.message_id);
+        set_if_present(
+            &mut attributes,
+            event_attribute::PUBLISHER,
+            &event.publisher,
+        );
+        set_if_present(
+            &mut attributes,
+            event_attribute::MESSAGE_ID,
+            &event.message_id,
+        );
         if !event.reason.is_empty() {
             attributes.insert(event_attribute::REASON.to_string(), event.reason.clone());
         }
-        set_if_present(&mut attributes, event_attribute::EXCEPTION, &event.exception);
+        set_if_present(
+            &mut attributes,
+            event_attribute::EXCEPTION,
+            &event.exception,
+        );
         if let Some(failure) = event.failure {
             attributes.insert(
                 event_attribute::FAILURE.to_string(),
@@ -1112,7 +1176,10 @@ pub fn stamp_openstack_log_record(
             );
         }
         if let Some(part) = event.part.as_ref() {
-            attributes.insert(event_attribute::PART_KIND.to_string(), part.kind.to_string());
+            attributes.insert(
+                event_attribute::PART_KIND.to_string(),
+                part.kind.to_string(),
+            );
             set_if_present(&mut attributes, event_attribute::PART_ID, &part.id);
             set_if_present(&mut attributes, event_attribute::PART_NAME, &part.name);
         }
@@ -1185,7 +1252,10 @@ mod tests {
             "oslo.messaging.notification.identity.OS-TRUST:trust.created"
         );
         assert_eq!(read_openstack_log_line("ERROR something: went wrong"), None);
-        assert_eq!(read_openstack_log_line("INFO nova.compute: it happened"), None);
+        assert_eq!(
+            read_openstack_log_line("INFO nova.compute: it happened"),
+            None
+        );
         assert_eq!(line_of("INFO nova.compute").logger, "nova.compute");
     }
 
@@ -1212,15 +1282,23 @@ mod tests {
         let none = line_of(&format!(
             "2026-10-30 10:00:00.123 1234 INFO nova.api [None {REQUEST} {USER} {PROJECT} - - default default] Started"
         ));
-        assert_eq!((none.global_request_id.as_str(), none.request_id.as_str()), ("", REQUEST));
-        let dash = line_of("2026-10-30 10:00:00.123 1234 INFO nova.compute.manager [-] Periodic task");
+        assert_eq!(
+            (none.global_request_id.as_str(), none.request_id.as_str()),
+            ("", REQUEST)
+        );
+        let dash =
+            line_of("2026-10-30 10:00:00.123 1234 INFO nova.compute.manager [-] Periodic task");
         assert_eq!((dash.request_id.as_str(), dash.user_id.as_str()), ("", ""));
         assert_eq!(dash.message, "Periodic task");
         let before = line_of(&format!(
             "2026-10-30 10:00:00.123 1234 INFO cinder.volume.manager [{REQUEST} {USER} {PROJECT} - - -] Created"
         ));
         assert_eq!(
-            (before.request_id.as_str(), before.user_id.as_str(), before.project_id.as_str()),
+            (
+                before.request_id.as_str(),
+                before.user_id.as_str(),
+                before.project_id.as_str()
+            ),
             (REQUEST, USER, PROJECT)
         );
     }
@@ -1238,7 +1316,10 @@ mod tests {
         let run_in = line_of(&format!(
             "2026-10-30 10:00:00.123 1234 ERROR nova.compute.manager [instance: {INSTANCE}]Traceback"
         ));
-        assert_eq!((run_in.instance_id.as_str(), run_in.message.as_str()), (INSTANCE, "Traceback"));
+        assert_eq!(
+            (run_in.instance_id.as_str(), run_in.message.as_str()),
+            (INSTANCE, "Traceback")
+        );
         let no_uuid = line_of(
             "2026-10-30 10:00:00.123 1234 INFO nova.compute.manager [-] [instance: none of it] Text",
         );
@@ -1261,7 +1342,10 @@ mod tests {
         assert_eq!(line.level, "ERROR");
         assert_eq!(line.request_id, REQUEST);
         // %(project_name)s %(user_name)s: the project comes first.
-        assert_eq!((line.project_name.as_str(), line.user_name.as_str()), ("demo", "admin"));
+        assert_eq!(
+            (line.project_name.as_str(), line.user_name.as_str()),
+            ("demo", "admin")
+        );
         assert_eq!((line.user_id.as_str(), line.project_id.as_str()), ("", ""));
 
         let coloured = stamp(&format!(
@@ -1290,7 +1374,10 @@ mod tests {
         ] {
             assert_eq!(read_openstack_log_line(text), None, "{text:?}");
         }
-        let unread = stamp_with(&[("journald.unit", "devstack@n-cpu.service")], "a sentence from uWSGI");
+        let unread = stamp_with(
+            &[("journald.unit", "devstack@n-cpu.service")],
+            "a sentence from uWSGI",
+        );
         assert_eq!(unread.body, "a sentence from uWSGI");
         assert_eq!(said(&unread, attribute::FORMAT), Some("other"));
         assert_eq!(said(&unread, attribute::SERVICE), Some("nova-compute"));
@@ -1340,7 +1427,10 @@ mod tests {
         assert_eq!(said(&read, attribute::INSTANCE_ID), Some(INSTANCE));
         assert_eq!(said(&read, attribute::HOST), Some("compute-01"));
         assert_eq!(read.severity_number, Some(17));
-        assert_eq!(read.time.map(|time| time.timestamp_millis()), Some(1_793_354_400_500));
+        assert_eq!(
+            read.time.map(|time| time.timestamp_millis()),
+            Some(1_793_354_400_500)
+        );
         // The message and its traceback are one body, and what was only logged as values goes.
         assert_eq!(
             read.body,
@@ -1360,8 +1450,13 @@ mod tests {
             summary.body,
             "Error during ComputeManager._instance_usage_audit: oslo_messaging.exceptions.MessagingTimeout: Timed out waiting for a reply to message ID abc"
         );
-        assert_eq!(said(&summary, attribute::SIGNAL), Some("rabbitmq-connection-lost"));
-        let empty = stamp(&oslo_json_with(json!({ "error_summary": "", "traceback": null })));
+        assert_eq!(
+            said(&summary, attribute::SIGNAL),
+            Some("rabbitmq-connection-lost")
+        );
+        let empty = stamp(&oslo_json_with(
+            json!({ "error_summary": "", "traceback": null }),
+        ));
         assert_eq!(empty.body, "Failed to build");
 
         // A message ending in a secret's name reads as itself, with nothing after it.
@@ -1385,7 +1480,9 @@ mod tests {
             "transport_url=rabbit://u:hunter2@host:5672/",
             long_token.as_str(),
         ] {
-            let read = stamp(&oslo_json_with(json!({ "message": message, "traceback": null })));
+            let read = stamp(&oslo_json_with(
+                json!({ "message": message, "traceback": null }),
+            ));
             assert_eq!(said(&read, attribute::FORMAT), Some("oslo-json"));
             assert!(!read.body.contains("hunter2"), "{message}: {}", read.body);
         }
@@ -1413,7 +1510,10 @@ mod tests {
             .to_string(),
         );
         assert_eq!(
-            notification.event.as_ref().map(|event| event.event_type.as_str()),
+            notification
+                .event
+                .as_ref()
+                .map(|event| event.event_type.as_str()),
             Some("instance.reboot.end")
         );
         assert_eq!(said(&notification, attribute::FORMAT), Some("oslo-json"));
@@ -1463,7 +1563,10 @@ mod tests {
         let twice = stamp_with(
             &[
                 ("journald.logger_name", "nova.compute.manager"),
-                ("journald.exception_info", "Traceback (most recent call last):\nValueError"),
+                (
+                    "journald.exception_info",
+                    "Traceback (most recent call last):\nValueError",
+                ),
             ],
             &holding,
         );
@@ -1503,7 +1606,9 @@ mod tests {
             format!("instance_uuid={INSTANCE} volume attached"),
             format!("{{'instance_id': '{INSTANCE}'}}"),
             format!("Instance {INSTANCE} is gone"),
-            format!("Sending events: [{{'server_uuid': '{INSTANCE}', 'name': 'network-vif-plugged'}}]"),
+            format!(
+                "Sending events: [{{'server_uuid': '{INSTANCE}', 'name': 'network-vif-plugged'}}]"
+            ),
             format!("Port updated, device_id={INSTANCE}"),
             format!("Allocations for consumer {INSTANCE} deleted"),
             format!("Starting to schedule for instances: ['{INSTANCE}']"),
@@ -1511,7 +1616,11 @@ mod tests {
             let read = stamp(&format!(
                 "2026-10-30 10:00:00.123 1234 INFO neutron.plugins.ml2 [-] {message}"
             ));
-            assert_eq!(said(&read, attribute::INSTANCE_ID), Some(INSTANCE), "{message}");
+            assert_eq!(
+                said(&read, attribute::INSTANCE_ID),
+                Some(INSTANCE),
+                "{message}"
+            );
         }
         let unnamed = stamp(&format!(
             "2026-10-30 10:00:00.123 1234 INFO neutron.plugins.ml2 [-] Port {INSTANCE} bound"
@@ -1541,11 +1650,23 @@ mod tests {
         }
         for (file, service) in [
             ("/var/log/kolla/nova/nova-compute.log", "nova-compute"),
-            ("/var/log/kolla/neutron/neutron-server.log", "neutron-server"),
-            ("/var/log/kolla/keystone/keystone-wsgi-public.log", "keystone"),
+            (
+                "/var/log/kolla/neutron/neutron-server.log",
+                "neutron-server",
+            ),
+            (
+                "/var/log/kolla/keystone/keystone-wsgi-public.log",
+                "keystone",
+            ),
             ("nova-api-wsgi.log", "nova-api"),
-            ("/var/log/kolla/nova/<frozen importlib._bootstrap>.log", "nova"),
-            ("/var/log/kolla/keystone/<frozen importlib._bootstrap>.log", "keystone"),
+            (
+                "/var/log/kolla/nova/<frozen importlib._bootstrap>.log",
+                "nova",
+            ),
+            (
+                "/var/log/kolla/keystone/<frozen importlib._bootstrap>.log",
+                "keystone",
+            ),
             ("<frozen importlib._bootstrap>.log", ""),
             ("/var/log/kolla/nova/privsep-helper.log", "privsep-helper"),
         ] {
@@ -1586,9 +1707,15 @@ mod tests {
             assert_eq!(read_openstack_log_signal(level, text), Some(signal), "{text}");
         }
         for level in ["DEBUG", "INFO", "TRACE", "AUDIT"] {
-            assert_eq!(read_openstack_log_signal(level, "No valid host was found"), None);
+            assert_eq!(
+                read_openstack_log_signal(level, "No valid host was found"),
+                None
+            );
         }
-        assert_eq!(read_openstack_log_signal("ERROR", "AMQP server on host"), None);
+        assert_eq!(
+            read_openstack_log_signal("ERROR", "AMQP server on host"),
+            None
+        );
         assert_eq!(read_openstack_log_signal("ERROR", "x is unreachable"), None);
         assert_eq!(read_openstack_log_signal("ERROR", "Disk is full"), None);
         assert_eq!(
@@ -1615,7 +1742,11 @@ mod tests {
             let read = stamp(&format!(
                 "2026-10-30 10:00:00.123 1234 INFO nova.api.openstack.requestlog [-] {message}"
             ));
-            assert_eq!(said(&read, attribute::NOISE), Some(OPENSTACK_LOG_NOISE_HEALTH_CHECK), "{message}");
+            assert_eq!(
+                said(&read, attribute::NOISE),
+                Some(OPENSTACK_LOG_NOISE_HEALTH_CHECK),
+                "{message}"
+            );
         }
         for line in [
             "INFO nova.api.openstack.requestlog [None req-a None None] 10.1.0.200 \"GET /compute/\" status: 200 len: 1 microversion: - time: 0.001",
@@ -1672,16 +1803,25 @@ mod tests {
     fn a_notification_in_a_log_line_reads_as_an_event_dated_by_what_it_says() {
         let read = stamp(&as_line(&power_off()));
         let event = read.event.as_ref();
-        assert_eq!(event.map(|event| event.event_type.as_str()), Some("instance.power_off.end"));
         assert_eq!(
-            event.and_then(|event| event.part.as_ref()).map(|part| part.id.as_str()),
+            event.map(|event| event.event_type.as_str()),
+            Some("instance.power_off.end")
+        );
+        assert_eq!(
+            event
+                .and_then(|event| event.part.as_ref())
+                .map(|part| part.id.as_str()),
             Some(INSTANCE)
         );
         assert_eq!(
-            read.time.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            read.time
+                .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             Some("2026-10-30T10:00:00.654Z".to_string())
         );
-        assert_eq!(said(&read, event_attribute::TYPE), Some("instance.power_off.end"));
+        assert_eq!(
+            said(&read, event_attribute::TYPE),
+            Some("instance.power_off.end")
+        );
         assert_eq!(said(&read, event_attribute::OUTCOME), Some("succeeded"));
         assert_eq!(said(&read, event_attribute::IMPORTANCE), Some("change"));
         assert_eq!(said(&read, attribute::INSTANCE_ID), Some(INSTANCE));
@@ -1700,7 +1840,10 @@ mod tests {
             "2026-10-30 10:00:00.123 1234 INFO oslo.messaging.notification.bad [-] {not json",
         );
         assert_eq!(bad.event, None);
-        assert_eq!(said(&bad, attribute::LOGGER), Some("oslo.messaging.notification.bad"));
+        assert_eq!(
+            said(&bad, attribute::LOGGER),
+            Some("oslo.messaging.notification.bad")
+        );
     }
 
     #[test]
@@ -1728,12 +1871,18 @@ mod tests {
             "2026-10-30 10:00:01.000 1234 INFO oslo.messaging.notification.instance.power_off.end [-] {braces} after"
         ));
         assert_eq!(
-            read.event.as_ref().and_then(|event| event.part.as_ref()).map(|part| part.name.as_str()),
+            read.event
+                .as_ref()
+                .and_then(|event| event.part.as_ref())
+                .map(|part| part.name.as_str()),
             Some("web } { \" \\ 1")
         );
         assert!(read.body.ends_with(" after"));
 
-        let after = stamp(&format!("{}: failed with password=hunter2", as_line(&power_off())));
+        let after = stamp(&format!(
+            "{}: failed with password=hunter2",
+            as_line(&power_off())
+        ));
         assert!(after.event.is_some() && !after.body.contains("hunter2"));
         let never_closes = stamp(
             "2026-10-30 10:00:01.000 1234 INFO oslo.messaging.notification.x [-] {\"event_type\": \"x\", \"adminPass\": \"hunter2\", \"payload\": {",
@@ -1752,7 +1901,10 @@ mod tests {
             "2026-10-30 10:00:01.000 1234 INFO oslo.messaging.notification.instance.power_off.end [-] {secrets}"
         ));
         assert_eq!(
-            read.event.as_ref().and_then(|event| event.part.as_ref()).map(|part| part.name.as_str()),
+            read.event
+                .as_ref()
+                .and_then(|event| event.part.as_ref())
+                .map(|part| part.name.as_str()),
             Some("memcache_password =")
         );
         for secret in ["hunter2", "hunter3", "hunter4"] {
@@ -1766,7 +1918,11 @@ mod tests {
         let read = stamp(&format!(
             "2026-10-30 10:00:01.000 1234 INFO oslo.messaging.notification.instance.power_off.end [-] {leaking}"
         ));
-        for secret in ["abcdefgh-a-context-token", "IyEvYmluL3NoIGVjaG8gc2VjcmV0", "the-new-password"] {
+        for secret in [
+            "abcdefgh-a-context-token",
+            "IyEvYmluL3NoIGVjaG8gc2VjcmV0",
+            "the-new-password",
+        ] {
             assert!(!read.body.contains(secret), "{secret}");
         }
         assert!(read.body.contains("instance.power_off.end"));
@@ -1781,7 +1937,9 @@ mod tests {
             "POST /v3/auth/tokens {\"password\": \"the-password\"}",
             "transport_url=rabbit://stackrabbit:the-password@host:5672/",
         ] {
-            let read = stamp(&format!("2026-10-30 10:00:00.123 1234 DEBUG nova.api [-] {message}"));
+            let read = stamp(&format!(
+                "2026-10-30 10:00:00.123 1234 DEBUG nova.api [-] {message}"
+            ));
             assert!(!read.body.contains("the-password"), "{}", read.body);
             assert!(!read.body.contains(&format!("gAAAAABl{}", "a".repeat(100))));
             assert!(read.body.contains(SCRUBBED), "{}", read.body);
@@ -1816,10 +1974,16 @@ mod tests {
             "a".repeat(max - 30),
             "s".repeat(100)
         ));
-        assert!(!in_url.body.contains("sss"), "the cut fell inside the URL's password");
+        assert!(
+            !in_url.body.contains("sss"),
+            "the cut fell inside the URL's password"
+        );
         assert!(in_url.body.ends_with("(truncated by OneUptime)"));
         let halves = stamp(&format!("{}\u{1f600} more", "a".repeat(max - 1)));
-        assert_eq!(halves.body, format!("{}… (truncated by OneUptime)", "a".repeat(max - 1)));
+        assert_eq!(
+            halves.body,
+            format!("{}… (truncated by OneUptime)", "a".repeat(max - 1))
+        );
         let long_fields = stamp(&format!(
             "2026-10-30 10:00:00.123 1234 INFO {} [req-{} c d] message",
             "a".repeat(150),
@@ -1833,13 +1997,29 @@ mod tests {
     #[test]
     fn whose_logs_these_are_and_what_a_uuid_is() {
         let record = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-            pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
         };
-        assert!(is_openstack_log_record(&record(&[("resource.openstack.cloud.name", "production")])));
+        assert!(is_openstack_log_record(&record(&[(
+            "resource.openstack.cloud.name",
+            "production"
+        )])));
         assert!(!is_openstack_log_record(&record(&[])));
-        assert!(!is_openstack_log_record(&record(&[("resource.openstack.cloud.name", "")])));
-        assert!(!is_openstack_log_record(&record(&[("resource.service.name", "api")])));
-        for value in [INSTANCE, "00000000-0000-0000-0000-000000000000", "ABCDEF12-3456-7890-ABCD-EF1234567890"] {
+        assert!(!is_openstack_log_record(&record(&[(
+            "resource.openstack.cloud.name",
+            ""
+        )])));
+        assert!(!is_openstack_log_record(&record(&[(
+            "resource.service.name",
+            "api"
+        )])));
+        for value in [
+            INSTANCE,
+            "00000000-0000-0000-0000-000000000000",
+            "ABCDEF12-3456-7890-ABCD-EF1234567890",
+        ] {
             assert!(is_openstack_uuid(value), "{value}");
         }
         for value in [
@@ -1859,19 +2039,50 @@ mod tests {
         let instance = format!("[instance: {INSTANCE}] ");
         let request = format!("{REQUEST} ");
         let alphabet = [
-            "2026-10-30 10:00:00.123 ", "1234 ", "ERROR ", "nova.compute.manager ", "[", "]", "[-] ",
-            instance.as_str(), "[instance: ", request.as_str(), "None ", "{", "}", "\"event_type\"",
-            "\"payload\"", ":", ",", "\"", "\\", "\n", "\u{1b}[01;31m", "password=", "token",
-            "gAAAAA", "://user:", "@", "oslo.messaging.notification.", "İ", "\u{1f600}", "null", "[]",
+            "2026-10-30 10:00:00.123 ",
+            "1234 ",
+            "ERROR ",
+            "nova.compute.manager ",
+            "[",
+            "]",
+            "[-] ",
+            instance.as_str(),
+            "[instance: ",
+            request.as_str(),
+            "None ",
+            "{",
+            "}",
+            "\"event_type\"",
+            "\"payload\"",
+            ":",
+            ",",
+            "\"",
+            "\\",
+            "\n",
+            "\u{1b}[01;31m",
+            "password=",
+            "token",
+            "gAAAAA",
+            "://user:",
+            "@",
+            "oslo.messaging.notification.",
+            "İ",
+            "\u{1f600}",
+            "null",
+            "[]",
         ];
         // A fixed sequence, as Node's seeded generator gives one.
         let mut seed: u64 = 5737;
         for _ in 0..4000 {
             let mut text = String::new();
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
             let pieces = 1 + (seed >> 33) % 12;
             for _ in 0..pieces {
-                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
                 let at = usize::try_from((seed >> 33) % alphabet.len() as u64).unwrap_or(0);
                 text.push_str(alphabet[at]);
             }

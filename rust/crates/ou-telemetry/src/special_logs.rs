@@ -1406,7 +1406,10 @@ pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> Option
         row.severity_text = canonical;
     }
     if let Some(time) = stamp.time.filter(|_| !has_record_time) {
-        if let Some(ns) = time.timestamp_nanos_opt().and_then(|n| u64::try_from(n).ok()) {
+        if let Some(ns) = time
+            .timestamp_nanos_opt()
+            .and_then(|n| u64::try_from(n).ok())
+        {
             row.time_unix_nano = ns;
             row.time = crate::otlp_codec::format_ch_datetime64(ns, time);
         }
