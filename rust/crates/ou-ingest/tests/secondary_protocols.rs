@@ -954,7 +954,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         {
             "metadata": {"event_type": "USER_LOGIN"},
             "principal": {"user": {"userid": "bob"}, "ip": ["198.51.100.7"]},
-            "security_result": {"severity": "CRITICAL", "summary": "Suspicious UDM login"}
+            "security_result": [{"severity": "LOW"}, {"severity": "CRITICAL", "summary": "Suspicious UDM login"}]
         },
         {"scenario": "crowdsecurity/ssh-bf", "scenario_version": "0.1", "events_count": 6, "leakspeed": "10s", "capacity": 5,
          "source": {"ip": "192.0.2.44", "scope": "Ip", "value": "192.0.2.44"},
