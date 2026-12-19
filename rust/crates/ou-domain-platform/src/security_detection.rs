@@ -26,16 +26,13 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
+use crate::security_entity_risk::score::entity_risk_key;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, QuerySettings, Statement};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_security::entity_risk::{
-    add_risk_observation, compute_entity_risk, entity_risk_key, parse_risk_contributions,
-    EntityRiskObservation,
-};
 use ou_security::watchlist::{
     ip_in_cidr, parse_cidr, OBSERVABLE_FILE_HASH_MD5, OBSERVABLE_FILE_HASH_SHA1,
     OBSERVABLE_FILE_HASH_SHA256,
@@ -376,234 +373,6 @@ pub async fn remove_expired_watchlist_values(
 // ============================================================================
 // 6. Entity Risk Recompute & Decay (#14474 Finding 7)
 // ============================================================================
-
-/// Recomputes entity risk scores over the 7-day rolling window (optionally
-/// scoped to `project_id`), keeping all unexpired contributors and updating
-/// `riskScore`, `contributorCount`, `contributions`, and next `riskExpiresAt`.
-pub async fn refresh_entity_risk_scores(
-    pool: &PgPool,
-    project_id_filter: Option<Uuid>,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rows = if let Some(pid) = project_id_filter {
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "entityType", "entityValue", "criticality", "contributions"
-               FROM "SecurityEntityRisk"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 2000"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-    } else {
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "entityType", "entityValue", "criticality", "contributions"
-               FROM "SecurityEntityRisk"
-               WHERE "deletedAt" IS NULL
-                 AND ("riskExpiresAt" IS NULL OR "riskExpiresAt" <= $1)
-               LIMIT 2000"#,
-        )
-        .bind(now)
-        .fetch_all(pool)
-        .await
-    }
-    .map_err(|err| format!("Failed to fetch SecurityEntityRisk rows: {err}"))?;
-
-    let now_ms = now.timestamp_millis();
-    let mut updated = 0u64;
-    for r in rows {
-        let id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let entity_type: String = r.try_get("entityType").unwrap_or_default();
-        let entity_value: String = r.try_get("entityValue").unwrap_or_default();
-        let existing_crit: Option<String> = r.try_get("criticality").unwrap_or(None);
-        let contribs_val: Value = r
-            .try_get::<Option<Value>, _>("contributions")
-            .unwrap_or(None)
-            .unwrap_or_else(|| json!([]));
-
-        // Look up latest project SecurityEntityCriticality override if present
-        let crit_override: Option<String> = sqlx::query_scalar(
-            r#"SELECT "criticality" FROM "SecurityEntityCriticality"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND lower("value") = lower($2)
-                 AND ("entityType" IS NULL OR "entityType" = $3)
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(&entity_value)
-        .bind(&entity_type)
-        .fetch_optional(pool)
-        .await
-        .unwrap_or(None)
-        .or(existing_crit);
-
-        let parsed = parse_risk_contributions(&contribs_val);
-        let summary = compute_entity_risk(&parsed, crit_override.as_deref(), now_ms);
-        let first_at = summary
-            .first_risk_at_ms
-            .and_then(DateTime::<Utc>::from_timestamp_millis);
-        let last_at = summary
-            .last_risk_at_ms
-            .and_then(DateTime::<Utc>::from_timestamp_millis);
-        let next_expires_at = summary
-            .expires_at_ms
-            .and_then(DateTime::<Utc>::from_timestamp_millis);
-
-        sqlx::query(
-            r#"UPDATE "SecurityEntityRisk"
-               SET "riskScore" = $2,
-                   "criticality" = $3,
-                   "contributorCount" = $4,
-                   "contributions" = $5,
-                   "mitreTactics" = $6,
-                   "mitreTechniques" = $7,
-                   "firstRiskAt" = $8,
-                   "lastRiskAt" = $9,
-                   "riskExpiresAt" = $10,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(id)
-        .bind(summary.score as i32)
-        .bind(crit_override.as_deref())
-        .bind(summary.contributors.len() as i32)
-        .bind(json!(summary.contributors))
-        .bind(json!(summary.mitre_tactics))
-        .bind(json!(summary.mitre_techniques))
-        .bind(first_at)
-        .bind(last_at)
-        .bind(next_expires_at)
-        .execute(pool)
-        .await
-        .map_err(|err| format!("Failed to update SecurityEntityRisk {id}: {err}"))?;
-        updated += 1;
-    }
-
-    Ok(updated)
-}
-
-pub(crate) async fn record_entity_risk_for_entities(
-    pool: &PgPool,
-    project_id: Uuid,
-    entities: &[Value],
-    obs: &EntityRiskObservation,
-    now: DateTime<Utc>,
-) -> Result<(), String> {
-    let now_ms = now.timestamp_millis();
-    for ent in entities {
-        let Some(et) = ent.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(ev) = ent
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if !matches!(
-            et,
-            "User" | "Host" | "IP Address" | "IpAddress" | "Data Store"
-        ) {
-            continue;
-        }
-        let ekey = entity_risk_key(ev);
-        let existing = sqlx::query(
-            r#"SELECT "_id", "criticality", "contributions"
-               FROM "SecurityEntityRisk"
-               WHERE "projectId" = $1 AND "entityType" = $2 AND "entityKey" = $3 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(et)
-        .bind(&ekey)
-        .fetch_optional(pool)
-        .await
-        .unwrap_or(None);
-
-        let (existing_id, crit, prev_contribs) = match existing {
-            Some(row) => (
-                row.try_get::<Uuid, _>("_id").ok(),
-                row.try_get::<Option<String>, _>("criticality")
-                    .unwrap_or(None),
-                parse_risk_contributions(
-                    &row.try_get::<Option<Value>, _>("contributions")
-                        .unwrap_or(None)
-                        .unwrap_or_else(|| json!([])),
-                ),
-            ),
-            None => (None, None, Vec::new()),
-        };
-
-        let next_contribs = add_risk_observation(&prev_contribs, obs, now_ms);
-        let summary = compute_entity_risk(&next_contribs, crit.as_deref(), now_ms);
-        let first_at = summary
-            .first_risk_at_ms
-            .and_then(DateTime::<Utc>::from_timestamp_millis);
-        let last_at = summary
-            .last_risk_at_ms
-            .and_then(DateTime::<Utc>::from_timestamp_millis);
-        let expires_at = summary
-            .expires_at_ms
-            .and_then(DateTime::<Utc>::from_timestamp_millis);
-
-        if let Some(rid) = existing_id {
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEntityRisk"
-                   SET "riskScore" = $2,
-                       "contributorCount" = $3,
-                       "contributions" = $4,
-                       "mitreTactics" = $5,
-                       "mitreTechniques" = $6,
-                       "firstRiskAt" = $7,
-                       "lastRiskAt" = $8,
-                       "riskExpiresAt" = $9,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(rid)
-            .bind(summary.score as i32)
-            .bind(summary.contributors.len() as i32)
-            .bind(json!(summary.contributors))
-            .bind(json!(summary.mitre_tactics))
-            .bind(json!(summary.mitre_techniques))
-            .bind(first_at)
-            .bind(last_at)
-            .bind(expires_at)
-            .execute(pool)
-            .await;
-        } else {
-            let _ = sqlx::query(
-                r#"INSERT INTO "SecurityEntityRisk" (
-                       "_id", "projectId", "entityType", "entityValue", "entityKey",
-                       "riskScore", "contributorCount", "contributions",
-                       "mitreTactics", "mitreTechniques",
-                       "firstRiskAt", "lastRiskAt", "riskExpiresAt",
-                       "version", "createdByActorType", "createdAt", "updatedAt"
-                   )
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, 'System', NOW(), NOW())"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(et)
-            .bind(ev)
-            .bind(&ekey)
-            .bind(summary.score as i32)
-            .bind(summary.contributors.len() as i32)
-            .bind(json!(summary.contributors))
-            .bind(json!(summary.mitre_tactics))
-            .bind(json!(summary.mitre_techniques))
-            .bind(first_at)
-            .bind(last_at)
-            .bind(expires_at)
-            .execute(pool)
-            .await;
-        }
-    }
-    Ok(())
-}
 
 // ============================================================================
 // 7. Security Case Operational Jobs & Firewall Feed Health (#14475 Findings 5, 6, 7)
@@ -1355,22 +1124,34 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEntityRisk:Refresh" => {
-                let n = refresh_entity_risk_scores(&self.deps.pool, None, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let (refreshed, forgotten) =
+                    crate::security_entity_risk::recorder::EntityRisk::new(self.deps.clone())
+                        .refresh_due()
+                        .await;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Recomputed {n} entity risk score(s)"),
+                    records_processed: refreshed,
+                    summary: format!(
+                        "Worked out {refreshed} entity risk scores again and forgot {forgotten} entities quiet for a month"
+                    ),
                 })
             }
             "SecurityEntityRisk:RecomputeProject" => {
-                let pid = payload_uuid(ctx, "projectId");
-                let n = refresh_entity_risk_scores(&self.deps.pool, pid, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // A project whose Entity Criticality list changed: every entity weighed again.
+                let Some(project_id) = payload_uuid(ctx, "projectId") else {
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "No project to recompute".to_string(),
+                    });
+                };
+                let refreshed =
+                    crate::security_entity_risk::recorder::EntityRisk::new(self.deps.clone())
+                        .refresh_project(project_id, true)
+                        .await;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Recomputed {n} project entity risk score(s)"),
+                    records_processed: refreshed,
+                    summary: format!(
+                        "Worked out the risk of {refreshed} entities of project {project_id} again"
+                    ),
                 })
             }
             "SecurityCases:ReviewAiHolds" => {
