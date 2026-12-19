@@ -9,6 +9,7 @@ mod global_probes_behind;
 mod ingress_certificates;
 mod live_updates_behind_the_named_proxy;
 mod migrations_health;
+mod postgres_session_and_disk;
 mod process_ends;
 mod realtime_connections;
 mod server_setup_backups;

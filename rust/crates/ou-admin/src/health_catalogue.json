@@ -1333,6 +1333,9 @@
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
     "postgresDisk.chartFix": "Raise {{setting}} in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
     "postgresDisk.cnpgFix": "Raise {{setting}} in your Helm values and run helm upgrade: CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.",
+    "postgresDisk.refused": "PostgreSQL refused a write of OneUptime's at {{time}} because its disk is full ({{error}}). While it is full, it refuses every write, and OneUptime stops working.",
+    "postgresDisk.refusedWithSlot": "PostgreSQL refused a write of OneUptime's at {{time}} because its disk is full ({{error}}). Replication slot {{slot}}, which nothing uses, keeps {{retained}} of WAL on it.",
+    "postgresDisk.stopped": "PostgreSQL does not answer, and at {{time}} it refused a write of OneUptime's because its disk is full ({{error}}). A full disk stops PostgreSQL once it cannot write its WAL.",
     "postgresDisk.usageWithSlot": "PostgreSQL's volume is {{percent}}% full: {{used}} of {{total}}. Replication slot {{slot}}, which nothing uses, keeps {{retained}} of WAL on it. When it fills, PostgreSQL refuses every write, and OneUptime stops working.",
     "postgresLockWaits.migration": "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}. The session holding the lock, {{session}}, is running a OneUptime migration.",
     "postgresLockWaits.migrationFix": "Let the migration finish, and do not end its session: the queries carry on once it is done.",
@@ -1755,6 +1758,12 @@
       "docker-compose": "Grow the disk PostgreSQL keeps its data on, then set {{setting}} in config.env to its new size.",
       "docker-compose-quickstart": "Grow the disk PostgreSQL keeps its data on, then set {{setting}} in .env beside compose.quickstart.yml to its new size, then run docker compose -f compose.quickstart.yml up -d.",
       "kubernetes": "Grow your PostgreSQL's disk where it runs, then set {{setting}} in your Helm values to its new size and run helm upgrade."
+    },
+    "postgresDiskFull": {
+      "both": "Give PostgreSQL's disk more room: on Kubernetes, raise postgresql.primary.persistence.size in your Helm values (postgresOperator.cnpg.persistence.size with CloudNativePG) and run helm upgrade; on Docker Compose, free space on the server's disk or grow it. An external PostgreSQL's disk is grown where it runs.",
+      "docker-compose": "Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.",
+      "docker-compose-quickstart": "Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.",
+      "kubernetes": "Raise postgresql.primary.persistence.size in your Helm values (postgresOperator.cnpg.persistence.size with CloudNativePG) and run helm upgrade: the volume grows in place when its StorageClass allows volume expansion. An external PostgreSQL's disk is grown where it runs."
     },
     "probeDevicePollFix.copies": {
       "both": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.",
