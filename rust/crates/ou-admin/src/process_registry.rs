@@ -24,10 +24,13 @@
 //!   says why the boots before failed.
 //!
 //! Its view also says what it reads of its own settings ([`process_config`]):
-//! the runtime checks OneUptime Health makes, and a fingerprint of each
-//! setting every process must share ([`settings_fingerprints`]), so a pod
-//! that runs with another `ENCRYPTION_SECRET` is told apart without the
-//! secret, or an unkeyed hash of it, ever leaving its process.
+//! the runtime checks OneUptime Health makes, a fingerprint of each setting
+//! every process must share ([`settings_fingerprints`]), so a pod that runs
+//! with another `ENCRYPTION_SECRET` is told apart without the secret, or an
+//! unkeyed hash of it, ever leaving its process, and the settings of
+//! OneUptime's own it runs with at another value than their default, never a
+//! secret (`ou_config::settings_list::process_settings`), so Settings >
+//! Configuration can say a value that differs between roles or pods (#12880).
 //!
 //! Health > Processes reads both ([`read_fleet`]), with the reading process's
 //! own view taken live. None of it may hold a process up: every command is
@@ -261,21 +264,30 @@ pub fn settings_fingerprints(env: &EnvSource) -> BTreeMap<String, String> {
 
 /// What this process reads of its own settings (`getConfig`): the runtime
 /// checks OneUptime Health makes, with a fingerprint of each setting every
-/// process must share. This release turns nothing off for
+/// process must share, and the settings of OneUptime's own it runs with at
+/// another value than their default. This release turns nothing off for
 /// `NODE_TLS_REJECT_UNAUTHORIZED`.
 pub fn process_config(env: &EnvSource) -> ProcessConfig {
     let facts = RuntimeConfigFacts::from_env(env);
-    let mut invalid_env_vars = ou_config::invalid_settings();
-    invalid_env_vars.sort();
-    invalid_env_vars.dedup();
     ProcessConfig {
         is_tls_verify_disabled: false,
         is_encryption_secret_shipped: facts.is_encryption_secret_shipped,
         is_development: facts.is_development,
-        invalid_env_vars,
+        invalid_env_vars: invalid_env_vars(),
         fingerprints: settings_fingerprints(env),
-        settings: None,
+        // What it runs with, for Settings > Configuration (#12880).
+        settings: Some(ou_config::settings_list::process_settings(env)),
     }
+}
+
+/// The settings this process found invalid so far, by name: read again at
+/// every report, as a setting found invalid after the start is in the next
+/// one (`getEnvironmentConfigWarnings`).
+fn invalid_env_vars() -> Vec<String> {
+    let mut names = ou_config::invalid_settings();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The memory this process holds, its resident set (`VmRSS` of
@@ -466,7 +478,11 @@ impl ProcessRegistry {
             longest_gc_pause_ms: None,
             samples: self.samples.lock().clone(),
             build: self.identity.build.clone(),
-            config: Some(self.config.clone()),
+            // Read at every report, as the Node release's `getConfig` was.
+            config: Some(ProcessConfig {
+                invalid_env_vars: invalid_env_vars(),
+                ..self.config.clone()
+            }),
         }
     }
 

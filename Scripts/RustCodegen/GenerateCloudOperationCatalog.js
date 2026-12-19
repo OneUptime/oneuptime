@@ -251,6 +251,103 @@ const ANY_COMMANDS = [
   `docker stop ${"a ".repeat(70)}`,
 ];
 
+/*
+ * For every kind but a cloud account, entries its own command policy judges
+ * (describeAllowlistPatternProblem runs each through the tool's policy, with
+ * stand-ins for each *): reads, which pre-approve nothing; changes, with a *
+ * where a word varies; changes that always ask a person, refused where the
+ * tool asks for that; and commands the policy denies.
+ */
+const DOCKER_COMMANDS = [
+  "docker ps -a",
+  "docker logs --tail 100 web",
+  "docker restart web",
+  "docker restart *",
+  "docker stop web",
+  "docker rm -f web",
+  "docker exec web sh",
+  "docker system prune -af",
+  "docker update --restart always web",
+];
+
+const POLICY_COMMANDS = {
+  Host: [
+    "systemctl status nginx",
+    "systemctl restart nginx",
+    "systemctl restart *",
+    "systemctl reload nginx.service",
+    "systemctl stop *",
+    "systemctl reboot now",
+    "journalctl -u nginx -n 100",
+    "kill -HUP 1234",
+    "kill -9 *",
+    "cat /etc/shadow",
+    "df -h /",
+  ],
+  DockerHost: DOCKER_COMMANDS,
+  PodmanHost: DOCKER_COMMANDS,
+  DockerSwarmCluster: [
+    "docker service ls",
+    "docker service update --force web",
+    "docker service scale web=3",
+    "docker service scale *",
+    "docker node update --availability drain node-1",
+    "docker service rm web",
+  ],
+  ProxmoxCluster: [
+    "pvesh get /cluster/resources",
+    "pvesh create /nodes/pve1/qemu/100/status/start",
+    "pvesh create /nodes/*/qemu/*/status/reboot",
+    "pvesh create /nodes/pve1/qemu/100/status/stop",
+    "pvesh create /nodes/pve1/qemu/100/migrate --target pve2",
+    "pvesh delete /nodes/pve1/qemu/100",
+  ],
+  VMwareVCenter: [
+    "govc ls /dc1/vm",
+    "govc vm.power -on web-1",
+    "govc vm.power -off *",
+    "govc vm.power -reset web-1",
+    "govc vm.destroy web-1",
+    "govc vm.migrate -host esx-2 web-1",
+  ],
+  CephCluster: [
+    "ceph health detail",
+    "ceph osd out 3",
+    "ceph osd in *",
+    "ceph osd set noout",
+    "ceph osd unset noout",
+    "ceph osd pool delete rbd rbd --yes-i-really-really-mean-it",
+  ],
+  DatabaseServer: [
+    "db ping now",
+    "db sessions --limit 10",
+    "db cancel-query 1234",
+    "db cancel-query *",
+    "db terminate-session 1234",
+    "db drop-table users",
+  ],
+  OpenStackCloud: [
+    "openstack server list --all-projects",
+    "openstack server start 358ee736-ba74-40ba-a354-7ead413c5df6",
+    "openstack server start *",
+    "openstack server reboot --hard *",
+    "openstack server evacuate *",
+    "openstack server evacuate * --host compute-02",
+    "openstack server delete *",
+    'openstack compute service set --disable --disable-reason "disk failing" * nova-compute',
+    "openstack network agent set --enable *",
+    "openstack dry-run server start *",
+  ],
+  XcpNgPool: [
+    "xo-cli rest get vms",
+    "xo-cli rest post vms/*/actions/start",
+    "xo-cli rest post vms/*/actions/clean_reboot",
+    "xo-cli rest post vms/*/actions/migrate_send",
+    "xo-cli rest post vms/*/actions/hard_shutdown",
+    "xo-cli rest delete vms/*",
+  ],
+};
+
 function writeEntries() {
   const entries = [];
   const judge = (resourceType, pattern) => {
@@ -317,6 +414,10 @@ function writeEntries() {
     }
 
     judge(type, RESOURCE_AI_ALLOWLIST_EXAMPLES[type]);
+
+    for (const command of POLICY_COMMANDS[type] || []) {
+      judge(type, command);
+    }
   }
 
   return entries;

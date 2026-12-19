@@ -24,6 +24,7 @@ mod baseline;
 mod change_details;
 mod changes;
 mod citation;
+mod code;
 mod containers;
 mod context;
 mod error;
@@ -350,6 +351,20 @@ static TOOLS: &[Tool] = &[
         run: |read, args| Box::pin(change_details::get_change_details(read, args)),
     },
     Tool {
+        name: "search_code",
+        gate: Gate::ReadsTable("CodeRepository"),
+        products: &[ProductKey::Code],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(code::search_code(read, args)),
+    },
+    Tool {
+        name: "read_code_file",
+        gate: Gate::ReadsTable("CodeRepository"),
+        products: &[ProductKey::Code],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(code::read_code_file(read, args)),
+    },
+    Tool {
         name: "query_feature_flag_impact",
         gate: Gate::AnyOf(TRACE_READERS),
         products: &[ProductKey::Traces],
@@ -544,6 +559,8 @@ pub(crate) struct Toolbox<'a> {
     /// What repositories' histories are opened with, which `get_change_details` reads a
     /// change's commits through; none on a server that reads no repository.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
+    /// What repositories' files are read with.
+    pub(crate) code_readers: Option<&'a ou_ai::code_task::RepositoryReaders>,
 }
 
 impl Toolbox<'_> {
@@ -591,6 +608,7 @@ impl Toolbox<'_> {
             api,
             analytics: self.analytics,
             code_commits: self.code_commits,
+            code_readers: self.code_readers,
             caller: &caller,
         };
         let output = tokio::time::timeout(
