@@ -175,7 +175,11 @@ pub fn find_dataflow_id(
     if let Some(id) = truthy(entity.dataflow_id.as_deref()) {
         return Some(id.to_string());
     }
-    let name = entity.dataflow_name.as_deref().unwrap_or_default().to_lowercase();
+    let name = entity
+        .dataflow_name
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
     let workspace = truthy(entity.workspace_id.as_deref());
     let named: Vec<&PowerBiDataflowName> = index
         .by_name
@@ -412,10 +416,7 @@ fn is_recent(at: &str, now: DateTime<Utc>) -> bool {
 /// The exports this read may spend (`getDataflowExportRoom`): its own most, and what the last
 /// hour's reads left of Power BI's limit.
 pub fn get_dataflow_export_room(exported_at: &[String], now: DateTime<Utc>) -> usize {
-    let last_hour = exported_at
-        .iter()
-        .filter(|at| is_recent(at, now))
-        .count();
+    let last_hour = exported_at.iter().filter(|at| is_recent(at, now)).count();
     MAX_DATAFLOW_EXPORTS_PER_READ.min(POWER_BI_DATAFLOW_EXPORTS_PER_HOUR.saturating_sub(last_hour))
 }
 
@@ -629,7 +630,10 @@ fn entity_read_of(value: &Value) -> Option<PowerBiDataflowEntityRead> {
         sources: items("sources")
             .iter()
             .filter_map(|source| {
-                let engine = source.get("engine")?.as_str().filter(|engine| !engine.is_empty())?;
+                let engine = source
+                    .get("engine")?
+                    .as_str()
+                    .filter(|engine| !engine.is_empty())?;
                 Some(PowerQuerySource {
                     engine: engine.to_string(),
                     host: text_of(source.get("host")),
@@ -640,7 +644,10 @@ fn entity_read_of(value: &Value) -> Option<PowerBiDataflowEntityRead> {
         dataflow_entities: items("dataflowEntities")
             .iter()
             .filter_map(|entity| {
-                let name = entity.get("entity")?.as_str().filter(|name| !name.is_empty())?;
+                let name = entity
+                    .get("entity")?
+                    .as_str()
+                    .filter(|name| !name.is_empty())?;
                 Some(PowerQueryDataflowEntity {
                     workspace_id: text_of(entity.get("workspaceId")),
                     workspace_name: text_of(entity.get("workspaceName")),
@@ -707,15 +714,18 @@ pub fn read_dataflow_definitions(value: &Value) -> Vec<(String, PowerBiDataflowD
         if definitions.len() >= MAX_DATAFLOW_DEFINITIONS {
             continue;
         }
-        let entities = entry.get("entities").and_then(Value::as_object).map(|kept| {
-            let mut entities = DataflowEntities::default();
-            for (name, read) in kept {
-                if let Some(read) = entity_read_of(read) {
-                    entities.set(name, read);
+        let entities = entry
+            .get("entities")
+            .and_then(Value::as_object)
+            .map(|kept| {
+                let mut entities = DataflowEntities::default();
+                for (name, read) in kept {
+                    if let Some(read) = entity_read_of(read) {
+                        entities.set(name, read);
+                    }
                 }
-            }
-            entities
-        });
+                entities
+            });
         let error = if entities.is_some() {
             None
         } else {
