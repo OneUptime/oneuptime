@@ -27,6 +27,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -229,6 +230,11 @@ pub struct NotificationRouterState {
     /// Server-side Slack bot token fallback used when no per-project `WorkspaceProjectAuthToken`
     /// is loaded from `data_store` (`#13926`: `/api/slack/send` never reads tokens from caller JSON).
     pub slack_bot_token: Option<String>,
+    /// What tells a project's owners and admins that Slack uninstalled the app or revoked its
+    /// bot's token, and so their connection stopped working (`WorkspaceBrokenState`, #12939): the
+    /// Dashboard the email links to, at the server's `HOST` by default, and the mail service it
+    /// is sent with - [`Self::mail_service`] when it names none.
+    pub broken_notice: BrokenNotice,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
@@ -283,6 +289,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_expo_client", &self.expo_client.is_some())
             .field("push_relay_server_enabled", &self.push_relay_server_enabled)
             .field("has_slack_client", &self.slack_client.is_some())
+            .field("broken_notice", &self.broken_notice)
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
             .field("teams_app", &self.teams_app)
@@ -361,6 +368,7 @@ impl Default for NotificationRouterState {
             slack_signing_secret: None,
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
             slack_bot_token: None,
+            broken_notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
             teams_client: None,
             teams_bot_token: None,
             teams_app: TeamsAppCredentials::default(),

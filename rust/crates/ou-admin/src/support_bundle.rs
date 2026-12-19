@@ -85,7 +85,10 @@ fn js_number(value: f64) -> Value {
 /// Operationally relevant settings whose values `config` holds
 /// (`SUPPORT_CONFIG_ALLOW_LIST`): pool sizes, timeouts, switches and the
 /// datastores' hosts and ports, never a user name, a password, a secret, a
-/// token, an OTLP header or TLS material. Each only when it is set.
+/// token, an OTLP header or TLS material. Each only when it is set. Of
+/// Node's, those this release no longer reads
+/// (`Scripts/Settings/Config/NoLongerRead.ts`) are left out: they change
+/// nothing on this server.
 pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "NODE_ENV",
     "HOST",
@@ -97,8 +100,6 @@ pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "APP_VERSION",
     "GIT_SHA",
     "RUN_DATABASE_MIGRATIONS_ON_BOOT",
-    "EXIT_ON_UNCAUGHT_EXCEPTION",
-    "EXIT_ON_UNHANDLED_REJECTION",
     "TRUSTED_PROXY_HOPS",
     "DISABLE_TELEMETRY",
     "DISABLE_TELEMETRY_INGESTION",
@@ -120,7 +121,6 @@ pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "DATABASE_MAX_OPEN_CONNECTIONS",
     "DATABASE_STATEMENT_TIMEOUT_MS",
     "DATABASE_LOCK_TIMEOUT_MS",
-    "DATABASE_QUERY_TIMEOUT_MS",
     "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
     "DATABASE_CONNECTION_TIMEOUT_MS",
     "DATABASE_IDLE_TIMEOUT_MS",
@@ -128,7 +128,6 @@ pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "DATABASE_IDLE_SESSION_TIMEOUT_MS",
     "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
     "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
-    "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
     "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
     "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
     "CLICKHOUSE_HOST",
@@ -140,17 +139,10 @@ pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "VALKEY_HOST",
     "VALKEY_PORT",
     "VALKEY_DB",
-    "VALKEY_IP_FAMILY",
-    "VALKEY_QUEUE_HOST",
-    "VALKEY_QUEUE_PORT",
-    "VALKEY_QUEUE_DB",
-    "VALKEY_QUEUE_SENTINELS",
-    "VALKEY_QUEUE_SENTINEL_NAME",
     // The names these carried until 13.0.0: an install still on them names its cache too.
     "REDIS_HOST",
     "REDIS_PORT",
     "REDIS_DB",
-    "REDIS_IP_FAMILY",
     "WORKFLOW_TIMEOUT_IN_MS",
     "WORKFLOW_SCRIPT_TIMEOUT_IN_MS",
 ];
@@ -355,7 +347,7 @@ fn config_warning(env_var: &str, raw: &str, setting: &str, reason: &str) -> Valu
 
 /// The settings that name a host of OneUptime's own, as "host" or
 /// "host:port" (`OWN_SERVICE_HOST_SETTINGS`).
-const OWN_SERVICE_HOST_SETTINGS: [&str; 10] = [
+const OWN_SERVICE_HOST_SETTINGS: [&str; 8] = [
     "SERVER_APP_HOSTNAME",
     "SERVER_HOME_HOSTNAME",
     "DATABASE_HOST",
@@ -364,8 +356,6 @@ const OWN_SERVICE_HOST_SETTINGS: [&str; 10] = [
     "CLICKHOUSE_READ_HOST",
     "VALKEY_HOST",
     "REDIS_HOST",
-    "VALKEY_QUEUE_HOST",
-    "REDIS_QUEUE_HOST",
 ];
 
 /// The settings that name one of OneUptime's own services by its URL
