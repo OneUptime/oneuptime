@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 7 other detectors over feature flags, RUM, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, spikes of user frustration and Core Web Vitals regressions in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 5 other detectors over feature flags, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -261,7 +261,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: ClickHouse's refused inserts, and PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
     ),
     partial(
         "OpenStack:RefreshUsage",

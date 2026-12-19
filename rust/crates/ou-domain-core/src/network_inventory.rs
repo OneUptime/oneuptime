@@ -7610,8 +7610,14 @@ async fn cloud_metrics_query_action(
         &ctx.resource_type,
         &ctx.resource_id,
     );
+    // How its metrics were collected (`collectionOf`): none where its reads keep nothing to say.
     if action == "collection" {
-        return Ok(Json(json!({ "collection": Value::Null })));
+        let collection = state
+            .store
+            .get_cloud_resource_collection_target(&project_id, &rid)
+            .await?
+            .and_then(|target| crate::cloud_reads::collection::get_collection(&target));
+        return Ok(Json(json!({ "collection": collection })));
     }
     Ok(Json(json!({
         "cloudResourceId": rid,
@@ -7657,10 +7663,11 @@ async fn cloud_metrics_collection(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
+    // For whoever may read the resource, as Node's (#10291).
     let route = CloudMetricsAction {
         action: "collection",
         require_write: false,
-        gate: assert_can_operate_cloud,
+        gate: assert_can_read_cloud_resource,
     };
     cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }

@@ -10,6 +10,7 @@ mod alerts;
 mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;
+mod lineage;
 mod pages;
 mod products;
 mod reconciliations;
