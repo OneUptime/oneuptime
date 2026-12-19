@@ -7,6 +7,7 @@
 //! The project: Ana is its Security Admin. Its case is about 35.205.11.131, an address that
 //! guessed passwords (ATT&CK T1110).
 
+use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -20,6 +21,14 @@ use ou_domain_platform::security_case_ingest::{record_detections, SecurityDetect
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_security::playbook::engine::RUN_PLAYBOOK_JOB;
 use ou_jobs::PgJobQueue;
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use parking_lot::Mutex;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -27,12 +36,47 @@ use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "security-automatic-response-test-secret";
 const ATTACKER: &str = "35.205.11.131";
+
+/// Mail that is kept.
+#[derive(Debug, Default)]
+struct Mailbox(Mutex<Vec<EmailMessage>>);
+
+#[derive(Debug)]
+struct ToMailbox(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for ToMailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0 .0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for ToMailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(ToMailbox(Arc::clone(&self.0)))
+    }
+}
 
 /// What a policy recorded of one decision.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +94,7 @@ struct Action {
 struct World {
     pool: PgPool,
     deps: ExecutorDeps,
+    mailbox: Arc<Mailbox>,
     project: Uuid,
     case: Uuid,
     ana: Uuid,
@@ -58,6 +103,20 @@ struct World {
 
 async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    // The server's own mail settings, as an install that sends email has them.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
+                   'security@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET
+               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
     let project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityCaseNumberPrefix", "createdAt", "updatedAt")
@@ -177,6 +236,19 @@ async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
             ..PgServiceConfig::default()
         },
     ));
+    let mailbox = Arc::new(Mailbox::default());
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(&mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    ));
     let deps = ExecutorDeps::new(
         pool.clone(),
         Arc::clone(&service),
@@ -186,6 +258,7 @@ async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
         ("HOST", "oneuptime.example.com"),
         ("HTTP_PROTOCOL", "https"),
     ]))
+    .with_mail_service(mail)
     .with_clickhouse(ch.clone());
 
     // The case, opened by OneUptime through its hooks.
@@ -210,6 +283,7 @@ async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
     let world = World {
         pool: pool.clone(),
         deps,
+        mailbox,
         project,
         case,
         ana,
@@ -363,6 +437,70 @@ impl World {
         .bind(self.case)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// The mail sent since the last look: to whom, and its subject and HTML.
+    fn mail(&self) -> Vec<(String, String, String)> {
+        self.mailbox
+            .0
+            .lock()
+            .drain(..)
+            .map(|message| (message.to, message.subject, message.html))
+            .collect()
+    }
+
+    /// A record of `policy` about `value`, made `minutes_ago`, as a decision wrote it.
+    async fn action(
+        &self,
+        policy: Uuid,
+        value: &str,
+        (outcome, is_trial_run, minutes_ago): (&str, bool, i64),
+        (block, run): (Option<Uuid>, Option<Uuid>),
+    ) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "SecurityAutomaticResponseAction" ("_id", "version", "projectId",
+                   "securityAutomaticResponsePolicyId", "policyName", "securityCaseId", "value",
+                   "outcome", "isTrialRun", "blockAction", "duration", "priorBlockCount",
+                   "firstRequestAt", "securityBlockId", "securityPlaybookRunId", "createdAt",
+                   "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Password Guessing', $4, $5, $6, $7, 'Block', 'OneDay', 0,
+                       NOW() - make_interval(mins => $8) - INTERVAL '41 seconds', $9, $10,
+                       NOW() - make_interval(mins => $8), NOW())"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(policy)
+        .bind(self.case)
+        .bind(value)
+        .bind(outcome)
+        .bind(is_trial_run)
+        .bind(i32::try_from(minutes_ago)?)
+        .bind(block)
+        .bind(run)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// An active block of `value`, made `minutes_ago` by a policy.
+    async fn block(&self, value: &str, minutes_ago: i64) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType", "value",
+                   "action", "state", "source", "reach", "securityCaseId", "expiresAt",
+                   "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'IpAddress', $3, 'Block', 'Active', 'AutomaticResponse', 'Edge',
+                       $4, NOW() + INTERVAL '1 day', NOW() - make_interval(mins => $5), NOW())"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(value)
+        .bind(self.case)
+        .bind(i32::try_from(minutes_ago)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
     }
 
     /// A server span of the project's app, `hours_ago`, from `address`, naming `user`.
@@ -678,5 +816,201 @@ async fn a_recorded_detection_is_screened_and_its_decision_queued() -> TestResul
     .fetch_one(&w.pool)
     .await?;
     assert_eq!(detection, job.security_case_id);
+    Ok(())
+}
+
+/// A policy's block is said on its case once a destination holds it - where, for how long, and
+/// how long after the address's first request - and the case's time to block is its; a record
+/// whose block was never made within half an hour is failed with its run's words.
+#[tokio::test]
+async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "On").await?;
+    let block = w.block(ATTACKER, 1).await?;
+    let held = w.action(policy, ATTACKER, ("Blocked", false, 1), (Some(block), None)).await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlockEnforcement" ("_id", "version", "projectId", "securityBlockId",
+               "destinationKey", "provider", "destinationName", "state", "appliedAt",
+               "lastConfirmedAt", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'Cloudflare', 'Cloudflare', 'Applied', NOW(), NOW(), NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(w.project)
+    .bind(block)
+    .bind(format!("Cloudflare:{}", Uuid::new_v4()))
+    .execute(&w.pool)
+    .await?;
+    // A run that failed before it made its block, 40 minutes ago.
+    let run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun" ("_id", "version", "projectId", "securityCaseId",
+               "playbookName", "trigger", "status", "errorMessage", "steps", "stepResults",
+               "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Password Guessing', 'Automatic Response', 'Failed',
+                   'Not enforced anywhere: connect Cloudflare, AWS WAF or a firewall.', '[]', '[]',
+                   NOW(), NOW())"#,
+    )
+    .bind(run)
+    .bind(w.project)
+    .bind(w.case)
+    .execute(&w.pool)
+    .await?;
+    let lost = w.action(policy, "198.51.100.70", ("Blocked", false, 40), (None, Some(run))).await?;
+    let young = w.action(policy, "198.51.100.71", ("Blocked", false, 5), (None, None)).await?;
+
+    w.run("SecurityAutomaticResponse:RecordBlocksTakingHold", json!({})).await?;
+
+    let (applied, seconds, enforced): (Option<chrono::DateTime<Utc>>, Option<i32>, Option<Value>) =
+        sqlx::query_as(
+            r#"SELECT "appliedAt", "timeToBlockInSeconds", "enforcedAt"
+               FROM "SecurityAutomaticResponseAction" WHERE "_id" = $1"#,
+        )
+        .bind(held)
+        .fetch_one(&w.pool)
+        .await?;
+    assert!(applied.is_some());
+    // First request 41 seconds before the record, held right away.
+    assert!(seconds.is_some_and(|seconds| (41..=50).contains(&seconds)), "{seconds:?}");
+    assert_eq!(
+        enforced,
+        Some(json!({ "destinations": [{ "name": "Cloudflare", "heldAsBlock": false }] }))
+    );
+    let lines = w.lines().await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("🛡️ OneUptime blocked `35.205.11.131` at Cloudflare for 24 hours (Password Guessing policy), "),
+        "{}",
+        lines[0]
+    );
+    let case_blocked: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "blockedAt" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(w.case)
+            .fetch_one(&w.pool)
+            .await?;
+    assert!(case_blocked.is_some());
+    let outcome = |id: Uuid| {
+        let pool = w.pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                r#"SELECT "outcome", "detail" FROM "SecurityAutomaticResponseAction" WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(
+        outcome(lost).await?,
+        (
+            "Failed".to_string(),
+            Some("The block was never made: Not enforced anywhere: connect Cloudflare, AWS WAF or a firewall.".to_string())
+        )
+    );
+    assert_eq!(outcome(young).await?, ("Blocked".to_string(), None));
+
+    // Said once: the next sweep finds nothing more to say.
+    w.run("SecurityAutomaticResponse:RecordBlocksTakingHold", json!({})).await?;
+    assert_eq!(w.lines().await?.len(), 1);
+    Ok(())
+}
+
+/// A signed-in user seen from an address a policy blocked, after it blocked it: the block is lifted
+/// as OneUptime, the case says so, and Ana is told; a trial run's would-be block records the doubt
+/// so its summary can count it.
+#[tokio::test]
+async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let on = w.policy("PasswordGuessing", "On").await?;
+    let trial = w.policy("PasswordGuessing", "TrialRun").await?;
+    let block = w.block(ATTACKER, 120).await?;
+    let live = w.action(on, ATTACKER, ("Blocked", false, 120), (Some(block), None)).await?;
+    let would = w.action(trial, "198.51.100.80", ("Blocked", true, 120), (None, None)).await?;
+    // Not seen since: Bob's request came before the block.
+    let quiet = w.action(trial, "198.51.100.81", ("Blocked", true, 30), (None, None)).await?;
+    w.request(ATTACKER, "jane@example.com", 1).await?;
+    w.request("198.51.100.80", "jane@example.com", 1).await?;
+    w.request("198.51.100.81", "bob@example.com", 2).await?;
+
+    w.run("SecurityAutomaticResponse:LiftOnDoubt", json!({})).await?;
+
+    let doubt = |id: Uuid| {
+        let pool = w.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "doubtDetail" FROM "SecurityAutomaticResponseAction" WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(
+        doubt(live).await?.as_deref(),
+        Some("A signed-in user was seen from 35.205.11.131 after the policy acted on it: jane@example.com.")
+    );
+    assert!(doubt(would).await?.is_some());
+    assert_eq!(doubt(quiet).await?, None);
+    let (state, reason): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "state", "liftReason" FROM "SecurityBlock" WHERE "_id" = $1"#,
+    )
+    .bind(block)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(state, "Lifted");
+    assert_eq!(
+        reason.as_deref(),
+        Some("A signed-in user (jane@example.com) was seen from 35.205.11.131, so the Password Guessing policy lifted its block.")
+    );
+    let lines = w.lines().await?;
+    assert!(
+        lines.iter().any(|line| line.starts_with("↩️ The Password Guessing policy lifted its block of `35.205.11.131`: a signed-in user was seen from it since (jane@example.com). Your security owners were told.")),
+        "{lines:?}"
+    );
+    let mail = w.mail();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert!(mail[0].0.starts_with("ana-"));
+    assert_eq!(mail[0].1, "Password Guessing policy lifted its block of 35.205.11.131");
+    Ok(())
+}
+
+/// A trial run whose week is up is written down as finished, once, and Ana is told what it would
+/// have done and asked to turn it on.
+#[tokio::test]
+async fn a_finished_trial_run_is_written_down_and_its_owners_told() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "TrialRun").await?;
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponsePolicy"
+           SET "trialStartedAt" = NOW() - INTERVAL '7 days', "trialEndsAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(policy)
+    .execute(&w.pool)
+    .await?;
+    w.action(policy, ATTACKER, ("Blocked", true, 60), (None, None)).await?;
+    w.action(policy, "198.51.100.90", ("Blocked", true, 50), (None, None)).await?;
+    w.action(policy, "203.0.113.7", ("SparedProtected", true, 40), (None, None)).await?;
+
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({})).await?;
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({})).await?;
+
+    let finished: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "trialFinishedAt" FROM "SecurityAutomaticResponsePolicy" WHERE "_id" = $1"#,
+    )
+    .bind(policy)
+    .fetch_one(&w.pool)
+    .await?;
+    assert!(finished.is_some());
+    let mail = w.mail();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].1, "Your Password Guessing policy finished its trial run");
+    assert!(mail[0].2.contains("In 7 days it would have blocked 2 addresses."), "{}", mail[0].2);
+    assert!(mail[0].2.contains("security-events/automatic-response"), "{}", mail[0].2);
     Ok(())
 }
