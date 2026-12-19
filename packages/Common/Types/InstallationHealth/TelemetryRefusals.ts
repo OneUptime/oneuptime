@@ -377,9 +377,7 @@ export default class TelemetryRefusalsUtil {
     return {
       hosts: describeRefusingHosts(wal.hosts),
       percent:
-        percent === null
-          ? releasePercent
-          : Math.min(Math.floor(percent), 100),
+        percent === null ? releasePercent : Math.min(Math.floor(percent), 100),
       limitPercent: limitPercent,
       releasePercent: releasePercent,
     };
