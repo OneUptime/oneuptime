@@ -622,16 +622,45 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
 
     let notices = notifier.team_notices();
     assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].channel, "Email");
     assert_eq!(notices[0].contact, "customer@client.test");
     assert_eq!(
-        notices[0].recipient_emails,
-        vec!["owner@acme.test".to_string()]
+        notices[0].recipients,
+        vec![NoticeRecipient {
+            user_id: owner_id.to_string(),
+            email: "owner@acme.test".to_string(),
+        }]
+    );
+    assert_eq!(notices[0].status_page_name, "Acme Status");
+    // The owner who added it has no name: they are named by their email address.
+    assert_eq!(notices[0].added_by_name.as_deref(), Some("owner@acme.test"));
+    assert!(
+        notices[0].subscriber_list_url.ends_with(&format!(
+            "/dashboard/{project_id}/status-pages/{page_id}/subscribers"
+        )),
+        "{}",
+        notices[0].subscriber_list_url
     );
 
     // 3. Subsequent GET now reports state == "Unsubscribed".
     let get_after = send(&router, Method::GET, &uri, &[], None).await?;
     assert_eq!(get_after.status, StatusCode::OK);
     assert_eq!(get_after.json()?["state"], "Unsubscribed");
+
+    // 4. Subscribed again and unsubscribed again within 24 hours: the team is not told twice
+    //    (`isFirstUnsubscribeNoticeInWindow`).
+    sqlx::query(
+        r#"UPDATE "StatusPageSubscriber" SET "isUnsubscribed" = false, "unsubscribedAt" = NULL
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&sub_id)?)
+    .execute(&pool)
+    .await?;
+    let again = send(&router, Method::POST, &uri, &[], None).await?;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()?["state"], "Unsubscribed");
+    assert_eq!(audit.events().len(), 2);
+    assert_eq!(notifier.team_notices().len(), 1);
 
     pool.close().await;
     drop(db);
