@@ -5,6 +5,8 @@ use base64::Engine as _;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
+use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
     CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims, TelemetryKeyPolicy,
     TelemetryState,
@@ -3312,6 +3314,152 @@ async fn the_change_events_route_reads_times_links_and_numbers_as_node_did() -> 
     assert_eq!(
         old["attributes"][original],
         "Wed Jan 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)"
+    );
+    Ok(())
+}
+
+/// A telemetry writer that refuses the next `refusals` batches, as a full one
+/// does, and then takes them.
+struct RefusingWriter {
+    refusals: parking_lot::Mutex<usize>,
+    taken: Arc<MemoryIngestBuffer>,
+}
+
+#[async_trait::async_trait]
+impl IngestBuffer for RefusingWriter {
+    async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        let refused = {
+            let mut left = self.refusals.lock();
+            let refused = *left > 0;
+            *left = left.saturating_sub(1);
+            refused
+        };
+        if refused {
+            return Err(ClickHouseError::Backpressure {
+                status_code: 503,
+                used_bytes: 0,
+                incoming_bytes: record.payload.len() as u64,
+                max_bytes: 0,
+            });
+        }
+        self.taken.append(record).await
+    }
+
+    async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
+        self.taken.read_pending().await
+    }
+
+    fn buffered_bytes(&self) -> u64 {
+        self.taken.buffered_bytes()
+    }
+}
+
+#[tokio::test]
+async fn an_mqtt_publish_the_writer_refuses_is_not_acknowledged_so_the_device_sends_it_again(
+) -> TestResult {
+    let (_state, store, _, _, _) = TelemetryState::in_memory();
+    let key_secret = "bbbbbbbb-2222-4222-8222-222222222222";
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "bbbbbbbb-1111-4111-8111-111111111111",
+        "proj-r",
+        key_secret,
+    ));
+    let taken = Arc::new(MemoryIngestBuffer::new());
+    let writer = Arc::new(RefusingWriter {
+        refusals: parking_lot::Mutex::new(2),
+        taken: Arc::clone(&taken),
+    });
+    let broker = Arc::new(MqttBroker::new(store.clone(), writer, 8));
+
+    // Refused at QoS 1 and at QoS 2: no PUBACK and no PUBREC, and the session
+    // ends, as Node's broker closed a client whose publish its queue refused.
+    for qos in [1u8, 2] {
+        let (mut client, session, rc) = mqtt_connect(&broker, None, key_secret).await?;
+        assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
+        let publish = MqttPacket::Publish {
+            topic: "oneuptime/fleet/dev/temp".to_string(),
+            qos,
+            packet_id: Some(7),
+            payload: b"21".to_vec(),
+        };
+        client.write_all(&publish.encode()).await?;
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut rest)).await??;
+        assert!(rest.is_empty(), "QoS {qos}: {rest:?}");
+        session.await??;
+    }
+    assert!(taken.rows_for_table("MetricItemV3").is_empty());
+
+    // Sent again once the writer takes it: acknowledged, and kept.
+    let (mut client, session, rc) = mqtt_connect(&broker, None, key_secret).await?;
+    assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
+    client
+        .write_all(&mqtt_publish("oneuptime/fleet/dev/temp", 7, b"21"))
+        .await?;
+    let mut ack = [0u8; 4];
+    client.read_exact(&mut ack).await?;
+    assert_eq!(
+        MqttPacket::decode(&ack)?.0,
+        MqttPacket::PubAck { packet_id: 7 }
+    );
+    client.write_all(&MqttPacket::Disconnect.encode()).await?;
+    session.await??;
+    let rows = taken.rows_for_table("MetricItemV3");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "temp");
+    assert_eq!(rows[0]["value"], 21.0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_ended_over_a_refused_publish_still_publishes_its_last_will() -> TestResult {
+    let (_state, store, _, _, _) = TelemetryState::in_memory();
+    let key_secret = "cccccccc-2222-4222-8222-222222222222";
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "cccccccc-1111-4111-8111-111111111111",
+        "proj-w",
+        key_secret,
+    ));
+    let taken = Arc::new(MemoryIngestBuffer::new());
+    let writer = Arc::new(RefusingWriter {
+        refusals: parking_lot::Mutex::new(1),
+        taken: Arc::clone(&taken),
+    });
+    let broker = Arc::new(MqttBroker::new(store.clone(), writer, 8));
+    let (mut client, server) = tokio::io::duplex(1 << 20);
+    let session = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.handle_stream(server).await }
+    });
+    let connect = MqttPacket::Connect {
+        client_id: "gw-will".to_string(),
+        username: None,
+        password: Some(key_secret.as_bytes().to_vec()),
+        will: Some((
+            "oneuptime/fleet/gw-will/status".to_string(),
+            b"offline".to_vec(),
+        )),
+        keep_alive: 30,
+    };
+    client.write_all(&connect.encode()).await?;
+    let mut connack = [0u8; 4];
+    client.read_exact(&mut connack).await?;
+    assert_eq!(connack[3], MQTT_CONNACK_ACCEPTED);
+    client
+        .write_all(&mqtt_publish("oneuptime/fleet/gw-will/temp", 9, b"21"))
+        .await?;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut rest)).await??;
+    assert!(rest.is_empty(), "{rest:?}");
+    session.await??;
+    // The refused reading is not kept; the will, taken as the session ended
+    // without a DISCONNECT, is (aedes published it on such an end).
+    let rows = taken.rows_for_table("MetricItemV3");
+    assert!(!rows.iter().any(|row| row["name"] == "temp"), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|row| row["name"] == "iot_device_up" && row["value"] == 0.0),
+        "{rows:?}"
     );
     Ok(())
 }
