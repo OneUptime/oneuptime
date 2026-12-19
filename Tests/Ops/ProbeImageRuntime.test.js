@@ -373,6 +373,8 @@ describeRuntime("the probe image, running its native monitor tools", () => {
     ["ping", ["/usr/bin/ping", "-c", "1", "-W", "5", "127.0.0.1"]],
     ["traceroute", ["/usr/bin/traceroute", "-n", "-m", "1", "127.0.0.1"]],
     ["dig", ["/usr/bin/dig", "-v"]],
+    // Packet captures started from the dashboard run it (the probe's packet_capture module).
+    ["tcpdump", ["/usr/bin/tcpdump", "--version"]],
     ["oneuptime", ["/usr/local/bin/oneuptime", "--help"]],
   ])(
     "%s is installed and runs under the probe's capabilities",
