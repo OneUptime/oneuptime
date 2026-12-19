@@ -2172,6 +2172,13 @@ pub trait JsStepEvaluator: Send + Sync + std::fmt::Debug {
         is_global_runner: bool,
         timeout: Duration,
     ) -> RunnerJobResult;
+
+    /// How a global Runner keeps its steps apart, as its heartbeat says it under
+    /// `hostInfo.javaScriptSandbox` (`JavaScriptSandbox.getHostInfo`), deciding it first if it
+    /// has not yet: none for an evaluator that runs no step in a process of its own.
+    async fn sandbox_report(&self) -> Option<Value> {
+        None
+    }
 }
 
 /// What a JavaScript step that asks for a private network address is told
@@ -2363,6 +2370,14 @@ impl JsStepEvaluator for RunnerJsStepEvaluator {
             exit_code: None,
             error_message: Some(GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE.to_string()),
         }
+    }
+
+    async fn sandbox_report(&self) -> Option<Value> {
+        #[cfg(unix)]
+        if let Some(own_process) = &self.own_process {
+            return own_process.sandbox_report().await;
+        }
+        None
     }
 }
 
@@ -4566,13 +4581,25 @@ impl RunnerRuntime {
                     sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
                     let sandbox_report = RunnerSandboxDriver::new(sandbox_cfg)
                         .capability_report(true);
+                    let mut host_info = json!({
+                        "sandboxMode": self.config.sandbox_mode,
+                        "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,
+                        RUNNER_SANDBOX_HOST_INFO_KEY: sandbox_report,
+                    });
+                    // A global Runner says how it keeps each project's JavaScript steps apart:
+                    // whether a step gets a user of its own and no network, and why not. Decided
+                    // once, as soon as the server says this is a global Runner, so the Admin
+                    // Dashboard's Global Runners page can say when a step gets less, and what to
+                    // change (Node's Heartbeat getHostInfo).
+                    if standing.is_global_runner() {
+                        if let Some(report) = self.executor.js_evaluator.sandbox_report().await {
+                            host_info[crate::js_step_sandbox::GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY] =
+                                report;
+                        }
+                    }
                     match ingest_client.heartbeat(
                         &self.config.runner_version,
-                        json!({
-                            "sandboxMode": self.config.sandbox_mode,
-                            "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,
-                            RUNNER_SANDBOX_HOST_INFO_KEY: sandbox_report,
-                        }),
+                        host_info,
                         self.config.takes_code_fixes(),
                     ).await {
                         Ok(reply) => {

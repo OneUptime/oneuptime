@@ -261,8 +261,9 @@ pub struct ResidencyViolation {
     pub region: String,
 }
 
-/// `PERSONAL_DATA_CATEGORIES`.
-const PERSONAL_DATA_CATEGORIES: [&str; 5] = [
+/// `PERSONAL_DATA_CATEGORIES`: what is about a person, in the sense GDPR, CCPA, LGPD and DPDP
+/// use - secrets and business documents are about nobody.
+pub const PERSONAL_DATA_CATEGORIES: [&str; 5] = [
     "Contact and identity",
     "Government ID",
     "Financial",

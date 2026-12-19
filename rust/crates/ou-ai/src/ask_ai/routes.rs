@@ -946,6 +946,8 @@ async fn setup_action_run(
         billing_enabled: deps.billing_enabled,
         products: deps.products,
         public_origin: deps.public_origin,
+        // The plan is asked before anything is set up, as before a card.
+        plan_limits: deps.plan_limits,
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
