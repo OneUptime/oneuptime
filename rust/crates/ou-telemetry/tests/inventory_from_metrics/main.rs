@@ -8,6 +8,7 @@ mod cloud_resources;
 mod databases;
 mod discovery;
 mod harness;
+mod host_heartbeat;
 mod iot;
 mod openstack;
 mod openstack_events;

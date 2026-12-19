@@ -2265,6 +2265,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
         .as_ref()
         .and_then(|v| {
             v.get("status")
+                .or_else(|| v.get("outcome"))
                 .or_else(|| v.get("callStatus"))
                 .and_then(Value::as_str)
         })
@@ -2283,28 +2284,12 @@ pub async fn handle_sip_voice_gateway_status_callback(
         .and_then(|v| v.get("dtmfDigit").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let detail_msg = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.get("error")
-                .or_else(|| v.get("message"))
-                .or_else(|| v.get("reason"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut msg_parts: Vec<String> = Vec::new();
-    if let Some(d) = detail_msg {
-        msg_parts.push(d.to_owned());
-    }
-    if let Some(code) = sip_code.as_deref() {
-        msg_parts.push(format!("SIP {code}"));
-    }
-    if let Some(digit) = dtmf_digit {
-        msg_parts.push(format!("DTMF {digit}"));
-    }
-    let composed_message = (!msg_parts.is_empty()).then(|| msg_parts.join(" | "));
+    let composed_message = Some(sip_voice_gateway_status_message(
+        parsed.as_ref(),
+        raw_status,
+        sip_code.as_deref(),
+        dtmf_digit,
+    ));
 
     if let (Some(digit), Some(tid)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
         if matches!(digit, "1" | "2" | "3") {
@@ -2324,6 +2309,36 @@ pub async fn handle_sip_voice_gateway_status_callback(
         .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+/// What a SIP Voice Gateway status callback writes as the call's status message, as Node's
+/// `processSipVoiceGatewayStatusCallback` wrote it: the gateway's `statusMessage` (else that
+/// the gateway reported the status), then its SIP code and the key pressed, in brackets.
+pub fn sip_voice_gateway_status_message(
+    body: Option<&Value>,
+    raw_status: &str,
+    sip_code: Option<&str>,
+    dtmf_digit: Option<&str>,
+) -> String {
+    let base = body
+        .and_then(|v| v.get("statusMessage"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || format!("SIP Voice Gateway reported call status: {raw_status}."),
+            str::to_owned,
+        );
+    let details: Vec<String> = sip_code
+        .map(|code| format!("SIP {code}"))
+        .into_iter()
+        .chain(dtmf_digit.map(|digit| format!("DTMF {digit}")))
+        .collect();
+    if details.is_empty() {
+        base
+    } else {
+        format!("{base} ({})", details.join(", "))
+    }
 }
 
 fn extract_spoken_message(call_data: &Value) -> Option<String> {

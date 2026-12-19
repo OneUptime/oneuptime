@@ -629,6 +629,11 @@ mod tests {
         assert!(change.plan_key.starts_with("owner-rule:"));
         assert_eq!(change.plan["cloudTagPattern"], json!("^team=payments$"));
         assert_eq!(change.plan["preview"]["matchingStores"], json!(4));
+        // What a proposal keeps reads back as the plan that wrote it; one with no owner is none.
+        assert_eq!(RulePlan::read(Some(&change.plan)), Some(plan.clone()));
+        let mut no_owner = change.plan.clone();
+        no_owner["owners"] = json!([]);
+        assert_eq!(RulePlan::read(Some(&no_owner)), None);
     }
 
     #[test]

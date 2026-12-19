@@ -376,7 +376,18 @@ pub async fn open_sip_transport(
     };
 
     let connect = async {
-        let tcp = TcpStream::connect((host.as_str(), port))
+        // A host that does not resolve is refused in Node's words, as
+        // `net.connect` reports its lookup.
+        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))?
+            .collect();
+        if addresses.is_empty() {
+            return Err(GatewayError::Message(format!(
+                "getaddrinfo ENOTFOUND {host}"
+            )));
+        }
+        let tcp = TcpStream::connect(addresses.as_slice())
             .await
             .map_err(|error| connect_error(&error, &host, port))?;
         let local = tcp.local_addr()?;

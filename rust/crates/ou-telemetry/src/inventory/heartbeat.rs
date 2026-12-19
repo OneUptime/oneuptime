@@ -147,6 +147,16 @@ pub const STORAGE_ARRAY: HeartbeatTarget = HeartbeatTarget {
     describe: "storage array",
 };
 
+/// `HostService.updateLastSeen`'s row: a host's collector heard, with what its batch says
+/// of the host and its readings.
+pub const HOST: HeartbeatTarget = HeartbeatTarget {
+    table: "Host",
+    cache_namespace: "host-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "host",
+};
+
 /// `CloudResourceService.recordMonitoredResourceSighting`'s row.
 pub const CLOUD_MONITORED_RESOURCE: HeartbeatTarget = HeartbeatTarget {
     table: "CloudResource",
@@ -183,6 +193,8 @@ pub enum MetadataValue {
     Flag(bool),
     /// What a `jsonb` column holds.
     Json(serde_json::Value),
+    /// A time, to the millisecond (a `timestamp with time zone` column).
+    Timestamp(DateTime<Utc>),
 }
 
 impl MetadataValue {
@@ -195,6 +207,10 @@ impl MetadataValue {
             Self::Number(number) => js_number_to_json(*number),
             Self::Flag(flag) => flag.to_string(),
             Self::Json(value) => value.to_string(),
+            Self::Timestamp(at) => format!(
+                "\"{}\"",
+                at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            ),
         }
     }
 }
@@ -519,6 +535,7 @@ async fn update_row(
                 .push("::numeric"),
             MetadataValue::Flag(flag) => query.push_bind(*flag),
             MetadataValue::Json(value) => query.push_bind(value.clone()),
+            MetadataValue::Timestamp(at) => query.push_bind(at.trunc_subsecs(3)),
         };
     }
     query

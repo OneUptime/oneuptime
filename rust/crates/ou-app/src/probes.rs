@@ -21,6 +21,7 @@ use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_security::{CacheRateLimitStore, ClientIpResolver, WrongComponentKeyLimit};
+use ou_telemetry::auth::TelemetryIngestionSwitch;
 use ou_telemetry::PgValkeyBudgetGate;
 
 use crate::database::AppDatabase;
@@ -119,6 +120,9 @@ pub fn router(
     .with_work_store(work_store)
     .with_clickhouse(datastores.clickhouse.clone())
     .with_budget_gate(Arc::new(budget_gate))
+    .with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(
+        crate::ingest::telemetry_ingestion_disabled(env),
+    )))
     .with_billing_enabled(crate::billing_enabled(env))
     .with_scheduling_metrics(
         ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
