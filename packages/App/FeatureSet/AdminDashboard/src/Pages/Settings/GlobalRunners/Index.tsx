@@ -73,7 +73,7 @@ export const GLOBAL_RUNNER_SANDBOX_COPY: Record<
   [GlobalRunnerSandboxShortfall.OwnUserNoPrivilege]:
     "Runs JavaScript steps as its own user: let its container switch users (allowPrivilegeEscalation, SETUID and SETGID).",
   [GlobalRunnerSandboxShortfall.OwnUserNotInNodeGroup]:
-    "Runs JavaScript steps as its own user: run its container as the image's own user, node.",
+    "Runs JavaScript steps as its own user: run its container as the image's own user, nonroot.",
   [GlobalRunnerSandboxShortfall.OwnUserNotInstalled]:
     "Runs JavaScript steps as its own user: run the Runner image, not its sources.",
   [GlobalRunnerSandboxShortfall.OwnUserCheckFailed]:

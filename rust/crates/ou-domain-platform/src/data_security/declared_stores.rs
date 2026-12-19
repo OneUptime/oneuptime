@@ -20,9 +20,13 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_model_hooks::DashboardUrl;
+use ou_telemetry::ttl_cache::TtlCache;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
+use std::time::Instant;
 use uuid::Uuid;
 
 /// How long after a vault was last written its store is kept: its 30 days, and a day for the
@@ -31,6 +35,15 @@ const VAULT_STORE_KEPT_FOR: Duration = Duration::days(31);
 /// How often a held store's `lastSeenAt` is written again
 /// (`DECLARED_STORE_SEEN_REFRESH_IN_MS`).
 const SEEN_REFRESH: Duration = Duration::hours(1);
+/// How long a project is not declared again for its record (`DECLARE_ON_READ_INTERVAL_MS`).
+const DECLARE_ON_READ_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most projects this server remembers declaring (`MAX_CACHED_PROJECTS`).
+const MAX_CACHED_PROJECTS: usize = 10_000;
+
+/// The projects this server declared lately, for their record (`declaredRecently`).
+static DECLARED_RECENTLY: LazyLock<Mutex<TtlCache<bool>>> =
+    LazyLock::new(|| Mutex::new(TtlCache::new(MAX_CACHED_PROJECTS)));
+
 /// What every declared store holds: an address, a user name and an email address are all
 /// contact and identity data.
 const DATA_CATEGORY: &str = "Contact and identity";
@@ -225,6 +238,20 @@ fn same_list(stored: Option<&Value>, wanted: &[&str]) -> bool {
 }
 
 impl Declare<'_> {
+    /// `declareBeforeRead`: as [`Self::project`], for a reader of the record - at most once a
+    /// minute a project on this server, and never in the way of the read.
+    pub async fn before_read(&self, project_id: Uuid, now: DateTime<Utc>) {
+        let key = project_id.to_string();
+        {
+            let mut declared = DECLARED_RECENTLY.lock();
+            if declared.get(&key, Instant::now()).is_some() {
+                return;
+            }
+            declared.set(&key, true, DECLARE_ON_READ_INTERVAL, Instant::now());
+        }
+        self.project(project_id, now).await;
+    }
+
     /// `declareProject`: the project's stores declared as its data says. Never fails: a store
     /// that could not be declared is logged and left as it was.
     pub async fn project(
