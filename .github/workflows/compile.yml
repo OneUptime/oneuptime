@@ -124,8 +124,9 @@ jobs:
   # another's node_modules, and none of them is a FeatureSet: App's tsc sees
   # no FeatureSet's dependencies here, as it saw none in a job of its own.
   # Nginx has nothing to compile now that its certificate sidecar is Rust
-  # (rust/bins/oneuptime-ingress): its name stays in the check's name, which
-  # a branch's required checks may name.
+  # (rust/bins/oneuptime-ingress), nor the SIP Voice Gateway now that it is
+  # (rust/bins/oneuptime-sip-voice-gateway): their names stay in the check's
+  # name, which a branch's required checks may name.
   compile-services:
     name: compile-services (App, BrowserRunner, Nginx, Test Server, E2E, SipVoiceGateway)
     runs-on: ubuntu-latest
@@ -224,18 +225,6 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/BrowserRunner && npm run compile && npm run dep-check
-      - name: Install SipVoiceGateway dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/SipVoiceGateway
-      - name: Compile SipVoiceGateway
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/SipVoiceGateway && npm run compile
 
   # The FeatureSet frontends, with Common installed and App not: see the
   # header. They are siblings, so one's node_modules is not on another's

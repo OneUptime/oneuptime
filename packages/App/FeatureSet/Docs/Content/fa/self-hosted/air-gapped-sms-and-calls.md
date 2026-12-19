@@ -40,7 +40,7 @@ flowchart TB
 
 ## SMPP v3.4 بومی
 
-با استفاده از کلاینت فرستنده-گیرنده SMPP v3.4 خالص Node در OneUptime، مستقیماً به یک SMSC سازمانی داخلی، هسته LTE/5G خصوصی یا اتصال MPLS اپراتور متصل شوید:
+با استفاده از کلاینت فرستنده-گیرنده SMPP v3.4 در OneUptime، مستقیماً به یک SMSC سازمانی داخلی، هسته LTE/5G خصوصی یا اتصال MPLS اپراتور متصل شوید:
 
 - از TCP (پورت پیش‌فرض `2775`) و TLS (پورت پیش‌فرض `2776`) با تأیید گواهی CA PEM داخلی سفارشی پشتیبانی می‌کند.
 - به‌صورت خودکار کدگذاری GSM-7 و UCS-2 Unicode را توافق می‌کند و هشدارهای بلند را به بخش‌های چندتکه به هم پیوسته UDH تقسیم می‌نماید.
@@ -57,7 +57,7 @@ flowchart TB
 
 ## درگاه صوتی SIP آفلاین
 
-کانتینر مستقل **درگاه صوتی SIP** (`packages/SipVoiceGateway`) هر SIP PBX محلی (Wazo Platform، Asterisk، FreePBX، Cisco CUCM، Avaya Aura، 3CX، FreeSWITCH، Kamailio) را بدون هیچ فراخوانی TTS ابری یا CPaaS به یک ارائه‌دهنده صوتی کاملاً تعاملی برای OneUptime تبدیل می‌کند:
+کانتینر مستقل **درگاه صوتی SIP** (`rust/crates/ou-sip-gateway`) هر SIP PBX محلی (Wazo Platform، Asterisk، FreePBX، Cisco CUCM، Avaya Aura، 3CX، FreeSWITCH، Kamailio) را بدون هیچ فراخوانی TTS ابری یا CPaaS به یک ارائه‌دهنده صوتی کاملاً تعاملی برای OneUptime تبدیل می‌کند:
 
 - **سیگنالینگ:** SIP مطابق با RFC 3261 روی UDP، TCP یا TLS با احراز هویت Digest از نوع RFC 2617 MD5 و RFC 7616 SHA-256.
 - **رسانه:** جریان صوتی RTP مطابق با RFC 3550 با نرخ 8 kHz و کدک‌های G.711 PCMU (`PT 0`) و PCMA (`PT 8`).
