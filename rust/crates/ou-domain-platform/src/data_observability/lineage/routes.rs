@@ -172,7 +172,7 @@ route!(
     read_alert_lineage_route,
     DO_READ_BY_KEY,
     |call| {
-        let id = call.path_id("Alert not found.")?;
+        let id = call.path_id("Not found.")?;
         let scope = call.lineage_scope()?;
         let desk = LineageDesk {
             service: &call.service,

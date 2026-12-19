@@ -826,15 +826,15 @@ async fn a_data_alerts_lineage_picks_out_the_way_to_its_cause() -> TestResult {
         .map(Vec::len)
         .unwrap_or_default();
     assert_eq!(ways, 2);
-    // An alert that is no data alert, or none at all, is not found.
-    for id in [Uuid::new_v4().to_string(), "nope".to_string()] {
+    // An alert that is no data alert is not found; an id that is none, as any route's.
+    for (id, why) in [
+        (Uuid::new_v4().to_string(), "Alert not found."),
+        ("nope".to_string(), "Not found."),
+    ] {
         let (status, answer) = platform
             .post(&ada, &format!("/alerts/{id}/lineage"), json!({}))
             .await?;
-        assert_eq!(
-            (status, answer),
-            (StatusCode::BAD_REQUEST, refused("Alert not found."))
-        );
+        assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused(why)));
     }
     Ok(())
 }
