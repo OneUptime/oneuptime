@@ -106,10 +106,12 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+pub mod teams_connect;
 pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;
