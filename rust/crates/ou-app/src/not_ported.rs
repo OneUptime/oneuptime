@@ -138,7 +138,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/checks/suggest",
         ],
         issue: 14516,
     },
