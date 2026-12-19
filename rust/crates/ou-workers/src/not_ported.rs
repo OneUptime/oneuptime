@@ -166,7 +166,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
-        "Analyzes each new or reopened issue and records what each kind of work did, but proposes no owners for a store with none and no scrub rules for a telemetry issue, and the analysis names no code that declares the store, all of which Node did.",
+        "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
     not_run(
         "DataSecurity:AssessExposure",
@@ -203,20 +203,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
     ),
-    not_run(
-        "DataSecurity:ProposeOwnerRules",
-        14516,
-        "Had OneUptime AI propose owner rules; nothing here does.",
-    ),
-    not_run(
+    partial(
         "DataSecurity:ProposeProjectStoreOwners",
         14516,
-        "Had OneUptime AI propose owners for a project's stores; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:ProposeStoreOwners",
-        14516,
-        "Queued store owner proposals for projects with automatic AI on; nothing here proposes them.",
+        "Has OneUptime AI propose owners for a project's stores that have none from their cloud tags, the services that use them, who changed them and who added them; Node also weighed the code owners of the file that declares each store, in a repository connected to Code.",
     ),
     not_run(
         "DataSecurity:ProposeTelemetryFixes",
