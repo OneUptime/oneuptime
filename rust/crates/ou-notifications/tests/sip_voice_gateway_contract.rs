@@ -562,10 +562,9 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
             break message.unwrap_or_default();
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "the failure never reached the app: call {call:?}, page {page:?}"
-            )
-            .into());
+            return Err(
+                format!("the failure never reached the app: call {call:?}, page {page:?}").into(),
+            );
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
