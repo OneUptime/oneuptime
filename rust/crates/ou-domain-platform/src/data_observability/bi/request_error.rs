@@ -19,7 +19,11 @@ pub struct BiRequestError {
 
 impl BiRequestError {
     /// An answer of `status_code`, saying `message`.
-    pub fn answered(message: impl Into<String>, status_code: u16, retry_after_ms: Option<u64>) -> Self {
+    pub fn answered(
+        message: impl Into<String>,
+        status_code: u16,
+        retry_after_ms: Option<u64>,
+    ) -> Self {
         Self {
             message: message.into(),
             status_code: Some(status_code),

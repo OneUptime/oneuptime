@@ -77,7 +77,12 @@ fn names(refs: &[BiTableRef]) -> Vec<String> {
         .collect()
 }
 
-fn dataflow(id: &str, name: &str, workspace_id: &str, modified_at: Option<&str>) -> PowerBiDataflowName {
+fn dataflow(
+    id: &str,
+    name: &str,
+    workspace_id: &str,
+    modified_at: Option<&str>,
+) -> PowerBiDataflowName {
     PowerBiDataflowName {
         id: id.to_string(),
         name: name.to_string(),
@@ -88,8 +93,18 @@ fn dataflow(id: &str, name: &str, workspace_id: &str, modified_at: Option<&str>)
 
 fn index() -> PowerBiDataflowIndex {
     index_power_bi_dataflows(&[
-        dataflow(SALES_STAGING, "Sales Staging", SALES_WORKSPACE, Some("2026-11-18T16:12:45.000Z")),
-        dataflow(FINANCE_SHARED, "Finance Shared", SALES_WORKSPACE, Some("2026-11-01T09:00:00.000Z")),
+        dataflow(
+            SALES_STAGING,
+            "Sales Staging",
+            SALES_WORKSPACE,
+            Some("2026-11-18T16:12:45.000Z"),
+        ),
+        dataflow(
+            FINANCE_SHARED,
+            "Finance Shared",
+            SALES_WORKSPACE,
+            Some("2026-11-01T09:00:00.000Z"),
+        ),
         // Two dataflows of one name, in two workspaces.
         dataflow("dup-1", "Customers", "ws-a", None),
         dataflow("dup-2", "Customers", "ws-b", None),
@@ -126,8 +141,14 @@ fn entity(
 
 fn definitions() -> HashMap<String, PowerBiDataflowDefinition> {
     HashMap::from([
-        (SALES_STAGING.to_string(), definition(Some(&sales_staging_export()))),
-        (FINANCE_SHARED.to_string(), definition(Some(&finance_shared_export()))),
+        (
+            SALES_STAGING.to_string(),
+            definition(Some(&sales_staging_export())),
+        ),
+        (
+            FINANCE_SHARED.to_string(),
+            definition(Some(&finance_shared_export())),
+        ),
     ])
 }
 
@@ -145,7 +166,13 @@ fn each_query_an_entity_a_staging_querys_table_through_a_computed_entity_native_
     let entities = read_power_bi_dataflow_export(&sales_staging_export()).unwrap_or_default();
     assert_eq!(
         entities.names(),
-        ["ServerName", "Staging Orders", "Orders", "Returns", "Exchange Rates"]
+        [
+            "ServerName",
+            "Staging Orders",
+            "Orders",
+            "Returns",
+            "Exchange Rates"
+        ]
     );
     let read = |name: &str| entities.get(name).cloned().unwrap_or_default();
     // The entity reads the staging query, which reads SQL Server through the parameter.
@@ -280,7 +307,10 @@ fn a_definition_not_read_yet_waits_one_power_bi_would_not_give_or_with_no_such_e
         &HashMap::from([("refused".to_string(), definition(None))]),
         &index(),
     );
-    assert_eq!(refused.unread_reasons, ["Power BI answered 403: Forbidden."]);
+    assert_eq!(
+        refused.unread_reasons,
+        ["Power BI answered 403: Forbidden."]
+    );
     let missing = resolve_dataflow_entities(
         &[entity(Some(SALES_STAGING), None, "Invoices")],
         &definitions(),
@@ -387,7 +417,11 @@ fn one_power_bi_would_not_give_a_day_later_one_the_scan_gives_no_time_for_daily(
         read_at: "yesterday".to_string(),
         ..definition(Some(&sales_staging_export()))
     };
-    assert!(!is_dataflow_definition_stale(Some(&unread_time), None, now()));
+    assert!(!is_dataflow_definition_stale(
+        Some(&unread_time),
+        None,
+        now()
+    ));
 }
 
 #[test]
@@ -396,10 +430,7 @@ fn a_read_spends_at_most_its_own_share_and_what_the_last_hour_left() {
         get_dataflow_export_room(&[], now()),
         MAX_DATAFLOW_EXPORTS_PER_READ
     );
-    let recent = vec![
-        iso(now() - Duration::minutes(30));
-        POWER_BI_DATAFLOW_EXPORTS_PER_HOUR - 10
-    ];
+    let recent = vec![iso(now() - Duration::minutes(30)); POWER_BI_DATAFLOW_EXPORTS_PER_HOUR - 10];
     assert_eq!(get_dataflow_export_room(&recent, now()), 10);
     // An hour on, they no longer count.
     assert_eq!(
