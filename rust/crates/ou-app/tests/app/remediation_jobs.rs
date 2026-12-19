@@ -31,7 +31,12 @@ async fn a_fix_that_helped_resolves_its_incident_as_any_state_change_does() -> T
     );
     let mut executors = DomainExecutorRegistry::ported_only();
     let dashboard = format!("{}/dashboard", composition.config.base_url());
-    remediation_jobs::register_executors(&mut executors, &deps, products, dashboard);
+    let external_mcp = ou_app::features::external_mcp_access(
+        &composition.env,
+        &composition.datastores,
+        &composition.database,
+    );
+    remediation_jobs::register_executors(&mut executors, &deps, products, dashboard, external_mcp);
 
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Shop', $1) RETURNING "_id""#,
@@ -163,7 +168,12 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
     );
     let mut executors = DomainExecutorRegistry::ported_only();
     let dashboard = format!("{}/dashboard", composition.config.base_url());
-    remediation_jobs::register_executors(&mut executors, &deps, products, dashboard);
+    let external_mcp = ou_app::features::external_mcp_access(
+        &composition.env,
+        &composition.datastores,
+        &composition.database,
+    );
+    remediation_jobs::register_executors(&mut executors, &deps, products, dashboard, external_mcp);
 
     // A fix of one command, on a cluster whose fixes are turned off once it was proposed: its
     // run says so at once, and hands the cluster's agent nothing.

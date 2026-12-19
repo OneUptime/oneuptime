@@ -12,6 +12,9 @@
 //! owners share ([`owners`]), each change recorded as a proposal ([`proposals`]) a person
 //! approves, dismisses or undoes ([`proposal_actions`], [`proposal_routes`], [`approval_steps`]).
 //!
+//! OneUptime AI names each group of issues one mistake made, from its facts only
+//! ([`group_naming`], [`group_names`]).
+//!
 //! [`executor`] runs the jobs; [`jobs`] queues the owners' work.
 
 pub mod analysis;
@@ -24,6 +27,8 @@ pub mod dossier;
 pub mod engine;
 pub mod executor;
 pub mod facts;
+pub mod group_names;
+pub mod group_naming;
 pub mod input;
 pub mod instruction_like;
 pub mod jobs;

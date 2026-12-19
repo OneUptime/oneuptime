@@ -13,6 +13,7 @@ mod data_security;
 mod pages;
 mod products;
 mod reconciliations;
+mod records;
 mod stores;
 mod support;
 mod table_page;
