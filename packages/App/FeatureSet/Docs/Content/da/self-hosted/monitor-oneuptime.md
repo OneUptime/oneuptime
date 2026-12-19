@@ -336,7 +336,7 @@ Hver attribut har en af nogle få værdier, f.eks. en køs navn eller en rutes m
 
 En metrik dukker op, så snart OneUptime registrerer den første gang: en sondes kun i sonderne, og et jobs, så snart et job kører.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; health checks, logs and faults; telemetry ingestion; workflows, runbooks, the runner and AI; sign-ins, limits, billing and integrations; Valkey, caches and locks; and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; notifications and on-call; and live updates. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-anmodninger
 
@@ -558,6 +558,8 @@ Hvad hver `notification.*`-metrik tæller, og værdierne af dens attributter, st
 ### Liveopdateringer
 
 De sider, folk har åbne, følger de poster, de viser, gennem liveopdateringer.
+
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |

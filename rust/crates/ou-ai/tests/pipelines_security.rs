@@ -514,6 +514,13 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
         ),
         (
             Method::POST,
+            "/api/setup-actions/run",
+            Some(
+                json!({"action": "set_up_website_monitoring", "arguments": {"address": "example.com"}}),
+            ),
+        ),
+        (
+            Method::POST,
             "/api/ai-investigation/incident",
             Some(json!({"incidentId": "i1"})),
         ),
