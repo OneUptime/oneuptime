@@ -46,6 +46,7 @@ pub mod slack;
 pub mod smpp_encoding;
 pub mod smpp_session;
 pub mod smpp_snpp;
+pub mod sms_or_call_auto_recharge;
 pub mod smtp_egress;
 pub mod teams;
 pub mod teams_message_markdown;
