@@ -775,6 +775,51 @@ impl ResourceAiConfig {
         }
         posture
     }
+
+    /// The posture with what the executor last saw of its resource (Node's `buildPosture`): its
+    /// version, whether it answered and why not, its facts - the configuration's identity facts
+    /// winning over the executor's - and the targets it protects; and when it was reported.
+    /// Without an answer, what the configuration says.
+    pub fn build_posture_probed(
+        &self,
+        protected_targets: &[String],
+        probe: Option<&crate::posture::NormalizedProbe>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Value {
+        let protected = match probe {
+            Some(probe) => merge_targets(&[protected_targets, &probe.protected_targets]),
+            None => protected_targets.to_vec(),
+        };
+        let within_bounds = protected.len() <= MAX_POSTURE_LIST_ENTRIES
+            && self.write_targets.len() <= MAX_POSTURE_LIST_ENTRIES;
+        let shown: Vec<String> = protected
+            .iter()
+            .take(MAX_POSTURE_LIST_ENTRIES)
+            .cloned()
+            .collect();
+        let mut posture = self.build_posture(&shown);
+        if !within_bounds {
+            posture["allowWrites"] = json!(false);
+        }
+        posture["reportedAt"] = json!(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        if let Some(probe) = probe {
+            posture["reachable"] = json!(probe.reachable);
+            if let Some(version) = &probe.tool_version {
+                posture["toolVersion"] = json!(version);
+            }
+            if let (false, Some(reason)) = (probe.reachable, &probe.reach_error) {
+                posture["reachError"] = json!(reason);
+            }
+            posture["details"] = Value::Object(crate::posture::read_details(
+                probe
+                    .details
+                    .clone()
+                    .into_iter()
+                    .chain(self.database.details.clone()),
+            ));
+        }
+        posture
+    }
 }
 
 /// A write or protected target list as Node's `parseTargetList` read it.
@@ -1531,7 +1576,25 @@ impl ResourceAiIngestClient {
         previous_agent_key: Option<&str>,
         resource_id: Option<&str>,
     ) -> Result<ResourceRegisterResponse, AgentError> {
-        let posture = config.build_posture(protected_targets);
+        self.register_with_posture(
+            config,
+            protected_targets,
+            config.build_posture(protected_targets),
+            previous_agent_key,
+            resource_id,
+        )
+        .await
+    }
+
+    /// The same, with the posture as the agent built it (what its executor last saw too).
+    pub async fn register_with_posture(
+        &self,
+        config: &ResourceAiConfig,
+        protected_targets: &[String],
+        posture: Value,
+        previous_agent_key: Option<&str>,
+        resource_id: Option<&str>,
+    ) -> Result<ResourceRegisterResponse, AgentError> {
         let mut body = json!({
             "agentId": config.agent_id,
             "agentVersion": config.agent_version,
@@ -2978,7 +3041,19 @@ async fn run_resource_ai_loop(
         ),
         &crate::cloud_ai::protected_targets(&config, &ctx.env),
     ]);
-    let posture = config.build_posture(&protected_targets);
+    // What the executor sees of its resource: once before the agent registers, then every
+    // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
+    let prober = crate::posture::PostureProber::new(config.resource_type, &ctx.env);
+    prober.refresh().await;
+    let mut posture_refresh = tokio::task::JoinSet::new();
+    {
+        let (prober, stop) = (prober.clone(), shutdown.clone());
+        posture_refresh.spawn(async move {
+            prober
+                .refresh_every(crate::posture::DEFAULT_PROBE_REFRESH, stop)
+                .await
+        });
+    }
 
     // Build Proxmox guest power-task poller up front so it runs even while registration retries.
     let pve_poller = if config.proxmox_guest_tasks_enabled {
@@ -3053,10 +3128,16 @@ async fn run_resource_ai_loop(
         }
         if registered_agent_id.is_none() {
             ctx.health.set_phase("registering");
+            let posture = config.build_posture_probed(
+                &protected_targets,
+                prober.latest().as_ref(),
+                chrono::Utc::now(),
+            );
             match client
-                .register_with_continuity(
+                .register_with_posture(
                     &config,
                     &protected_targets,
+                    posture,
                     previous_agent_key.as_deref(),
                     resource_id.as_deref(),
                 )
@@ -3121,6 +3202,11 @@ async fn run_resource_ai_loop(
                 return Ok(());
             }
             _ = heartbeat_tick.tick() => {
+                let posture = config.build_posture_probed(
+                    &protected_targets,
+                    prober.latest().as_ref(),
+                    chrono::Utc::now(),
+                );
                 if let Err(err) = client
                     .heartbeat_with_posture(&agent_id, Some(&config.agent_version), Some(&posture))
                     .await
@@ -6825,6 +6911,7 @@ mod tests {
     struct LoopFake {
         register_bodies: Vec<Value>,
         heartbeat_agent_ids: Vec<Value>,
+        heartbeat_postures: Vec<Value>,
         claims: usize,
         disconnects: usize,
         other_requests: Vec<String>,
@@ -6859,7 +6946,9 @@ mod tests {
                 "/resource-ai-agent-ingest/heartbeat",
                 post(
                     move |State(st): State<SharedLoopFake>, Json(body): Json<Value>| async move {
-                        st.lock().heartbeat_agent_ids.push(body["agentId"].clone());
+                        let mut seen = st.lock();
+                        seen.heartbeat_agent_ids.push(body["agentId"].clone());
+                        seen.heartbeat_postures.push(body["posture"].clone());
                         heartbeat_status
                     },
                 ),
@@ -6932,6 +7021,103 @@ mod tests {
             }
         })
         .await
+    }
+
+    /// A Database AI agent of `env`'s database against the fake ingest API at `base`.
+    fn database_loop_config(base: &str, env: &EnvSource) -> ResourceAiConfig {
+        let mut cfg = ResourceAiConfig::from_env(env, Some(AiResourceType::DatabaseServer));
+        cfg.oneuptime_url = base.to_string();
+        cfg.ingestion_key = "k".to_string();
+        cfg.agent_id = "db-agent".to_string();
+        cfg.poll_interval = Duration::from_millis(20);
+        cfg.heartbeat_interval = Duration::from_millis(20);
+        cfg.claim_wait_seconds = 1;
+        cfg
+    }
+
+    #[tokio::test]
+    async fn a_database_agents_posture_says_what_its_executor_saw_of_the_database(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(valkey) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+            return Ok(());
+        };
+        let valkey = url::Url::parse(&valkey)?;
+        let endpoint = format!(
+            "{}:{}",
+            valkey.host_str().unwrap_or("127.0.0.1"),
+            valkey.port().unwrap_or(6379)
+        );
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed.local_addr()?.port();
+        drop(closed);
+        for (endpoint, reachable) in [
+            (endpoint, true),
+            (format!("127.0.0.1:{closed_port}"), false),
+        ] {
+            let (base, state) = start_loop_fake(false).await?;
+            let env = EnvSource::from_pairs([
+                ("DATABASE_SYSTEM", "valkey"),
+                ("DATABASE_ENDPOINT", endpoint.as_str()),
+                ("DATABASE_SERVER_ADDRESS", "cache.internal"),
+                ("DATABASE_SERVER_PORT", "6379"),
+            ]);
+            let cfg = database_loop_config(&base, &env);
+            assert_eq!(cfg.resource_identifier, "valkey|cache.internal:6379");
+            let (tx, rx) = watch::channel(false);
+            let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, loop_ctx(env)?, rx));
+            wait_until(|| state.lock().heartbeat_postures.len() >= 2).await?;
+            tx.send(true)?;
+            joined(run).await??;
+            let seen = state.lock();
+            let registered = &seen.register_bodies[0]["posture"];
+            for posture in [registered, &seen.heartbeat_postures[1]] {
+                assert_eq!(posture["reachable"], json!(reachable), "{posture}");
+                // What the configuration says of the database wins; the executor adds its own.
+                assert_eq!(posture["details"]["serverAddress"], "cache.internal");
+                assert_eq!(posture["details"]["serverPort"], 6379);
+                assert_eq!(posture["details"]["databaseSystem"], "valkey");
+                assert_eq!(posture["details"]["databaseEngine"], "redis");
+                assert_eq!(posture["details"]["tls"], "off");
+                assert_eq!(posture["details"]["agentLogin"], false);
+                assert!(posture["reportedAt"]
+                    .as_str()
+                    .is_some_and(|at| at.ends_with('Z') && at.len() == 24));
+                if reachable {
+                    assert!(posture["toolVersion"]
+                        .as_str()
+                        .is_some_and(|version| version.starts_with("Valkey ")));
+                    assert!(posture.get("reachError").is_none(), "{posture}");
+                    assert!(posture["details"]["serverVersion"].is_string());
+                } else {
+                    assert!(posture.get("toolVersion").is_none(), "{posture}");
+                    // Said in full by the executor, kept to the posture's bound.
+                    let said = format!("Could not connect to the Valkey server at 127.0.0.1:{closed_port}: nothing accepts connections at 127.0.0.1:{closed_port} (DATABASE_ENDPOINT). Check the address, that the server is up, and that it listens on an address the agent's container can reach. Inside the agent's container 127.0.0.1 is the container itself: use host.docker.internal:{closed_port}, or run the agent with network_mode: host like the collector.");
+                    assert_eq!(
+                        posture["reachError"],
+                        json!(ou_database_agent::js::utf16_prefix(
+                            &said,
+                            MAX_POSTURE_STRING_LENGTH
+                        ))
+                    );
+                }
+            }
+        }
+        // An agent whose executor has no look of its own reports what its configuration says.
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().heartbeat_postures.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        let host = &state.lock().register_bodies[0]["posture"];
+        assert!(host.get("reachable").is_none(), "{host}");
+        assert!(host["reportedAt"].is_string());
+        Ok(())
     }
 
     #[tokio::test]
