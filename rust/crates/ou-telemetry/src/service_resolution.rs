@@ -2683,6 +2683,28 @@ impl TelemetryServiceResolver {
         non_empty(normalize_container_name(&cached))
     }
 
+    /// The project's service named `service_name` for a source that names nothing else (the
+    /// syslog a probe forwards), as Node's `telemetryServiceFromName` files one: found or
+    /// created ([`Self::resolve_service`], its name cut to what a service's name holds), and
+    /// seen - its `lastSeenAt` moved on - at most once a fence's window.
+    pub async fn resolve_named_service(
+        &self,
+        project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        let name = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH);
+        let resolution = self.resolve_service(project_id, &name).await?;
+        if self
+            .claim_maintenance_fence("service", &resolution.service_id, None)
+            .await
+        {
+            self.store
+                .touch_service_maintenance(project_id, &resolution.service_id, &[])
+                .await;
+        }
+        Ok(resolution)
+    }
+
     /// The project's service named `service_name`, as Node's `findOrCreateTelemetryService`
     /// resolves it: from this process's cache, else the shared one, else Postgres, where it
     /// is created when it is not there. A create that fails (another process created it a

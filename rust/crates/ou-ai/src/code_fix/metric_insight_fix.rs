@@ -46,10 +46,18 @@ impl RequestLane for MetricRequests {
         METRIC_FIX_INSIGHT_NOT_FOUND_MESSAGE
     }
 
-    fn request_of(&self, finding: &LaneFinding) -> Option<FindingRequest> {
+    fn request_of(
+        &self,
+        finding: &LaneFinding,
+        is_started_by_oneuptime: bool,
+    ) -> Option<FindingRequest> {
         let evidence = metric_evidence(finding)?;
         Some(FindingRequest {
-            message: build_metric_fix_request_message(&evidence, finding.service_name(), false),
+            message: build_metric_fix_request_message(
+                &evidence,
+                finding.service_name(),
+                is_started_by_oneuptime,
+            ),
             note: build_metric_fix_evidence_note(&evidence),
             // A metric names no code: the repository is the service's by its name.
             stack_trace: None,

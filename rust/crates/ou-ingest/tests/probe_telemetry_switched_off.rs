@@ -91,15 +91,20 @@ async fn a_probes_flows_and_syslog_are_dropped_while_ingestion_is_switched_off()
     assert!(buffer.rows_for_table("LogItemV3").is_empty());
     assert_eq!(switched_off(), 3.0);
 
-    // Switched on again: taken in as before.
+    // Switched on again: taken in as before. The syslog reaches its route, no longer answered
+    // and dropped: an ingest with no database to file it under its devices' services refuses
+    // it as not stored, for the probe to send again (`probe_syslog_filed_and_read`).
     switch.set_disabled(false);
     assert_eq!(
         post(&app, "/probe/network-flow", flows).await?.0,
         StatusCode::OK
     );
-    assert_eq!(post(&app, "/probe/syslog", syslog).await?.0, StatusCode::OK);
+    assert_eq!(
+        post(&app, "/probe/syslog", syslog).await?.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_eq!(buffer.rows_for_table("NetworkFlowV1").len(), 1);
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
     assert_eq!(switched_off(), 3.0);
     Ok(())
 }

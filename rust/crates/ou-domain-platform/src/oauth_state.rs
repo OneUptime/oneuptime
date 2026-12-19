@@ -58,6 +58,9 @@ pub enum WorkspaceOAuthFlow {
     SlackUserSignIn,
     /// Connecting a project's Microsoft Teams tenant (`GET /microsoft-teams/admin-consent`).
     MicrosoftTeamsAdminConsent,
+    /// The admin's sign-in after the consent screen, pinned to the tenant it named, whose ID
+    /// token proves the tenant (`MicrosoftTeamsAdminConsentSignIn`).
+    MicrosoftTeamsAdminConsentSignIn,
     /// Connecting a user's Microsoft Teams account (`GET /microsoft-teams/sign-in-url`).
     MicrosoftTeamsUserSignIn,
     /// Connecting a user's Matrix account (`GET /matrix/auth/user`).
@@ -163,6 +166,11 @@ pub enum ConnectCallbackError {
     VideoCallPermissionNotGranted,
     /// Microsoft Teams Meetings requires a work/school account.
     VideoCallWorkAccountRequired,
+    /// The Microsoft Teams sign-in was made in another organization than the project's, or
+    /// than the one that consented.
+    TeamsOtherTenant,
+    /// The Microsoft 365 organization that consented has no teams.
+    TeamsNoTeams,
 }
 
 impl ConnectCallbackError {
@@ -179,6 +187,8 @@ impl ConnectCallbackError {
             Self::MattermostNotConnected => "mattermost-not-connected",
             Self::VideoCallPermissionNotGranted => "video-call-permission-not-granted",
             Self::VideoCallWorkAccountRequired => "video-call-work-account-required",
+            Self::TeamsOtherTenant => "teams-other-tenant",
+            Self::TeamsNoTeams => "teams-no-teams",
         }
     }
 }
@@ -280,6 +290,63 @@ pub async fn create_oauth_state(
     include_oidc_nonce: bool,
     payload: Option<Map<String, Value>>,
 ) -> Result<CreatedOAuthState, String> {
+    mint_oauth_state(
+        cache,
+        config,
+        req_headers,
+        flow,
+        project_id,
+        user_id,
+        start_page,
+        include_oidc_nonce,
+        payload,
+        None,
+    )
+    .await
+}
+
+/// [`create_oauth_state`] of a flow pinned to the Microsoft Entra tenant `tenant_id`
+/// (`WorkspaceOAuthState.create`'s `tenantId`): its callback exchanges the code there.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_oauth_state_for_tenant(
+    cache: &dyn AtomicCacheBackend,
+    config: &PlatformConfig,
+    req_headers: &HeaderMap,
+    flow: WorkspaceOAuthFlow,
+    project_id: &str,
+    user_id: &str,
+    start_page: ConnectStartPage,
+    include_oidc_nonce: bool,
+    tenant_id: Option<String>,
+) -> Result<CreatedOAuthState, String> {
+    mint_oauth_state(
+        cache,
+        config,
+        req_headers,
+        flow,
+        project_id,
+        user_id,
+        start_page,
+        include_oidc_nonce,
+        None,
+        tenant_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn mint_oauth_state(
+    cache: &dyn AtomicCacheBackend,
+    config: &PlatformConfig,
+    req_headers: &HeaderMap,
+    flow: WorkspaceOAuthFlow,
+    project_id: &str,
+    user_id: &str,
+    start_page: ConnectStartPage,
+    include_oidc_nonce: bool,
+    payload: Option<Map<String, Value>>,
+    tenant_id: Option<String>,
+) -> Result<CreatedOAuthState, String> {
     let existing_binding = extract_cookie_value(req_headers, BROWSER_BINDING_COOKIE_NAME);
     let browser_binding = existing_binding
         .filter(|tok| is_well_formed_token(tok))
@@ -307,7 +374,7 @@ pub async fn create_oauth_state(
         browser_binding_hash: sha256_hex(&browser_binding),
         expires_at: Some(expires_at.to_rfc3339()),
         expires_at_ms: Some(expires_at.timestamp_millis()),
-        tenant_id: None,
+        tenant_id,
         oidc_nonce: oidc_nonce.clone(),
         payload,
     };

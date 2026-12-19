@@ -3351,6 +3351,7 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
             context.datastores,
             context.database,
             context.signing_key.active_key(),
+            context.otlp,
         ),
     );
     builder.mount(
@@ -3670,13 +3671,17 @@ pub(crate) fn build_ai_service_for_composition(
 
 /// Code's tasks for the background jobs (`CodeTaskRuns` as the Workers start them): the state
 /// Code's own routes run on, built from the composition the jobs have - for the second round
-/// the production checks start on their own for a regressed fix (#14464), and the lasting pull
-/// request of a kubectl fix a GitOps controller puts back (#14900). It starts tasks as
-/// OneUptime, so its resolver is only asked for a project's plan.
+/// the production checks start on their own for a regressed fix (#14464), the pull requests the
+/// AI Insights scan opens on its own (#14466), with the traces and profiles they carry read
+/// through `telemetry` and an exception's own AI task started through `project_llm`, and the
+/// lasting pull request of a kubectl fix a GitOps controller puts back (#14900). It starts tasks
+/// as OneUptime, so its resolver is only asked for a project's plan.
 pub(crate) fn code_tasks_for_jobs(
     composition: &Composition,
     resolver: Arc<dyn AuthResolver>,
     signing_key: &TokenSigningKey,
+    telemetry: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
+    project_llm: Arc<dyn ou_ai::ProjectLlm>,
 ) -> Arc<ou_ai::code_task::CodeTaskApiState> {
     let parts = ai_parts_for_composition(composition, signing_key);
     let mut warnings = Vec::new();
@@ -3694,6 +3699,33 @@ pub(crate) fn code_tasks_for_jobs(
             .env
             .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    // An exception's own AI task, started as its page starts it, with the readiness its
+    // repository is resolved by.
+    let mut readers = ou_ai::code_task::RepositoryReaders::new(composition.database.service())
+        .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+            composition.database.service(),
+            block_private,
+        ));
+    if let Some(github_app) = github_app(&composition.env) {
+        readers = readers.with_github_app(Arc::new(github_app));
+    }
+    let readiness = Arc::new(
+        CodeFixReadiness::new(
+            composition.database.service(),
+            composition.datastores.postgres.clone(),
+            parts.store.clone(),
+            parts.store.clone(),
+            parts.billing.clone(),
+            keeps_tokens_off_global_runners,
+        )
+        .with_readers(readers),
+    );
+    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        composition.database.service(),
+        composition.datastores.postgres.clone(),
+        project_llm,
+        readiness,
+    );
     let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
         resolver,
         composition.database.service(),
@@ -3704,6 +3736,8 @@ pub(crate) fn code_tasks_for_jobs(
         parts.billing.clone(),
     )
     .with_server_products(server_products)
+    .with_telemetry(telemetry)
+    .with_exception_fixes(exception_fixes)
     .with_try_again_counters(composition.datastores.atomic_cache())
     .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(

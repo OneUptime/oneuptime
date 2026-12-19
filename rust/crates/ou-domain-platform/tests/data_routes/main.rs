@@ -8,6 +8,7 @@ mod common;
 mod ai_proposals;
 mod alerts;
 mod bi;
+mod check_from_sentence;
 mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;
