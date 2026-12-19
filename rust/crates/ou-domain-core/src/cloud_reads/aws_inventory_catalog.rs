@@ -1828,6 +1828,213 @@ pub fn add_load_balancer_edges(
     }
 }
 
+/// The interfaces' facts on a load balancer (`AWS_LOAD_BALANCER_INTERFACE_PROPERTIES`).
+pub const INTERFACE_ADDRESSES: &str = "InterfaceAddresses";
+pub const INTERFACE_SUBNETS: &str = "InterfaceSubnets";
+pub const INTERFACES_READ: &str = "InterfacesRead";
+/// What a Network or Classic Load Balancer passes on (`AWS_PASS_ON_PROPERTIES`).
+pub const CLIENT_IP_PRESERVATION: &str = "ClientIpPreservation";
+pub const TARGET_GROUPS_WITHOUT_CLIENT_IP: &str = "TargetGroupsWithoutClientIp";
+pub const SUBNET_CIDR_BLOCKS: &str = "SubnetCidrBlocks";
+pub const UNREAD_SUBNETS: &str = "UnreadSubnets";
+
+/// Whether a listed target group keeps the client's own address on the connection
+/// (`doesAwsTargetGroupKeepClientIp`): always for one that cannot drop it; for a TCP or TLS one,
+/// what `preserve_client_ip.enabled` says, else its default (instances keep it); none when its
+/// attributes were not read.
+pub fn target_group_keeps_client_ip(group: &ListedResource) -> Option<bool> {
+    if !super::aws_service_listings::can_target_group_drop_client_ip(group) {
+        return Some(true);
+    }
+    let Some(Value::Array(attributes)) = group.properties.get("TargetGroupAttributes") else {
+        return None;
+    };
+    for attribute in attributes.iter().filter(|attribute| attribute.is_object()) {
+        if text_at(attribute, "Key") == super::aws_service_listings::PRESERVE_CLIENT_IP_ATTRIBUTE {
+            return Some(text_at(attribute, "Value").to_lowercase() == "true");
+        }
+    }
+    let target_type = text_at(&group.properties, "TargetType").to_lowercase();
+    Some(target_type.is_empty() || target_type == "instance")
+}
+
+/// A target group's name: its own, else what its ARN names (`targetGroupName`).
+fn target_group_name(group: &ListedResource) -> String {
+    let name = Some(text_at(&group.properties, "TargetGroupName"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| text_at(&group.properties, "Name"));
+    if !name.is_empty() {
+        return name;
+    }
+    let arn = Some(text_at(&group.properties, "TargetGroupArn"))
+        .filter(|arn| !arn.is_empty())
+        .unwrap_or_else(|| group.identifier.clone());
+    let parts: Vec<&str> = arn.split('/').collect();
+    if parts.len() >= 3 {
+        parts[parts.len() - 2].to_string()
+    } else {
+        arn
+    }
+}
+
+/// The interfaces a load balancer reaches its targets from, kept on it for Security Events
+/// (`addAwsLoadBalancerInterfaceFacts`): their addresses, their subnets, and whether the
+/// listing was whole.
+pub fn add_load_balancer_interface_facts(
+    items: &mut [InventoryItem],
+    listed: &[Option<&ListedResource>],
+    listing: &super::aws_service_listings::InterfaceListing,
+) {
+    let mut by_load_balancer: HashMap<
+        &str,
+        Vec<&super::aws_service_listings::LoadBalancerInterface>,
+    > = HashMap::new();
+    for interface in &listing.interfaces {
+        by_load_balancer
+            .entry(interface.load_balancer.as_str())
+            .or_default()
+            .push(interface);
+    }
+    for (index, item) in items.iter_mut().enumerate() {
+        let Some(resource) = listed.get(index).copied().flatten() else {
+            continue;
+        };
+        let key = match item.resource.resource_type.as_str() {
+            ELBV2_LOAD_BALANCER => super::aws_service_listings::elb_v2_interface_key(
+                &item.resource.provider_resource_id,
+            ),
+            CLASSIC_LOAD_BALANCER => Some(text_at(&resource.properties, "LoadBalancerName"))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| resource.identifier.clone())
+                .trim()
+                .to_lowercase(),
+            _ => String::new(),
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let found = by_load_balancer
+            .get(key.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let mut addresses: Vec<String> = Vec::new();
+        let mut subnets: Vec<String> = Vec::new();
+        for interface in found {
+            for address in &interface.addresses {
+                if !addresses.contains(address) {
+                    addresses.push(address.clone());
+                }
+            }
+            if !interface.subnet_id.is_empty() && !subnets.contains(&interface.subnet_id) {
+                subnets.push(interface.subnet_id.clone());
+            }
+        }
+        item.properties
+            .insert(INTERFACE_ADDRESSES.to_string(), json!(addresses));
+        item.properties
+            .insert(INTERFACE_SUBNETS.to_string(), json!(subnets));
+        item.properties
+            .insert(INTERFACES_READ.to_string(), Value::Bool(listing.is_read));
+    }
+}
+
+/// Whether a Network or Classic Load Balancer passes on what a client wrote from its own
+/// addresses, and its subnets' ranges (`addAwsPassOnLoadBalancerFacts`).
+pub fn add_pass_on_load_balancer_facts(
+    items: &mut [InventoryItem],
+    listed: &[Option<&ListedResource>],
+    target_groups: &[ListedResource],
+    are_target_groups_listed: bool,
+    subnets: &[ListedResource],
+) {
+    let mut subnet_ranges: HashMap<String, Vec<String>> = HashMap::new();
+    for subnet in subnets {
+        let id = Some(text_at(&subnet.properties, "SubnetId"))
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| subnet.identifier.clone())
+            .to_lowercase();
+        if !id.is_empty() {
+            let mut ranges = texts_at(&subnet.properties, "CidrBlock");
+            ranges.extend(texts_at(&subnet.properties, "Ipv6CidrBlocks"));
+            subnet_ranges.insert(id, ranges);
+        }
+    }
+    for (index, item) in items.iter_mut().enumerate() {
+        let Some(resource) = listed.get(index).copied().flatten() else {
+            continue;
+        };
+        let resource_type = item.resource.resource_type.as_str();
+        if resource_type != ELBV2_LOAD_BALANCER && resource_type != CLASSIC_LOAD_BALANCER {
+            continue;
+        }
+        let declared = text_at(&resource.properties, "Type").to_lowercase();
+        let is_network = resource_type == ELBV2_LOAD_BALANCER
+            && (declared == "network"
+                || (declared.is_empty()
+                    && item
+                        .resource
+                        .provider_resource_id
+                        .to_lowercase()
+                        .contains(":loadbalancer/net/")));
+        if resource_type == ELBV2_LOAD_BALANCER && !is_network {
+            continue;
+        }
+        let mut ranges: Vec<String> = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
+        for subnet in texts_at(&resource.properties, "Subnets") {
+            match subnet_ranges
+                .get(&subnet.to_lowercase())
+                .filter(|found| !found.is_empty())
+            {
+                Some(found) => ranges.extend(found.iter().cloned()),
+                None => unread.push(subnet),
+            }
+        }
+        let mut unique_ranges: Vec<String> = Vec::new();
+        for range in ranges {
+            if !unique_ranges.contains(&range) {
+                unique_ranges.push(range);
+            }
+        }
+        item.properties
+            .insert(SUBNET_CIDR_BLOCKS.to_string(), json!(unique_ranges));
+        if !unread.is_empty() {
+            item.properties
+                .insert(UNREAD_SUBNETS.to_string(), json!(unread));
+        }
+        if is_network {
+            let arn = item.resource.provider_resource_id.to_lowercase();
+            let mut without: Vec<String> = Vec::new();
+            let mut is_unknown = !are_target_groups_listed;
+            for group in target_groups.iter().filter(|group| {
+                texts_at(&group.properties, "LoadBalancerArns")
+                    .iter()
+                    .any(|load_balancer| load_balancer.to_lowercase() == arn)
+            }) {
+                match target_group_keeps_client_ip(group) {
+                    None => is_unknown = true,
+                    Some(false) => without.push(target_group_name(group)),
+                    Some(true) => {}
+                }
+            }
+            let preservation = if !without.is_empty() {
+                "Off"
+            } else if is_unknown {
+                "Unknown"
+            } else {
+                "On"
+            };
+            item.properties.insert(
+                CLIENT_IP_PRESERVATION.to_string(),
+                Value::from(preservation),
+            );
+            if !without.is_empty() {
+                item.properties
+                    .insert(TARGET_GROUPS_WITHOUT_CLIENT_IP.to_string(), json!(without));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1952,6 +2159,74 @@ mod tests {
             )),
             node["securityGroupRules"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_load_balancers_interfaces_and_what_it_passes_on_are_kept_as_node_kept_them() -> TestResult
+    {
+        let node: Value =
+            serde_json::from_str(include_str!("fixtures/node_aws_service_listings.json"))?;
+        let context = AwsContext {
+            account_id: "123456789012".to_string(),
+            region: "eu-west-1".to_string(),
+        };
+        let mut items = Vec::new();
+        let mut sources = Vec::new();
+        for entry in node["lbs"].as_array().ok_or("no load balancers")? {
+            let candidate =
+                inventory_type(entry["type"].as_str().unwrap_or_default()).ok_or("no type")?;
+            let listed = listed_of(&entry["listed"]);
+            items.push(build_item(candidate, &listed, &context).ok_or("no item")?);
+            sources.push(listed);
+        }
+        let interfaces = super::super::aws_service_listings::InterfaceListing {
+            interfaces: node["interfaceListing"]["interfaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(
+                    |interface| super::super::aws_service_listings::LoadBalancerInterface {
+                        load_balancer: interface["loadBalancer"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        subnet_id: interface["subnetId"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        addresses: interface["addresses"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                    },
+                )
+                .collect(),
+            is_read: true,
+        };
+        let groups: Vec<ListedResource> = node["groupsListed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(listed_of)
+            .collect();
+        let subnets: Vec<ListedResource> = node["subnets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(listed_of)
+            .collect();
+        let listed: Vec<Option<&ListedResource>> = sources.iter().map(Some).collect();
+        add_load_balancer_interface_facts(&mut items, &listed, &interfaces);
+        add_pass_on_load_balancer_facts(&mut items, &listed, &groups, true, &subnets);
+        let facts: Vec<Value> = items
+            .iter()
+            .map(|item| json!({ "providerResourceId": item.resource.provider_resource_id, "properties": item.properties }))
+            .collect();
+        assert_eq!(Value::Array(facts), node["facts"]);
         Ok(())
     }
 }

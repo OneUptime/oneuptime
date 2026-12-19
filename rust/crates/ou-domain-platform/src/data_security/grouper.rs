@@ -14,10 +14,11 @@
 //!    is deleted; what OneUptime AI proposed for one with no open issue left, and still waits,
 //!    expires.
 //!
-//! Node also looked for the code that declares a group's stores in the project's repositories, and
-//! had OneUptime AI name each group and propose its fix: nothing here does yet
-//! (`DataSecurity:GroupIssues` in `ou_workers::not_ported`). A group keeps the code and the name a
-//! Node server found for it.
+//! OneUptime AI names each open group after it ([`super::ai::group_naming`], run by
+//! [`super::ai::executor`]'s `DataSecurity:GroupIssues`). Node also looked for the code that
+//! declares a group's stores in the project's repositories, and had OneUptime AI propose each
+//! group's fix: nothing here does yet (`DataSecurity:GroupIssues` in `ou_workers::not_ported`). A
+//! group keeps the code a Node server found for it.
 
 use super::feed::{write_issue_line, IssueLine, GRAY_500};
 use super::grouping::{
@@ -50,10 +51,12 @@ const MAX_TIMELINE_ISSUES: usize = 200;
 const CODE_LOOKED_UP_AT_KEY: &str = "codeLookedUpAt";
 
 /// What one grouping did (`IssueGroupingOutcome`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GroupingOutcome {
     /// Groups with open issues after it.
     pub open_groups: usize,
+    /// Their ids (`openGroupIds`): what OneUptime AI names.
+    pub open_group_ids: Vec<Uuid>,
     /// Groups made.
     pub created: usize,
     /// Groups whose facts changed.
@@ -223,6 +226,7 @@ impl Grouper<'_> {
             self.keep_counts(group, (all, open), now).await?;
             if open > 0 {
                 outcome.open_groups += 1;
+                outcome.open_group_ids.push(group.id);
             } else if group.open_issue_count > 0 {
                 // What still waited is no longer needed, and each issue it was for says so.
                 if let Err(error) = self.expire_proposals(project_id, group.id, now).await {
