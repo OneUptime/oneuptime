@@ -159,10 +159,15 @@ fn asked_values(body: &Value) -> Vec<String> {
     values
 }
 
+/// A row's time, as text or as a typed `{ "_type": "DateTime", "value": ... }`.
 fn date(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    value
-        .and_then(Value::as_str)
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+    let text = match value? {
+        Value::String(text) => text.as_str(),
+        Value::Object(typed) => typed.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    DateTime::parse_from_rfc3339(text.trim())
+        .ok()
         .map(|time| time.with_timezone(&Utc))
 }
 
