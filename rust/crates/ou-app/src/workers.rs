@@ -374,6 +374,15 @@ pub async fn start_with_auth(
     // The Profiler's reads the insight scan finds slow code with, built before the resolver is
     // handed to the runbooks.
     let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
+    // Code, as the fixes ask in it on OneUptime's own: a kubectl fix a GitOps controller puts
+    // back gets the pull request that makes it last. Built before the resolver is handed to the
+    // runbooks.
+    let code_tasks = crate::features::code_tasks_for_composition(
+        composition,
+        &runbook_signing_key,
+        Arc::clone(&auth_resolver),
+        server_products.clone(),
+    );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         runbook_step_executor,
@@ -444,14 +453,6 @@ pub async fn start_with_auth(
     // The projects' MCP servers, as OneUptime AI's runs and fixes reach them.
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
-    // Code, as the fixes ask in it on OneUptime's own: a kubectl fix a GitOps controller puts
-    // back gets the pull request that makes it last.
-    let code_tasks = crate::features::code_tasks_for_composition(
-        composition,
-        &runbook_signing_key,
-        Arc::clone(&auth_resolver),
-        server_products.clone(),
-    );
     crate::remediation_jobs::register_executors(
         &mut executors,
         &deps,
