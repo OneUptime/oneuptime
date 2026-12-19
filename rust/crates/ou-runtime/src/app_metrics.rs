@@ -2391,6 +2391,9 @@ pub mod realtime {
     /// who follows a change, it sends each change to them all, and each tells its own pages.
     pub static NO_COUNTERPART: [&Metric; 2] = [&CLUSTER_RPC_DURATION, &CLUSTER_RPC_TIMEOUT_COUNT];
 
+    /// A gauge of what live updates hold, and its value of it.
+    type LiveUpdatesGauge = (&'static Metric, fn(LiveUpdatesNow) -> usize);
+
     /// What live updates hold on this server now: the pages connected, the scopes (a project's
     /// table) they follow, and the changes waiting to be told.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2408,7 +2411,7 @@ pub mod realtime {
     /// the place of an earlier one.
     pub fn observe_live_updates(read: impl Fn() -> Option<LiveUpdatesNow> + Send + Sync + 'static) {
         let read = Arc::new(read);
-        let gauges: [(&'static Metric, fn(LiveUpdatesNow) -> usize); 3] = [
+        let gauges: [LiveUpdatesGauge; 3] = [
             (&CONNECTIONS_ACTIVE, |now| now.connections),
             (&ROOMS_ACTIVE, |now| now.rooms),
             (&PENDING_EVENTS, |now| now.pending_events),
