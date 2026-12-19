@@ -42230,7 +42230,7 @@
   "Runs in a lightweight Node sandbox without a browser.": "Viene eseguito in una sandbox Node leggera senza browser.",
   "Runs in a real browser (Chromium or Firefox) via Playwright.": "Viene eseguito in un vero browser (Chromium o Firefox) tramite Playwright.",
   "Runs in a sandbox that reaches the internet only, for up to {{minutes}} minutes. To reach your network, pick one of your Runners.": "Viene eseguito in una sandbox che raggiunge solo internet, per al massimo {{minutes}} minuti. Per raggiungere la tua rete, scegli uno dei tuoi Runner.",
-  "Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "Viene eseguito in una sandbox {{sandbox}}, senza accesso a file o processi. Può chiamare API pubbliche con {{axios}}. Usa {{returnValue}} per passare un risultato ai passaggi successivi.",
+  "Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "Viene eseguito nella sandbox JavaScript propria del Runner, senza accesso a file o processi. Può chiamare API pubbliche con {{axios}}. Usa {{returnValue}} per passare un risultato ai passaggi successivi.",
   "Runs inside the production EU cluster. Can reach internal services.": "Viene eseguito all'interno del cluster di produzione UE. Può raggiungere i servizi interni.",
   "Runs kubectl commands on a runner: {{script}}": "Esegue comandi kubectl su un runner: {{script}}",
   "Runs next when Zabbix could not be reached, or refused the update.": "Viene eseguito dopo quando Zabbix non è raggiungibile o ha rifiutato l'aggiornamento.",

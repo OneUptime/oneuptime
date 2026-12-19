@@ -6,9 +6,7 @@
 use super::connection::Connection;
 use super::SecurityConnections;
 use crate::security_case_ingest::{record_detections, SecurityDetectionSignal};
-use crate::security_data_hooks::common::now;
-use crate::security_detection::record_entity_risk_for_entities;
-use crate::security_signals::entities::SecurityEntity;
+use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_signals::imported_alerts::{
     case_minimum_severity, imported_alert_risk, imported_alert_risk_entities,
     imported_alert_signal, is_at_least_severity, AlertSource, IMPORTED_ALERTS_PER_POLL_LIMIT,
@@ -96,24 +94,20 @@ pub async fn record_risk(
     findings.sort_by_key(|event| {
         std::cmp::Reverse(ocsf_severity_id(&event.severity_name).unwrap_or(0))
     });
-    for event in findings.into_iter().take(RISK_LIMIT) {
-        let Some(risk) = imported_alert_risk(source, event) else {
-            continue;
-        };
-        let entities: Vec<Value> = imported_alert_risk_entities(event)
-            .iter()
-            .map(SecurityEntity::to_json)
-            .collect();
-        let recorded = record_entity_risk_for_entities(
-            &runs.deps.pool,
-            source.project_id,
-            &entities,
-            &risk,
-            now(),
-        )
-        .await;
-        if let Err(error) = recorded {
-            tracing::warn!(connection_id = %connection.id, error = %error, "SecurityConnectionCases: the risk of a finding could not be recorded");
-        }
-    }
+    let findings: Vec<RiskFinding> = findings
+        .into_iter()
+        .take(RISK_LIMIT)
+        .filter_map(|event| {
+            Some(RiskFinding {
+                project_id: source.project_id,
+                entities: imported_alert_risk_entities(event)
+                    .into_iter()
+                    .map(|entity| (entity.entity_type, entity.value))
+                    .collect(),
+                observation: imported_alert_risk(source, event)?,
+            })
+        })
+        .collect();
+    // One call, as Node's recordRisk made it: the project's risk under its lock once.
+    EntityRisk::new(runs.deps.clone()).record(findings).await;
 }
