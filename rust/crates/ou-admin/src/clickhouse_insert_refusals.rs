@@ -1,0 +1,363 @@
+//! The inserts ClickHouse refused, as OneUptime Health says them (#14998, the
+//! `clickhouse-health` row of table 2; the Node release's
+//! `clickhouse-inserts-refused` and `TelemetryInsertRefusals`, #12765).
+//!
+//! The ClickHouse client tells each insert ClickHouse refuses for a reason
+//! no retry gets past (`ou_db_ch::insert_refusals`). Each process keeps the
+//! last refusal of each table in one Valkey hash ([`INSERT_REFUSALS_KEY`],
+//! Node's), for every process's OneUptime Health to read: the table, its
+//! code and when. OneUptime Health says the refusals of the last
+//! [`INSERT_REFUSAL_WINDOW`], one finding a reason, to fix: a full disk
+//! first, as it turns tables read-only, and a Keeper out of reach does too.
+//! A process whose insert into a table it marked goes through again clears
+//! the table at once.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use ou_cache::ValkeyCacheBackend;
+use ou_config::setup::InstallKind;
+use ou_db_ch::insert_refusals::{InsertRefusalSink, INSERT_REFUSAL_CODES};
+use serde::{Deserialize, Serialize};
+
+use crate::clickhouse_retention::table_title;
+use crate::health_catalogue::{catalogue, finding, HealthFinding};
+use crate::status_health::InstallationHealthLevel;
+
+/// The finding's `InstallationHealthFindingId`.
+pub const CLICKHOUSE_INSERTS_REFUSED: &str = "clickhouse-inserts-refused";
+
+/// Where the processes keep the refusals (`TELEMETRY_INSERT_REFUSALS_KEY`).
+pub const INSERT_REFUSALS_KEY: &str = "oneuptime:telemetry:clickhouse-insert-refusals";
+
+/// How long a refusal is said after the last one (`INSERT_REFUSAL_WINDOW_MS`).
+pub const INSERT_REFUSAL_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// A read waits this long for Valkey at most (`READ_TIMEOUT_MS`).
+pub const READ_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// An insert ClickHouse last refused into a table, and when
+/// (`ClickhouseInsertRefusal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertRefusal {
+    /// The table as the writer names it.
+    pub table: String,
+    /// Its code: one of [`INSERT_REFUSAL_CODES`].
+    pub code: &'static str,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
+/// The refusals of one kind: the tables, by their titles, and the latest
+/// (`ClickhouseInsertRefusalGroup`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertRefusalGroup {
+    pub code: &'static str,
+    /// Its name in ClickHouse: `NOT_ENOUGH_SPACE`.
+    pub name: &'static str,
+    pub tables: Vec<String>,
+    pub last_at: DateTime<Utc>,
+}
+
+/// One refusal as a process keeps it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Kept {
+    code: String,
+    at: String,
+}
+
+/// Each process's refusals, kept in Valkey (`TelemetryInsertRefusals.record`
+/// and `.clear`): fire and forget, never making an insert wait.
+pub struct ValkeyInsertRefusals {
+    valkey: Arc<ValkeyCacheBackend>,
+    key: String,
+}
+
+impl std::fmt::Debug for ValkeyInsertRefusals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValkeyInsertRefusals")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ValkeyInsertRefusals {
+    /// The refusals kept in `valkey` under `key`.
+    pub fn new(valkey: Arc<ValkeyCacheBackend>, key: &str) -> Self {
+        Self {
+            valkey,
+            key: key.to_string(),
+        }
+    }
+}
+
+impl InsertRefusalSink for ValkeyInsertRefusals {
+    fn refused(&self, table: &str, code: &'static str, at: DateTime<Utc>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Ok(value) = serde_json::to_string(&Kept {
+            code: code.to_string(),
+            at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        }) else {
+            return;
+        };
+        let (valkey, key, table) = (
+            Arc::clone(&self.valkey),
+            self.key.clone(),
+            table.to_string(),
+        );
+        runtime.spawn(async move {
+            if let Err(err) = valkey
+                .hash_set_with_expiry(&key, &table, &value, INSERT_REFUSAL_WINDOW)
+                .await
+            {
+                tracing::debug!(error = %err, table, "Could not mark ClickHouse refusing inserts into a table.");
+            }
+        });
+    }
+
+    fn cleared(&self, table: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (valkey, key, table) = (
+            Arc::clone(&self.valkey),
+            self.key.clone(),
+            table.to_string(),
+        );
+        runtime.spawn(async move {
+            if let Err(err) = valkey.hash_delete(&key, std::slice::from_ref(&table)).await {
+                tracing::debug!(error = %err, table, "Could not clear ClickHouse's refusals of inserts into a table.");
+            }
+        });
+    }
+}
+
+/// Tells this process's refused inserts to `valkey`, under Node's key.
+pub fn install(valkey: Arc<ValkeyCacheBackend>) {
+    install_with_key(valkey, INSERT_REFUSALS_KEY);
+}
+
+/// [`install`], under `key`: a test's own.
+pub fn install_with_key(valkey: Arc<ValkeyCacheBackend>, key: &str) {
+    ou_db_ch::insert_refusals::install(Arc::new(ValkeyInsertRefusals::new(valkey, key)));
+}
+
+/// One kept refusal, or `None` when it is not one: a known code, a table's
+/// name and a time (`parseClickhouseInsertRefusal`).
+fn parse(table: &str, raw: &str) -> Option<InsertRefusal> {
+    let kept: Kept = serde_json::from_str(raw).ok()?;
+    let code = INSERT_REFUSAL_CODES
+        .iter()
+        .find(|(code, _)| *code == kept.code)
+        .map(|(code, _)| *code)?;
+    let is_name = !table.is_empty()
+        && table.len() <= 200
+        && table
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
+    if !is_name {
+        return None;
+    }
+    let at = DateTime::parse_from_rfc3339(&kept.at)
+        .ok()?
+        .with_timezone(&Utc);
+    Some(InsertRefusal {
+        table: table.to_string(),
+        code,
+        at,
+    })
+}
+
+/// The refusals of the last [`INSERT_REFUSAL_WINDOW`], newest first, read
+/// within [`READ_TIMEOUT`] (`TelemetryInsertRefusals.read`). An entry that is
+/// not one is left out.
+pub async fn read_insert_refusals(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<InsertRefusal>, String> {
+    let entries = tokio::time::timeout(READ_TIMEOUT, valkey.hash_entries(key))
+        .await
+        .map_err(|_| "Valkey did not answer in time".to_string())?
+        .map_err(|err| {
+            tracing::debug!(error = %err, "Could not read ClickHouse's refused inserts.");
+            err.to_string()
+        })?;
+    let window_ms = i64::try_from(INSERT_REFUSAL_WINDOW.as_millis()).unwrap_or(i64::MAX);
+    let mut refusals: Vec<InsertRefusal> = entries
+        .iter()
+        .filter_map(|(table, raw)| parse(table, raw))
+        .filter(|refusal| (now - refusal.at).num_milliseconds() <= window_ms)
+        .collect();
+    refusals.sort_by_key(|refusal| std::cmp::Reverse(refusal.at));
+    Ok(refusals)
+}
+
+/// The refusals by kind, a full disk first, each with its tables' titles,
+/// by name, and its latest time (`groupClickhouseInsertRefusals`).
+pub fn group_refusals(refusals: &[InsertRefusal]) -> Vec<InsertRefusalGroup> {
+    INSERT_REFUSAL_CODES
+        .iter()
+        .filter_map(|(code, name)| {
+            let of_code: Vec<&InsertRefusal> = refusals
+                .iter()
+                .filter(|refusal| refusal.code == *code)
+                .collect();
+            let last_at = of_code.iter().map(|refusal| refusal.at).max()?;
+            let tables: BTreeSet<String> = of_code
+                .iter()
+                .map(|refusal| table_title(&refusal.table))
+                .collect();
+            Some(InsertRefusalGroup {
+                code,
+                name,
+                tables: tables.into_iter().collect(),
+                last_at,
+            })
+        })
+        .collect()
+}
+
+/// A refused insert's fix: the fix of what causes it - a full disk's, by
+/// how the server was installed; a read-only table's; Keeper's - or, for a
+/// password ClickHouse no longer takes, what to set
+/// (`clickhouseInsertRefusalFix`).
+fn refusal_fix(code: &str, install_kind: InstallKind) -> String {
+    let catalogue = catalogue();
+    let base = |id: &str| {
+        catalogue
+            .finding(id)
+            .map(|entry| entry.fix.clone())
+            .unwrap_or_default()
+    };
+    match code {
+        "243" => catalogue.clickhouse_disk_fix_of(install_kind),
+        "242" => base("clickhouse-replicas-read-only"),
+        "999" | "225" => base("clickhouse-keeper-unreachable"),
+        "516" => catalogue.install_words("clickhouseAuthenticationFix", install_kind),
+        _ => base(CLICKHOUSE_INSERTS_REFUSED),
+    }
+}
+
+/// The findings of the refused inserts, a finding a reason, to fix: each
+/// one's id is the finding's and the refusal's code
+/// (`clickhouse-inserts-refused-242`).
+pub fn insert_refusal_findings(
+    refusals: &[InsertRefusal],
+    install_kind: InstallKind,
+) -> Vec<HealthFinding> {
+    let catalogue = catalogue();
+    group_refusals(refusals)
+        .into_iter()
+        .map(|group| {
+            let mut found = finding(
+                CLICKHOUSE_INSERTS_REFUSED,
+                InstallationHealthLevel::Fix,
+                install_kind,
+            )
+            .fix(&refusal_fix(group.code, install_kind))
+            .value("tables", group.tables.join(", "))
+            .value("error", group.name)
+            .time("time", group.last_at)
+            .admin_path(catalogue.admin_path("clickhouse"))
+            .build();
+            found.id = format!("{CLICKHOUSE_INSERTS_REFUSED}-{}", group.code);
+            found
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(table: &str, code: &'static str, at: &str) -> InsertRefusal {
+        InsertRefusal {
+            table: table.to_string(),
+            code,
+            at: DateTime::parse_from_rfc3339(at)
+                .map(|at| at.with_timezone(&Utc))
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn refusals_are_grouped_by_reason_a_full_disk_first() {
+        let groups = group_refusals(&[
+            refusal("SpanItemV3Local", "242", "2026-12-18T10:05:00Z"),
+            refusal("LogItemV3Local", "243", "2026-12-18T10:00:00Z"),
+            refusal("SpanItemV3Local", "243", "2026-12-18T10:02:00Z"),
+        ]);
+        let said: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|group| {
+                (
+                    group.name,
+                    group.tables.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            vec![
+                ("NOT_ENOUGH_SPACE", vec!["Log", "Span"]),
+                ("TABLE_IS_READ_ONLY", vec!["Span"]),
+            ]
+        );
+        assert_eq!(
+            groups[0].last_at,
+            refusal("x", "243", "2026-12-18T10:02:00Z").at
+        );
+    }
+
+    #[test]
+    fn each_reason_has_the_fix_of_what_causes_it() {
+        let found = insert_refusal_findings(
+            &[
+                refusal("LogItemV3Local", "243", "2026-12-18T10:00:00Z"),
+                refusal("LogItemV3Local", "516", "2026-12-18T10:00:00Z"),
+            ],
+            InstallKind::DockerCompose,
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].id, "clickhouse-inserts-refused-243");
+        assert_eq!(found[1].id, "clickhouse-inserts-refused-516");
+        assert_eq!(found[0].level, InstallationHealthLevel::Fix);
+        assert_eq!(
+            found[0].guide_path.as_deref(),
+            Some(catalogue().guide("clickhouseRefusesTelemetry"))
+        );
+        assert!(found[0].sentence.starts_with(
+            "ClickHouse refused inserts into Log: NOT_ENOUGH_SPACE, most recently at "
+        ));
+        assert!(found[0]
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.starts_with("Run npm run cleanup on the server first")));
+        assert_eq!(
+            found[1].fix_sentence.as_deref(),
+            Some("ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env to the ones ClickHouse has, and run npm start.")
+        );
+        // What is not a refusal is left out.
+        assert_eq!(
+            parse(
+                "LogItemV3Local",
+                r#"{"code":"27","at":"2026-12-18T10:00:00Z"}"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse("bad table", r#"{"code":"243","at":"2026-12-18T10:00:00Z"}"#),
+            None
+        );
+        assert!(parse(
+            "LogItemV3Local",
+            r#"{"code":"243","at":"2026-12-18T10:00:00.000Z"}"#
+        )
+        .is_some());
+    }
+}
