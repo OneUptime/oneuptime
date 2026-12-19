@@ -3579,12 +3579,17 @@ pub(crate) fn runbook_step_executor_on(
     Arc::new(AiBackedRunbookStepExecutor::new(ai_service))
 }
 
-/// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
-/// and the queued AI investigations call the provider through it, as the API's do.
-pub(crate) fn build_ai_service_for_composition(
-    composition: &Composition,
-    signing_key: &TokenSigningKey,
-) -> Arc<ou_ai::AiService> {
+/// What the background jobs' AI is charged and limited through: the AI store, its usage and its
+/// billing, the notices they send, and where the Dashboard is.
+struct CompositionAi {
+    store: Arc<ou_ai::store::pg::PgAiStore>,
+    usage: ou_ai::usage::AiUsage,
+    billing: ou_ai::billing::AiBilling,
+    notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
+    dashboard_url: String,
+}
+
+fn composition_ai(composition: &Composition, signing_key: &TokenSigningKey) -> CompositionAi {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -3630,12 +3635,81 @@ pub(crate) fn build_ai_service_for_composition(
         .with_notifier(Arc::clone(&notifier))
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(composition.datastores.atomic_cache());
+    CompositionAi {
+        store,
+        usage,
+        billing,
+        notifier,
+        dashboard_url,
+    }
+}
+
+/// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
+/// and the queued AI investigations call the provider through it, as the API's do.
+pub(crate) fn build_ai_service_for_composition(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> Arc<ou_ai::AiService> {
+    let CompositionAi {
+        store,
+        usage,
+        billing,
+        notifier,
+        dashboard_url,
+    } = composition_ai(composition, signing_key);
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
     Arc::new(
         ou_ai::AiService::new(store.clone(), store.clone(), store, usage, billing, llm)
             .with_notifier(notifier)
             .with_dashboard_url(Some(dashboard_url)),
     )
+}
+
+/// Code, as the background jobs ask in it on OneUptime's own (`ou_ai::code_task`): a kubectl fix
+/// a GitOps controller puts back gets the pull request that makes it last through it - the
+/// repositories' files read as the API reads them, Code's gate, and the task it starts. Its
+/// routes are the API's: `resolver` only reads a project's plan here.
+pub(crate) fn code_tasks_for_composition(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+    resolver: Arc<dyn AuthResolver>,
+    server_products: ou_db_pg::server_products::ServerProducts,
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
+    let CompositionAi {
+        store,
+        usage,
+        billing,
+        dashboard_url,
+        ..
+    } = composition_ai(composition, signing_key);
+    let env = &composition.env;
+    let keeps_connection_tokens_off_global_runners = crate::billing_enabled(env)
+        || env
+            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    let mut code = ou_ai::code_task::CodeTaskApiState::new(
+        resolver,
+        composition.database.service(),
+        composition.datastores.postgres.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+    )
+    .with_server_products(server_products)
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        composition.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners)
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        composition.database.service(),
+        code_hosts_block_private_addresses(env, &mut Vec::new()),
+    ))
+    .with_dashboard_url(dashboard_url);
+    if let Some(github_app) = github_app(env) {
+        code = code.with_github_app(Arc::new(github_app));
+    }
+    Arc::new(code)
 }
 
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the

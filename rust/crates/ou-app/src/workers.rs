@@ -444,12 +444,21 @@ pub async fn start_with_auth(
     // The projects' MCP servers, as OneUptime AI's runs and fixes reach them.
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
+    // Code, as the fixes ask in it on OneUptime's own: a kubectl fix a GitOps controller puts
+    // back gets the pull request that makes it last.
+    let code_tasks = crate::features::code_tasks_for_composition(
+        composition,
+        &runbook_signing_key,
+        Arc::clone(&auth_resolver),
+        server_products.clone(),
+    );
     crate::remediation_jobs::register_executors(
         &mut executors,
         &deps,
         server_products.clone(),
         format!("{}/dashboard", composition.config.base_url()),
         external_mcp.clone(),
+        code_tasks,
     );
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
