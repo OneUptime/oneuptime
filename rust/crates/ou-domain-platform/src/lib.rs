@@ -16,6 +16,7 @@
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
 pub mod caller;
+pub mod connect_callback;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
@@ -90,6 +91,7 @@ mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
 pub mod sigma_correlations;
+pub mod slack_connect;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;

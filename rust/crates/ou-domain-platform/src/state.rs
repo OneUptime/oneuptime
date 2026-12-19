@@ -4410,6 +4410,10 @@ pub struct PlatformDomainState {
     /// connect with (`MICROSOFT_TEAMS_APP_*`): none set up where no server
     /// composed it.
     pub teams_connect: crate::teams_connect::TeamsConnectApp,
+    /// The server's Slack app, which the project and its people connect with
+    /// (`SLACK_APP_CLIENT_ID`, `SLACK_APP_CLIENT_SECRET`): none set up where no
+    /// server composed it.
+    pub slack_connect: crate::slack_connect::SlackConnectApp,
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
@@ -4494,6 +4498,7 @@ impl PlatformDomainState {
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
+            slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
         }
     }
@@ -4562,6 +4567,7 @@ impl PlatformDomainState {
         state.mail_service = mail_service;
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
+        state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
