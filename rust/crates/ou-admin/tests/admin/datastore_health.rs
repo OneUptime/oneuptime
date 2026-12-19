@@ -830,11 +830,12 @@ async fn a_global_probe_s_copies_in_trouble_are_found_from_their_reports() -> Te
         .map(|finding| finding.id.as_str())
         .filter(|id| id.starts_with("probe-"))
         .collect();
+    // Worst first: the clock to fix before the stalls worth a look.
     assert_eq!(
         probe_findings,
         [
-            format!("probe-replica-degraded-stalls-{global}"),
             format!("probe-clock-skew-{global}"),
+            format!("probe-replica-degraded-stalls-{global}"),
         ]
     );
     let clock = report
