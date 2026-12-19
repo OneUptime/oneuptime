@@ -1,7 +1,7 @@
 //! The engine readings and the health they are judged to, beside what Node's own code answered
-//! for the same inputs: `tests/fixtures/node_engine_readings.json` was written by
+//! for the same inputs: `tests/fixtures/node_engine_readings.json.gz` was written by
 //! `Common/Types/DatabaseServer/DatabaseEngineReadings.ts`, `DatabaseHealth.ts` and
-//! `Common/Types/Monitor/DatabaseAlertTemplates.ts` of the Node server (`9d77202ce4e`).
+//! `Common/Types/Monitor/DatabaseAlertTemplates.ts` of the Node server (`9d77202ce4e`), gzipped.
 
 use chrono::{DateTime, Utc};
 use ou_databases::engine_readings::{
@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const NODE: &str = include_str!("fixtures/node_engine_readings.json");
+const NODE: &[u8] = include_bytes!("fixtures/node_engine_readings.json.gz");
 
 fn node() -> Result<Value, serde_json::Error> {
-    serde_json::from_str(NODE)
+    serde_json::from_reader(flate2::read::GzDecoder::new(NODE))
 }
 
 fn now(node: &Value) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
@@ -44,7 +44,8 @@ fn every_template_node_had_is_read() -> TestResult {
             serde_json::from_value(theirs["attributes"].clone())?;
         assert_eq!(ours.attributes, attributes);
     }
-    assert!(all_templates().len() > 50, "{}", all_templates().len());
+    // Node's 42 database alert templates, every one read.
+    assert_eq!(all_templates().len(), 42);
     Ok(())
 }
 

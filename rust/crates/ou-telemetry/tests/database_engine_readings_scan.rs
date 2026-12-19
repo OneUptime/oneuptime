@@ -1,5 +1,5 @@
 //! A database's engine readings read from a metrics batch, beside what Node's
-//! `DatabaseEngineReadingsScan` read from the same batches: `fixtures/node_engine_readings_scan.json`
+//! `DatabaseEngineReadingsScan` read from the same batches: `fixtures/node_engine_readings_scan.json.gz`
 //! was written by the Node server's own code (`9d77202ce4e`).
 
 use ou_telemetry::database_engine_readings::{accumulate, finish, Accumulators};
@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const NODE: &str = include_str!("fixtures/node_engine_readings_scan.json");
+const NODE: &[u8] = include_bytes!("fixtures/node_engine_readings_scan.json.gz");
 
 #[test]
 fn a_batch_is_read_for_the_templates_queries_as_node_read_it() -> TestResult {
-    let scans: Value = serde_json::from_str(NODE)?;
+    let scans: Value = serde_json::from_reader(flate2::read::GzDecoder::new(NODE))?;
     let mut read_some = 0;
     for scan in scans.as_array().ok_or("scans")? {
         let request = json!({ "resourceMetrics": [{

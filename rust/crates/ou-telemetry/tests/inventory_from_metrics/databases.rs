@@ -632,9 +632,14 @@ async fn a_database_s_engine_readings_are_kept_with_the_health_its_templates_giv
     let row = health().await?;
     says(&row, &json!({ "health": "degraded", "readAt": true }));
     let instance = &row["readings"]["instances"]["orders-db.example.com:5432"];
+    // The Engine Metrics Stopped template's heartbeat count is read too.
     assert_eq!(
         instance["values"],
-        json!({ "Sum|postgresql.backends|": 85, "Sum|postgresql.connection.max|": 100 })
+        json!({
+            "Sum|postgresql.backends|": 85,
+            "Sum|postgresql.connection.max|": 100,
+            "Count|postgresql.connection.max|": 1,
+        })
     );
     assert!(instance["at"].as_str().is_some_and(|at| at.ends_with('Z')), "{instance}");
 
