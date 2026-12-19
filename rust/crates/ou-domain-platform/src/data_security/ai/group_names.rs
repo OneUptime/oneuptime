@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_s_cause_is_said_in_onuptime_s_words() {
+    fn a_group_s_cause_is_said_in_oneuptime_s_words() {
         assert_eq!(
             describe_issue_group_cause(&module_facts()),
             "the static-site module"

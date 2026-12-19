@@ -344,7 +344,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_namer_is_asked_in_onuptime_s_words_and_the_project_s_language() {
+    fn the_namer_is_asked_in_oneuptime_s_words_and_the_project_s_language() {
         let instructions = namer_instructions("de");
         assert!(instructions.starts_with("You are OneUptime's data security analyst."));
         assert!(instructions.contains("Write it in German, in lower case where the language allows, as one plain phrase of at most 100 characters"));
