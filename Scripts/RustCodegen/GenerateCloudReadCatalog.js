@@ -21,6 +21,10 @@
  * dimension it alone is split by - the deprecated ones still read, and the
  * dimension every metric of the type is split by.
  *
+ * And the unit AWS documents for each CloudWatch metric
+ * (Types/Cloud/AwsDocumentedMetricUnits.ts), which an added metric is stored
+ * with until its datapoints say its unit.
+ *
  * And what a read of a Google Cloud project reads from Cloud Monitoring: every
  * metric it may ask a project for (getGcpReadMetrics), once by the name it is
  * stored under, with its aligner, unit, labels, who reports it and the
@@ -76,10 +80,31 @@ const STREAMED_OUT = path.join(
 );
 
 const keyMetrics = require(path.join(COMMON, "Types/Cloud/CloudKeyMetrics.ts"));
+const documentedUnits = require(
+  path.join(COMMON, "Types/Cloud/AwsDocumentedMetricUnits.ts"),
+);
+
+/*
+ * The unit AWS documents for each metric of a namespace
+ * (AWS_DOCUMENTED_METRIC_UNITS, #9809): what an added metric is stored with
+ * until its datapoints say its unit (getAwsDocumentedMetricUnit).
+ */
+function writeDocumentedUnits() {
+  const units = {};
+
+  for (const [namespace, entry] of Object.entries(
+    documentedUnits.AWS_DOCUMENTED_METRIC_UNITS,
+  )) {
+    units[namespace] = entry.units;
+  }
+
+  return units;
+}
 
 function writeCatalog() {
   return {
     defaultPeriodSeconds: keyMetrics.AWS_DEFAULT_PERIOD_SECONDS,
+    documentedUnits: writeDocumentedUnits(),
     keyMetrics: keyMetrics.AWS_KEY_METRICS.map((namespace) => {
       return {
         namespace: namespace.namespace,
