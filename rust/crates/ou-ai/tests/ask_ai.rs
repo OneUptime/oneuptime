@@ -681,6 +681,23 @@ impl Fixture {
             .map(|row| Ok((row.try_get("sequence")?, row.try_get("eventType")?)))
             .collect()
     }
+
+    /// The run's events once its trail is closed (`RunCompleted` or `RunFailed`). The server
+    /// writes the run's status before the event that closes its trail, so a reader that only
+    /// waited for the status can come between the two.
+    async fn closed_event_types(&self, run: Uuid) -> Result<Vec<(i32, String)>, Failure> {
+        for _ in 0..400 {
+            let events = self.event_types(run).await?;
+            let is_closed = events
+                .last()
+                .is_some_and(|(_, kind)| kind == "RunCompleted" || kind == "RunFailed");
+            if is_closed {
+                return Ok(events);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.event_types(run).await
+    }
 }
 
 /// What `send-message` answers.
@@ -836,7 +853,7 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     );
 
     assert_eq!(
-        f.event_types(asked.run).await?,
+        f.closed_event_types(asked.run).await?,
         [
             "RunStarted",
             "LlmCallStarted",
@@ -2799,7 +2816,7 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
             .as_deref(),
         Some("The provider refused the request.")
     );
-    let events = f.event_types(asked.run).await?;
+    let events = f.closed_event_types(asked.run).await?;
     assert!(
         events.contains(&(2, "LlmCallFailed".to_string())),
         "{events:?}"
