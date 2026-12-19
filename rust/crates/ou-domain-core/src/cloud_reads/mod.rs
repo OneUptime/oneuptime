@@ -5,7 +5,7 @@
 //! linked to the connection before their metrics land.
 //!
 //! - [`aws_read`]: an AWS account, from CloudWatch ([`aws_cloudwatch`]), with what it reads
-//!   ([`aws_catalog`]), each series filed by the metrics ingest's own resolver
+//!   ([`aws_catalog`]) and the metrics people added ([`aws_added`]), each series filed by the metrics ingest's own resolver
 //!   (`ou_telemetry::discovery::cloud_monitored`);
 //! - [`azure_read`]: an Azure connection's subscriptions, from Resource Manager and Azure
 //!   Monitor ([`azure_metrics`], [`azure_catalog`]), its calls made by [`azure_metric_reads`]
@@ -17,11 +17,16 @@
 //! - [`resource_sync`]: the connection's resources, kept in step;
 //! - [`lanes`]: what a read does on slower beats of its own - the inventory, every resource of
 //!   the accounts with its tags, properties, relationships and endpoints ([`inventory`]), of an
-//!   Azure connection's subscriptions from Resource Graph ([`azure_inventory`]) and of a Google
-//!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]).
+//!   Azure connection's subscriptions from Resource Graph ([`azure_inventory`]), of a Google
+//!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]) and of an AWS
+//!   account from Cloud Control ([`aws_inventory`], [`aws_inventory_catalog`]);
+//! - [`readings`]: what each resource's newest metrics say of it, judged by [`health`].
 
+pub mod aws_added;
 pub mod aws_catalog;
 pub mod aws_cloudwatch;
+pub mod aws_inventory;
+pub mod aws_inventory_catalog;
 pub mod aws_read;
 pub mod azure_catalog;
 pub mod azure_inventory;
@@ -32,8 +37,10 @@ pub mod azure_read;
 pub mod gcp_catalog;
 pub mod gcp_inventory;
 pub mod gcp_read;
+pub mod health;
 pub mod inventory;
 pub mod lanes;
 pub mod payload;
+pub mod readings;
 pub mod resource_sync;
 pub mod windows;

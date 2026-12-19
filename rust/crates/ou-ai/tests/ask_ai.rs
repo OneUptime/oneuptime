@@ -2965,3 +2965,267 @@ async fn an_answer_decided_from_the_approval_inbox_resumes_its_turn() -> TestRes
     assert_eq!(kind.as_deref(), Some("API"));
     Ok(())
 }
+
+/// What a person asks to have a workflow built.
+fn build_it(permission_mode: &str) -> Value {
+    json!({
+        "content": "When a workflow is run by hand, post to Slack.",
+        "permissionMode": permission_mode,
+        "language": "en"
+    })
+}
+
+/// The draft the scripted model writes: a manual trigger, then a Slack message whose webhook
+/// URL it leaves for the person to fill in.
+const SLACK_DRAFT: &str = r#"{
+    "name": "Tell Slack",
+    "description": "Posts to Slack when run by hand.",
+    "steps": [
+        { "id": "start", "componentId": "manual" },
+        { "id": "tell", "componentId": "slack-send-message-to-channel", "arguments": { "text": "Started by hand" } }
+    ],
+    "connections": [{ "from": "start", "to": "tell" }]
+}"#;
+
+/// The project's workflows: name, whether it is on, who made it and its graph.
+async fn workflows(f: &Fixture) -> Result<Vec<(String, bool, Option<Uuid>, Value)>, Failure> {
+    let rows = sqlx::query(
+        r#"SELECT "name", "isEnabled", "createdByUserId", "graph" FROM "Workflow"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "name""#,
+    )
+    .bind(f.project)
+    .fetch_all(&f.pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("name")?,
+                row.try_get::<Option<bool>, _>("isEnabled")?
+                    .unwrap_or(false),
+                row.try_get("createdByUserId")?,
+                row.try_get::<Option<Value>, _>("graph")?
+                    .unwrap_or(Value::Null),
+            ))
+        })
+        .collect()
+}
+
+/// What the model was told in answer to each call, by the call's id.
+fn told_for(llm: &ScriptedProjectLlm, call_id: &str) -> String {
+    llm.calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .last()
+        .and_then(|call| {
+            call.messages
+                .iter()
+                .find(|message| message.tool_call_id.as_deref() == Some(call_id))
+                .map(|message| message.content.clone())
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_run_builds_a_workflow_at_once_from_the_draft_it_checked() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call("find_workflow_components", r#"{"query":"slack message"}"#),
+            Reply::Call("check_workflow_draft", SLACK_DRAFT),
+            Reply::Call("create_workflow", SLACK_DRAFT),
+            Reply::Answer("Tell Slack is made, turned off [C3]."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let asked = f.ask(build_it("AutoRun")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let offered = offered_to_model(&f.llm);
+    for tool in [
+        "find_workflow_components",
+        "check_workflow_draft",
+        "create_workflow",
+    ] {
+        assert!(offered.contains(&tool.to_string()), "{tool} in {offered:?}");
+    }
+
+    // Read by Ask AI itself, as the person: the toolbox was never asked.
+    assert!(f.tools.seen.lock().is_empty());
+    let found = told_for(&f.llm, "call-find_workflow_components");
+    assert!(found.contains("slack-send-message-to-channel"), "{found}");
+    let checked = told_for(&f.llm, "call-check_workflow_draft");
+    assert!(
+        checked.contains("This draft can be saved. The Builder would say:\n- tell: \"Slack Incoming Webhook URL\" is required but empty."),
+        "{checked}"
+    );
+
+    // Made at once, as the person, turned off, from the draft's graph.
+    let made = workflows(&f).await?;
+    assert_eq!(made.len(), 1, "{made:?}");
+    let (name, is_enabled, created_by, graph) = &made[0];
+    assert_eq!(name, "Tell Slack");
+    assert!(!is_enabled);
+    assert_eq!(*created_by, Some(f.asker));
+    let steps: Vec<(Value, Value)> = graph["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|node| {
+            (
+                node["data"]["id"].clone(),
+                node["data"]["metadataId"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (json!("start"), json!("manual")),
+            (json!("tell"), json!("slack-send-message-to-channel")),
+        ]
+    );
+    assert_eq!(graph["edges"][0]["sourceHandle"], "success");
+    let trigger: Option<String> = sqlx::query_scalar(
+        r#"SELECT "triggerId" FROM "Workflow" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(trigger.as_deref(), Some("manual"));
+
+    // No card: the action was approved by the mode and ran.
+    let (status, actions, citations) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(status, "Completed");
+    let action = &actions[0];
+    assert_eq!(action["toolName"], "create_workflow");
+    assert_eq!(action["status"], "Executed");
+    assert_eq!(action["requiresApproval"], false);
+    assert_eq!(action["title"], "Create workflow: Tell Slack");
+    assert_eq!(action["resultSummary"], "Created workflow \"Tell Slack\"");
+    let labels: Vec<&str> = citations
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|citation| citation["label"].as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Workflow components",
+            "Workflow draft",
+            "Created workflow \"Tell Slack\""
+        ]
+    );
+    assert_eq!(citations[2]["target"]["type"], "WorkflowBuilder");
+    let created = told_for(&f.llm, "call-create_workflow");
+    assert!(
+        created.contains("Created workflow \"Tell Slack\". Its id is "),
+        "{created}"
+    );
+    assert!(
+        created.contains("It is turned off: nothing starts it until someone turns it on"),
+        "{created}"
+    );
+    assert!(
+        created.contains(
+            "The Builder says:\n- tell: \"Slack Incoming Webhook URL\" is required but empty."
+        ),
+        "{created}"
+    );
+    let events = f.event_types(asked.run).await?;
+    assert!(
+        !events.iter().any(|(_, kind)| kind == "ApprovalRequested"),
+        "{events:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_waits_for_its_card_when_the_conversation_asks_to_act() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call("create_workflow", SLACK_DRAFT),
+            Reply::Answer("Tell Slack is made [C1]."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let asked = f.ask(build_it("AskForApproval")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    assert!(workflows(&f).await?.is_empty());
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let action = &actions[0];
+    assert_eq!(action["status"], "Pending");
+    assert_eq!(action["requiresApproval"], true);
+    assert_eq!(action["title"], "Create workflow: Tell Slack");
+    assert_eq!(
+        action["description"],
+        "Steps: Manual, Send Message to Slack. It starts turned off, so nothing runs until someone turns it on."
+    );
+    assert_eq!(
+        action["words"]["describedArguments"],
+        json!(["steps", "connections"])
+    );
+    // What runs is what the model wrote: an ordinary action takes its arguments whole.
+    assert_eq!(action["arguments"]["name"], "Tell Slack");
+    assert_eq!(
+        action["arguments"]["steps"][1]["componentId"],
+        "slack-send-message-to-channel"
+    );
+
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "approved": true,
+                "language": "en"
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let made = workflows(&f).await?;
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].0, "Tell Slack");
+    assert!(!made[0].1);
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(actions[0]["status"], "Executed");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_that_cannot_be_saved_makes_no_workflow_and_says_why() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call(
+                "create_workflow",
+                r#"{"name":"Broken","steps":[{"id":"tell","componentId":"slack-send-message-to-channel"}],"connections":[]}"#,
+            ),
+            Reply::Answer("It could not be made."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let asked = f.ask(build_it("AutoRun")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    assert!(workflows(&f).await?.is_empty());
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(actions[0]["status"], "Failed");
+    let told = told_for(&f.llm, "call-create_workflow");
+    assert!(
+        told.starts_with("Error executing create_workflow: Nothing was saved. Fix these and try again: A workflow starts from a trigger, and no step here is one."),
+        "{told}"
+    );
+    Ok(())
+}

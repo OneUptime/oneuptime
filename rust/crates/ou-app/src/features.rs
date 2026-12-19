@@ -1576,6 +1576,22 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
                 context.edition.is_enterprise(),
             ),
         ));
+    // The address check: HTTP_PROTOCOL://HOST opened as a visitor opens it, through whatever
+    // stands in front of OneUptime, with the readiness proof only this installation answers
+    // (#15383).
+    let proof_key = context.signing_key.active_key().to_string();
+    let state =
+        state.with_address_check_options(ou_admin::address_check::AddressCheckOptions::new(
+            context
+                .config
+                .http_protocol
+                .trim()
+                .eq_ignore_ascii_case("https"),
+            &context.config.host,
+            Arc::new(move |at| {
+                ou_domain_platform::custom_domain_readiness::create_proof(&proof_key, at)
+            }),
+        ));
     // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
     let state = state.with_workspace_app_source(Arc::new(
         ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
@@ -2454,7 +2470,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
 
 /// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
 /// this deployment's key, under its timeouts and its rules for outgoing requests.
-pub(crate) fn external_mcp_access(
+pub fn external_mcp_access(
     env: &EnvSource,
     datastores: &Datastores,
     database: &AppDatabase,

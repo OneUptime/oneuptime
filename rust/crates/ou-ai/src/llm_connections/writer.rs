@@ -11,8 +11,9 @@
 //! landed twice is taken back by the next read with a negative point, and a series the provider
 //! no longer reports for a day it still covers gets a point that cancels it.
 //!
-//! Points are stamped at the start of their UTC day and belong to the connection's telemetry
-//! service, so who may read them, how long they are kept and which charts list them follow that
+//! Points are stamped at the start of their UTC day - or of their hour, for a provider read by the
+//! hour (Cursor), whose sums are then compared hour by hour, so a read of some hours of a day
+//! leaves the day's other hours as they are - and belong to the connection's telemetry service, so who may read them, how long they are kept and which charts list them follow that
 //! service. A provider that reports the money it charged has that cost written; one that counts
 //! only tokens (Azure Monitor) has them priced at the project's prices, then the list prices,
 //! and its cost says it is OneUptime's estimate (`oneuptime.llm.cost.estimated`).
@@ -81,6 +82,15 @@ const TOKEN_EPSILON: f64 = 0.5;
 const COST_EPSILON: f64 = 0.000_001;
 /// How a service's rows are filed (`ServiceType.OpenTelemetry`).
 const SERVICE_ENTITY_TYPE: &str = "OpenTelemetry";
+
+/// How a provider's records are stamped (`LlmUsageBucket`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageBucket {
+    /// A UTC day, as most providers total their usage.
+    Day,
+    /// An hour (Cursor).
+    Hour,
+}
 
 /// Where a connection's points go (`LlmProviderUsageWriteTarget`).
 #[derive(Debug, Clone, PartialEq)]
@@ -330,13 +340,22 @@ fn clickhouse_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
 }
 
-/// The stored sums of a connection's series over a window, one row per day, metric and series
-/// attributes (`buildStoredSumsStatement`).
-pub fn stored_sums_statement(target: &WriteTarget, window: UsageWindow) -> Statement {
+/// The stored sums of a connection's series over a window, one row per day (or hour, for a
+/// provider read by the hour), metric and series attributes (`buildStoredSumsStatement`).
+pub fn stored_sums_statement(
+    target: &WriteTarget,
+    window: UsageWindow,
+    bucket: UsageBucket,
+) -> Statement {
     let mut statement = Statement::new();
-    statement.push_sql(
-        "SELECT toUnixTimestamp(toStartOfDay(time, 'UTC')) AS daySeconds, name AS metricName",
-    );
+    statement.push_sql(match bucket {
+        UsageBucket::Day => {
+            "SELECT toUnixTimestamp(toStartOfDay(time, 'UTC')) AS daySeconds, name AS metricName"
+        }
+        UsageBucket::Hour => {
+            "SELECT toUnixTimestamp(toStartOfHour(time, 'UTC')) AS daySeconds, name AS metricName"
+        }
+    });
     for (index, key) in LLM_PROVIDER_SERIES_ATTRIBUTE_KEYS.iter().enumerate() {
         statement.push_sql(", attributes[");
         statement.push_param(ChParamType::String, *key);
@@ -583,12 +602,13 @@ pub async fn write(
     window: UsageWindow,
     records: &[UsageRecord],
     now: DateTime<Utc>,
+    bucket: UsageBucket,
 ) -> Result<WriteSummary, String> {
     let desired = to_series_points(records, target.price_overrides.as_deref());
     let stored_rows = stores
         .clickhouse
         .query_statement_json_values(
-            &stored_sums_statement(target, window),
+            &stored_sums_statement(target, window, bucket),
             &read_query_settings(),
         )
         .await
@@ -618,6 +638,96 @@ pub async fn write(
     )
     .await;
     Ok(summarize(&desired, deltas.len()))
+}
+
+/// What a connection's stored points add up to over a time range (`LlmProviderUsageTotals`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UsageTotals {
+    /// Input tokens.
+    pub input_tokens: f64,
+    /// Output tokens.
+    pub output_tokens: f64,
+    /// Requests.
+    pub requests: f64,
+    /// Cost, in US dollars.
+    pub cost_usd: f64,
+    /// The UTC days that used anything.
+    pub days_with_usage: usize,
+}
+
+/// What a connection's stored points add up to over `[start, end)`, by metric, token type and
+/// UTC day (`buildTotalsStatement`).
+pub fn totals_statement(
+    target: &WriteTarget,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Statement {
+    let mut statement = Statement::new();
+    statement.push_sql("SELECT name AS metricName, attributes[");
+    statement.push_param(ChParamType::String, LLM_PROVIDER_TOKEN_TYPE_ATTRIBUTE);
+    statement.push_sql(
+        "] AS tokenType, toUnixTimestamp(toStartOfDay(time, 'UTC')) AS daySeconds, sum(value) AS total FROM ",
+    );
+    statement.push_sql(METRIC_TABLE);
+    push_connection_filter(&mut statement, target, start, end);
+    statement.push_sql(" GROUP BY metricName, tokenType, daySeconds");
+    statement
+}
+
+/// The totals rows added up (`readTotals`): a day counts when it used anything.
+pub fn read_totals(rows: &[Value]) -> UsageTotals {
+    let mut totals = UsageTotals::default();
+    let mut days = HashSet::new();
+    for row in rows {
+        let total = number_of(row.get("total"));
+        let day_seconds = number_of(row.get("daySeconds"));
+        if !total.is_finite() || !day_seconds.is_finite() {
+            continue;
+        }
+        let token_type = row.get("tokenType").and_then(Value::as_str);
+        match row.get("metricName").and_then(Value::as_str) {
+            Some(LLM_PROVIDER_COST_METRIC_NAME) => totals.cost_usd += total,
+            Some(LLM_PROVIDER_REQUESTS_METRIC_NAME) => totals.requests += total,
+            Some(LLM_PROVIDER_TOKENS_METRIC_NAME) => match token_type {
+                Some("input") => totals.input_tokens += total,
+                Some("output") => totals.output_tokens += total,
+                _ => {}
+            },
+            _ => continue,
+        }
+        // Corrections can leave a day at zero: only usage counts it.
+        if total > COST_EPSILON {
+            days.insert(day_seconds as i64);
+        }
+    }
+    totals.days_with_usage = days.len();
+    totals.cost_usd = (totals.cost_usd * 1e6).round() / 1e6;
+    totals.input_tokens = totals.input_tokens.round();
+    totals.output_tokens = totals.output_tokens.round();
+    totals.requests = totals.requests.round();
+    totals
+}
+
+/// What a connection's stored points add up to over `[start, end)` (`readUsageTotals`): what a
+/// provider read by the hour, a few hours at a time, says it used.
+///
+/// # Errors
+///
+/// When the stored points cannot be read.
+pub async fn read_usage_totals(
+    clickhouse: &ClickHouseClient,
+    target: &WriteTarget,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<UsageTotals, String> {
+    let rows = clickhouse
+        .query_statement_json_values(
+            &totals_statement(target, start, end),
+            &read_query_settings(),
+        )
+        .await
+        .map_err(|error| format!("The stored usage could not be read: {error}"))?;
+    Ok(read_totals(&rows))
 }
 
 #[cfg(test)]

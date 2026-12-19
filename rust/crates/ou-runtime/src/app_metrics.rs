@@ -557,6 +557,24 @@ pub const BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS: &[f64] = &[
     600.0, 1800.0, 3600.0, 7200.0, 14400.0, 28800.0, 43200.0, 86400.0, 172800.0, 345600.0,
 ];
 
+/// Bucket bounds of an attempt to take a lock or a permit, in ms
+/// (`SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS`).
+pub const SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0,
+];
+
+/// Bucket bounds of an answer from the other servers to who follows a change, in ms
+/// (`REALTIME_CLUSTER_RPC_BUCKETS_IN_MS`).
+pub const REALTIME_CLUSTER_RPC_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
+];
+
+/// Bucket bounds of a write's wait to learn who could read what it changes, in ms
+/// (`getRealtimeBeforeWriteDecisionDuration`'s).
+pub const REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0,
+];
+
 /// Bucket bounds of a call to an AI model, in ms (`GEN_AI_DURATION_BUCKETS_IN_MS`).
 pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
     50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0,
@@ -2036,6 +2054,429 @@ pub mod access {
     }
 }
 
+/// The metrics of the page's Valkey, caches and locks table, as AppMetrics.ts defines them:
+/// the connection to Valkey, the lookups of the caches, and the locks and permits shared
+/// through it.
+pub mod cache {
+    use super::{counter, gauge, histogram, Metric, SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS};
+
+    pub static REDIS_RECONNECT_COUNT: Metric = counter(
+        "oneuptime.redis.reconnect.count",
+        "1",
+        &["redis.client"],
+        "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary, bullmq, bullmq-fail-fast or job-data).",
+    );
+    pub static REDIS_CONNECTED: Metric = gauge(
+        "oneuptime.redis.connected",
+        "1",
+        &["redis.client"],
+        "Whether the Valkey/Redis client is in the ready state (1 = connected, 0 = disconnected), partitioned by client role.",
+    );
+    pub static CACHE_REQUEST_COUNT: Metric = counter(
+        "oneuptime.cache.request.count",
+        "1",
+        &["cache.tier", "outcome"],
+        "Number of cache lookups, partitioned by tier (redis, memory_ttl, memory_lru) and outcome (hit, miss, error).",
+    );
+    pub static CACHE_EVICTION_COUNT: Metric = counter(
+        "oneuptime.cache.eviction.count",
+        "1",
+        &["cache.tier", "reason"],
+        "Number of in-memory cache evictions or rejections, partitioned by tier and reason (capacity, ttl, oversized).",
+    );
+    pub static CACHE_RULE_SET_GENERATION_COUNT: Metric = counter(
+        "oneuptime.cache.rule_set.generation.count",
+        "1",
+        &["scope", "cause"],
+        "Number of new generations of the projects' kept rules, partitioned by scope (project, every_project) and cause (rule, named_record_deleted, named_record_written, unknown). An every_project generation makes every process read every project's rules again.",
+    );
+    pub static SEMAPHORE_ACQUIRE_COUNT: Metric = counter(
+        "oneuptime.semaphore.acquire.count",
+        "1",
+        &["semaphore.kind", "semaphore.namespace", "outcome"],
+        "Number of distributed Redis lock/permit acquisition attempts, partitioned by kind, namespace, and outcome.",
+    );
+    pub static SEMAPHORE_ACQUIRE_DURATION: Metric = histogram(
+        "oneuptime.semaphore.acquire.duration",
+        "ms",
+        &["semaphore.kind", "semaphore.namespace", "outcome"],
+        SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS,
+        "Duration of distributed Redis lock/permit acquisitions, partitioned by kind, namespace, and outcome.",
+    );
+    pub static SEMAPHORE_LOCK_LOST_COUNT: Metric = counter(
+        "oneuptime.semaphore.lock_lost.count",
+        "1",
+        &["semaphore.kind", "semaphore.namespace"],
+        "Number of held distributed locks or permits lost before release, partitioned by kind and namespace.",
+    );
+
+    /// Every metric of the page's Valkey, caches and locks table, in its order.
+    pub static ALL: [&Metric; 8] = [
+        &REDIS_RECONNECT_COUNT,
+        &REDIS_CONNECTED,
+        &CACHE_REQUEST_COUNT,
+        &CACHE_EVICTION_COUNT,
+        &CACHE_RULE_SET_GENERATION_COUNT,
+        &SEMAPHORE_ACQUIRE_COUNT,
+        &SEMAPHORE_ACQUIRE_DURATION,
+        &SEMAPHORE_LOCK_LOST_COUNT,
+    ];
+
+    /// Those this release does not record yet: the in-memory caches' evictions. (Nor does it
+    /// count their lookups, the `memory_ttl` and `memory_lru` tiers of `CACHE_REQUEST_COUNT`.)
+    pub static NOT_RECORDED: [&Metric; 1] = [&CACHE_EVICTION_COUNT];
+
+    /// Those a Rust server has nothing to record of: it keeps no project's rules between the
+    /// incidents and alerts it creates, reading them each time, so no generation of them starts.
+    pub static NO_COUNTERPART: [&Metric; 1] = [&CACHE_RULE_SET_GENERATION_COUNT];
+
+    /// Counts a reconnection of the Valkey client `client` (`redis.client`: `primary`).
+    pub fn count_valkey_reconnect(client: &str) {
+        REDIS_RECONNECT_COUNT.add(1.0, &[("redis.client", client)]);
+    }
+
+    /// Reads whether the Valkey client `client` is connected with `is_connected`, `1` or `0`,
+    /// each time the metrics are sent (`registerRedisConnectionGauge`). A later reader takes the
+    /// place of an earlier one.
+    pub fn observe_valkey_connection(
+        client: &'static str,
+        is_connected: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        REDIS_CONNECTED.observe(move || {
+            let connected = if is_connected() { 1.0 } else { 0.0 };
+            vec![(
+                connected,
+                vec![("redis.client".to_string(), client.to_string())],
+            )]
+        });
+    }
+
+    /// What a lookup of a cache found (`outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CacheOutcome {
+        /// The value was there.
+        Hit,
+        /// It was not.
+        Miss,
+        /// The cache could not be asked.
+        Error,
+    }
+
+    impl CacheOutcome {
+        /// The outcome as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Hit => "hit",
+                Self::Miss => "miss",
+                Self::Error => "error",
+            }
+        }
+    }
+
+    /// Counts `count` lookups of the cache every server shares, Valkey (`cache.tier`: `redis`),
+    /// that found `outcome` (`GlobalCache.recordCacheMetric`).
+    pub fn count_shared_cache_lookups(outcome: CacheOutcome, count: u64) {
+        if count == 0 {
+            return;
+        }
+        CACHE_REQUEST_COUNT.add(
+            count as f64,
+            &[("cache.tier", "redis"), ("outcome", outcome.as_str())],
+        );
+    }
+
+    /// What was taken: a lock, held by one at a time, or a permit of a pool (`semaphore.kind`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SemaphoreKind {
+        /// A lock (`Semaphore.lock`).
+        Lock,
+        /// A permit (`Semaphore.acquirePermit`).
+        Permit,
+    }
+
+    impl SemaphoreKind {
+        /// The kind as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Lock => "lock",
+                Self::Permit => "permit",
+            }
+        }
+    }
+
+    /// How an attempt to take a lock or a permit ended (`outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SemaphoreOutcome {
+        /// It was taken.
+        Acquired,
+        /// Someone else held it for as long as it was tried for.
+        Timeout,
+        /// Valkey could not be asked.
+        Error,
+    }
+
+    impl SemaphoreOutcome {
+        /// The outcome as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Acquired => "acquired",
+                Self::Timeout => "timeout",
+                Self::Error => "error",
+            }
+        }
+    }
+
+    /// The namespace a lock or a permit is counted under (`boundedSemaphoreNamespace`): `dynamic`
+    /// for one that is empty or holds an id, so the series stay few, else cut to 64 characters.
+    pub fn semaphore_namespace(namespace: &str) -> String {
+        if namespace.is_empty() || holds_uuid(namespace) {
+            return "dynamic".to_string();
+        }
+        namespace.chars().take(64).collect()
+    }
+
+    /// Whether `text` holds a UUID anywhere, in either case (Node's `UUID_PATTERN`).
+    fn holds_uuid(text: &str) -> bool {
+        const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+        let bytes = text.as_bytes();
+        (0..bytes.len()).any(|start| {
+            let mut at = start;
+            GROUPS.iter().enumerate().all(|(group, &length)| {
+                if group > 0 {
+                    if bytes.get(at) != Some(&b'-') {
+                        return false;
+                    }
+                    at += 1;
+                }
+                let hex = bytes
+                    .get(at..at + length)
+                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit));
+                at += length;
+                hex
+            })
+        })
+    }
+
+    /// Counts one attempt to take a lock or a permit of `namespace`, and how long it took
+    /// (`recordSemaphoreAcquire`).
+    pub fn record_semaphore_acquire(
+        kind: SemaphoreKind,
+        namespace: &str,
+        outcome: SemaphoreOutcome,
+        duration_ms: f64,
+    ) {
+        let namespace = semaphore_namespace(namespace);
+        let attributes = [
+            ("semaphore.kind", kind.as_str()),
+            ("semaphore.namespace", namespace.as_str()),
+            ("outcome", outcome.as_str()),
+        ];
+        SEMAPHORE_ACQUIRE_COUNT.add(1.0, &attributes);
+        SEMAPHORE_ACQUIRE_DURATION.record(duration_ms.max(0.0), &attributes);
+    }
+
+    /// Counts a lock or a permit of `namespace` lost before it was given back
+    /// (`recordSemaphoreLockLost`).
+    pub fn count_semaphore_lock_lost(kind: SemaphoreKind, namespace: &str) {
+        let namespace = semaphore_namespace(namespace);
+        SEMAPHORE_LOCK_LOST_COUNT.add(
+            1.0,
+            &[
+                ("semaphore.kind", kind.as_str()),
+                ("semaphore.namespace", namespace.as_str()),
+            ],
+        );
+    }
+}
+
+/// The metrics of the page's live updates table, as AppMetrics.ts defines them: the pages
+/// connected, what they follow, and the changes told to them.
+pub mod realtime {
+    use super::{
+        counter, gauge, histogram, Metric, REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS,
+        REALTIME_CLUSTER_RPC_BUCKETS_IN_MS,
+    };
+    use std::sync::Arc;
+
+    const TABLE: &str = "oneuptime.realtime.table";
+    const EVENT_TYPE: &str = "oneuptime.realtime.event_type";
+    const OUTCOME: &str = "oneuptime.realtime.outcome";
+    const TRANSPORT: &str = "oneuptime.realtime.transport";
+
+    pub static CONNECTIONS_ACTIVE: Metric = gauge(
+        "oneuptime.realtime.connections.active",
+        "1",
+        &[],
+        "Number of active Socket.IO client connections on this pod.",
+    );
+    pub static ROOMS_ACTIVE: Metric = gauge(
+        "oneuptime.realtime.rooms.active",
+        "1",
+        &[],
+        "Number of active Realtime model-event room scopes held on this pod.",
+    );
+    pub static PENDING_EVENTS: Metric = gauge(
+        "oneuptime.realtime.pending_events",
+        "1",
+        &[],
+        "Number of model events currently queued waiting for Realtime delivery on this pod.",
+    );
+    pub static JOIN_COUNT: Metric = counter(
+        "oneuptime.realtime.join.count",
+        "1",
+        &[OUTCOME],
+        "Number of Realtime room subscription requests handled, partitioned by outcome.",
+    );
+    pub static CONNECTION_COUNT: Metric = counter(
+        "oneuptime.realtime.connection.count",
+        "1",
+        &[TRANSPORT],
+        "Number of live updates connections accepted, partitioned by the transport they opened on (websocket or polling), and of long-polling connections that upgraded to WebSocket.",
+    );
+    pub static EVENT_COUNT: Metric = counter(
+        "oneuptime.realtime.event.count",
+        "1",
+        &[TABLE, EVENT_TYPE, OUTCOME],
+        "Number of Realtime model events enqueued, delivered, or dropped, partitioned by table, event type, and outcome.",
+    );
+    pub static CLUSTER_RPC_DURATION: Metric = histogram(
+        "oneuptime.realtime.cluster.rpc.duration",
+        "ms",
+        &[OUTCOME],
+        REALTIME_CLUSTER_RPC_BUCKETS_IN_MS,
+        "Duration of cross-pod Socket.IO listener-discovery cluster RPCs, partitioned by outcome.",
+    );
+    pub static CLUSTER_RPC_TIMEOUT_COUNT: Metric = counter(
+        "oneuptime.realtime.cluster.rpc.timeout.count",
+        "1",
+        &[],
+        "Number of cross-pod Socket.IO listener-discovery cluster RPCs that timed out waiting for peer answers.",
+    );
+    pub static BEFORE_WRITE_DECISION_DURATION: Metric = histogram(
+        "oneuptime.realtime.before_write.decision.duration",
+        "ms",
+        &[TABLE, EVENT_TYPE, OUTCOME],
+        REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS,
+        "Time a write waited, before it was made, to learn who could read the records it changes or deletes, partitioned by table, kind of write and outcome.",
+    );
+    pub static BEFORE_WRITE_DECISION_SKIPPED_COUNT: Metric = counter(
+        "oneuptime.realtime.before_write.decision.skipped.count",
+        "1",
+        &[TABLE, EVENT_TYPE],
+        "Decisions of who could read a record before a write that were not made, because no read is narrowed by the columns the write names, partitioned by table and kind of write.",
+    );
+
+    /// Every metric of the page's live updates table, in its order.
+    pub static ALL: [&Metric; 10] = [
+        &CONNECTIONS_ACTIVE,
+        &ROOMS_ACTIVE,
+        &PENDING_EVENTS,
+        &JOIN_COUNT,
+        &CONNECTION_COUNT,
+        &EVENT_COUNT,
+        &CLUSTER_RPC_DURATION,
+        &CLUSTER_RPC_TIMEOUT_COUNT,
+        &BEFORE_WRITE_DECISION_DURATION,
+        &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
+    ];
+
+    /// Those this release does not record yet: who could read a record before a write, which a
+    /// Rust server does not decide yet (#15590).
+    pub static NOT_RECORDED: [&Metric; 2] = [
+        &BEFORE_WRITE_DECISION_DURATION,
+        &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
+    ];
+
+    /// Those a Rust server has nothing to record of: it asks the other servers nothing about
+    /// who follows a change, it sends each change to them all, and each tells its own pages.
+    pub static NO_COUNTERPART: [&Metric; 2] = [&CLUSTER_RPC_DURATION, &CLUSTER_RPC_TIMEOUT_COUNT];
+
+    /// A gauge of what live updates hold, and its value of it.
+    type LiveUpdatesGauge = (&'static Metric, fn(LiveUpdatesNow) -> usize);
+
+    /// What live updates hold on this server now: the pages connected, the scopes (a project's
+    /// table) they follow, and the changes waiting to be told.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct LiveUpdatesNow {
+        /// Connections (`clientsCount`).
+        pub connections: usize,
+        /// Scopes followed (`activeRoomScopeCounts.size`).
+        pub rooms: usize,
+        /// Changes waiting (`pendingEvents`).
+        pub pending_events: usize,
+    }
+
+    /// Reads what live updates hold with `read` each time the metrics are sent
+    /// (`registerRealtimeGauges`); `None` once there is nothing to read. A later reader takes
+    /// the place of an earlier one.
+    pub fn observe_live_updates(read: impl Fn() -> Option<LiveUpdatesNow> + Send + Sync + 'static) {
+        let read = Arc::new(read);
+        let gauges: [LiveUpdatesGauge; 3] = [
+            (&CONNECTIONS_ACTIVE, |now| now.connections),
+            (&ROOMS_ACTIVE, |now| now.rooms),
+            (&PENDING_EVENTS, |now| now.pending_events),
+        ];
+        for (metric, value_of) in gauges {
+            let read = Arc::clone(&read);
+            metric.observe(move || {
+                read()
+                    .map(|now| vec![(value_of(now) as f64, Vec::new())])
+                    .unwrap_or_default()
+            });
+        }
+    }
+
+    /// Counts a request to follow records, answered with `outcome` (`recordJoin`), in Node's
+    /// words (`ListenToModelEventOutcome`).
+    pub fn count_join(outcome: &str) {
+        JOIN_COUNT.add(1.0, &[(OUTCOME, outcome)]);
+    }
+
+    /// Counts a connection taken on `transport` (`websocket` or `polling`), or a long-polling
+    /// one's upgrade (`upgraded`) (`RealtimeTransports.record`).
+    pub fn count_connection(transport: &str) {
+        CONNECTION_COUNT.add(1.0, &[(TRANSPORT, transport)]);
+    }
+
+    /// What became of a change to tell the pages (`oneuptime.realtime.outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EventOutcome {
+        /// Queued to be told.
+        Enqueued,
+        /// Told to at least one page.
+        Delivered,
+        /// Not queued: too many of its kind were waiting.
+        Dropped,
+    }
+
+    impl EventOutcome {
+        /// The outcome as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Enqueued => "enqueued",
+                Self::Delivered => "delivered",
+                Self::Dropped => "dropped",
+            }
+        }
+    }
+
+    /// Counts `count` changes of `table` of `event_type` (`Create`, `Update` or `Delete`) that
+    /// came to `outcome` (`recordEvent`).
+    pub fn count_events(table: &str, event_type: &str, outcome: EventOutcome, count: u64) {
+        if count == 0 {
+            return;
+        }
+        EVENT_COUNT.add(
+            count as f64,
+            &[
+                (TABLE, table),
+                (EVENT_TYPE, event_type),
+                (OUTCOME, outcome.as_str()),
+            ],
+        );
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
@@ -2642,6 +3083,8 @@ mod tests {
             .chain(telemetry_ingest::ALL.iter())
             .chain(automation::ALL.iter())
             .chain(access::ALL.iter())
+            .chain(cache::ALL.iter())
+            .chain(realtime::ALL.iter())
             .chain(probe::ALL.iter())
             .map(|metric| metric.name)
             .collect();
@@ -2813,6 +3256,175 @@ mod tests {
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
         }
+    }
+
+    #[test]
+    fn each_valkey_cache_and_lock_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Valkey, caches and locks"),
+            defined_rows(&cache::ALL)
+        );
+        for metric in cache::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_valkey_and_locks() {
+        for (language, note) in notes_before_each_table("| `oneuptime.redis.reconnect.count`") {
+            for metric in cache::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = cache::NOT_RECORDED
+                    .iter()
+                    .chain(cache::NO_COUNTERPART.iter())
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn valkey_its_lookups_and_its_locks_are_counted_as_node_counted_them() {
+        cache::count_valkey_reconnect("primary");
+        assert_eq!(
+            cache::REDIS_RECONNECT_COUNT.sum_of(&[("redis.client", "primary")]),
+            1.0
+        );
+        cache::observe_valkey_connection("primary", || true);
+        assert_eq!(
+            cache::REDIS_CONNECTED.read_now(),
+            vec![(
+                1.0,
+                vec![("redis.client".to_string(), "primary".to_string())]
+            )]
+        );
+
+        cache::count_shared_cache_lookups(cache::CacheOutcome::Hit, 3);
+        cache::count_shared_cache_lookups(cache::CacheOutcome::Miss, 0);
+        let lookups = |outcome: &str| {
+            cache::CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "redis"), ("outcome", outcome)])
+        };
+        assert_eq!(lookups("hit"), 3.0);
+        assert_eq!(lookups("miss"), 0.0);
+
+        // A namespace that names a project is one series for all of them; a long one is cut.
+        assert_eq!(cache::semaphore_namespace(""), "dynamic");
+        assert_eq!(
+            cache::semaphore_namespace("project-5F1C1B9E-6A0E-4A8E-9D55-0B6C8A3E2F10-sync"),
+            "dynamic"
+        );
+        assert_eq!(cache::semaphore_namespace("5f1c1b9e-6a0e"), "5f1c1b9e-6a0e");
+        assert_eq!(cache::semaphore_namespace(&"n".repeat(80)), "n".repeat(64));
+
+        cache::record_semaphore_acquire(
+            cache::SemaphoreKind::Lock,
+            "cron",
+            cache::SemaphoreOutcome::Acquired,
+            12.0,
+        );
+        cache::record_semaphore_acquire(
+            cache::SemaphoreKind::Permit,
+            "cron",
+            cache::SemaphoreOutcome::Timeout,
+            -1.0,
+        );
+        cache::count_semaphore_lock_lost(cache::SemaphoreKind::Lock, "cron");
+        let acquired = [
+            ("semaphore.kind", "lock"),
+            ("semaphore.namespace", "cron"),
+            ("outcome", "acquired"),
+        ];
+        let timed_out = [
+            ("semaphore.kind", "permit"),
+            ("semaphore.namespace", "cron"),
+            ("outcome", "timeout"),
+        ];
+        assert_eq!(cache::SEMAPHORE_ACQUIRE_COUNT.sum_of(&acquired), 1.0);
+        assert_eq!(cache::SEMAPHORE_ACQUIRE_DURATION.sum_of(&acquired), 12.0);
+        assert_eq!(cache::SEMAPHORE_ACQUIRE_DURATION.sum_of(&timed_out), 0.0);
+        assert_eq!(cache::SEMAPHORE_ACQUIRE_DURATION.count_of(&timed_out), 1);
+        assert_eq!(
+            cache::SEMAPHORE_LOCK_LOST_COUNT
+                .sum_of(&[("semaphore.kind", "lock"), ("semaphore.namespace", "cron")]),
+            1.0
+        );
+    }
+
+    #[test]
+    fn each_live_updates_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(rows_under("### Live updates"), defined_rows(&realtime::ALL));
+        for metric in realtime::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_live_updates() {
+        for (language, note) in notes_before_each_table("| `oneuptime.realtime.connections.active`")
+        {
+            for metric in realtime::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = realtime::NOT_RECORDED
+                    .iter()
+                    .chain(realtime::NO_COUNTERPART.iter())
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_pages_live_updates_hold_and_what_they_are_told_are_counted_as_node_counted_them() {
+        realtime::observe_live_updates(|| {
+            Some(realtime::LiveUpdatesNow {
+                connections: 3,
+                rooms: 2,
+                pending_events: 7,
+            })
+        });
+        assert_eq!(
+            realtime::CONNECTIONS_ACTIVE.read_now(),
+            vec![(3.0, Vec::new())]
+        );
+        assert_eq!(realtime::ROOMS_ACTIVE.read_now(), vec![(2.0, Vec::new())]);
+        assert_eq!(realtime::PENDING_EVENTS.read_now(), vec![(7.0, Vec::new())]);
+        // Once there is nothing to read, nothing is sent.
+        realtime::observe_live_updates(|| None);
+        assert!(realtime::CONNECTIONS_ACTIVE.read_now().is_empty());
+
+        realtime::count_join("Joined");
+        realtime::count_connection("polling");
+        realtime::count_connection("upgraded");
+        assert_eq!(
+            realtime::JOIN_COUNT.sum_of(&[("oneuptime.realtime.outcome", "Joined")]),
+            1.0
+        );
+        assert_eq!(
+            realtime::CONNECTION_COUNT.sum_of(&[("oneuptime.realtime.transport", "upgraded")]),
+            1.0
+        );
+
+        realtime::count_events("Incident", "Create", realtime::EventOutcome::Delivered, 4);
+        realtime::count_events("Incident", "Create", realtime::EventOutcome::Dropped, 0);
+        let events = |outcome: &str| {
+            realtime::EVENT_COUNT.sum_of(&[
+                ("oneuptime.realtime.table", "Incident"),
+                ("oneuptime.realtime.event_type", "Create"),
+                ("oneuptime.realtime.outcome", outcome),
+            ])
+        };
+        assert_eq!(events("delivered"), 4.0);
+        assert_eq!(events("dropped"), 0.0);
     }
 
     #[test]

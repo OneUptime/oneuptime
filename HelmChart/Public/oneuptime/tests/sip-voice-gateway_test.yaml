@@ -299,6 +299,37 @@ tests:
               optional: true
         documentIndex: 0
 
+  - it: runs the gateway as uid and gid 1000, its image's user, under platform.preset=restricted
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 1000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.runAsGroup
+          value: 1000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 1000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+        documentIndex: 0
+      # The image's own entrypoint runs: the chart names no command of Node.js.
+      - notExists:
+          path: spec.template.spec.containers[0].command
+        documentIndex: 0
+      - notExists:
+          path: spec.template.spec.containers[0].args
+        documentIndex: 0
+
   - it: emits no SIP_REGISTER_* env vars when sipVoiceGateway.sip.register.enabled is false
     templates:
       - templates/sip-voice-gateway.yaml

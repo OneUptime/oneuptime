@@ -12,11 +12,13 @@
 //!    [`ISSUES_PER_PROJECT_PER_DAY`] of the project, worked on in a day.
 //! 4. Analyze: OneUptime AI's analysis ([`super::analysis`]), written again only when what it is
 //!    written from changed.
-//! 5. Contain, Fix, Judge: Node planned each action of the work that can change anything for the
-//!    issue's check. Of those, only two act on one issue - the scrub rules of a telemetry issue
-//!    (Contain) and the owners of a store with none (Judge) - and neither is ported yet
-//!    (`DataSecurity:AiEvaluateIssue` in `ou_workers::not_ported`): each work that is on says it
-//!    has nothing OneUptime AI can do for the issue's check yet, and proposes nothing.
+//! 5. Contain, Fix, Judge: each action of the work that can change anything for the issue's check
+//!    plans its change, and each change is proposed ([`super::proposals`]). Two actions act on one
+//!    issue: the owners of a store with none (Judge, [`super::owners`]), proposed for its "Nobody
+//!    owns this sensitive store" issue; and the scrub rules of a telemetry issue (Contain), which
+//!    are not ported yet (`DataSecurity:AiEvaluateIssue` in `ou_workers::not_ported`) - a work
+//!    with no action of this server for the issue's check says it has nothing OneUptime AI can do
+//!    for it yet, and proposes nothing.
 //! 6. One record of what each kind of work did, or why it did nothing (`DataSecurityAiDecision`).
 //!
 //! Read and written as OneUptime, with the project scoped explicitly: the engine is a system
@@ -25,12 +27,20 @@
 use super::analysis::analyze;
 use super::decision::{did_act, DecisionEntry, DecisionReason, SkipReason};
 use super::input::{DataTypeNamer, CUSTOM_DATA_TYPE_ID_PREFIX};
+use super::owners::planner::Planner;
+use super::owners::reader::{read_directory, read_owner_store};
 use super::plan::{
-    decide_work, Autonomy, Plan, RuleFacts, RulesRead, Skip, Work, WorkDecision,
-    ISSUES_PER_PROJECT_PER_DAY, ISSUES_PER_STORE_PER_DAY, WORKS,
+    decide_work, without_asking_verdict, Autonomy, ChangeFacts, Plan, ProposalKind, RuleFacts,
+    RulesRead, Skip, Work, WorkDecision, ISSUES_PER_PROJECT_PER_DAY, ISSUES_PER_STORE_PER_DAY,
+    WORKS,
+};
+use super::proposals::{
+    count_changes_without_asking_this_hour, propose as propose_change, PlanOutcome, PlannedChange,
+    Proposal, ProposalIssue,
 };
 use super::rule_match::{rule_matches, RuleIssue};
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
+use crate::data_security::checks::NO_OWNER;
 use crate::data_security::reconciler::status;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
@@ -75,6 +85,7 @@ struct EngineIssue {
     data_type_ids: Vec<String>,
     data_store_id: Uuid,
     reopen_count: i32,
+    risk_score: i32,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EngineIssue {
@@ -92,6 +103,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EngineIssue {
             data_type_ids: texts(data_type_ids.as_ref()),
             data_store_id: row.try_get("dataStoreId")?,
             reopen_count: row.try_get("reopenCount")?,
+            risk_score: row.try_get("riskScore")?,
         })
     }
 }
@@ -142,24 +154,41 @@ fn texts(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The project's switches, as the engine reads them.
+/// The project's switches, as OneUptime AI's Data Security work reads them.
 #[derive(Debug, Clone, Copy)]
-struct Switches {
-    is_ai_enabled: bool,
-    is_automatic_on: bool,
+pub struct Switches {
+    /// Enable AI.
+    pub is_ai_enabled: bool,
+    /// "Work on new Data Security issues".
+    pub is_automatic_on: bool,
+    /// `Project.requireTwoApprovalsForRiskierFixes`.
+    pub require_two_approvals: bool,
 }
 
-async fn read_switches(pool: &PgPool, project_id: Uuid) -> Result<Option<Switches>, sqlx::Error> {
-    let row: Option<(Option<bool>, Option<bool>)> = sqlx::query_as(
-        r#"SELECT "enableAi", "enableAutomaticDataSecurityAi" FROM "Project"
+impl Switches {
+    /// Whether OneUptime AI works on its own: both switches on.
+    pub const fn are_on(self) -> bool {
+        self.is_ai_enabled && self.is_automatic_on
+    }
+}
+
+/// The project's switches; `None` for a project that is gone.
+pub async fn read_switches(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<Switches>, sqlx::Error> {
+    let row: Option<(Option<bool>, Option<bool>, Option<bool>)> = sqlx::query_as(
+        r#"SELECT "enableAi", "enableAutomaticDataSecurityAi", "requireTwoApprovalsForRiskierFixes"
+           FROM "Project"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(enable_ai, automatic)| Switches {
+    Ok(row.map(|(enable_ai, automatic, two_approvals)| Switches {
         is_ai_enabled: enable_ai != Some(false),
         is_automatic_on: automatic == Some(true),
+        require_two_approvals: two_approvals == Some(true),
     }))
 }
 
@@ -170,7 +199,7 @@ async fn read_issue(
 ) -> Result<Option<EngineIssue>, sqlx::Error> {
     sqlx::query_as(
         r#"SELECT "_id", "checkId", "checkGroup", "severity", "status", "dataTypeIds",
-                  "dataStoreId", "reopenCount"
+                  "dataStoreId", "reopenCount", "riskScore"
            FROM "DataSecurityIssue"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -237,16 +266,41 @@ fn lower_ids(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// What a rule reads of an issue - or of a store with no issue, whose check and severity are
+/// none, so a rule that names a check or a severity matches none.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleSubject<'a> {
+    /// The issue's check; empty for a store with no issue.
+    pub check_id: &'a str,
+    /// Its check's group.
+    pub check_group: &'a str,
+    /// Its severity.
+    pub severity: &'a str,
+    /// The data types it found - a store's own, for a store with no issue.
+    pub data_type_ids: &'a [String],
+    /// The store's sensitivity.
+    pub sensitivity: &'a str,
+    /// Its kind.
+    pub kind: &'a str,
+    /// Its provider.
+    pub provider: &'a str,
+    /// Its environment.
+    pub environment: &'a str,
+    /// Its labels.
+    pub label_ids: &'a [String],
+    /// The service whose telemetry it is.
+    pub service_id: Option<Uuid>,
+}
+
 /// `readRuleIssue`: the issue as a rule reads it - its check, its store, its data, its service.
-async fn read_rule_issue(
+pub async fn read_rule_subject(
     pool: &PgPool,
     project_id: Uuid,
-    issue: &EngineIssue,
-    store: &EngineStore,
+    subject: RuleSubject<'_>,
     category_of: &HashMap<String, String>,
 ) -> Result<RuleIssue, sqlx::Error> {
     let mut categories: Vec<String> = Vec::new();
-    for data_type_id in &issue.data_type_ids {
+    for data_type_id in subject.data_type_ids {
         let category = DATA_TYPE_CATALOG
             .iter()
             .find(|info| info.id == data_type_id.as_str())
@@ -257,7 +311,7 @@ async fn read_rule_issue(
         }
     }
     let mut service: Option<(Uuid, String, Vec<String>)> = None;
-    if let Some(service_id) = store.service_id {
+    if let Some(service_id) = subject.service_id {
         let row: Option<(Uuid, Option<String>, Vec<Uuid>)> = sqlx::query_as(
             r#"SELECT service."_id", service."name",
                       ARRAY(SELECT link."labelId" FROM "ServiceLabel" link
@@ -284,19 +338,47 @@ async fn read_rule_issue(
         None => (String::new(), String::new(), Vec::new()),
     };
     Ok(RuleIssue {
-        check_id: issue.check_id.clone(),
-        check_group: issue.check_group.clone(),
-        severity: issue.severity.clone(),
-        sensitivity: store.sensitivity.clone(),
-        kind: store.kind.clone(),
-        provider: store.provider.clone(),
-        environment: store.environment.clone(),
-        label_ids: lower_ids(&store.label_ids),
+        check_id: subject.check_id.to_string(),
+        check_group: subject.check_group.to_string(),
+        severity: subject.severity.to_string(),
+        sensitivity: subject.sensitivity.to_string(),
+        kind: subject.kind.to_string(),
+        provider: subject.provider.to_string(),
+        environment: subject.environment.to_string(),
+        label_ids: lower_ids(subject.label_ids),
         data_categories: categories,
         service_id,
         service_name,
         service_label_ids,
     })
+}
+
+/// `readRuleIssue` of an issue and its store.
+async fn read_rule_issue(
+    pool: &PgPool,
+    project_id: Uuid,
+    issue: &EngineIssue,
+    store: &EngineStore,
+    category_of: &HashMap<String, String>,
+) -> Result<RuleIssue, sqlx::Error> {
+    read_rule_subject(
+        pool,
+        project_id,
+        RuleSubject {
+            check_id: &issue.check_id,
+            check_group: &issue.check_group,
+            severity: &issue.severity,
+            data_type_ids: &issue.data_type_ids,
+            sensitivity: &store.sensitivity,
+            kind: &store.kind,
+            provider: &store.provider,
+            environment: &store.environment,
+            label_ids: &store.label_ids,
+            service_id: store.service_id,
+        },
+        category_of,
+    )
+    .await
 }
 
 /// `readRules`: the project's enabled Data Security AI rules, by name, with the labels and
@@ -428,20 +510,155 @@ async fn daily_limit_reached(
     Ok((of_project >= ISSUES_PER_PROJECT_PER_DAY).then_some(SkipReason::ProjectDailyLimitReached))
 }
 
-/// One kind of work that proposes changes (`propose`): off, or - with no action of this server
-/// that can change anything for one issue - nothing OneUptime AI can do for its check yet.
-fn propose(work: Work, decision: &WorkDecision) -> DecisionEntry {
-    let reason = if decision.autonomy == Autonomy::Off {
-        DecisionReason::WorkOff
+/// What an action reads to plan a change for an issue (`DataSecurityAiIssueContext`).
+#[derive(Clone, Copy)]
+struct IssueContext<'a> {
+    deps: &'a ExecutorDeps,
+    llm: &'a dyn ProjectLlm,
+    project_id: Uuid,
+    issue: &'a EngineIssue,
+    namer: &'a DataTypeNamer,
+    /// The LLM provider the deciding AI rules pick for the work; empty for the project's own.
+    llm_provider_id: &'a str,
+    require_two_approvals: bool,
+    now: DateTime<Utc>,
+}
+
+/// `DataSecurityAiActions.forWork(work)` filtered by `appliesToCheck`: the kinds of change of a
+/// work this server can plan for an issue of `check_id`. Node's other action for one issue, the
+/// scrub rules of a telemetry issue, is not ported.
+fn actions_for(work: Work, check_id: &str) -> Vec<ProposalKind> {
+    match work {
+        Work::Judge if check_id == NO_OWNER => vec![ProposalKind::SetStoreOwners],
+        _ => Vec::new(),
+    }
+}
+
+/// `action.plan`: what the action would change for the issue, read as OneUptime. An error is a
+/// read that failed.
+async fn plan_action(ctx: &IssueContext<'_>, kind: ProposalKind) -> Result<PlanOutcome, String> {
+    match kind {
+        ProposalKind::SetStoreOwners => {
+            let pool = &ctx.deps.pool;
+            let failed = |error: sqlx::Error| error.to_string();
+            let Some(store) = read_owner_store(pool, ctx.project_id, ctx.issue.data_store_id)
+                .await
+                .map_err(failed)?
+            else {
+                return Ok(PlanOutcome::Nothing("store-gone".to_string()));
+            };
+            let directory = read_directory(pool, ctx.project_id).await.map_err(failed)?;
+            let planner = Planner {
+                deps: ctx.deps,
+                llm: ctx.llm,
+                project_id: ctx.project_id,
+                directory: &directory,
+                namer: ctx.namer,
+                llm_provider_id: ctx.llm_provider_id,
+            };
+            // "Nobody owns this sensitive store" fails only on a sensitive one.
+            Box::pin(planner.plan(&store, true, None)).await
+        }
+        other => Ok(PlanOutcome::Nothing(format!(
+            "{}-not-planned-for-an-issue",
+            other.as_str().to_lowercase()
+        ))),
+    }
+}
+
+/// `proposeChange`: a change an action planned, proposed - or made, where the verdict lets it run
+/// without asking, which no change this server plans does.
+async fn propose_planned(
+    ctx: &IssueContext<'_>,
+    kind: ProposalKind,
+    change: &PlannedChange,
+    decision: &WorkDecision,
+) -> Result<DecisionEntry, String> {
+    let changes_without_asking_this_hour = if decision.autonomy == Autonomy::WithoutAsking {
+        count_changes_without_asking_this_hour(&ctx.deps.pool, ctx.project_id, ctx.now)
+            .await
+            .map_err(|error| error.to_string())?
     } else {
-        DecisionReason::NoActionForIssue
+        0
     };
-    DecisionEntry::new(
-        work,
-        reason,
-        decision.rule_id.clone(),
-        decision.rule_name.clone(),
+    let verdict = without_asking_verdict(&ChangeFacts {
+        work: decision,
+        safety: change.safety.unwrap_or_else(|| kind.safety()),
+        meets_default_conditions: change.meets_default_conditions,
+        can_run_without_asking: change.can_run_without_asking != Some(false),
+        is_named_by_rule: change.is_named_by_rule,
+        require_two_approvals_for_riskier_changes: ctx.require_two_approvals,
+        changes_without_asking_this_hour,
+    });
+    propose_change(
+        ctx.deps,
+        Proposal {
+            project_id: ctx.project_id,
+            issue: Some(ProposalIssue {
+                id: ctx.issue.id,
+                risk_score: i64::from(ctx.issue.risk_score),
+            }),
+            data_store_id: Some(ctx.issue.data_store_id),
+            kind,
+            change,
+            work: decision,
+            verdict,
+            risk_score: None,
+            now: ctx.now,
+        },
     )
+    .await
+}
+
+/// `propose`: one kind of work that proposes changes - off; or with no action of this server for
+/// the issue's check, nothing OneUptime AI can do for it yet; or each of its actions planned, and
+/// each change it plans proposed.
+async fn propose_work(
+    ctx: &IssueContext<'_>,
+    work: Work,
+    decision: &WorkDecision,
+) -> Result<Vec<DecisionEntry>, String> {
+    let entry = |reason: DecisionReason| {
+        DecisionEntry::new(
+            work,
+            reason,
+            decision.rule_id.clone(),
+            decision.rule_name.clone(),
+        )
+    };
+    if decision.autonomy == Autonomy::Off {
+        return Ok(vec![entry(DecisionReason::WorkOff)]);
+    }
+    let actions = actions_for(work, &ctx.issue.check_id);
+    if actions.is_empty() {
+        return Ok(vec![entry(DecisionReason::NoActionForIssue)]);
+    }
+    let mut entries: Vec<DecisionEntry> = Vec::new();
+    for kind in actions {
+        let nothing = |detail: String| {
+            let mut nothing = entry(DecisionReason::NothingToPropose);
+            nothing.kind = Some(kind);
+            nothing.detail = Some(detail);
+            nothing
+        };
+        match plan_action(ctx, kind).await {
+            Err(error) => {
+                tracing::error!(
+                    "DataSecurity AI: {} could not plan a change for issue {}: {error}",
+                    kind.as_str(),
+                    ctx.issue.id
+                );
+                entries.push(nothing("could-not-plan".to_string()));
+            }
+            Ok(PlanOutcome::Nothing(detail)) => entries.push(nothing(detail)),
+            Ok(PlanOutcome::Planned(changes)) => {
+                for change in &changes {
+                    entries.push(Box::pin(propose_planned(ctx, kind, change, decision)).await?);
+                }
+            }
+        }
+    }
+    Ok(entries)
 }
 
 /// `record`: the record of this evaluation - what each kind of work did, or why it did nothing,
@@ -539,9 +756,9 @@ async fn evaluate(
     let failed = |error: sqlx::Error| error.to_string();
     // Off, nothing runs and nothing is written.
     let switches = read_switches(pool, project_id).await.map_err(failed)?;
-    if !switches.is_some_and(|switches| switches.is_ai_enabled && switches.is_automatic_on) {
+    let Some(switches) = switches.filter(|switches| switches.are_on()) else {
         return Ok(None);
-    }
+    };
     // Resolved, accepted or set aside before its turn came: nothing to do.
     let Some(issue) = read_issue(pool, project_id, issue_id)
         .await
@@ -627,8 +844,18 @@ async fn evaluate(
         analyze_work.rule_id.clone(),
         analyze_work.rule_name.clone(),
     ));
+    let ctx = IssueContext {
+        deps,
+        llm,
+        project_id,
+        issue: &issue,
+        namer: &namer,
+        llm_provider_id: &plan.llm_provider_id,
+        require_two_approvals: switches.require_two_approvals,
+        now,
+    };
     for work in PROPOSING_WORKS {
-        entries.push(propose(work, plan.work(work)));
+        entries.extend(Box::pin(propose_work(&ctx, work, plan.work(work))).await?);
     }
     record(deps, project_id, &issue, Some(plan), entries, None)
         .await
@@ -640,24 +867,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_proposing_work_that_is_on_has_nothing_it_can_do_for_one_issue_yet() {
-        let on = WorkDecision {
-            autonomy: Autonomy::Suggest,
-            from_defaults: false,
-            rule_id: Some("rule".to_string()),
-            rule_name: Some("Everything".to_string()),
-        };
+    fn only_the_owners_of_a_store_with_none_are_planned_for_one_issue() {
         assert_eq!(
-            propose(Work::Judge, &on).to_json(),
-            json!({ "work": "Judge", "reason": "NoActionForIssue", "ruleId": "rule", "ruleName": "Everything" })
+            actions_for(Work::Judge, NO_OWNER),
+            vec![ProposalKind::SetStoreOwners]
         );
-        let off = WorkDecision {
-            autonomy: Autonomy::Off,
-            ..on
-        };
-        assert_eq!(
-            propose(Work::Fix, &off).to_json(),
-            json!({ "work": "Fix", "reason": "WorkOff", "ruleId": "rule", "ruleName": "Everything" })
-        );
+        assert!(actions_for(Work::Judge, "public-access").is_empty());
+        // Node's scrub rules of a telemetry issue are not ported: Contain plans nothing.
+        assert!(actions_for(Work::Contain, NO_OWNER).is_empty());
+        assert!(actions_for(Work::Fix, NO_OWNER).is_empty());
     }
 }
