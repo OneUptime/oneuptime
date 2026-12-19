@@ -1322,6 +1322,7 @@ impl ModelHooks for TeamCustomRoleHooks {
                     ],
                     constraint: None,
                     field: None,
+                    taken_by: None,
                 });
             }
         }
@@ -1593,6 +1594,7 @@ impl ModelHooks for ApiKeyCustomRoleHooks {
                     ],
                     constraint: None,
                     field: None,
+                    taken_by: None,
                 });
             }
         }
