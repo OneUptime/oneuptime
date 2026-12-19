@@ -808,6 +808,12 @@ fn executor_deps_watching(
             &composition.database,
             &composition.edition,
             Arc::clone(&cache),
+        )))
+        .with_device_poll_capacity(Some(Arc::new(
+            ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+                composition.datastores.postgres.clone(),
+                Some(Arc::clone(&cache)),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(

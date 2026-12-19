@@ -6,8 +6,9 @@
 # build reads is a resource the manifest pins by digest or checksum. So the
 # runner is not built here. hardening_manifest.yaml pins the runner image of a
 # OneUptime release (rust/Dockerfile.runner), and this copies out of it the
-# compiled `oneuptime-runner` binary, pinned `kubectl`, and custom CA
-# certificates onto Iron Bank's Debian 12 slim image, with zero Node.js or npm.
+# compiled `oneuptime-runner` binary, its JavaScript sandbox, pinned `kubectl`,
+# and custom CA certificates onto Iron Bank's Debian 12 slim image, with zero
+# Node.js or npm.
 #
 # A COPY --from brings files and nothing else, so everything else the
 # release's Dockerfile sets is set again here: its Debian packages, numeric
@@ -33,6 +34,14 @@ COPY --from=release /usr/local/share/ca-certificates /usr/local/share/ca-certifi
 COPY --from=release /usr/local/bin/kubectl /usr/local/bin/kubectl
 COPY --from=release /usr/local/bin/oneuptime-runner /usr/local/bin/oneuptime-runner
 
+# A global Runner's JavaScript sandbox, as the release builds it: the launcher
+# that starts each step's process as a user of its own (setuid root, run by the
+# nonroot group alone), its step side and the no-network filter that keeps that
+# process off every socket (root's, runnable by all, never setuid). Their owners
+# and modes are set again here, as the release's last stage sets them. The pinned
+# release must be one that ships them (the first after 18.8.0).
+COPY --from=release /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner
+
 # The release's Debian packages: what runbook steps run with (bash, curl, git,
 # wget, ssh, archive tools) and tini, the entrypoint. Iron Bank's pipeline
 # reaches Debian's package repositories through its proxy and nothing else.
@@ -44,6 +53,15 @@ RUN apt-get update \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+RUN chown 0:0 /usr/lib/oneuptime-runner \
+    && chmod 0755 /usr/lib/oneuptime-runner \
+    && chown 0:0 /usr/lib/oneuptime-runner/javascript-sandbox-step \
+    && chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-step \
+    && chown 0:0 /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chown 0:65532 /usr/lib/oneuptime-runner/javascript-sandbox \
+    && chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox
 
 # The release's labels that Iron Bank's schema does not let
 # hardening_manifest.yaml carry.

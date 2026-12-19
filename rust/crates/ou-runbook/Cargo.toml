@@ -31,6 +31,9 @@ ou-database-agent.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
+# What keeps a global Runner's JavaScript steps apart: the programs' paths, the steps' users and
+# the exit codes the Runner reads (the programs themselves are oneuptime-runner's).
+ou-js-step-sandbox.workspace = true
 ou-kubectl-policy.workspace = true
 ou-markdown.workspace = true
 ou-resource-policy.workspace = true
@@ -43,6 +46,8 @@ parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+# A global Runner's JavaScript step's process group, killed at its deadline.
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -136,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control, ties the project's apps to the resources they run as, and keeps on each resource the readings that say whether it is well; Node also read the metrics people added to the reads of Google Cloud, and the retired metrics a monitor or a chart still reads, the AWS resources their services list themselves (classic load balancers, EKS clusters, WAF web ACLs, Network Firewall firewalls, Global Accelerator accelerators, Cognito user pools, AppSync APIs, SageMaker endpoints and Elastic Beanstalk environments) and what a load balancer passes on, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, and keeps on each resource the readings that say whether it is well; Node also read the metrics people added to the reads of Google Cloud, and the retired metrics a monitor or a chart still reads, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -196,7 +196,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:GroupIssues",
         14516,
-        "Groups a project's issues by what made their stores; Node also looked for the code that declares them, named each group and proposed its fix with OneUptime AI.",
+        "Groups a project's issues by what made their stores and has OneUptime AI name each open group; Node also looked for the code that declares them, and proposed each group's fix with OneUptime AI.",
     ),
     not_run(
         "DataSecurity:JudgeFindings",
@@ -266,7 +266,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also found more within the checks made here: global probes behind, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also found more within the checks made here: ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
     ),
     partial(
         "OpenStack:RefreshUsage",

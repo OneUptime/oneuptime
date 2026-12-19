@@ -52,6 +52,7 @@ pub mod enterprise_license;
 pub mod extended_channels;
 pub mod fleet_processes;
 pub mod global_probe_release;
+pub mod global_probes_behind;
 pub mod global_probes_disconnected;
 pub mod health_actions;
 pub mod health_catalogue;
@@ -71,6 +72,7 @@ pub mod network_targets;
 pub mod opened_address;
 pub mod own_work;
 pub mod postgres_health;
+pub mod probe_behind;
 pub mod probe_fleet;
 pub mod probe_scheduling;
 pub mod probe_work_refusals;
@@ -195,6 +197,7 @@ pub struct AdminState {
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     server_setup: Option<Arc<dyn server_setup::ServerSetupSource>>,
+    device_poll_capacity: Option<Arc<dyn global_probes_behind::DevicePollCapacitySource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// The live check of OneUptime Health running now, which the Admin
@@ -505,6 +508,7 @@ impl AdminState {
             extended_channels: None,
             workspace_apps: None,
             server_setup: None,
+            device_poll_capacity: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
             live_answers: stored_answer::LiveAnswers::default(),
@@ -637,6 +641,17 @@ impl AdminState {
         setup: Arc<dyn server_setup::ServerSetupSource>,
     ) -> Self {
         self.server_setup = Some(setup);
+        self
+    }
+
+    /// Where what a global probe behind on its network devices needs to keep
+    /// up is read, as its page reads it: OneUptime Health's finding then says
+    /// what to set. Without one, it says to raise the setting.
+    pub fn with_device_poll_capacity_source(
+        mut self,
+        source: Arc<dyn global_probes_behind::DevicePollCapacitySource>,
+    ) -> Self {
+        self.device_poll_capacity = Some(source);
         self
     }
 
@@ -979,6 +994,7 @@ impl AdminState {
             .with_extended_channel_source(self.extended_channels.clone())
             .with_workspace_app_source(self.workspace_apps.clone())
             .with_server_setup_source(self.server_setup.clone())
+            .with_device_poll_capacity(self.device_poll_capacity.clone())
             .with_probe_scheduling_key(self.probe_scheduling_cache_key())
             .with_process_registry_keys(self.process_registry_keys.clone())
             .with_read_replica(self.read_replica.clone())

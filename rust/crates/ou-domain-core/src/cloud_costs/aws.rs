@@ -30,6 +30,7 @@ use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSetti
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_model_hooks::js;
+use percent_encoding::utf8_percent_encode;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -236,6 +237,20 @@ pub(crate) async fn send_json(
     body: &Value,
     budget: &ReadBudget,
 ) -> Result<Value, ReadError> {
+    let url = clouds.endpoints.aws(call.service, call.region);
+    send_json_to(clouds, keys, &url, call, body, budget).await
+}
+
+/// [`send_json`] at a host of its own, signed for the call's service: SageMaker's API answers at
+/// `api.sagemaker` (`sendAwsRequest`'s `host`).
+pub(crate) async fn send_json_to(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    url: &str,
+    call: JsonCall<'_>,
+    body: &Value,
+    budget: &ReadBudget,
+) -> Result<Value, ReadError> {
     let JsonCall {
         service,
         region,
@@ -245,7 +260,7 @@ pub(crate) async fn send_json(
         provider_title,
     } = call;
     let content_type = format!("application/x-amz-json-{json_version}");
-    let url = clouds.endpoints.aws(service, region);
+    let url = url.to_string();
     let payload = body.to_string();
     let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
         .chain(keys.session_token.as_deref())
@@ -303,6 +318,110 @@ pub(crate) async fn send_json(
             continue;
         }
         return Err(classify(provider_title, step, status, &text, &secrets).into());
+    }
+}
+
+/// A read of an AWS REST API (`sendAwsRestRequest`): a GET of `path` with `query`, signed when it
+/// is sent, every try a request of the read's budget, sent again when AWS asks to slow down or
+/// fails for now. Its JSON answer, `{}` when it has none.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read_rest(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    service: &str,
+    region: &str,
+    path: &str,
+    query: &[(&str, String)],
+    step: &str,
+    provider_title: &str,
+    budget: &ReadBudget,
+) -> Result<Value, ReadError> {
+    let base = clouds.endpoints.aws(service, region);
+    let mut url = format!("{}{path}", base.trim_end_matches('/'));
+    if !query.is_empty() {
+        let encoded: Vec<String> = query
+            .iter()
+            .map(|(key, value)| {
+                format!(
+                    "{}={}",
+                    utf8_percent_encode(key, crate::cloud_savings::cloud::URI_COMPONENT),
+                    utf8_percent_encode(value, crate::cloud_savings::cloud::URI_COMPONENT)
+                )
+            })
+            .collect();
+        url = format!("{url}?{}", encoded.join("&"));
+    }
+    let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+        .chain(keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        budget.spend()?;
+        let headers = ou_notifications::sign_aws_sigv4(
+            "GET",
+            &url,
+            region,
+            service,
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            b"",
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds
+            .http
+            .get(&url)
+            .headers(headers)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(provider_title, step, &error).into());
+            }
+        };
+        let status = response.status().as_u16();
+        // A REST API names its error in a header as often as in its body.
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.split(':').next().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            return Ok(serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})));
+        }
+        let code = Some(error_code(&text))
+            .filter(|code| !code.is_empty())
+            .unwrap_or(error_type);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || transient) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        let body = if text.trim_start().starts_with('{') || code.is_empty() {
+            text
+        } else {
+            json!({ "__type": code, "message": text }).to_string()
+        };
+        let mut error = classify(provider_title, step, status, &body, &secrets);
+        if status == 403 && error.kind == FailureKind::Other {
+            error.kind = FailureKind::Permission;
+        }
+        return Err(error.into());
     }
 }
 
