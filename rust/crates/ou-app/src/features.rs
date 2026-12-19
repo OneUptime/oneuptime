@@ -2870,6 +2870,8 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));
+    // search_code and read_code_file read a repository's files as Code's pages do.
+    backend = backend.with_code_readers(Arc::new(repository_readers(context)));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
