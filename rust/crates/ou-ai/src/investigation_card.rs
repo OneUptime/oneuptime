@@ -1496,7 +1496,16 @@ pub async fn investigation_evidence(
     );
 
     let outcome = if may_read_all_of(&state, &viewer.props, &tool_call.tool_name) {
-        ProjectScopedToolExecutor::new(pool.clone(), state.clickhouse_client.clone())
+        let executor =
+            ProjectScopedToolExecutor::new(pool.clone(), state.clickhouse_client.clone());
+        // The company AI tools' chats, for whoever may read them.
+        let executor =
+            if crate::telemetry_read_scope::reads_company_ai_chats(&viewer.props, viewer.tenant) {
+                executor.reading_company_ai_chats()
+            } else {
+                executor
+            };
+        executor
             .execute_observability_tool(&viewer.tenant.to_string(), &tool_call.tool_name, &args)
             .await
     } else {

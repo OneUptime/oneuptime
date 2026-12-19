@@ -608,6 +608,10 @@ pub(crate) async fn run_for_viewer(
         executor = executor
             .with_telemetry_scopes(telemetry_scopes(state, viewer, holding.telemetry).await?);
     }
+    // The company AI tools' chats, for whoever may read them; left out for anyone else.
+    if crate::telemetry_read_scope::reads_company_ai_chats(viewer, project) {
+        executor = executor.reading_company_ai_chats();
+    }
     let outcome = executor
         .execute_observability_tool(&project.to_string(), tool_name, args)
         .await?;
