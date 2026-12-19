@@ -2,6 +2,7 @@
 //! tests hold them.
 
 mod clickhouse_disk_forecast;
+mod clickhouse_insert_refusals;
 mod clickhouse_retention;
 mod custom_domain_allowed;
 mod datastore_health;
