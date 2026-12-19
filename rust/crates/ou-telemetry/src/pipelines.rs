@@ -6,7 +6,9 @@
 //! `O(n)` runtime immune to catastrophic backtracking even on 16 MiB single-line
 //! log payloads.
 
-use crate::openstack_log_defaults::{OPENSTACK_DEFAULTS_NAME_PREFIX, OPENSTACK_DEFAULT_DROP_FILTERS};
+use crate::openstack_log_defaults::{
+    OPENSTACK_DEFAULTS_NAME_PREFIX, OPENSTACK_DEFAULT_DROP_FILTERS,
+};
 use crate::otlp_codec::{
     compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
     SpanItemV3,
