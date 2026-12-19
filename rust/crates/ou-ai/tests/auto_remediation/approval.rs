@@ -496,12 +496,20 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    // Past that bar, a kubectl fix has no cloud change to dry-run (`fix_card` sends one).
     let (status, _, answer) = server
         .post("/api/auto-remediation/dry-run", on_fix.clone(), &member)
         .await?;
-    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("This fix changes no cloud account, so there is nothing to dry-run.")
+        )
+    );
 
-    // Save as runbook: who reads the fix and may make runbooks.
+    // Save as runbook: who reads the fix, of a fix that worked (`fix_card` saves one, and
+    // refuses who may not make runbooks).
     let (status, _, answer) = server
         .post(
             "/api/auto-remediation/save-as-runbook",
@@ -509,7 +517,7 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
             &makes_no_runbooks,
         )
         .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     let runbooks: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Runbook""#)
         .fetch_one(&world.pool)
         .await?;

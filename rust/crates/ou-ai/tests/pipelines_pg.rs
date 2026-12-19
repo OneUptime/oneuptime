@@ -22,7 +22,6 @@ use ou_ai::store::{
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt as _;
@@ -2073,9 +2072,9 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Dismissed".to_string())
     );
 
-    // A fix saved as a runbook: the runbook takes its project's label and owner rules, as
-    // `RunbookService.create` applied them to the one it made (#14664).
-    let rules = rules_for_every_new(&pool, &project_id.to_string(), "Runbook").await?;
+    // Only a fix that worked is saved as a runbook: this one was never verified. A verified
+    // fix is saved, with its project's label and owner rules, in
+    // `tests/auto_remediation/fix_card.rs`.
     let (st, saved) = send_json(
         &app,
         Method::POST,
@@ -2086,9 +2085,11 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{saved}");
-    let runbook = saved["runbookId"].as_str().ok_or("no runbookId")?;
-    assert_eq!(ruled(&pool, "Runbook", runbook).await?, took(&rules));
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{saved}");
+    let runbooks: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Runbook""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(runbooks, 0);
 
     // 4. AI Insights persisted to AIInsight.
     let insight_id = Uuid::new_v4().to_string();

@@ -363,13 +363,14 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
         .create_remediation_suggestion(sug)
         .await?;
 
+    // A kubectl plan changes no cloud account: nothing to dry-run.
     let (status, _) = post(
         &app,
         "/auto-remediation/dry-run",
         json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = post(
         &app,
         "/auto-remediation/approve",
