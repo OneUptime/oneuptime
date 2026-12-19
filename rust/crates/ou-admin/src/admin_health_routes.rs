@@ -1588,7 +1588,8 @@ pub(crate) async fn handle_post_network(
 
 async fn build_support_bundle(state: &AdminState) -> Value {
     let health = build_admin_health_summary(state).await;
-    let config = state.config_answer();
+    // What Settings > Configuration answers, but each setting's value in each role.
+    let config = state.config_snapshot().answer(&[]);
     let migrations = collect_migrations(state).await;
     let ch_capacity = collect_clickhouse_capacity(state).await;
     let ch_mutations = collect_clickhouse_mutations(state).await;
