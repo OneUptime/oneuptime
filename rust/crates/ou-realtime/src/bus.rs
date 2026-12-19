@@ -3,12 +3,14 @@
 //! `ModelEventBatcher` (`MAX_EVENTS_PER_DELIVERY = 100`, `MAX_WAITING_EVENTS = 5000`).
 
 use crate::access::{AccessChange, AccessChangeEnvelope, ACCESS_CHANGES_CHANNEL};
-use crate::rooms::{room_tenant_id, ModelEventType, PostmortemDocumentEvent};
+use crate::rooms::{room_scope, room_tenant_id, ModelEventType, PostmortemDocumentEvent};
 use ou_cache::{CacheError, PubSubBackend};
+use ou_runtime::app_metrics::realtime::{count_events, EventOutcome};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
@@ -193,6 +195,18 @@ impl ActiveRoomRegistry {
         matching
     }
 
+    /// The scopes, a project's table, that at least one socket follows here
+    /// (`activeRoomScopeCounts.size`).
+    pub fn scope_count(&self) -> usize {
+        self.room_to_sockets
+            .lock()
+            .iter()
+            .filter(|(_, sockets)| !sockets.is_empty())
+            .filter_map(|(room, _)| room_scope(room))
+            .collect::<HashSet<String>>()
+            .len()
+    }
+
     /// Returns all socket IDs currently subscribed to `room`.
     pub fn sockets_in_room(&self, room: &str) -> Vec<String> {
         self.room_to_sockets
@@ -274,8 +288,18 @@ pub struct BatchKey {
     pub event_type: ModelEventType,
 }
 
+/// The changes waiting in every batcher of this process to be told (`pendingEvents`).
+static WAITING_EVENTS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many changes wait now, in every batcher of this process, to be told.
+pub fn waiting_events() -> usize {
+    WAITING_EVENTS.load(Ordering::Relaxed)
+}
+
 /// Bounded pending-event batcher enforcing `MAX_WAITING_EVENTS` (5,000) and
-/// draining up to `MAX_EVENTS_PER_DELIVERY` (100) IDs per delivery.
+/// draining up to `MAX_EVENTS_PER_DELIVERY` (100) IDs per delivery. Each change it queues or
+/// drops is counted (`oneuptime.realtime.event.count`), and what it holds is part of
+/// [`waiting_events`].
 #[derive(Debug)]
 pub struct ModelEventBatcher {
     max_per_delivery: usize,
@@ -307,13 +331,24 @@ impl ModelEventBatcher {
     /// Enqueues `model_id` for `key`. Returns `true` if queued, or `false` if dropped
     /// because the queue already reached `max_waiting`.
     pub fn enqueue(&self, key: BatchKey, model_id: String) -> bool {
-        let mut guard = self.queues.lock();
-        let queue = guard.entry(key).or_default();
-        if queue.len() >= self.max_waiting {
-            return false;
-        }
-        queue.push_back(model_id);
-        true
+        let (table, event_type) = (key.model_name.clone(), key.event_type.as_str());
+        let queued = {
+            let mut guard = self.queues.lock();
+            let queue = guard.entry(key).or_default();
+            let queued = queue.len() < self.max_waiting;
+            if queued {
+                queue.push_back(model_id);
+                WAITING_EVENTS.fetch_add(1, Ordering::Relaxed);
+            }
+            queued
+        };
+        let outcome = if queued {
+            EventOutcome::Enqueued
+        } else {
+            EventOutcome::Dropped
+        };
+        count_events(&table, event_type, outcome, 1);
+        queued
     }
 
     /// Drains up to `max_per_delivery` model IDs for `key`.
@@ -327,12 +362,20 @@ impl ModelEventBatcher {
         if queue.is_empty() {
             guard.remove(key);
         }
+        WAITING_EVENTS.fetch_sub(batch.len(), Ordering::Relaxed);
         batch
     }
 
     /// Returns total waiting events across all keys.
     pub fn waiting_count(&self) -> usize {
         self.queues.lock().values().map(VecDeque::len).sum()
+    }
+}
+
+impl Drop for ModelEventBatcher {
+    /// What it still held waits no longer.
+    fn drop(&mut self) {
+        WAITING_EVENTS.fetch_sub(self.waiting_count(), Ordering::Relaxed);
     }
 }
 

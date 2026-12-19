@@ -2144,6 +2144,7 @@ dependencies = [
  "axum",
  "clap",
  "ou-config",
+ "ou-js-step-sandbox",
  "ou-runbook",
  "ou-runtime",
  "serde_json",
@@ -2237,6 +2238,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "md-5 0.10.6",
  "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
@@ -2255,8 +2257,10 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "sqlx",
+ "stringprep",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2288,6 +2292,7 @@ dependencies = [
  "hyper",
  "ou-ai",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-code-host",
  "ou-config",
@@ -3295,6 +3300,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-js-step-sandbox"
+version = "18.8.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "seccompiler",
+]
+
+[[package]]
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
@@ -3682,6 +3696,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "parking_lot",
@@ -3729,6 +3744,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-js-step-sandbox",
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
@@ -3743,6 +3759,7 @@ dependencies = [
  "rcgen",
  "regex-automata",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -3942,6 +3959,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "rand 0.8.8",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
@@ -4788,6 +4806,15 @@ dependencies = [
  "pbkdf2",
  "salsa20",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

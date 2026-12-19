@@ -360,7 +360,13 @@ async fn a_postgresql_server_is_signed_in_to_once_its_certificate_is_checked() -
             true,
         ),
     ] {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        // Where the executor dials: the first address `localhost` resolves to, which is ::1
+        // where the hosts file lists it first (GitHub's runners) and 127.0.0.1 where not.
+        let first = tokio::net::lookup_host(("localhost", 0))
+            .await?
+            .next()
+            .ok_or("localhost resolves to no address")?;
+        let listener = tokio::net::TcpListener::bind((first.ip(), 0)).await?;
         let port = listener.local_addr()?.port();
         let seen = tokio::spawn(startup_message_of(listener, acceptor.clone()));
         let source = DataSourceRecord {
