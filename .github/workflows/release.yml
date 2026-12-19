@@ -1096,7 +1096,8 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  # The SIP Voice Gateway (packages/SipVoiceGateway), which docker-compose.yml
+  # The SIP Voice Gateway (rust/Dockerfile.sip-voice-gateway, the binary
+  # rust/bins/oneuptime-sip-voice-gateway), which docker-compose.yml
   # runs at APP_TAG under the sip-voice-gateway profile, and the Helm chart
   # with sipVoiceGateway.enabled (#13432). It is tagged like the Probe and the
   # Runner: build and merge publish only <version> and enterprise-<version>,
@@ -1155,7 +1156,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image sip-voice-gateway \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/SipVoiceGateway/Dockerfile \
+            --dockerfile ./rust/Dockerfile.sip-voice-gateway \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"

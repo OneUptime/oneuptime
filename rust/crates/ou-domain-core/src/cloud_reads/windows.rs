@@ -22,6 +22,8 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// CloudWatch's delay before a minute's metrics can be read (`AWS_METRIC_DELAY_MS`).
 pub const AWS_METRIC_DELAY_MS: i64 = 10 * MINUTE_MS;
+/// How long Cloud Monitoring takes to have a minute's metrics (`GCP_METRIC_DELAY_MS`).
+pub const GCP_METRIC_DELAY_MS: i64 = 4 * MINUTE_MS;
 
 /// How a period is read (`MetricWindowPolicy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

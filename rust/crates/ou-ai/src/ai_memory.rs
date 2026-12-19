@@ -1,16 +1,20 @@
-//! What OneUptime AI remembers of past incidents and alerts, as one person may read it (Node's
-//! `AIMemory` and `MemoryReader`, #7672): the analyses people confirmed, the fixes that were
-//! verified, and the code-fix pull requests whose production outcome is known.
+//! What OneUptime AI remembers of past incidents and alerts (Node's `AIMemory` and
+//! `MemoryReader`, #7672): the analyses people confirmed, the fixes that were verified, and the
+//! code-fix pull requests whose production outcome is known.
 //!
-//! Every read is made with the reader's own permissions, through the model service: an
-//! incident, an alert, a fix or a run they may not read is never named or counted, and a kind
-//! their role may not read at all is a read of nothing (`MemoryReads.orNothing`), the rest still
-//! read. Nothing here fails the caller: what cannot be read is logged and left out.
+//! Every read is made for its reader ([`MemoryReader`]), through the model service: everyone who
+//! may read what a run of OneUptime AI's writes (`ReadAudience`, #9576) - never a private record,
+//! nor one an owner or a label sets apart from one of them - or one person, with their own
+//! permissions. An incident, an alert, a fix or a run the reader may not read is never named or
+//! counted, and a kind a person's role may not read at all is a read of nothing
+//! (`MemoryReads.orNothing`), the rest still read. Nothing here fails the caller: what cannot be
+//! read is logged and left out.
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{DbError, FindBy, InteractionProps, PgRow, PgService, ReadAudience};
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -123,45 +127,71 @@ pub struct CodeFixOutcome {
     pub text: String,
 }
 
+/// Whose reads OneUptime AI's memory makes (Node's `MemoryReader`, #7672).
+#[derive(Debug, Clone, Copy)]
+pub enum MemoryReader<'a> {
+    /// Everyone who may see what a run of OneUptime AI's writes: what every one of them may read
+    /// (`ReadAudience`, #9576) - never a private record, nor one an owner or a label sets apart
+    /// from one of them.
+    Audience(&'a ReadAudience),
+    /// A person's own, as a request of theirs carries them: what they may read.
+    Person(&'a InteractionProps),
+}
+
+impl MemoryReader<'_> {
+    /// A read of `table` for the reader (`MemoryReads.propsOf`): for an audience, as OneUptime in
+    /// its project, narrowed by it; for a person, with their own permissions.
+    pub fn find_by(&self, table: &PgTableDescriptor, query: Map<String, Value>) -> FindBy {
+        match self {
+            Self::Audience(audience) => audience.find_by(table, query),
+            Self::Person(props) => FindBy::new(query, (*props).clone()),
+        }
+    }
+
+    /// The audience, when the reader is one.
+    pub fn audience(&self) -> Option<&ReadAudience> {
+        match self {
+            Self::Audience(audience) => Some(audience),
+            Self::Person(_) => None,
+        }
+    }
+}
+
 /// A read the reader may not make - a role that may not read the kind, or a plan that does not
-/// include it - is a read of nothing (`MemoryReads.orNothing`).
-async fn read_or_nothing(
+/// include it - is a read of nothing (`MemoryReads.orNothing`). `sort` orders by one column,
+/// newest (or last) first.
+pub(crate) async fn read_or_nothing(
     db: &PgService,
     table: &str,
     query: Map<String, Value>,
-    select: &[&str],
-    sort: Option<&str>,
+    select: Map<String, Value>,
+    sort: Option<(&str, &str)>,
     limit: u32,
-    props: &InteractionProps,
+    reader: MemoryReader<'_>,
 ) -> Result<Vec<PgRow>, DbError> {
     let table = ou_db_pg::metadata::find_table(table)
         .ok_or_else(|| DbError::Database(format!("No table is named {table}.")))?;
-    let select: Map<String, Value> = select
-        .iter()
-        .map(|column| ((*column).to_string(), json!(true)))
-        .collect();
-    let sort: Option<Map<String, Value>> = sort.map(|column| {
+    let mut find = reader.find_by(table, query);
+    find.select = Some(select);
+    find.sort = sort.map(|(column, order)| {
         let mut sort = Map::new();
-        sort.insert(column.to_string(), json!("DESC"));
+        sort.insert(column.to_string(), json!(order));
         sort
     });
-    match db
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            sort.as_ref(),
-            0,
-            limit,
-            props,
-            false,
-        )
-        .await
-    {
+    find.limit = limit;
+    match db.find_with(table, find).await {
         Ok(found) => Ok(found.rows),
         Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// A select of `columns`.
+pub(crate) fn select_of(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), json!(true)))
+        .collect()
 }
 
 /// A query on `_id`-like `column` naming every id of `ids`.
@@ -212,7 +242,7 @@ fn listed(row: &PgRow, key: &str) -> Vec<String> {
 /// is Confirmed.
 pub async fn read_confirmed_analyses(
     db: &PgService,
-    props: &InteractionProps,
+    reader: MemoryReader<'_>,
     project_id: Uuid,
     kind: MemorySubjectKind,
     ids: &[Uuid],
@@ -232,16 +262,16 @@ pub async fn read_confirmed_analyses(
         db,
         "AIRun",
         query,
-        &[
+        select_of(&[
             "_id",
             "triggeredByIncidentId",
             "triggeredByAlertId",
             "analysisTldr",
             "createdAt",
-        ],
-        Some("createdAt"),
+        ]),
+        Some(("createdAt", "DESC")),
         MAX_ANALYSES_READ,
-        props,
+        reader,
     )
     .await;
     let runs = match runs {
@@ -268,7 +298,7 @@ pub async fn read_confirmed_analyses(
 /// (`AIMemory.readVerifiedFixDetails`): the newest verified fix of each.
 pub async fn read_verified_fix_details(
     db: &PgService,
-    props: &InteractionProps,
+    reader: MemoryReader<'_>,
     project_id: Uuid,
     kind: MemorySubjectKind,
     ids: &[Uuid],
@@ -286,7 +316,7 @@ pub async fn read_verified_fix_details(
         db,
         "AutoRemediationSuggestion",
         query,
-        &[
+        select_of(&[
             "_id",
             "incidentId",
             "alertId",
@@ -294,10 +324,10 @@ pub async fn read_verified_fix_details(
             "runbookNameSnapshot",
             "commandPlan",
             "createdAt",
-        ],
-        Some("createdAt"),
+        ]),
+        Some(("createdAt", "DESC")),
         MAX_FIXES_READ,
-        props,
+        reader,
     )
     .await;
     let suggestions = match suggestions {
@@ -557,12 +587,12 @@ pub fn select_code_fix_outcomes(outcomes: &[CodeFixOutcome], limit: usize) -> Ve
 /// outside `ids`, is left out: nothing private crosses over.
 pub async fn read_code_fix_outcomes(
     db: &PgService,
-    props: &InteractionProps,
+    reader: MemoryReader<'_>,
     project_id: Uuid,
     kind: MemorySubjectKind,
     ids: &[Uuid],
 ) -> HashMap<Uuid, Vec<CodeFixOutcome>> {
-    match read_code_fix_outcomes_or_fail(db, props, project_id, kind, ids).await {
+    match read_code_fix_outcomes_or_fail(db, reader, project_id, kind, ids).await {
         Ok(outcomes) => outcomes,
         Err(error) => {
             tracing::error!(%project_id, "AI: failed to load code-fix PR outcomes: {error}");
@@ -573,7 +603,7 @@ pub async fn read_code_fix_outcomes(
 
 async fn read_code_fix_outcomes_or_fail(
     db: &PgService,
-    props: &InteractionProps,
+    reader: MemoryReader<'_>,
     project_id: Uuid,
     kind: MemorySubjectKind,
     ids: &[Uuid],
@@ -594,7 +624,7 @@ async fn read_code_fix_outcomes_or_fail(
         db,
         "AIAgentTaskPullRequest",
         query,
-        &[
+        select_of(&[
             "_id",
             "aiRunId",
             "pullRequestNumber",
@@ -610,10 +640,10 @@ async fn read_code_fix_outcomes_or_fail(
             "carriedIncidentIds",
             "carriedAlertIds",
             "securityCaseId",
-        ],
-        Some("createdAt"),
+        ]),
+        Some(("createdAt", "DESC")),
         MAX_CODE_FIX_PRS_READ,
-        props,
+        reader,
     )
     .await?;
     let mut valid: Vec<(&PgRow, CodeFixOutcome)> = Vec::new();
@@ -649,7 +679,7 @@ async fn read_code_fix_outcomes_or_fail(
             db,
             "AIRun",
             query,
-            &[
+            select_of(&[
                 "_id",
                 "triggeredByIncidentId",
                 "triggeredByAlertId",
@@ -657,10 +687,10 @@ async fn read_code_fix_outcomes_or_fail(
                 "carriedAlertIds",
                 "triggeredByDataSecurityIssueId",
                 "triggeredBySecurityCaseId",
-            ],
+            ]),
             None,
             u32::try_from(run_ids.len()).unwrap_or(u32::MAX),
-            props,
+            reader,
         )
         .await?;
         for run in &runs {

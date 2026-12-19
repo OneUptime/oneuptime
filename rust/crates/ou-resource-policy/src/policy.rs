@@ -8,12 +8,16 @@
 //! protected targets).
 
 use crate::ceph::CEPH_COMMAND_POLICY;
+use crate::cloud::{
+    AWS_CLOUD_COMMAND_POLICY, AZURE_CLOUD_COMMAND_POLICY, GCP_CLOUD_COMMAND_POLICY,
+};
 use crate::core::{
     allowlist_pattern_matches, apply_auto_execution_ladder, denied_result,
     get_privilege_escalation_refusal, glob_matches_target, js_trim, tokenize_resource_command,
     utf16_len, utf16_prefix, ResourceAutoExecutionVerdict, ResourceCommandPolicyResult,
     ALLOWLIST_WILDCARD_TOKEN, MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS,
 };
+use crate::database::DATABASE_COMMAND_POLICY;
 use crate::docker_engine::DOCKER_ENGINE_COMMAND_POLICY;
 use crate::docker_swarm::DOCKER_SWARM_COMMAND_POLICY;
 use crate::govc::GOVC_COMMAND_POLICY;
@@ -23,6 +27,7 @@ use crate::types::{
     AiResourceType, ResourceCommandTier, RESOURCE_AI_ALLOW_WRITES_ENV,
     RESOURCE_AI_WRITE_TARGETS_ENV,
 };
+use crate::xcp_ng::XCP_NG_COMMAND_POLICY;
 use std::collections::BTreeSet;
 
 /// How many entries a resource's command allowlist holds at most.
@@ -39,11 +44,11 @@ const GENERIC_WILDCARD_STAND_INS: &[&str] =
 /// How many combinations of stand-ins an entry is tried with at most.
 const MAX_WILDCARD_COMBINATIONS: usize = 4096;
 
-/// One tool's policy: docker (engine or swarm), pvesh, govc, ceph, the db catalog, the host
-/// CLIs (`ResourceToolPolicy`). The dispatcher picks it from the resource type and has already
-/// checked argv[0] against the type's programs.
+/// One tool's policy: docker (engine or swarm), pvesh, govc, ceph, the db catalog, the cloud
+/// catalog, the host CLIs (`ResourceToolPolicy`). The dispatcher picks it from the resource type
+/// and has already checked argv[0] against the type's programs.
 pub trait ResourceToolPolicy: Sync {
-    /// `docker-engine`, `docker-swarm`, `pvesh`, `govc`, `ceph`, `db`, `host`.
+    /// `docker-engine`, `docker-swarm`, `pvesh`, `govc`, `ceph`, `db`, `cloud-aws`, `host`.
     fn name(&self) -> &'static str;
     /// The programs it reads.
     fn programs(&self) -> &'static [&'static str];
@@ -98,12 +103,12 @@ pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn Resourc
         AiResourceType::ProxmoxCluster => Some(&PROXMOX_COMMAND_POLICY),
         AiResourceType::VMwareVCenter => Some(&GOVC_COMMAND_POLICY),
         AiResourceType::CephCluster => Some(&CEPH_COMMAND_POLICY),
-        AiResourceType::DatabaseServer
-        | AiResourceType::AwsAccount
-        | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject
-        | AiResourceType::OpenStackCloud
-        | AiResourceType::XcpNgPool => None,
+        AiResourceType::AwsAccount => Some(&AWS_CLOUD_COMMAND_POLICY),
+        AiResourceType::AzureSubscription => Some(&AZURE_CLOUD_COMMAND_POLICY),
+        AiResourceType::GoogleCloudProject => Some(&GCP_CLOUD_COMMAND_POLICY),
+        AiResourceType::XcpNgPool => Some(&XCP_NG_COMMAND_POLICY),
+        AiResourceType::DatabaseServer => Some(&DATABASE_COMMAND_POLICY),
+        AiResourceType::OpenStackCloud => None,
     }
 }
 

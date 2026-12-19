@@ -19,8 +19,9 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::api::{
-    assert_authenticated_project_member, body_of, holds_any_of, next_err, request_id_of, wire,
-    AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
+    assert_authenticated_project_member, assert_authenticated_project_principal, body_of,
+    holds_any_of, next_err, request_id_of, wire, AUTHENTICATION_REQUIRED_MESSAGE,
+    NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
@@ -230,6 +231,11 @@ route!(
 route!(
     /// `POST /ai-chat/rename-conversation`.
     rename_conversation => rename
+);
+route!(
+    /// `POST /setup-actions/run`: one of Ask AI's setup actions, outside the chat (Node's
+    /// `SetupActionAPI`, #7241): the MCP server's setup tools, one call each, as the caller.
+    run_setup_action => setup_action_run
 );
 
 /// The provider a question asks for, when the project may use it: the server's, or one of the
@@ -887,6 +893,71 @@ async fn rename(
         .set_conversation_title(conversation_id, &title)
         .await?;
     Ok(json!({ "conversationId": conversation_id.to_string(), "title": title }))
+}
+
+/// `setup-actions/run`'s work (Node's order: the product of the action the body names, before
+/// anything is read - `refuseWhileOffFor(ProductsOfRequest.setupAction)` -, a member or an API
+/// key of the project, the action, then [`crate::setup_actions::runner::run`]).
+async fn setup_action_run(
+    state: &AiState,
+    props: &InteractionProps,
+    body: &Map<String, Value>,
+) -> Result<Value, DbError> {
+    use crate::setup_actions::runner::{is_run_outside_chat, run, RunRefusal};
+    use crate::setup_actions::{setup_action, SetupActionContext};
+    let named = body
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if let (Some(products), Some(action)) = (
+        state.server_products(),
+        setup_action(named).filter(|_| is_run_outside_chat(named)),
+    ) {
+        if let Some(off) = products.first_off(action.products()).await {
+            return Err(DbError::Forbidden(
+                ou_db_pg::server_products::product_off_message(off),
+            ));
+        }
+    }
+    // A member or a project API key of this one project, never anonymous.
+    let project_id = assert_authenticated_project_principal(props)?;
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|action| !action.is_empty())
+        .ok_or_else(|| {
+            bad("Name the setup action to run in action, such as set_up_website_monitoring.")
+        })?;
+    let deps = state
+        .action_deps()
+        .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_POSTGRES.to_string()))?;
+    let mut person = props.clone();
+    person.tenant_id = Some(project_id.to_string());
+    let ctx = SetupActionContext {
+        project_id,
+        props: person,
+        service: deps.service,
+        pool: deps.pool,
+        // Node's route reads no language: what a record says is in English.
+        language: None,
+        planned: Vec::new(),
+        billing_enabled: deps.billing_enabled,
+        products: deps.products,
+        public_origin: deps.public_origin,
+        // The plan is asked before anything is set up, as before a card.
+        plan_limits: deps.plan_limits,
+    };
+    // Arguments that are not given are none; ones that are not an object are refused.
+    let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    match run(action, &arguments, &ctx, props.is_read_only_credential).await {
+        Ok(result) => Ok(result.to_json()),
+        Err(RunRefusal::BadData(message)) => Err(DbError::BadData(message)),
+        Err(RunRefusal::Forbidden(message)) => Err(DbError::Forbidden(message)),
+        Err(RunRefusal::PaymentRequired(message)) => Err(DbError::PaymentRequired(message)),
+        Err(RunRefusal::Conflict(message)) => Err(DbError::Conflict(message)),
+    }
 }
 
 #[cfg(test)]

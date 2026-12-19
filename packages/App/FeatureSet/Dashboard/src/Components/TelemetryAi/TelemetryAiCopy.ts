@@ -965,10 +965,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every hour OneUptime looks for metrics to improve and metrics that are missing, and files them in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look for metrics to improve or missing metrics yet.",
-      ),
     },
     {
       column: "enableAutomaticMetricRemediation",
@@ -987,10 +983,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       title: translationKey("Find error, missing and noisy logs"),
       description: translationKey(
         "Every hour OneUptime checks your logs for repeated errors, unlogged failures and noisy lines, and files them in Insights. Changes no code.",
-      ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
       ),
     },
     {

@@ -44,6 +44,7 @@ pub mod pg_store;
 mod pg_subscribers;
 mod pg_topology;
 pub mod privacy_erasure;
+pub mod production_review;
 pub mod public_dashboard;
 pub mod public_dashboard_lists;
 pub mod public_form;
@@ -55,6 +56,7 @@ pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
 pub mod security_arrivals;
 pub mod security_blocklist_feed_health;
+mod security_case_event_evidence;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;
@@ -74,6 +76,7 @@ mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
+pub mod security_protected_addresses;
 pub mod security_protected_entities;
 pub mod security_sensitive_files;
 pub mod security_signals;
@@ -618,6 +621,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "ThreatIntel:PollThreatIntelFeeds",
         "ThreatIntel:MatchThreatIntelIndicators",
         "SecurityHunts:RunScheduledHunts",
+        "SecurityHunts:SendNotification",
         "SecurityWatchlists:ReadListsFromUrls",
         "SecurityWatchlists:RemoveExpiredValues",
         "SecurityEntityRisk:Refresh",

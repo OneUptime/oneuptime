@@ -997,7 +997,7 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::DataSecurity,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 900000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -1866,7 +1866,7 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::LlmObservability,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 540000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -2460,7 +2460,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Half a minute short of the next run (`REFRESH_OPENSTACK_CAPACITY_TIME_LIMIT_MS`): the
+        // next starts with the clouds this one did not reach.
+        timeout_ms: 90000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -2473,7 +2475,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Three minutes short of the next run (`REFRESH_OPENSTACK_USAGE_TIME_LIMIT_MS`): the next
+        // starts with the clouds this one did not reach.
+        timeout_ms: 720000,
         allow_overlap: false,
         is_enterprise: false,
     },

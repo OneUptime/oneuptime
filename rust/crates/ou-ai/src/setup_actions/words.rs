@@ -22,6 +22,14 @@ pub enum SentenceValue {
     Text(String),
     /// A figure, written the reader's way (`AIActionFigure`).
     Figure(i64),
+    /// A number, kept and drawn as it is: a port, a count of days.
+    Number(f64),
+    /// A share of a hundred, written the reader's way (`AIActionFigure` with `isPercent`).
+    Percent(f64),
+    /// Sentences listed as the reader's language lists them (`AIActionList`).
+    List(Vec<Sentence>),
+    /// A word the reader's language says its own way (`AIActionTerm`): "Untitled".
+    Term(&'static str),
 }
 
 /// One sentence of a card (`AIActionSentence`).
@@ -85,6 +93,14 @@ impl Sentence {
                     let value = match value {
                         SentenceValue::Text(text) => json!(text),
                         SentenceValue::Figure(figure) => json!({ "figure": figure }),
+                        SentenceValue::Number(number) => number_value(*number),
+                        SentenceValue::Percent(figure) => {
+                            json!({ "figure": number_value(*figure), "isPercent": true })
+                        }
+                        SentenceValue::List(items) => {
+                            json!({ "list": items.iter().map(Sentence::to_json).collect::<Vec<_>>() })
+                        }
+                        SentenceValue::Term(term) => json!({ "term": term }),
                     };
                     ((*name).to_string(), value)
                 })
@@ -108,6 +124,18 @@ impl Sentence {
             let written = match value {
                 SentenceValue::Text(text) => text.clone(),
                 SentenceValue::Figure(figure) => english_number(*figure),
+                SentenceValue::Number(number) => super::monitor_records::js_number_text(*number),
+                SentenceValue::Percent(figure) => format!(
+                    "{}%",
+                    super::monitor_records::js_number_text((figure * 100.0).round() / 100.0 + 0.0)
+                ),
+                // Listed with the language's own separator (`formatList`).
+                SentenceValue::List(items) => items
+                    .iter()
+                    .map(Sentence::english)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                SentenceValue::Term(term) => (*term).to_string(),
             };
             text = text.replace(&format!("{{{{{name}}}}}"), &written);
         }
@@ -135,6 +163,47 @@ pub fn english_number(number: i64) -> String {
 /// Text that fills a placeholder.
 pub fn text(value: impl Into<String>) -> SentenceValue {
     SentenceValue::Text(value.into())
+}
+
+/// Text that fills a placeholder in quotes, as `JSON.stringify` writes it: a name.
+pub fn json_text(value: &str) -> SentenceValue {
+    SentenceValue::Text(serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\"")))
+}
+
+/// A number that fills a placeholder as it is.
+pub fn number(value: f64) -> SentenceValue {
+    SentenceValue::Number(value)
+}
+
+/// A share of a hundred that fills a placeholder (`aiActionFigure(figure, { isPercent })`).
+pub fn percent(value: f64) -> SentenceValue {
+    SentenceValue::Percent(value)
+}
+
+/// A word that fills a placeholder, which the reader's language says its own way
+/// (`aiActionTerm`).
+pub fn term(value: &'static str) -> SentenceValue {
+    SentenceValue::Term(value)
+}
+
+/// Sentences that fill a placeholder as a list (`aiActionList`).
+pub fn list(items: Vec<Sentence>) -> SentenceValue {
+    SentenceValue::List(items)
+}
+
+/// A number as JSON keeps it: a whole number as one.
+pub fn number_json(value: f64) -> Value {
+    number_value(value)
+}
+
+/// A number as JSON keeps it: a whole number as one.
+fn number_value(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        // A whole number within JavaScript's safe range: the cast is exact.
+        json!(value as i64)
+    } else {
+        serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+    }
 }
 
 /// Sentences in English, joined as English joins them (`joinAIActionSentences`).
@@ -244,6 +313,55 @@ mod tests {
             sentence.english(),
             "A status change needs 2 of 1,200 connected probes to agree."
         );
+    }
+
+    #[test]
+    fn a_number_is_kept_as_it_is_and_a_name_in_quotes() {
+        let sentence = Sentence::of(
+            "Set up {{kind}} monitor {{monitor}} on port {{port}}, {{days}} days.",
+            vec![
+                ("kind", text("port")),
+                ("monitor", json_text("db \"main\"")),
+                ("port", number(5432.0)),
+                ("days", number(0.5)),
+            ],
+        );
+        assert_eq!(
+            sentence.to_json()["values"],
+            json!({ "kind": "port", "monitor": "\"db \\\"main\\\"\"", "port": 5432, "days": 0.5 })
+        );
+        assert_eq!(
+            sentence.english(),
+            "Set up port monitor \"db \\\"main\\\"\" on port 5432, 0.5 days."
+        );
+    }
+
+    #[test]
+    fn a_percent_and_a_list_are_kept_as_node_keeps_them() {
+        let sentence = Sentence::of(
+            "Target: {{target}}, of {{monitors}}.",
+            vec![
+                ("target", percent(99.987)),
+                (
+                    "monitors",
+                    list(vec![
+                        Sentence::of("{{name}}", vec![("name", json_text("API"))]),
+                        Sentence::of("{{name}}", vec![("name", json_text("Web"))]),
+                    ]),
+                ),
+            ],
+        );
+        assert_eq!(
+            sentence.to_json()["values"],
+            json!({
+                "target": { "figure": 99.987, "isPercent": true },
+                "monitors": { "list": [
+                    { "template": "{{name}}", "values": { "name": "\"API\"" } },
+                    { "template": "{{name}}", "values": { "name": "\"Web\"" } }
+                ] }
+            })
+        );
+        assert_eq!(sentence.english(), "Target: 99.99%, of \"API\", \"Web\".");
     }
 
     #[test]

@@ -486,6 +486,18 @@ impl PgIngestionKeys {
         }
     }
 
+    /// The project and id of the key `secret` is, as its last read kept it: after a lookup that
+    /// refused the key for its project's billing, the key that refusal is counted against (Node
+    /// noted it on the exception, `noteTelemetryIngestRefusalKey`).
+    pub fn refused_key_of(&self, secret: &str) -> Option<(String, String)> {
+        let cached = self
+            .caches
+            .lock()
+            .lookups
+            .get(&sha256_hex(secret), self.clock.now())??;
+        Some((cached.policy.project_id, cached.policy.ingestion_key_id))
+    }
+
     /// A usable key's project held to the admission (`requireBillingForUsableKey`).
     async fn admit(
         &self,
@@ -834,6 +846,10 @@ impl KeyLookup for PgIngestionKeys {
 
     async fn mark_used(&self, ingestion_key_id: &str) {
         PgIngestionKeys::mark_used(self, ingestion_key_id).await;
+    }
+
+    fn refused_key_of(&self, token: &str) -> Option<(String, String)> {
+        PgIngestionKeys::refused_key_of(self, token)
     }
 }
 

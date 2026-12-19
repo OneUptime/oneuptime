@@ -8,15 +8,20 @@
 //! outcomes — never falsely showing a connection as "Working".
 
 use crate::cloud_costs::accounts::{
-    keep_accounts, load_account_rows, refresh_account_summary, Finder,
+    keep_accounts_listed, load_account_rows, refresh_account_summary, Finder,
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::normalize_cloud_provider;
+use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
-use crate::cloud_reads::azure_read::{load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
+use crate::cloud_reads::lanes::{
+    run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
+};
+use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -42,6 +47,7 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::finding_alerts::server_url;
@@ -375,7 +381,8 @@ pub async fn read_single_cloud_connection(
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
-                  "secrets"::text AS "secretsText", "pullState", "lastPullResult"
+                  "secrets"::text AS "secretsText", "pullState", "lastPullResult",
+                  "addedMetrics"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -396,11 +403,11 @@ pub async fn read_single_cloud_connection(
     let previous: Option<Value> = row.try_get("lastPullResult").unwrap_or(None);
     let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 10);
 
-    // An AWS account's resources and metrics are read from CloudWatch, and handed to the
-    // metrics ingest, and an Azure connection's resources from Resource Manager, as Node's read
-    // did (#14927).
+    // An AWS account's resources and metrics are read from CloudWatch, an Azure connection's
+    // from Resource Manager and Azure Monitor, and a Google Cloud connection's from Cloud
+    // Monitoring, and handed to the metrics ingest, as Node's read did (#14927).
     if let Some(reading) = costs {
-        if let (Some("aws" | "azure"), Ok(clouds), Some(importer)) = (
+        if let (Some("aws" | "azure" | "gcp"), Ok(clouds), Some(importer)) = (
             normalize_cloud_provider(&provider),
             &reading.clouds,
             reading.deps.telemetry_importer.as_ref(),
@@ -515,6 +522,9 @@ pub async fn read_single_cloud_connection(
     let next_pull = next_pull_after_outcome(now, interval_min, &status, failure_kind.as_deref());
 
     if matches!(status.as_str(), "pass" | "warn") {
+        // The project's apps tied to the cloud resources they run as again, as after every read
+        // (#10407). Never fails the read.
+        link_platform_resources_safely(pool, project_id, None).await;
         warnings.truncate(SUMMARY_WARNINGS);
         let summary = json!({
             "status": if status == "warn" { "partial" } else { "success" },
@@ -714,7 +724,28 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    let read = if normalize_cloud_provider(connection.provider) == Some("azure") {
+    // What people added to the reads, beyond the key metrics.
+    let added_metrics = read_cloud_added_metrics(
+        connection
+            .row
+            .try_get::<Option<Value>, _>("addedMetrics")
+            .ok()
+            .flatten()
+            .as_ref(),
+    );
+    let provider = normalize_cloud_provider(connection.provider);
+    let read = if provider == Some("gcp") {
+        read_projects(GcpReadAsk {
+            clouds,
+            settings,
+            state: &state,
+            service_name: &service_name,
+            connection_id: &connection_key,
+            now,
+            budget: &budget,
+        })
+        .await?
+    } else if provider == Some("azure") {
         let known = load_known(pool, connection.project_id, connection.connection_id)
             .await
             .map_err(|error| {
@@ -729,6 +760,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     } else {
@@ -740,10 +772,13 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     };
-    // The resources first, so their metrics land on rows with the cloud's names.
+    // The resources first, so their metrics land on rows with the cloud's names. An Azure read
+    // lists the types it reads metrics of: what the inventory alone keeps is the inventory's.
+    let lists_type = |resource_type: &str| provider != Some("azure") || is_read_type(resource_type);
     let synced = resource_sync::sync(
         pool,
         connection.project_id,
@@ -752,6 +787,7 @@ async fn run_aws_read(
         &read.resources,
         &read.reported,
         &read.completely_listed_accounts,
+        &lists_type,
     )
     .await
     .map_err(|error| store_failure("The connection's resources could not be kept", error))?;
@@ -761,13 +797,24 @@ async fn run_aws_read(
             .await
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
+    // What each resource's newest metrics say of it - its readings and the severity of what its
+    // rules find - once every resource of this read has its row. Never fails the read.
+    readings::write_from_payloads(
+        pool,
+        connection.project_id,
+        connection.connection_id,
+        &read.payloads,
+        now,
+    )
+    .await;
     Ok(AwsRead { read, synced })
 }
 
-/// Reads one AWS or Azure connection (Node's `CloudConnectionPullRunner.run`): an AWS account's
-/// resources and key metrics from CloudWatch, kept and handed to the metrics ingest, or an
-/// Azure connection's resources from Resource Manager; then its costs; and records the outcome
-/// - when it read, what it found, the error, where it got to and when it reads next.
+/// Reads one AWS, Azure or Google Cloud connection (Node's `CloudConnectionPullRunner.run`): an
+/// AWS account's resources and key metrics from CloudWatch, an Azure connection's from
+/// Resource Manager and Azure Monitor, or a Google Cloud connection's from Cloud Monitoring,
+/// kept and handed to the metrics ingest; then its costs; and records the outcome - when it
+/// read, what it found, the error, where it got to and when it reads next.
 async fn read_resources_connection(
     pool: &PgPool,
     reading: &CloudReading,
@@ -793,7 +840,7 @@ async fn read_resources_connection(
     }
     let secrets_text: Option<String> = connection.row.try_get("secretsText").unwrap_or(None);
     let previous_secret = reading.deps.env.previous_encryption_secret();
-    let outcome = match ConnectionSettings::from_row(
+    let settings = ConnectionSettings::from_row(
         connection.project_id,
         connection.connection_id,
         connection.provider,
@@ -801,34 +848,65 @@ async fn read_resources_connection(
         secrets_text.as_deref().unwrap_or(""),
         connection.encryption_secret,
         previous_secret.as_deref(),
-    ) {
-        Ok(settings) => run_aws_read(pool, clouds, importer, connection, &settings, now).await,
-        Err(error) => Err(error),
+    );
+    let outcome = match &settings {
+        Ok(settings) => run_aws_read(pool, clouds, importer, connection, settings, now).await,
+        Err(error) => Err(error.clone()),
     };
-    let AwsRead { read, synced } = match outcome {
-        Ok(read) => read,
-        Err(error) => {
+    let (AwsRead { read, synced }, settings) = match (outcome, settings) {
+        (Ok(read), Ok(settings)) => (read, settings),
+        (Err(error), _) | (Ok(_), Err(error)) => {
             let kind = failure_kind_word(error.kind);
             record_failed_read(pool, connection, &error.message, kind, started, now).await?;
             return Ok(());
         }
     };
 
-    keep_read_accounts(pool, reading, connection, &read, &synced, now).await;
-
     let mut warnings = read.warnings.clone();
     if synced.has_more {
         warnings.push(MORE_RESOURCES_WARNING.to_string());
     }
-    if synced.budget_reached {
+
+    // The inventory, on its own beat: every resource of the accounts, with its tags,
+    // properties, relationships and endpoints. A refused credential fails the read.
+    let mut state = read.next_state.clone();
+    let lane = LaneAsk {
+        pool,
+        clouds,
+        settings: &settings,
+        provider: normalize_cloud_provider(connection.provider).unwrap_or_default(),
+        project_id: connection.project_id,
+        connection_id: connection.connection_id,
+        now,
+        deadline: started + CLOUD_READ_DEADLINE,
+    };
+    let inventory = match run_inventory(&lane, &mut state).await {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            let kind = failure_kind_word(error.kind);
+            record_failed_read(pool, connection, &error.message, kind, started, now).await?;
+            return Ok(());
+        }
+    };
+    warnings.extend(inventory.warnings.iter().cloned());
+    // The project's budget refused new resources: said once, and not a reason to read again
+    // within a minute.
+    if synced.budget_reached
+        || inventory
+            .synced
+            .as_ref()
+            .is_some_and(|listed| listed.budget_reached)
+    {
         warnings.push(resource_budget_warning());
     }
+
+    keep_read_accounts(pool, reading, connection, &read, &synced, &inventory, now).await;
 
     // What the accounts cost, on its own slower beat, once the accounts are known.
     let costs = read_costs(
         reading,
         connection.row,
-        read.next_state.clone(),
+        state,
         connection.connection_id,
         connection.project_id,
         connection.provider,
@@ -854,20 +932,32 @@ async fn read_resources_connection(
         }
     };
 
-    let status = if read.complete && !synced.has_more {
-        "success"
-    } else {
-        "partial"
-    };
+    // The project's apps tied to the cloud resources they run as again (#10407): an App Service
+    // site or slot or a Container App an Azure read listed, an App Runner or ECS service an AWS
+    // one did, is matched, and one it archived - gone from its account, or moved - lets its app
+    // go. Never fails the read: the hourly sweep links again.
+    link_platform_resources_safely(pool, connection.project_id, None).await;
+
+    // What the connection holds after the last sync of this read; one with resources left to
+    // add carries on within a minute.
+    let listed = inventory.synced.as_ref();
+    let held = listed.unwrap_or(&synced);
+    let status =
+        if read.complete && !synced.has_more && !listed.is_some_and(|listed| listed.has_more) {
+            "success"
+        } else {
+            "partial"
+        };
     warnings.truncate(SUMMARY_WARNINGS);
     let summary = json!({
         "status": status,
         "accounts": read.accounts,
-        "resourceCount": synced.resource_count,
-        "resourceTypes": synced.resource_types_json(),
-        "regions": synced.regions_json(),
-        "newResources": synced.new_resources,
-        "archivedResources": synced.archived_resources,
+        "resourceCount": held.resource_count,
+        "resourceTypes": held.resource_types_json(),
+        "regions": held.regions_json(),
+        "newResources": synced.new_resources + listed.map_or(0, |listed| listed.new_resources),
+        "archivedResources": synced.archived_resources
+            + listed.map_or(0, |listed| listed.archived_resources),
         "pointsWritten": read.points_written,
         "changesRecorded": 0,
         "requestCount": read.request_count,
@@ -897,14 +987,17 @@ async fn read_resources_connection(
 }
 
 /// The connection's accounts, kept on every read (`CloudConnectionLanes.keepAccounts`): one row
-/// for each account the read reached, and each one's resources counted again when the read
-/// added or archived any. Never fails the read: what cannot be kept is logged.
+/// for each account the read or the inventory reached, named after what its cloud calls it when
+/// the inventory said, marked listed in full when the inventory listed it to its last page, and
+/// each one's resources counted again when the inventory ran or the read added or archived any.
+/// Never fails the read: what cannot be kept is logged.
 async fn keep_read_accounts(
     pool: &PgPool,
     reading: &CloudReading,
     connection: CloudReadConnection<'_>,
     read: &CloudReadResult,
     synced: &SyncResult,
+    inventory: &InventoryLaneOutcome,
     now: DateTime<Utc>,
 ) {
     let name: String = connection
@@ -921,8 +1014,33 @@ async fn keep_read_accounts(
         provider,
         base_url: &reading.base_url,
     };
-    let kept = keep_accounts(pool, &finder, &read.accounts, &BTreeMap::new(), now).await;
-    if synced.new_resources == 0 && synced.archived_resources == 0 {
+    let names: BTreeMap<String, String> = inventory
+        .accounts
+        .iter()
+        .filter_map(|account| {
+            let name = account.name.as_deref()?;
+            Some((account.account_id.to_lowercase(), name.to_string()))
+        })
+        .collect();
+    let account_ids: Vec<String> = read
+        .accounts
+        .iter()
+        .cloned()
+        .chain(
+            inventory
+                .accounts
+                .iter()
+                .map(|account| account.account_id.clone()),
+        )
+        .collect();
+    let listed_in_full: Vec<String> = inventory
+        .listed_in_full
+        .iter()
+        .map(|account_id| account_id.trim().to_lowercase())
+        .collect();
+    let kept =
+        keep_accounts_listed(pool, &finder, &account_ids, &names, &listed_in_full, now).await;
+    if !inventory.ran && synced.new_resources == 0 && synced.archived_resources == 0 {
         return;
     }
     let rows = match load_account_rows(pool, connection.project_id, provider).await {

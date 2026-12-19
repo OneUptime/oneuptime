@@ -18,8 +18,9 @@ use ou_billing::{
 };
 use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::{
-    ADMIN_INVOICE_NOT_FOUND_MESSAGE, ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE,
-    BILLING_DISABLED_NO_INVOICES_MESSAGE, NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
+    PlanChanged, ProjectBillingHooks, ADMIN_INVOICE_NOT_FOUND_MESSAGE,
+    ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE, BILLING_DISABLED_NO_INVOICES_MESSAGE,
+    NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
 };
 use ou_domain_core::projects::{
     CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE,
@@ -509,6 +510,111 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid project ID.");
+    Ok(())
+}
+
+/// What the Enterprise Edition's billing was told of plan changes: each change, and each
+/// marketplace-billed project's marketplace and new plan.
+#[derive(Default)]
+struct ToldPlanChanges(
+    Mutex<Vec<(String, String, String)>>,
+    Mutex<Vec<PlanChanged>>,
+);
+
+#[async_trait::async_trait]
+impl ProjectBillingHooks for ToldPlanChanges {
+    async fn after_plan_change(&self, change: &PlanChanged) {
+        self.1.lock().push(change.clone());
+    }
+
+    async fn after_marketplace_plan_change(
+        &self,
+        project_id: uuid::Uuid,
+        billing_marketplace: &str,
+        payment_provider_plan_id: &str,
+    ) {
+        self.0.lock().push((
+            project_id.to_string(),
+            billing_marketplace.to_string(),
+            payment_provider_plan_id.to_string(),
+        ));
+    }
+}
+
+/// A project a marketplace bills moves to another plan with no card (Node's
+/// `changeMarketplaceBilledPlan`), and the Enterprise Edition's marketplace billing is told
+/// (`afterMarketplacePlanChange`), so a Vercel resource's plan follows; a project billed by
+/// card tells it nothing. Either change tells the Enterprise Edition's billing what changed,
+/// from which plan to which, so it says so to the people who hear of a plan change.
+#[tokio::test]
+async fn a_marketplace_billed_projects_new_plan_is_told_to_its_marketplace() -> TestResult {
+    let billing = FakeBilling::new(false);
+    let told = Arc::new(ToldPlanChanges::default());
+    let (billing_handle, hooks) = (Arc::clone(&billing), Arc::clone(&told));
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.billing_provider = Some(billing_handle);
+        state.project_billing_hooks = Some(hooks);
+    })?;
+    edit_project(&fx, PROJECT, "Acme on Vercel", |p| {
+        p.billing_marketplace = Some("Vercel".to_string());
+        p.payment_provider_plan_id = Some("price_growth_m".to_string());
+    });
+    let uri = format!("/api/project/{PROJECT}/change-plan");
+
+    fx.put(&uri)
+        .by_owner()
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_m" } }))
+        .send()
+        .await?
+        .assert_ok();
+    let saved = project(&fx, PROJECT).await?;
+    assert_eq!(saved.plan, PlanType::Scale);
+    assert_eq!(
+        saved.payment_provider_plan_id.as_deref(),
+        Some("price_scale_m")
+    );
+    // No card is charged: the marketplace bills the new plan from its next hourly report.
+    assert!(billing.state.lock().changed_plans.is_empty());
+    assert_eq!(
+        *told.0.lock(),
+        vec![(
+            PROJECT.to_string(),
+            "Vercel".to_string(),
+            "price_scale_m".to_string()
+        )]
+    );
+    let project_id = uuid::Uuid::parse_str(PROJECT)?;
+    assert_eq!(
+        *told.1.lock(),
+        vec![PlanChanged {
+            project_id,
+            from_plan_id: Some("price_growth_m".to_string()),
+            to_plan_id: "price_scale_m".to_string(),
+            subscription_ids_pending_cancellation: Vec::new(),
+        }]
+    );
+
+    // A project billed by card changes plan through its card, and tells the marketplaces
+    // nothing.
+    seed_billed_project(&fx);
+    billing.state.lock().has_payment_methods = true;
+    fx.put(&uri)
+        .by_owner()
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_y" } }))
+        .send()
+        .await?
+        .assert_ok();
+    assert_eq!(billing.state.lock().changed_plans.len(), 1);
+    assert_eq!(told.0.lock().len(), 1);
+    assert_eq!(
+        told.1.lock().last(),
+        Some(&PlanChanged {
+            project_id,
+            from_plan_id: Some("price_growth_m".to_string()),
+            to_plan_id: "price_scale_y".to_string(),
+            subscription_ids_pending_cancellation: Vec::new(),
+        })
+    );
     Ok(())
 }
 

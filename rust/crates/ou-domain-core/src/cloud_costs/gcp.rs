@@ -67,7 +67,8 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
-fn encode(value: &str) -> String {
+/// A URL component, as `encodeURIComponent` writes it.
+pub(crate) fn encode(value: &str) -> String {
     utf8_percent_encode(value, COMPONENT).to_string()
 }
 
@@ -248,14 +249,14 @@ pub fn read_export_rows(rows: &[Vec<String>], detailed: bool) -> Vec<CostRecord>
 }
 
 /// The service account key's fields a sign-in needs (`readKey`).
-struct Key {
+pub(crate) struct Key {
     client_email: String,
     private_key: String,
     token_uri: String,
     project_id: String,
 }
 
-fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
+pub(crate) fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
     let raw = settings.secret_text("serviceAccountJson");
     if raw.is_empty() {
         return Err(CloudError::settings(
@@ -306,7 +307,7 @@ fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
 
 /// Signs the service account in, read-only (`GoogleServiceAccountToken`): a token kept until
 /// shortly before it ends.
-async fn sign_in(
+pub(crate) async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     key: &Key,
@@ -411,7 +412,7 @@ fn google_reason(body: &str) -> String {
 
 /// One call of a Google API (`request`): every try a request of the read's budget, asked
 /// again when Google answers with a rate limit or a gateway that did not get through.
-async fn request(
+pub(crate) async fn request(
     clouds: &Clouds,
     token: &str,
     url: &str,
@@ -630,7 +631,7 @@ pub fn organization_projects(state: &Map<String, Value>) -> Vec<(String, String)
 /// `resolveProjects`: the projects a read reads - those the connection names (or the key's
 /// own) - or, for an organization, every active project the service account may see, searched
 /// once a day and kept in the read state.
-async fn resolve_projects(
+pub(crate) async fn resolve_projects(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     key: &Key,

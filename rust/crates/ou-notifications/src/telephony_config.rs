@@ -1004,6 +1004,9 @@ pub fn rollup_category_for_event(event_type: &str) -> &'static str {
         "alerts"
     } else if lower.contains("monitor") {
         "monitors"
+    } else if lower.contains("hunt") {
+        // Before "event": a hunt finds security events.
+        "security-hunts"
     } else if lower.contains("scheduled maintenance") || lower.contains("event") {
         "scheduled-maintenance"
     } else if lower.contains("status page") {
@@ -1023,8 +1026,6 @@ pub fn rollup_category_for_event(event_type: &str) -> &'static str {
         "incoming-calls"
     } else if lower.contains("security case") {
         "security-cases"
-    } else if lower.contains("hunt") {
-        "security-hunts"
     } else if lower.contains("on-call") || lower.contains("roster") || lower.contains("shift") {
         "on-call"
     } else if lower.contains("dashboard")
@@ -1364,6 +1365,32 @@ pub fn build_channel_verification_call(code: &str) -> (String, Vec<TwimlStep>) {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_hunt_s_email_rolls_up_with_hunts_and_never_with_scheduled_maintenance() {
+        // Node's `ROLLUP_CATEGORY_BY_EVENT_TYPE`: a scheduled hunt's find is a Security Hunts
+        // email, though its event names security events.
+        assert_eq!(
+            rollup_category_for_event(
+                "Send notification when a scheduled hunt that names me or my team finds security events"
+            ),
+            "security-hunts"
+        );
+        // Scheduled maintenance's events and security cases' are still filed as Node filed them.
+        for event in [
+            "Send event created notification when I am the owner of the event",
+            "Send event state changed notification when I am the owner of the event",
+            "Send reminder notification when a scheduled maintenance event I own is still not complete",
+        ] {
+            assert_eq!(rollup_category_for_event(event), "scheduled-maintenance", "{event}");
+        }
+        assert_eq!(
+            rollup_category_for_event(
+                "Send notification when a security case is assigned to me or to a team I am on"
+            ),
+            "security-cases"
+        );
+    }
 
     #[test]
     fn high_risk_phone_numbers_match_node_list() {

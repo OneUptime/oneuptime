@@ -3,9 +3,10 @@
  * SAYS ON ITS HEARTBEAT.
  *
  * A global Runner runs every project's JavaScript steps, each in a process of
- * its own (packages/Runner/Utils/JavaScriptSandbox). Two things keep code
- * that got out of a step's isolate from the Runner and from every other
- * project, and each depends on the container the Runner runs in:
+ * its own (rust/crates/ou-runbook/src/js_step_sandbox.rs and
+ * rust/crates/ou-js-step-sandbox). Two things keep code that got out of a
+ * step's interpreter from the Runner and from every other project, and each
+ * depends on the container the Runner runs in:
  *
  *   - a user of its own for the step's process: the image's launcher switches
  *     to one, where the container lets it (not with no-new-privileges,
@@ -40,7 +41,10 @@ export enum GlobalRunnerStepUser {
 export enum GlobalRunnerStepUserReason {
   // The container forbids switching users.
   NoPrivilege = "no-privilege",
-  // The Runner runs as a user outside its image's node group.
+  /*
+   * The Runner runs as a user outside its image's group (nonroot), the
+   * launcher's group. The value is the name it had when that group was node.
+   */
   NotInNodeGroup = "not-in-node-group",
   // No launcher: a Runner run from its sources, not its image.
   NotInstalled = "not-installed",

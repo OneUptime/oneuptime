@@ -7,8 +7,11 @@
 //! Writes full record evidence (`createdStateLog`, `monitorSummary`,
 //! `evaluationDetails`, `telemetryQuery`, `seriesLabels`,
 //! `rolledUpSeriesFingerprints`, and `stateChangeLog` on state timelines),
-//! links affected resources (from both monitor bindings and per-series labels),
-//! and merges owning users/teams from linked `NetworkDevice` records.
+//! links each record to what it is about (`SeriesResourceLinker`,
+//! `MonitorResourceContext`: what its series' labels name, what the monitor's
+//! configuration names, what it was linked to by hand and the network devices it
+//! reports on - [`ou_workers::monitor_resources`], which Setup Health reads too),
+//! and merges the owners of the network device its step watches.
 
 use crate::criteria::stored_id;
 use crate::evidence_redaction::to_stored_check;
@@ -24,12 +27,18 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_domain_core::openstack_notice_writer::{prepare_for_incident, IncidentOnAPart};
+use ou_workers::monitor_resources::{
+    configured_resources, device_id_for_monitor, linked_resources, series_resources,
+    ResolvedResources, ResourceKind,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 /// How many open records Node reads of a monitor (`LIMIT_PER_PROJECT`).
@@ -475,6 +484,88 @@ pub struct Opening<'a> {
     pub root_cause: &'a str,
     /// The check, as its templates read it.
     pub check: &'a Value,
+    /// What every record of the evaluation is about beyond its series, read once for all.
+    pub resources: &'a MonitorRecordResources<'a>,
+}
+
+/// What the incidents and alerts one evaluation of a monitor opens are about beyond their
+/// series (`MonitorRecordResources`, `MonitorResourceContextUtil.forEvaluation`): the resources
+/// its configuration names, those it was linked to by hand and the network devices it reports
+/// on, and who owns the network device its step watches. Each is read the first time a record
+/// is really created, and once for every incident and alert of the evaluation (#8118): an
+/// evaluation that opens nothing reads none of it.
+#[derive(Debug, Default)]
+pub struct MonitorRecordResources<'a> {
+    /// The monitor's steps, as the evaluation read them.
+    monitor_steps: Option<&'a Value>,
+    configured: OnceCell<ResolvedResources>,
+    linked: OnceCell<ResolvedResources>,
+    device_owners: OnceCell<(Vec<Uuid>, Vec<Uuid>)>,
+}
+
+impl<'a> MonitorRecordResources<'a> {
+    /// The record resources of one evaluation of a monitor with these steps.
+    pub fn for_evaluation(monitor_steps: Option<&'a Value>) -> Self {
+        Self {
+            monitor_steps,
+            ..Self::default()
+        }
+    }
+
+    /// The monitor's steps, as the evaluation read them.
+    pub fn monitor_steps(&self) -> Option<&'a Value> {
+        self.monitor_steps
+    }
+
+    /// What the monitor's configuration names (`getResourceContext`).
+    async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
+        self.configured
+            .get_or_init(|| async {
+                configured_resources(
+                    pool,
+                    opening.project_id,
+                    &opening.monitor_id.to_string(),
+                    &opening.monitor.monitor_type,
+                    self.monitor_steps,
+                )
+                .await
+            })
+            .await
+    }
+
+    /// What the monitor was linked to by hand, and the network devices it reports on
+    /// (`getLinkedResources`).
+    async fn linked(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
+        self.linked
+            .get_or_init(|| async {
+                linked_resources(pool, opening.project_id, &opening.monitor_id.to_string()).await
+            })
+            .await
+    }
+
+    /// Who owns the network device the monitor's step watches (`readNetworkDeviceOwners`,
+    /// `getDeviceOwnersForMonitor`): the step the check was made for, else the first that
+    /// watches one. Its users and teams, merged into each record's owners.
+    async fn device_owners(
+        &self,
+        records: &MonitorRecords,
+        opening: &Opening<'_>,
+    ) -> &(Vec<Uuid>, Vec<Uuid>) {
+        self.device_owners
+            .get_or_init(|| async {
+                let step_id = stored_id(opening.check.get("monitorStepId")).unwrap_or_default();
+                let device = device_id_for_monitor(self.monitor_steps, &step_id);
+                match Uuid::parse_str(device.trim()) {
+                    Ok(device) => {
+                        records
+                            .resolve_network_device_owners(opening.project_id, &[device])
+                            .await
+                    }
+                    Err(_) => (Vec::new(), Vec::new()),
+                }
+            })
+            .await
+    }
 }
 
 impl Opening<'_> {
@@ -520,6 +611,7 @@ fn misc_data_props(
     template: &Map<String, Value>,
     extra_owner_user_ids: &[Uuid],
     extra_owner_team_ids: &[Uuid],
+    open_stack_notices: Option<Value>,
 ) -> Map<String, Value> {
     let mut misc = Map::new();
     let users = merge_owner_ids(owner_ids(template, "ownerUserIds"), extra_owner_user_ids);
@@ -544,7 +636,7 @@ fn misc_data_props(
                 Some(json!({"userId": user, "roleId": role}))
             })
             .collect();
-        if !member_roles.is_empty() {
+        if !member_roles.is_empty() || open_stack_notices.is_some() {
             let mut additions = Map::new();
             if let Some(name) = opening
                 .monitor
@@ -554,7 +646,13 @@ fn misc_data_props(
             {
                 additions.insert("monitorName".to_string(), json!(name));
             }
-            additions.insert("memberRoles".to_string(), Value::Array(member_roles));
+            if !member_roles.is_empty() {
+                additions.insert("memberRoles".to_string(), Value::Array(member_roles));
+            }
+            // Who is to be told of an incident on an OpenStack part (`openStackNotices`).
+            if let Some(notices) = open_stack_notices {
+                additions.insert("openStackNotices".to_string(), notices);
+            }
             misc.insert(
                 "monitorCreateAdditions".to_string(),
                 Value::Object(additions),
@@ -1317,23 +1415,16 @@ impl MonitorRecords {
             }
         }
 
-        // Link affected infrastructure/service/network resources from both the monitor
-        // and the breaching series labels (`SeriesResourceLinker`, `#14433`), and
-        // inherit owners from linked `NetworkDevice` records.
-        let linked = self
-            .resolve_linked_resources(project_id, monitor_id, series_labels)
-            .await;
-        for (relation_prop, ids) in &linked.by_relation {
-            if !ids.is_empty() {
-                data.insert(relation_prop.clone(), json!(ids));
-            }
+        // What the record is about (`SeriesResourceLinker`, `MonitorResourceContext`): what its
+        // series' labels name, what the monitor's configuration names and what it was linked
+        // to by hand, merged, each once; and the owners of the network device its step watches,
+        // beside the template's own.
+        let about = self.resources_of(opening, series_labels).await;
+        for (resource_kind, ids) in about.non_empty() {
+            data.insert(resource_kind.relation().to_string(), json!(ids));
         }
-        let (extra_owner_users, extra_owner_teams) = if linked.network_device_ids.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            self.resolve_network_device_owners(project_id, &linked.network_device_ids)
-                .await
-        };
+        let (extra_owner_users, extra_owner_teams) =
+            opening.resources.device_owners(self, opening).await.clone();
 
         for (key, relation, table_name, model) in [
             (
@@ -1364,12 +1455,36 @@ impl MonitorRecords {
         if let Some(notes) = notes {
             data.insert("remediationNotes".to_string(), json!(notes.text));
         }
+        // Whoever asked to hear about a project this reaches, once they have seen who that tells
+        // (`OpenStackProjectNotices.prepareForIncident`): decided now, written down by the
+        // incident's first steps.
+        let open_stack_notices = if kind == RecordKind::Incident {
+            prepare_for_incident(
+                &self.service,
+                &self.pool,
+                &IncidentOnAPart {
+                    project_id,
+                    cloud_id: about
+                        .ids(ResourceKind::OpenStackCloud)
+                        .first()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    is_private: template.get("isPrivate") == Some(&Value::Bool(true)),
+                    series_labels,
+                    monitor_steps: opening.resources.monitor_steps(),
+                    now: Utc::now(),
+                },
+            )
+            .await
+        } else {
+            None
+        };
         let misc = misc_data_props(
             kind,
             opening,
             template,
             &extra_owner_users,
             &extra_owner_teams,
+            open_stack_notices,
         );
         let created = self.create(kind.table(), data, misc).await?;
         let id = created
@@ -1537,359 +1652,42 @@ impl MonitorRecords {
         Ok(())
     }
 
-    /// Resolves affected infrastructure, service, and network device resource IDs
-    /// from both the monitor's own bindings AND per-series labels (`SeriesResourceLinker`).
-    /// Best-effort: database lookup failures are logged and never fail record creation.
-    async fn resolve_linked_resources(
+    /// What a record is about besides its monitor: what its series' labels name
+    /// (`linkSeriesResourcesToModel`, a name byte for byte), then what the monitor's
+    /// configuration names and what it was linked to by hand (`attachResolvedResources`, read
+    /// once for the evaluation), each merged, never overwritten. Best effort: a read that fails
+    /// links nothing from it and never fails the record's create.
+    async fn resources_of(
         &self,
-        project_id: Uuid,
-        monitor_id: Uuid,
+        opening: &Opening<'_>,
         series_labels: Option<&Map<String, Value>>,
-    ) -> LinkedResources {
-        let mut sets: HashMap<&'static str, HashSet<Uuid>> = HashMap::new();
-
-        // 1. Monitor-level join tables (bare join tables).
-        const MONITOR_JOIN_TABLES: &[(&str, &str, &str)] = &[
-            ("hosts", "MonitorHost", "hostId"),
-            ("dockerHosts", "MonitorDockerHost", "dockerHostId"),
-            ("podmanHosts", "MonitorPodmanHost", "podmanHostId"),
-            (
-                "kubernetesClusters",
-                "MonitorKubernetesCluster",
-                "kubernetesClusterId",
-            ),
-            ("services", "MonitorService", "serviceId"),
-            (
-                "proxmoxClusters",
-                "MonitorProxmoxCluster",
-                "proxmoxClusterId",
-            ),
-            (
-                "openStackClouds",
-                "MonitorOpenStackCloud",
-                "openStackCloudId",
-            ),
-            ("vmwareVCenters", "MonitorVMwareVCenter", "vmwareVCenterId"),
-            ("xcpNgPools", "MonitorXcpNgPool", "xcpNgPoolId"),
-            ("cephClusters", "MonitorCephCluster", "cephClusterId"),
-            (
-                "dockerSwarmClusters",
-                "MonitorDockerSwarmCluster",
-                "dockerSwarmClusterId",
-            ),
-            ("iotFleets", "MonitorIoTFleet", "iotFleetId"),
-            (
-                "databaseServers",
-                "MonitorDatabaseServer",
-                "databaseServerId",
-            ),
-            ("storageArrays", "MonitorStorageArray", "storageArrayId"),
-            ("cloudResources", "MonitorCloudResource", "cloudResourceId"),
-        ];
-
-        for &(prop, join_table, fk_col) in MONITOR_JOIN_TABLES {
-            match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "{fk_col}" FROM "{join_table}" WHERE "monitorId" = $1"#
-            )))
-            .bind(monitor_id)
-            .fetch_all(&self.pool)
+    ) -> ResolvedResources {
+        let mut about = ResolvedResources::default();
+        if let Some(labels) = series_labels.filter(|labels| !labels.is_empty()) {
+            match series_resources(
+                &self.pool,
+                opening.project_id,
+                labels,
+                &opening.monitor.monitor_type,
+            )
             .await
             {
-                Ok(ids) if !ids.is_empty() => {
-                    sets.entry(prop).or_default().extend(ids);
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::debug!(
-                        monitor_id = %monitor_id,
-                        table = join_table,
-                        error = %err,
-                        "could not read monitor resource join links"
-                    );
-                }
+                Ok(of_series) => about.merge_all(&of_series),
+                Err(error) => tracing::warn!(
+                    monitor_id = %opening.monitor_id,
+                    error = %error,
+                    "could not read the resources a series' labels name; its record is linked to the monitor's"
+                ),
             }
         }
-
-        // NetworkDevice links on Monitor (direct FK columns + MonitorNetworkDevice model table).
-        match sqlx::query(
-            r#"SELECT "networkDeviceId", "autoProvisionedNetworkDeviceId"
-               FROM "Monitor"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(monitor_id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        {
-            Ok(Some(row)) => {
-                if let Ok(Some(id)) = row.try_get::<Option<Uuid>, _>("networkDeviceId") {
-                    sets.entry("networkDevices").or_default().insert(id);
-                }
-                if let Ok(Some(id)) =
-                    row.try_get::<Option<Uuid>, _>("autoProvisionedNetworkDeviceId")
-                {
-                    sets.entry("networkDevices").or_default().insert(id);
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::debug!(monitor_id = %monitor_id, error = %err, "could not read Monitor.networkDeviceId");
-            }
-        }
-        match sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT "networkDeviceId" FROM "MonitorNetworkDevice"
-               WHERE "monitorId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(monitor_id)
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        {
-            Ok(ids) if !ids.is_empty() => {
-                sets.entry("networkDevices").or_default().extend(ids);
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::debug!(monitor_id = %monitor_id, error = %err, "could not read MonitorNetworkDevice links");
-            }
-        }
-
-        // 2. Per-series label links (`SeriesResourceLabels` key mappings).
-        if let Some(labels) = series_labels.filter(|l| !l.is_empty()) {
-            const SERIES_RESOURCE_SPECS: &[SeriesResourceSpec] = &[
-                SeriesResourceSpec {
-                    relation_prop: "hosts",
-                    table: "Host",
-                    id_keys: &["resource.oneuptime.host.id", "oneuptime.host.id"],
-                    name_col: Some("hostIdentifier"),
-                    name_keys: &[
-                        "resource.oneuptime.host.name",
-                        "oneuptime.host.name",
-                        "resource.host.name",
-                        "host.name",
-                    ],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "dockerHosts",
-                    table: "DockerHost",
-                    id_keys: &[
-                        "resource.oneuptime.docker.host.id",
-                        "oneuptime.docker.host.id",
-                    ],
-                    name_col: Some("hostIdentifier"),
-                    name_keys: &[
-                        "resource.oneuptime.docker.host.name",
-                        "oneuptime.docker.host.name",
-                    ],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "podmanHosts",
-                    table: "PodmanHost",
-                    id_keys: &[
-                        "resource.oneuptime.podman.host.id",
-                        "oneuptime.podman.host.id",
-                    ],
-                    name_col: Some("hostIdentifier"),
-                    name_keys: &[
-                        "resource.oneuptime.podman.host.name",
-                        "oneuptime.podman.host.name",
-                    ],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "kubernetesClusters",
-                    table: "KubernetesCluster",
-                    id_keys: &[
-                        "resource.oneuptime.kubernetes.cluster.id",
-                        "oneuptime.kubernetes.cluster.id",
-                    ],
-                    name_col: Some("clusterIdentifier"),
-                    name_keys: &[
-                        "resource.oneuptime.kubernetes.cluster.name",
-                        "oneuptime.kubernetes.cluster.name",
-                        "resource.k8s.cluster.name",
-                        "k8s.cluster.name",
-                    ],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "services",
-                    table: "Service",
-                    id_keys: &["resource.oneuptime.service.id", "oneuptime.service.id"],
-                    name_col: Some("name"),
-                    name_keys: &[
-                        "resource.oneuptime.service.name",
-                        "oneuptime.service.name",
-                        "resource.service.name",
-                        "service.name",
-                    ],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "proxmoxClusters",
-                    table: "ProxmoxCluster",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &["resource.proxmox.cluster.name", "proxmox.cluster.name"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "openStackClouds",
-                    table: "OpenStackCloud",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &["resource.openstack.cloud.name", "openstack.cloud.name"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "vmwareVCenters",
-                    table: "VMwareVCenter",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &["resource.vmware.vcenter.name", "vmware.vcenter.name"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "xcpNgPools",
-                    table: "XcpNgPool",
-                    id_keys: &[],
-                    name_col: Some("poolIdentifier"),
-                    name_keys: &["resource.xcp_ng.pool.id", "xcp_ng.pool.id"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "cephClusters",
-                    table: "CephCluster",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &["resource.ceph.cluster.name", "ceph.cluster.name"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "dockerSwarmClusters",
-                    table: "DockerSwarmCluster",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &[
-                        "resource.docker.swarm.cluster.name",
-                        "docker.swarm.cluster.name",
-                    ],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "iotFleets",
-                    table: "IoTFleet",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &["resource.iot.fleet.name", "iot.fleet.name"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "databaseServers",
-                    table: "DatabaseServer",
-                    id_keys: &[
-                        "resource.oneuptime.database.server.id",
-                        "oneuptime.database.server.id",
-                    ],
-                    name_col: None,
-                    name_keys: &[],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "storageArrays",
-                    table: "StorageArray",
-                    id_keys: &[],
-                    name_col: Some("name"),
-                    name_keys: &["resource.storage.array.name", "storage.array.name"],
-                },
-                SeriesResourceSpec {
-                    relation_prop: "networkDevices",
-                    table: "NetworkDevice",
-                    id_keys: &[
-                        "resource.oneuptime.network.device.id",
-                        "oneuptime.network.device.id",
-                    ],
-                    name_col: Some("name"),
-                    name_keys: &[
-                        "resource.oneuptime.network.device.name",
-                        "oneuptime.network.device.name",
-                    ],
-                },
-            ];
-
-            for spec in SERIES_RESOURCE_SPECS {
-                let id_candidates: Vec<Uuid> = extract_label_strings(labels, spec.id_keys)
-                    .into_iter()
-                    .filter_map(|s| Uuid::parse_str(&s).ok())
-                    .collect();
-                let name_candidates = extract_label_strings(labels, spec.name_keys);
-                if id_candidates.is_empty() && name_candidates.is_empty() {
-                    continue;
-                }
-                if !id_candidates.is_empty() {
-                    match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                        r#"SELECT "_id" FROM "{table}"
-                           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-                        table = spec.table,
-                    )))
-                    .bind(project_id)
-                    .bind(&id_candidates)
-                    .fetch_all(&self.pool)
-                    .await
-                    {
-                        Ok(ids) if !ids.is_empty() => {
-                            sets.entry(spec.relation_prop).or_default().extend(ids);
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::debug!(
-                                table = spec.table,
-                                error = %err,
-                                "could not resolve series resource by id"
-                            );
-                        }
-                    }
-                }
-                if let (Some(name_col), false) = (spec.name_col, name_candidates.is_empty()) {
-                    match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                        r#"SELECT "_id" FROM "{table}"
-                           WHERE "projectId" = $1 AND "{name_col}" = ANY($2) AND "deletedAt" IS NULL"#,
-                        table = spec.table,
-                    )))
-                    .bind(project_id)
-                    .bind(&name_candidates)
-                    .fetch_all(&self.pool)
-                    .await
-                    {
-                        Ok(ids) if !ids.is_empty() => {
-                            sets.entry(spec.relation_prop).or_default().extend(ids);
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::debug!(
-                                table = spec.table,
-                                error = %err,
-                                "could not resolve series resource by identifier"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut network_device_ids: Vec<Uuid> = sets
-            .get("networkDevices")
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default();
-        network_device_ids.sort();
-
-        let by_relation: Vec<(String, Vec<Uuid>)> = sets
-            .into_iter()
-            .filter(|(_, ids)| !ids.is_empty())
-            .map(|(k, ids)| {
-                let mut sorted: Vec<Uuid> = ids.into_iter().collect();
-                sorted.sort();
-                (k.to_string(), sorted)
-            })
-            .collect();
-
-        LinkedResources {
-            by_relation,
-            network_device_ids,
-        }
+        about.merge_all(opening.resources.configured(&self.pool, opening).await);
+        about.merge_all(opening.resources.linked(&self.pool, opening).await);
+        about
     }
 
-    /// Reads user & team owners of linked `NetworkDevice` rows so monitor-opened
-    /// incidents/alerts notify and assign device owners automatically (`#14433`).
+    /// The users and teams who own these network devices in the project
+    /// (`getOwnerUserIdsForDevice`, `getOwnerTeamIdsForDevice`), so the incidents and alerts
+    /// of the monitor watching one are owned by them too (`#14433`).
     async fn resolve_network_device_owners(
         &self,
         project_id: Uuid,
@@ -2370,48 +2168,6 @@ fn inject_flat_map_into_storage_map(map: &mut Json, ctx: &Map<String, Value>) {
     for (k, v) in ctx {
         upsert_json_object_entry(entries, k.clone(), Json::from(v));
     }
-}
-
-struct LinkedResources {
-    by_relation: Vec<(String, Vec<Uuid>)>,
-    network_device_ids: Vec<Uuid>,
-}
-
-struct SeriesResourceSpec {
-    relation_prop: &'static str,
-    table: &'static str,
-    id_keys: &'static [&'static str],
-    name_col: Option<&'static str>,
-    name_keys: &'static [&'static str],
-}
-
-fn extract_label_strings(labels: &Map<String, Value>, keys: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for key in keys {
-        let Some(val) = labels.get(*key) else {
-            continue;
-        };
-        match val {
-            Value::String(s) => {
-                let trimmed = s.trim();
-                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-                    out.push(trimmed.to_string());
-                }
-            }
-            Value::Array(arr) => {
-                for item in arr {
-                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        if seen.insert(s.to_string()) {
-                            out.push(s.to_string());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 fn merge_owner_ids(mut existing: Vec<Value>, extra: &[Uuid]) -> Vec<Value> {

@@ -64,11 +64,11 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
-/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
-/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
-/// (#15108). A release build's are a fraction of theirs.
-const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// The stack these tests run on: a server worker's (tokio's default, 2 MiB). Their creates run
+/// hooks that create more inside them, and every such create's futures must fit the stack a
+/// worker has, or a server would overflow it where these tests do (#15108). In an unoptimized
+/// build the deepest of them needed under 1.5 MiB on 2026-12-19.
+const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
 fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult

@@ -360,33 +360,23 @@ const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
 /// before it could run them. None is listed; a call of one is answered with an error the agent
 /// can read - never a success, as nothing is done (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Data Observability (WorkflowTools)
-    "get_data_table_freshness",
+    // Data Observability (WorkflowTools): its route is not served yet (#14516).
     "get_data_table_lineage",
-    // Setup (SetupTools)
-    "set_up_website_monitoring",
-    "set_up_monitor",
-    "set_up_service_monitor",
-    "set_up_slo",
+    // Setup (SetupTools): their actions are not ported to this server yet.
     "apply_setup_health_fix",
     "set_up_paging",
     "add_to_on_call_policy",
     "invite_people",
-    "publish_status_page",
     "set_how_to_reach_me",
     "add_monitors_to_status_page",
     "who_is_told",
     // Closed loop (ClosedLoopTools)
     "get_pull_request_production_verdict",
-    // Waits on its run route holding what Node checked before a run: #14675.
-    "trigger_workflow",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
-    "query_feature_flag_impact",
     "find_code_for_exception",
     "search_code",
     "read_code_file",
-    "get_change_details",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",
@@ -486,7 +476,10 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         }
         "monitors" => {
             table.starts_with("Monitor")
-                || matches!(name, "set_up_website_monitoring" | "set_up_service_monitor")
+                || matches!(
+                    name,
+                    "set_up_website_monitoring" | "set_up_monitor" | "set_up_service_monitor"
+                )
         }
         "telemetry" => {
             matches!(
@@ -501,7 +494,10 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                     | "ServiceLevelObjective"
                     | "TelemetryException"
                     | "Host"
-            ) || matches!(name, "record_deployment" | "list_ai_insights")
+            ) || matches!(
+                name,
+                "record_deployment" | "list_ai_insights" | "set_up_service_monitor"
+            )
         }
         "on-call" => {
             table.starts_with("OnCallDuty")
@@ -520,7 +516,9 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || name.starts_with("get_public_status_page_")
                 || matches!(name, "publish_status_page" | "add_monitors_to_status_page")
         }
-        "slos" => table.contains("ServiceLevelObjective") || table == "Service",
+        "slos" => {
+            table.contains("ServiceLevelObjective") || table == "Service" || name == "set_up_slo"
+        }
         "workflows" => {
             table.starts_with("Workflow")
                 || table.starts_with("Runbook")
@@ -543,6 +541,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DataPipeline")
                 || table.starts_with("DataProduct")
                 || table.starts_with("DataCheck")
+                || name == "get_data_table_freshness"
         }
         "cloud-costs" => {
             table.starts_with("CloudCost")
@@ -554,7 +553,9 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
             name,
             "get_setup_health"
                 | "set_up_website_monitoring"
+                | "set_up_monitor"
                 | "set_up_service_monitor"
+                | "set_up_slo"
                 | "set_up_paging"
                 | "add_to_on_call_policy"
                 | "set_how_to_reach_me"
@@ -1526,6 +1527,8 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .into_iter()
     .chain(crate::workflow_tools::workflow_tool_descriptors())
     .chain(crate::setup_health_tool::setup_health_tool_descriptors())
+    .chain(crate::data_table_tools::data_table_tool_descriptors())
+    .chain(crate::setup_tools::setup_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
     .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
     .chain(crate::toolbox::descriptors())

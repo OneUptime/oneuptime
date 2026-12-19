@@ -9,11 +9,21 @@
 //! to the issue's canonical fingerprint.
 
 use crate::exception::OccurrenceFingerprints;
+use crate::exception_held::{HeldExceptionOccurrences, HeldOccurrence, HELD_OCCURRENCE_RETRY_MS};
+use crate::exception_split_heal::{
+    heal, known_key, read_known_groups, split_by_failed_lookup_of, ExceptionSplitByFailedLookup,
+    ExceptionSplitHealOutcome, FingerprintCandidate, KnownGroup,
+};
+use crate::oldest_key_map::OldestKeyMap;
 use crate::otlp_codec::ExceptionItemV3;
 use crate::service_resolution::SERVICE_ENTITY_TYPE;
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use parking_lot::Mutex;
 use sqlx::{PgPool, QueryBuilder};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Maximum rows upserted in one PostgreSQL `VALUES` batch (`TELEMETRY_EXCEPTION_UPSERT_BATCH_SIZE`).
@@ -94,9 +104,10 @@ pub struct GroupResolutionCandidate {
     pub primary_entity_id: String,
     /// Computed fingerprint candidates and rekeys.
     pub fingerprints: OccurrenceFingerprints,
-    /// Optional stored-text-only fingerprints (e.g. from log scrubbing) that should be
-    /// tried first and recorded in `splitFromTelemetryExceptionId` if an un-scrubbed group
-    /// also exists.
+    /// The fingerprints of the text the scrub rules left alone (Node's
+    /// `fingerprintsOfStoredText`), among its candidates: an exception found under one while one
+    /// also exists under what it arrived as is recorded as split from it
+    /// (`splitFromTelemetryExceptionId`, #10618).
     pub stored_only_fingerprints: Vec<String>,
 }
 
@@ -107,13 +118,6 @@ pub struct ExceptionBatchUpsertReport {
     pub upserted_groups: usize,
     /// Resolved exceptions that reopened as regressions and received activity rows.
     pub regressed_exceptions: usize,
-}
-
-#[derive(Debug, Clone)]
-struct ExistingGroupInfo {
-    moved_to: Option<String>,
-    created_at: DateTime<Utc>,
-    merged_into: Option<String>,
 }
 
 /// The lookup of which fingerprints an occurrence tries an exception exists under, one
@@ -154,218 +158,597 @@ WHERE s."projectId" = $1::uuid
   AND u."_id" <> s."_id"
 "#;
 
+/// When the lookup fails, it is read again after each of these pauses, in milliseconds - but
+/// not once the pause would end [`GROUP_FINGERPRINT_LOOKUP_RETRY_BUDGET_MS`] after the first
+/// try, so a read that ran out the statement timeout is not tried again, and the batch goes on
+/// without it (Node's `GROUP_FINGERPRINT_LOOKUP_RETRY_DELAYS_MS`, #11027).
+pub const GROUP_FINGERPRINT_LOOKUP_RETRY_DELAYS_MS: [u64; 2] = [200, 1000];
+
+/// How long after its first try a failed lookup may still be tried again, in milliseconds
+/// (`GROUP_FINGERPRINT_LOOKUP_RETRY_BUDGET_MS`).
+pub const GROUP_FINGERPRINT_LOOKUP_RETRY_BUDGET_MS: u64 = 5000;
+
+/// How long what this process read of a fingerprint answers for it without reading it again,
+/// in milliseconds (`EXISTING_GROUP_CACHE_TTL_MS`): the same few exceptions make most of every
+/// batch, and an exception never stops existing under its fingerprint. Kept beyond it, for an
+/// occurrence whose read fails ([`GroupResolution`]).
+pub const EXISTING_GROUP_CACHE_TTL_MS: i64 = 10 * 60 * 1000;
+
+/// The most fingerprints remembered (`EXISTING_GROUP_CACHE_MAX_ENTRIES`).
+pub const EXISTING_GROUP_CACHE_MAX_ENTRIES: usize = 100_000;
+
+/// How long a decision about a duplicate a failed lookup made stands, in milliseconds
+/// (`SPLIT_HEAL_DECISION_TTL_MS`): merged, or left as it is for a reason that holds. A merge
+/// that failed is tried again after [`EXISTING_GROUP_CACHE_TTL_MS`].
+const SPLIT_HEAL_DECISION_TTL_MS: i64 = 60 * 60 * 1000;
+
+/// The most such decisions remembered (`MAX_SPLIT_HEAL_DECISIONS`).
+const MAX_SPLIT_HEAL_DECISIONS: usize = 10_000;
+
+/// Reads which of a project's fingerprints an exception exists under
+/// ([`GROUP_FINGERPRINT_LOOKUP_SQL`]), the one read a batch makes of its project's exceptions,
+/// and waits before it is tried again.
+#[async_trait]
+pub trait KnownGroupReader: Send + Sync + std::fmt::Debug {
+    /// What is known of each fingerprint an exception exists under; one no exception exists
+    /// under is not in the map.
+    async fn read(
+        &self,
+        project_id: &str,
+        fingerprints: &[String],
+    ) -> Result<HashMap<String, KnownGroup>, sqlx::Error>;
+
+    /// Waits `delay` before the read is tried again (Node's `pauseBeforeLookupRetry`).
+    async fn pause_before_retry(&self, delay: Duration) {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// The read of PostgreSQL's `"TelemetryException"` ([`read_known_groups`]).
+#[derive(Debug, Clone)]
+pub struct PgKnownGroupReader {
+    pool: PgPool,
+}
+
+impl PgKnownGroupReader {
+    /// Reads `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl KnownGroupReader for PgKnownGroupReader {
+    async fn read(
+        &self,
+        project_id: &str,
+        fingerprints: &[String],
+    ) -> Result<HashMap<String, KnownGroup>, sqlx::Error> {
+        read_known_groups(&self.pool, project_id, fingerprints).await
+    }
+}
+
+/// How a batch's occurrences find their exceptions: the read of which exist, and the database
+/// their exceptions are in.
+#[derive(Debug, Clone)]
+pub struct ExceptionGroupLookup {
+    reader: Arc<dyn KnownGroupReader>,
+    pool: PgPool,
+}
+
+impl ExceptionGroupLookup {
+    /// Read and written on `pool`.
+    pub fn of_pool(pool: &PgPool) -> Self {
+        Self {
+            reader: Arc::new(PgKnownGroupReader::new(pool.clone())),
+            pool: pool.clone(),
+        }
+    }
+
+    /// Read with `reader`, written on `pool`.
+    pub fn with_reader(reader: Arc<dyn KnownGroupReader>, pool: &PgPool) -> Self {
+        Self {
+            reader,
+            pool: pool.clone(),
+        }
+    }
+}
+
+/// What this process read of a fingerprint, and when.
+#[derive(Debug, Clone)]
+struct CachedGroup {
+    group: KnownGroup,
+    at_ms: i64,
+}
+
+/// What this process knows of its projects' exceptions (Node's `existingGroupCache` and
+/// `splitHealDecisions`).
+#[derive(Debug, Default)]
+struct GroupResolutionState {
+    existing: OldestKeyMap<CachedGroup>,
+    split_heal_decisions: HashMap<String, (i64, bool)>,
+}
+
+impl GroupResolutionState {
+    /// Lets the oldest `count` fingerprints go.
+    fn evict_oldest(&mut self, count: usize) {
+        for _ in 0..count {
+            if self.existing.pop_oldest().is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Remembers what is known of a fingerprint, within the cap (Node's `rememberGroup`).
+    fn remember(&mut self, key: String, group: KnownGroup, at_ms: i64) {
+        if self.existing.len() >= EXISTING_GROUP_CACHE_MAX_ENTRIES
+            && !self.existing.contains_key(&key)
+        {
+            self.evict_oldest((EXISTING_GROUP_CACHE_MAX_ENTRIES / 10).max(1));
+        }
+        self.existing.insert(key, CachedGroup { group, at_ms });
+    }
+
+    /// Makes room for `incoming` fingerprints read at once.
+    fn make_room_for(&mut self, incoming: usize) {
+        let total = self.existing.len() + incoming;
+        if total > EXISTING_GROUP_CACHE_MAX_ENTRIES {
+            let overflow = total - EXISTING_GROUP_CACHE_MAX_ENTRIES;
+            self.evict_oldest(overflow.max(EXISTING_GROUP_CACHE_MAX_ENTRIES / 10));
+        }
+    }
+}
+
+fn group_resolution_state() -> &'static Mutex<GroupResolutionState> {
+    static STATE: OnceLock<Mutex<GroupResolutionState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(GroupResolutionState::default()))
+}
+
+/// The occurrences this process holds while their exceptions cannot be read.
+fn held() -> &'static Mutex<HeldExceptionOccurrences<ExceptionGroupLookup>> {
+    static HELD: OnceLock<Mutex<HeldExceptionOccurrences<ExceptionGroupLookup>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HeldExceptionOccurrences::default()))
+}
+
+/// How many occurrences of a project's exceptions this process holds while they cannot be read
+/// (#11027).
+pub fn held_occurrence_count(project_id: &str) -> i64 {
+    held().lock().count_of_project(project_id)
+}
+
+/// What became of an occurrence's fingerprints (Node's `ResolvedGroups`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupResolution {
+    /// The fingerprint of the exception it belongs to: found, where it moved, or made for it
+    /// now.
+    Chosen(String),
+    /// Its exception is not known: its project's exceptions could not be read, and nothing
+    /// this process knew settles it. Nothing is made for it.
+    Unknown,
+}
+
+/// The fingerprints tried for a candidate, in order (Node's `fingerprintsToTry`): its
+/// candidates - for an exception found in a log those of the text the scrub rules left first,
+/// in their own places ([`crate::exception::compute_log_occurrence_fingerprints`]). A stored-text
+/// fingerprint its candidates lack is tried before them.
+fn fingerprints_to_try(candidate: &GroupResolutionCandidate) -> Vec<String> {
+    let candidates = &candidate.fingerprints.candidates;
+    let mut tried: Vec<String> =
+        Vec::with_capacity(candidate.stored_only_fingerprints.len() + candidates.len());
+    for fingerprint in candidate
+        .stored_only_fingerprints
+        .iter()
+        .filter(|fingerprint| !candidates.contains(fingerprint))
+        .chain(candidates)
+    {
+        if !fingerprint.is_empty() && !tried.contains(fingerprint) {
+            tried.push(fingerprint.clone());
+        }
+    }
+    tried
+}
+
+/// The key a candidate's held occurrences are kept under (Node's `groupFingerprintKey`): its
+/// project, its fingerprints, the private fingerprints they move to and those of its stored
+/// text alone.
+fn group_fingerprint_key(candidate: &GroupResolutionCandidate) -> String {
+    let fingerprints = &candidate.fingerprints;
+    let mut key = format!(
+        "{}|{}|{}|{}",
+        candidate.project_id,
+        fingerprints.fingerprint_v1,
+        fingerprints.primary_fingerprint,
+        fingerprints.candidates.join("|")
+    );
+    if !fingerprints.rekeys.is_empty() {
+        let mut rekeys: Vec<String> = fingerprints
+            .rekeys
+            .iter()
+            .map(|(from, to)| format!("{from}>{to}"))
+            .collect();
+        rekeys.sort();
+        key.push('|');
+        key.push_str(&rekeys.join("|"));
+    }
+    if !candidate.stored_only_fingerprints.is_empty() {
+        key.push_str("|stored:");
+        key.push_str(&candidate.stored_only_fingerprints.join(","));
+    }
+    key
+}
+
+/// Which of `fingerprints` an exception of the project exists under, read again after each of
+/// [`GROUP_FINGERPRINT_LOOKUP_RETRY_DELAYS_MS`] when the read fails, within
+/// [`GROUP_FINGERPRINT_LOOKUP_RETRY_BUDGET_MS`]. `None` when no try worked (Node's
+/// `readKnownGroups`).
+async fn read_known_groups_with_retries(
+    reader: &dyn KnownGroupReader,
+    project_id: &str,
+    fingerprints: &[String],
+) -> Option<HashMap<String, KnownGroup>> {
+    let started = Instant::now();
+    let mut attempt = 0usize;
+    loop {
+        match reader.read(project_id, fingerprints).await {
+            Ok(groups) => return Some(groups),
+            Err(err) => {
+                let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let pause = GROUP_FINGERPRINT_LOOKUP_RETRY_DELAYS_MS
+                    .get(attempt)
+                    .copied()
+                    .filter(|pause| {
+                        elapsed.saturating_add(*pause) <= GROUP_FINGERPRINT_LOOKUP_RETRY_BUDGET_MS
+                    });
+                let Some(pause) = pause else {
+                    tracing::warn!(
+                        "Could not read which exceptions of project {project_id} its occurrences belong to ({} {}); an occurrence whose exception is not known otherwise is counted once they can be read, and no exception is made for it: {err}",
+                        attempt + 1,
+                        if attempt == 0 { "try" } else { "tries" }
+                    );
+                    return None;
+                };
+                reader
+                    .pause_before_retry(Duration::from_millis(pause))
+                    .await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
+/// Where an occurrence goes by what this process knew of its project's exceptions, however long
+/// ago (#11027): its fingerprints in order, the first known to exist - or where it moved -
+/// unless one before it is not known at all. `None` when that does not settle it, and when none
+/// was known to exist: a new exception is made only on a read (Node's `lastKnownGroupOf`).
+fn last_known_group_of(project_id: &str, tried: &[String]) -> Option<String> {
+    let state = group_resolution_state().lock();
+    for fingerprint in tried {
+        let cached = state.existing.get(&known_key(project_id, fingerprint))?;
+        if cached.group.exists {
+            return Some(
+                cached
+                    .group
+                    .moved_to
+                    .clone()
+                    .filter(|moved| !moved.is_empty())
+                    .unwrap_or_else(|| fingerprint.clone()),
+            );
+        }
+    }
+    None
+}
+
+/// A pair of exceptions a scrub rule split before #10434 (#10618): the occurrence landed on one
+/// made under the text the rules left (`found`) while an exception also exists under what it
+/// said as it arrived - the first of those it tries, or where that one moved (Node's
+/// `splitPairOf`). `(project, resource, split, split from)`.
+fn split_pair_of(
+    candidate: &GroupResolutionCandidate,
+    tried: &[String],
+    found: &str,
+    known: &HashMap<String, KnownGroup>,
+) -> Option<(String, String, String, String)> {
+    let stored_only = &candidate.stored_only_fingerprints;
+    if candidate.primary_entity_id.is_empty() || !stored_only.iter().any(|fp| fp == found) {
+        return None;
+    }
+    for fingerprint in tried {
+        if stored_only.contains(fingerprint) {
+            continue;
+        }
+        let Some(group) = known
+            .get(&known_key(&candidate.project_id, fingerprint))
+            .filter(|group| group.exists)
+        else {
+            continue;
+        };
+        let split_from = group
+            .moved_to
+            .clone()
+            .filter(|moved| !moved.is_empty())
+            .unwrap_or_else(|| fingerprint.clone());
+        return (split_from != found).then(|| {
+            (
+                candidate.project_id.clone(),
+                candidate.primary_entity_id.clone(),
+                found.to_string(),
+                split_from,
+            )
+        });
+    }
+    None
+}
+
+/// Merges a duplicate a failed lookup made back into the exception it was split from
+/// ([`heal`]), once: what became of it is remembered, and a merge that failed is tried again a
+/// while later (Node's `healSplitByFailedLookup`).
+async fn heal_split_by_failed_lookup(
+    pool: &PgPool,
+    heal_key: &str,
+    pair: &ExceptionSplitByFailedLookup,
+    now_ms: i64,
+) -> Option<ExceptionSplitHealOutcome> {
+    {
+        let state = group_resolution_state().lock();
+        if let Some((at_ms, failed)) = state.split_heal_decisions.get(heal_key) {
+            let stands_for = if *failed {
+                EXISTING_GROUP_CACHE_TTL_MS
+            } else {
+                SPLIT_HEAL_DECISION_TTL_MS
+            };
+            if now_ms - at_ms < stands_for {
+                return None;
+            }
+        }
+    }
+    let outcome = heal(pool, pair).await;
+    let mut state = group_resolution_state().lock();
+    if state.split_heal_decisions.len() >= MAX_SPLIT_HEAL_DECISIONS
+        && !state.split_heal_decisions.contains_key(heal_key)
+    {
+        state.split_heal_decisions.clear();
+    }
+    state.split_heal_decisions.insert(
+        heal_key.to_string(),
+        (now_ms, outcome == ExceptionSplitHealOutcome::Failed),
+    );
+    Some(outcome)
+}
+
 /// Resolves canonical group fingerprints for a batch of exception occurrences against
-/// PostgreSQL `"TelemetryException"` (`ExceptionUtil.resolveGroups`):
-/// - Walks `[...stored_only_fingerprints, ...candidates]` in priority order.
-/// - Follows `formerFingerprintOfTelemetryExceptionId -> movedTo` aliases.
-/// - Performs live rekeying (`unkeyed -> keyed`) when scrubbing hid preimage.
-/// - Records `splitFromTelemetryExceptionId` when both a stored-only and pre-scrub group exist.
-/// - Falls back to `primary_fingerprint` (`v4` / `kv4`) when no prior group exists or on
-///   invalid project UUID / transient DB lookup failure.
+/// PostgreSQL `"TelemetryException"`, answering [`GroupResolution::Unknown`] for the
+/// occurrences [`resolve_groups`] cannot place as the primary fingerprint a new exception
+/// would be made under, tried after every other, so the occurrence never takes the place of an
+/// exception that exists (Node's `resolveGroupFingerprints`).
 pub async fn resolve_group_fingerprints_in_pg(
     pool: &PgPool,
     candidates: &[GroupResolutionCandidate],
 ) -> Vec<String> {
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-
-    // Group all candidate fingerprints by valid project UUID.
-    let mut fps_by_project: HashMap<String, HashSet<String>> = HashMap::new();
-    for cand in candidates {
-        if Uuid::parse_str(&cand.project_id).is_err() {
-            continue;
-        }
-        let entry = fps_by_project.entry(cand.project_id.clone()).or_default();
-        for fp in &cand.stored_only_fingerprints {
-            if !fp.is_empty() {
-                entry.insert(fp.clone());
-            }
-        }
-        for fp in &cand.fingerprints.candidates {
-            if !fp.is_empty() {
-                entry.insert(fp.clone());
-            }
-        }
-    }
-
-    let mut known: HashMap<(String, String), ExistingGroupInfo> = HashMap::new();
-    let mut lookup_ok_projects: HashSet<String> = HashSet::new();
-
-    for (project_id, fp_set) in &fps_by_project {
-        if fp_set.is_empty() {
-            lookup_ok_projects.insert(project_id.clone());
-            continue;
-        }
-        let fp_vec: Vec<String> = fp_set.iter().cloned().collect();
-        match sqlx::query_as::<_, (String, Option<String>, DateTime<Utc>, Option<String>)>(
-            GROUP_FINGERPRINT_LOOKUP_SQL,
-        )
-        .bind(project_id)
-        .bind(&fp_vec)
-        .fetch_all(pool)
+    let lookup = ExceptionGroupLookup::of_pool(pool);
+    resolve_groups(&lookup, candidates, Utc::now().timestamp_millis())
         .await
-        {
-            Ok(rows) => {
-                lookup_ok_projects.insert(project_id.clone());
-                for (fp, moved_to, created_at, merged_into) in rows {
-                    known.insert(
-                        (project_id.clone(), fp),
-                        ExistingGroupInfo {
-                            moved_to,
-                            created_at,
-                            merged_into,
-                        },
-                    );
-                }
+        .into_iter()
+        .zip(candidates)
+        .map(|(resolution, candidate)| match resolution {
+            GroupResolution::Chosen(fingerprint) => fingerprint,
+            GroupResolution::Unknown => candidate.fingerprints.primary_fingerprint.clone(),
+        })
+        .collect()
+}
+
+/// Which exception each occurrence belongs to (Node's `ExceptionUtil.resolveGroups`):
+/// - the first that exists under one of its fingerprints, tried in order (its candidates), or
+///   where it moved
+///   (`formerFingerprintOfTelemetryExceptionId`, #10619);
+/// - none existing, a new one is made under its primary fingerprint (`v4` / `kv4`), which
+///   exists for the occurrences after it at once - those of this batch, and those this process
+///   reads next;
+/// - one found under a fingerprint that hashes what a scrub rule hid is moved to the private
+///   fingerprint of the same text, and the occurrence goes there;
+/// - a pair a scrub rule split before #10434 is recorded (`splitFromTelemetryExceptionId`);
+/// - a duplicate a failed lookup made before #11027 - found under the occurrence's v1, made
+///   after an exception under a fingerprint it tries later - is merged back into that one, once.
+///
+/// What this process read of a fingerprint answers for it for [`EXISTING_GROUP_CACHE_TTL_MS`]:
+/// one indexed read per project for the rest, tried again when it fails. When the read fails
+/// every time (#11027) an occurrence is not grouped by a guess: one whose fingerprints this
+/// process knew of before, however long ago, goes to that exception; any other is
+/// [`GroupResolution::Unknown`], and nothing is made for it.
+pub async fn resolve_groups(
+    lookup: &ExceptionGroupLookup,
+    candidates: &[GroupResolutionCandidate],
+    now_ms: i64,
+) -> Vec<GroupResolution> {
+    let tries: Vec<Vec<String>> = candidates.iter().map(fingerprints_to_try).collect();
+    let readable =
+        |candidate: &GroupResolutionCandidate| Uuid::parse_str(&candidate.project_id).is_ok();
+
+    // What is known of each fingerprint, by `project|fingerprint`: remembered, or read now.
+    let mut known: HashMap<String, KnownGroup> = HashMap::new();
+    let mut to_look_up: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    {
+        let state = group_resolution_state().lock();
+        for (candidate, tried) in candidates.iter().zip(&tries) {
+            if !readable(candidate) {
+                continue;
             }
-            Err(err) => {
-                tracing::warn!(
-                    project_id,
-                    error = %err,
-                    "TelemetryException group fingerprint lookup failed; falling back to primary fingerprint"
-                );
+            for fingerprint in tried {
+                let key = known_key(&candidate.project_id, fingerprint);
+                if known.contains_key(&key) {
+                    continue;
+                }
+                if let Some(cached) = state
+                    .existing
+                    .get(&key)
+                    .filter(|cached| now_ms - cached.at_ms < EXISTING_GROUP_CACHE_TTL_MS)
+                {
+                    known.insert(key, cached.group.clone());
+                    continue;
+                }
+                to_look_up
+                    .entry(candidate.project_id.clone())
+                    .or_default()
+                    .insert(fingerprint.clone());
             }
         }
     }
 
-    let mut resolved = Vec::with_capacity(candidates.len());
+    for (project_id, fingerprints) in &to_look_up {
+        let fingerprints: Vec<String> = fingerprints.iter().cloned().collect();
+        // Not read: its candidates are settled by what is known, or not at all.
+        let Some(existing) =
+            read_known_groups_with_retries(lookup.reader.as_ref(), project_id, &fingerprints).await
+        else {
+            continue;
+        };
+        let mut state = group_resolution_state().lock();
+        state.make_room_for(fingerprints.len());
+        for fingerprint in &fingerprints {
+            let group = existing.get(fingerprint).cloned().unwrap_or_default();
+            let key = known_key(project_id, fingerprint);
+            known.insert(key.clone(), group.clone());
+            state.remember(key, group, now_ms);
+        }
+    }
+
+    let mut resolutions = Vec::with_capacity(candidates.len());
     let mut split_pairs: Vec<(String, String, String, String)> = Vec::new();
+    let mut heals: BTreeMap<String, ExceptionSplitByFailedLookup> = BTreeMap::new();
     let mut rekeys_done: HashMap<(String, String, String), String> = HashMap::new();
 
-    for cand in candidates {
-        if !lookup_ok_projects.contains(&cand.project_id) {
-            resolved.push(cand.fingerprints.primary_fingerprint.clone());
+    for (candidate, tried) in candidates.iter().zip(&tries) {
+        let primary = &candidate.fingerprints.primary_fingerprint;
+        if !readable(candidate) {
+            resolutions.push(GroupResolution::Chosen(primary.clone()));
             continue;
         }
 
-        let mut try_order: Vec<&str> = Vec::with_capacity(
-            cand.stored_only_fingerprints.len() + cand.fingerprints.candidates.len(),
-        );
-        for fp in &cand.stored_only_fingerprints {
-            if !fp.is_empty() && !try_order.contains(&fp.as_str()) {
-                try_order.push(fp.as_str());
-            }
-        }
-        for fp in &cand.fingerprints.candidates {
-            if !fp.is_empty() && !try_order.contains(&fp.as_str()) {
-                try_order.push(fp.as_str());
-            }
-        }
-
-        let mut chosen: Option<String> = None;
-        for &fp in &try_order {
-            let key = (cand.project_id.clone(), fp.to_string());
-            let Some(info) = known.get(&key).cloned() else {
-                continue;
-            };
-
-            // If a stored-only fingerprint matched, check if a pre-scrub fingerprint also exists
-            // and record the split link (`splitFromTelemetryExceptionId`).
-            if cand.stored_only_fingerprints.iter().any(|s| s == fp) {
-                for arrived_fp in &cand.fingerprints.candidates {
-                    if arrived_fp == fp {
-                        continue;
-                    }
-                    if let Some(arrived_info) =
-                        known.get(&(cand.project_id.clone(), arrived_fp.clone()))
-                    {
-                        let target_fp = arrived_info
-                            .moved_to
-                            .clone()
-                            .unwrap_or_else(|| arrived_fp.clone());
-                        if target_fp != fp {
-                            split_pairs.push((
-                                cand.project_id.clone(),
-                                cand.primary_entity_id.clone(),
-                                fp.to_string(),
-                                target_fp,
-                            ));
-                        }
-                        break;
-                    }
-                }
-            }
-
-            // Follow former-fingerprint redirect if this fingerprint was rekeyed previously.
-            if let Some(moved_to) = info.moved_to {
-                if !moved_to.is_empty() {
-                    chosen = Some(moved_to);
+        let mut found: Option<String> = None;
+        let mut settled = true;
+        for fingerprint in tried {
+            match known.get(&known_key(&candidate.project_id, fingerprint)) {
+                // Neither read nor known: its project's exceptions could not be read.
+                None => {
+                    settled = false;
                     break;
                 }
+                Some(group) if group.exists => {
+                    found = Some(fingerprint.clone());
+                    break;
+                }
+                Some(_) => {}
             }
+        }
 
-            // Perform live rekey migration if this unkeyed fingerprint now requires a keyed hash.
-            if let Some(target_keyed) = cand.fingerprints.rekeys.get(fp) {
-                if target_keyed != fp && Uuid::parse_str(&cand.primary_entity_id).is_ok() {
-                    let rekey_cache_key = (
-                        cand.project_id.clone(),
-                        cand.primary_entity_id.clone(),
-                        fp.to_string(),
-                    );
-                    if let Some(already_to) = rekeys_done.get(&rekey_cache_key) {
-                        chosen = Some(already_to.clone());
-                        break;
+        if !settled {
+            resolutions.push(
+                last_known_group_of(&candidate.project_id, tried)
+                    .map_or(GroupResolution::Unknown, GroupResolution::Chosen),
+            );
+            continue;
+        }
+
+        let Some(found) = found else {
+            // A new exception is made under its primary fingerprint, for the occurrences after
+            // it.
+            let key = known_key(&candidate.project_id, primary);
+            let made = KnownGroup {
+                exists: true,
+                ..KnownGroup::default()
+            };
+            known.insert(key.clone(), made.clone());
+            group_resolution_state().lock().remember(key, made, now_ms);
+            resolutions.push(GroupResolution::Chosen(primary.clone()));
+            continue;
+        };
+
+        if let Some(pair) = split_pair_of(candidate, tried, &found, &known) {
+            split_pairs.push(pair);
+        }
+        let duplicate_test = FingerprintCandidate {
+            project_id: candidate.project_id.clone(),
+            primary_entity_id: Some(candidate.primary_entity_id.clone()),
+            v1: candidate.fingerprints.fingerprint_v1.clone(),
+            v2: primary.clone(),
+            candidates: Some(tried.clone()),
+        };
+        if let Some(pair) = split_by_failed_lookup_of(&duplicate_test, &found, &known) {
+            heals.insert(
+                format!(
+                    "{}|{}|{}|{}",
+                    pair.project_id,
+                    pair.primary_entity_id.to_ascii_lowercase(),
+                    pair.duplicate,
+                    pair.original
+                ),
+                pair,
+            );
+        }
+
+        let info = known
+            .get(&known_key(&candidate.project_id, &found))
+            .cloned()
+            .unwrap_or_default();
+        // Its exception was moved to a private fingerprint: it goes there.
+        if let Some(moved_to) = info.moved_to.clone().filter(|moved| !moved.is_empty()) {
+            resolutions.push(GroupResolution::Chosen(moved_to));
+            continue;
+        }
+
+        // Moved now, when this unkeyed fingerprint hashes what a scrub rule hid.
+        if let Some(target_keyed) = candidate.fingerprints.rekeys.get(&found) {
+            if *target_keyed != found && Uuid::parse_str(&candidate.primary_entity_id).is_ok() {
+                let rekey_cache_key = (
+                    candidate.project_id.clone(),
+                    candidate.primary_entity_id.clone(),
+                    found.clone(),
+                );
+                if let Some(already_to) = rekeys_done.get(&rekey_cache_key) {
+                    resolutions.push(GroupResolution::Chosen(already_to.clone()));
+                    continue;
+                }
+                match rekey_exception_fingerprint(
+                    &lookup.pool,
+                    &candidate.project_id,
+                    &candidate.primary_entity_id,
+                    &found,
+                    target_keyed,
+                )
+                .await
+                {
+                    Ok(true) => {
+                        rekeys_done.insert(rekey_cache_key, target_keyed.clone());
+                        let moved = KnownGroup {
+                            moved_to: Some(target_keyed.clone()),
+                            ..info.clone()
+                        };
+                        let made = KnownGroup {
+                            moved_to: None,
+                            ..info
+                        };
+                        let from_key = known_key(&candidate.project_id, &found);
+                        let to_key = known_key(&candidate.project_id, target_keyed);
+                        known.insert(from_key.clone(), moved.clone());
+                        known.insert(to_key.clone(), made.clone());
+                        let mut state = group_resolution_state().lock();
+                        state.remember(from_key, moved, now_ms);
+                        state.remember(to_key, made, now_ms);
+                        resolutions.push(GroupResolution::Chosen(target_keyed.clone()));
+                        continue;
                     }
-                    match rekey_exception_fingerprint(
-                        pool,
-                        &cand.project_id,
-                        &cand.primary_entity_id,
-                        fp,
-                        target_keyed,
-                    )
-                    .await
-                    {
-                        Ok(true) => {
-                            rekeys_done.insert(rekey_cache_key, target_keyed.clone());
-                            known.insert(
-                                (cand.project_id.clone(), fp.to_string()),
-                                ExistingGroupInfo {
-                                    moved_to: Some(target_keyed.clone()),
-                                    created_at: info.created_at,
-                                    merged_into: info.merged_into.clone(),
-                                },
-                            );
-                            known.insert(
-                                (cand.project_id.clone(), target_keyed.clone()),
-                                ExistingGroupInfo {
-                                    moved_to: None,
-                                    created_at: info.created_at,
-                                    merged_into: info.merged_into,
-                                },
-                            );
-                            chosen = Some(target_keyed.clone());
-                            break;
-                        }
-                        Ok(false) => {}
-                        Err(err) => {
-                            tracing::warn!(
-                                project_id = %cand.project_id,
-                                error = %err,
-                                "TelemetryException live rekey failed; keeping matched fingerprint"
-                            );
-                        }
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            project_id = %candidate.project_id,
+                            error = %err,
+                            "TelemetryException live rekey failed; keeping matched fingerprint"
+                        );
                     }
                 }
             }
-
-            chosen = Some(fp.to_string());
-            break;
         }
 
-        let final_fp = chosen.unwrap_or_else(|| {
-            let primary = cand.fingerprints.primary_fingerprint.clone();
-            // Register newly chosen primary so subsequent occurrences in the same batch see it.
-            known
-                .entry((cand.project_id.clone(), primary.clone()))
-                .or_insert(ExistingGroupInfo {
-                    moved_to: None,
-                    created_at: Utc::now(),
-                    merged_into: None,
-                });
-            primary
-        });
-        resolved.push(final_fp);
+        resolutions.push(GroupResolution::Chosen(found));
     }
 
     // Best-effort split-pair recording (`splitFromTelemetryExceptionId`).
@@ -382,14 +765,19 @@ pub async fn resolve_group_fingerprints_in_pg(
             .bind(&pair.1)
             .bind(&pair.2)
             .bind(&pair.3)
-            .execute(pool)
+            .execute(&lookup.pool)
             .await
         {
             tracing::debug!(error = %err, "Failed to record splitFromTelemetryExceptionId");
         }
     }
 
-    resolved
+    // The duplicates a failed lookup made, merged back, each once (#11027).
+    for (heal_key, pair) in &heals {
+        heal_split_by_failed_lookup(&lookup.pool, heal_key, pair, now_ms).await;
+    }
+
+    resolutions
 }
 
 /// Migrates an existing unkeyed `TelemetryException` row onto a private keyed fingerprint
@@ -497,11 +885,31 @@ async fn rekey_exception_fingerprint(
 /// Resolves group fingerprints for a batch of `(ExceptionItemV3, OccurrenceFingerprints)` rows,
 /// mutating each row's `fingerprint` in place so ClickHouse occurrences are written under the
 /// resolved issue fingerprint, and returns the matching [`TelemetryExceptionPayload`] list
-/// ready for [`save_or_update_telemetry_exceptions_batch`].
+/// ready for [`save_or_update_telemetry_exceptions_batch`] (Node's
+/// `assignRowGroupFingerprints` and `assignPayloadGroupFingerprints`). An occurrence whose
+/// exception cannot be known ([`GroupResolution::Unknown`]) is stored under the primary
+/// fingerprint a new exception would be made under, and its payload is held, not returned: no
+/// exception is made for it on a guess, and a later batch counts it once the read works.
 pub async fn resolve_exception_items_in_pg(
     pool: &PgPool,
     items: &mut [(ExceptionItemV3, OccurrenceFingerprints)],
     stored_only: &[Vec<String>],
+) -> Vec<TelemetryExceptionPayload> {
+    resolve_exception_items_with(
+        &ExceptionGroupLookup::of_pool(pool),
+        items,
+        stored_only,
+        Utc::now(),
+    )
+    .await
+}
+
+/// [`resolve_exception_items_in_pg`], read with `lookup`, at `now`.
+pub async fn resolve_exception_items_with(
+    lookup: &ExceptionGroupLookup,
+    items: &mut [(ExceptionItemV3, OccurrenceFingerprints)],
+    stored_only: &[Vec<String>],
+    now: DateTime<Utc>,
 ) -> Vec<TelemetryExceptionPayload> {
     if items.is_empty() {
         return Vec::new();
@@ -517,13 +925,156 @@ pub async fn resolve_exception_items_in_pg(
         })
         .collect();
 
-    let resolved = resolve_group_fingerprints_in_pg(pool, &candidates).await;
+    let now_ms = now.timestamp_millis();
+    let resolutions = resolve_groups(lookup, &candidates, now_ms).await;
     let mut payloads = Vec::with_capacity(items.len());
-    for ((row, _), fp) in items.iter_mut().zip(resolved) {
-        row.fingerprint = fp;
-        payloads.push(TelemetryExceptionPayload::from_exception_item(row));
+    let mut to_hold = Vec::new();
+    for (((row, _), resolution), candidate) in items.iter_mut().zip(resolutions).zip(candidates) {
+        // The second report of one iOS crash (#9923) is filed where its first report's exception
+        // is, and counted nowhere: no exception is seen again for it.
+        let is_repeat = !row.duplicate_of.is_empty();
+        match resolution {
+            GroupResolution::Chosen(fingerprint) => {
+                row.fingerprint = fingerprint;
+                if !is_repeat {
+                    payloads.push(TelemetryExceptionPayload::from_exception_item(row));
+                }
+            }
+            GroupResolution::Unknown if is_repeat => {
+                row.fingerprint = candidate.fingerprints.primary_fingerprint.clone();
+            }
+            GroupResolution::Unknown => {
+                // Stored at once, under the fingerprint a new exception would be made under,
+                // tried after every other: it never takes an exception's place. When the read
+                // works again and none exists, its exception is made under that very one.
+                row.fingerprint = candidate.fingerprints.primary_fingerprint.clone();
+                let mut payload = TelemetryExceptionPayload::from_exception_item(row);
+                // Fixed at the time it happened, so a later upsert counts it then.
+                payload.occurred_at = Some(clamp_occurrence_time(payload.occurred_at, now));
+                to_hold.push((
+                    group_fingerprint_key(&candidate),
+                    HeldOccurrence {
+                        candidate,
+                        payload,
+                        context: lookup.clone(),
+                    },
+                ));
+            }
+        }
+    }
+    if !to_hold.is_empty() {
+        held().lock().hold(to_hold, now_ms);
+        try_held_occurrences_later();
     }
     payloads
+}
+
+/// Counts held occurrences on the exceptions they belong to, each read and written with the
+/// lookup it was held by; one whose exception still cannot be known is held again.
+async fn release_held(
+    taken: Vec<HeldOccurrence<ExceptionGroupLookup>>,
+    now: DateTime<Utc>,
+) -> ExceptionBatchUpsertReport {
+    let mut report = ExceptionBatchUpsertReport::default();
+    let mut by_lookup: Vec<(
+        ExceptionGroupLookup,
+        Vec<(GroupResolutionCandidate, TelemetryExceptionPayload)>,
+    )> = Vec::new();
+    for occurrence in taken {
+        let HeldOccurrence {
+            candidate,
+            payload,
+            context,
+        } = occurrence;
+        match by_lookup
+            .iter_mut()
+            .find(|(lookup, _)| Arc::ptr_eq(&lookup.reader, &context.reader))
+        {
+            Some((_, occurrences)) => occurrences.push((candidate, payload)),
+            None => by_lookup.push((context, vec![(candidate, payload)])),
+        }
+    }
+
+    let now_ms = now.timestamp_millis();
+    for (lookup, occurrences) in by_lookup {
+        let candidates: Vec<GroupResolutionCandidate> = occurrences
+            .iter()
+            .map(|(candidate, _)| candidate.clone())
+            .collect();
+        let resolutions = resolve_groups(&lookup, &candidates, now_ms).await;
+        let mut ready = Vec::with_capacity(occurrences.len());
+        let mut again = Vec::new();
+        for ((candidate, mut payload), resolution) in occurrences.into_iter().zip(resolutions) {
+            match resolution {
+                GroupResolution::Chosen(fingerprint) => {
+                    payload.fingerprint = fingerprint;
+                    ready.push(payload);
+                }
+                GroupResolution::Unknown => again.push((
+                    group_fingerprint_key(&candidate),
+                    HeldOccurrence {
+                        candidate,
+                        payload,
+                        context: lookup.clone(),
+                    },
+                )),
+            }
+        }
+        if !again.is_empty() {
+            held().lock().hold(again, now_ms);
+            try_held_occurrences_later();
+        }
+        match upsert_payloads(&lookup.pool, &ready, now).await {
+            Ok(counted) => {
+                report.upserted_groups += counted.upserted_groups;
+                report.regressed_exceptions += counted.regressed_exceptions;
+            }
+            Err(err) => tracing::warn!(
+                count = ready.len(),
+                error = %err,
+                "Could not count the exception occurrences held while their exceptions could not be read"
+            ),
+        }
+    }
+    report
+}
+
+/// When the held retry is due, in milliseconds since the epoch: one at a time.
+fn held_retry_due_at() -> &'static Mutex<Option<i64>> {
+    static DUE: OnceLock<Mutex<Option<i64>>> = OnceLock::new();
+    DUE.get_or_init(|| Mutex::new(None))
+}
+
+/// Tries the held occurrences again after [`HELD_OCCURRENCE_RETRY_MS`], when no batch has taken
+/// them by then (Node's `tryHeldOccurrencesLater`): a process that ingests nothing more does not
+/// keep them waiting. One retry at a time, which keeps no process alive.
+fn try_held_occurrences_later() {
+    if held().lock().is_empty() {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let now_ms = Utc::now().timestamp_millis();
+    {
+        let mut due = held_retry_due_at().lock();
+        // One is due already - unless its runtime stopped before it ran.
+        if due.is_some_and(|at| now_ms < at.saturating_add(HELD_OCCURRENCE_RETRY_MS)) {
+            return;
+        }
+        *due = Some(now_ms.saturating_add(HELD_OCCURRENCE_RETRY_MS));
+    }
+    runtime.spawn(async {
+        tokio::time::sleep(Duration::from_millis(
+            u64::try_from(HELD_OCCURRENCE_RETRY_MS).unwrap_or(5_000),
+        ))
+        .await;
+        *held_retry_due_at().lock() = None;
+        let now = Utc::now();
+        let taken = held().lock().take(now.timestamp_millis(), &HashSet::new());
+        release_held(taken, now).await;
+        try_held_occurrences_later();
+    });
 }
 
 #[derive(Debug, Clone)]
@@ -819,7 +1370,34 @@ fn aggregate_payloads(
 /// their survivors, aggregating per `(projectId, primaryEntityId, fingerprint)`,
 /// reopening resolved exceptions that recur (while leaving archived exceptions archived),
 /// and recording `"Regressed"` entries in `"TelemetryExceptionActivity"`.
+///
+/// The occurrences held while their exceptions could not be read go with it (#11027): those of
+/// its projects, whose exceptions it reads anyway, and any that have waited
+/// [`HELD_OCCURRENCE_RETRY_MS`], each read again and counted on the exception it belongs to.
 pub async fn save_or_update_telemetry_exceptions_batch(
+    pool: &PgPool,
+    payloads: &[TelemetryExceptionPayload],
+    now: DateTime<Utc>,
+) -> Result<ExceptionBatchUpsertReport, sqlx::Error> {
+    let projects: HashSet<String> = payloads
+        .iter()
+        .map(|payload| payload.project_id.clone())
+        .collect();
+    let taken = held().lock().take(now.timestamp_millis(), &projects);
+    let mut report = if taken.is_empty() {
+        ExceptionBatchUpsertReport::default()
+    } else {
+        release_held(taken, now).await
+    };
+    let counted = upsert_payloads(pool, payloads, now).await?;
+    report.upserted_groups += counted.upserted_groups;
+    report.regressed_exceptions += counted.regressed_exceptions;
+    Ok(report)
+}
+
+/// The batch upsert itself: merged rows expanded to their survivors, aggregated per
+/// `(projectId, primaryEntityId, fingerprint)`, upserted, and the regressions recorded.
+async fn upsert_payloads(
     pool: &PgPool,
     payloads: &[TelemetryExceptionPayload],
     now: DateTime<Utc>,

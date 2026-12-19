@@ -2777,18 +2777,53 @@ fn query_operator_includes_family_on_scalar_and_m2m() -> Result<(), Box<dyn std:
         )?;
         assert!(sql.contains("EXISTS"), "{op} -> {sql}");
     }
+    // A label of each group: the groups ANDed, the labels of a group ORed (#15418).
     let mut b = ParamBinder::new();
     let sql = compile_branches_where(
         inc,
         "t0",
         &[branch(json!({
-            "labels": { "_type": "IncludesAnyOfGroups", "value": [[L1], [L2]] }
+            "labels": { "_type": "IncludesAnyOfGroups", "value": [[L1], [L2, L1]] }
         }))],
         &root,
         false,
         &mut b,
     )?;
-    assert!(sql.contains(" OR "));
+    let group = |n: usize| {
+        format!(
+            "EXISTS (SELECT 1 FROM \"IncidentLabel\" m2m{n} WHERE m2m{n}.\"incidentId\" = t0.\"_id\" AND m2m{n}.\"labelId\" = ANY(${n}::uuid[]))"
+        )
+    };
+    assert!(
+        sql.contains(&format!("({} AND {})", group(1), group(2))),
+        "{sql}"
+    );
+    assert!(!sql.contains(" OR "), "{sql}");
+    let l1 = Uuid::parse_str(L1)?;
+    let l2 = Uuid::parse_str(L2)?;
+    assert_eq!(
+        b.into_params()[..2],
+        [
+            ou_db_pg::SqlParam::UuidArray(vec![l1]),
+            ou_db_pg::SqlParam::UuidArray(vec![l2, l1]),
+        ]
+    );
+    // On a column that is no many-to-many relation, refused as Node refused it.
+    let mut b = ParamBinder::new();
+    let refused = compile_branches_where(
+        inc,
+        "t0",
+        &[branch(json!({
+            "title": { "_type": "IncludesAnyOfGroups", "value": [[L1]] }
+        }))],
+        &root,
+        false,
+        &mut b,
+    );
+    assert!(
+        matches!(&refused, Err(DbError::BadData(m)) if m == "IncludesAnyOfGroups requires a many-to-many entity relation."),
+        "{refused:?}"
+    );
     Ok(())
 }
 
@@ -4089,5 +4124,65 @@ fn rbac_owner_only_column_create_names_its_user() -> Result<(), Box<dyn std::err
         .err()
         .ok_or("refused")?;
     assert_eq!(refused.http_status(), 400);
+    Ok(())
+}
+
+/// SortValidator through a relation (#15417): a column of the related record is held to the read a
+/// filter through the relation is held to - one every reader of the relation reads orders the list
+/// for them all, any other only for who may read it on the related record - and a protected one,
+/// or one of a record every read may name, is never sorted by.
+#[test]
+fn rbac_sort_permission_through_a_relation() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let props = tenant_user(U1, P1, Vec::new());
+    let incidents_only =
+        HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectIncident")], &[]);
+    // A state's place is read through the relation by whoever reads the incident.
+    let by_state =
+        object(json!({"currentIncidentState": {"order": {"direction": "DESC", "nulls": "LAST"}}}));
+    assert_eq!(
+        rbac.check_sort_permission(incident, &by_state, &props, &incidents_only),
+        Ok(())
+    );
+    // The rule that declared an incident describes itself only to who may read the rule.
+    let by_rule = object(json!({"alertIncidentRule": {"description": "ASC"}}));
+    let refused = rbac
+        .check_sort_permission(incident, &by_rule, &props, &incidents_only)
+        .err()
+        .ok_or("refused")?;
+    assert!(
+        refused.to_string().starts_with(
+            "You do not have permissions to sort on - description of Alert Incident Rule through alertIncidentRule."
+        ),
+        "{refused}"
+    );
+    let rule_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("ReadAlertIncidentRule"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        rbac.check_sort_permission(incident, &by_rule, &props, &rule_reader),
+        Ok(())
+    );
+    // A secret of a related record is no order, whoever asks - through a relation every read
+    // may name too.
+    let owner = HeldPermissions::from_rows(&[UserPermission::allow("ProjectOwner")], &[]);
+    let refused = rbac
+        .check_sort_permission(
+            incident,
+            &object(json!({"createdByUser": {"password": "ASC"}})),
+            &props,
+            &owner,
+        )
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "Cannot sort by protected column 'password' on User."
+    );
     Ok(())
 }

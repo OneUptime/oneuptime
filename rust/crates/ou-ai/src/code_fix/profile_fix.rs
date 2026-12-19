@@ -39,11 +39,13 @@ use super::profile_evidence::{
 use super::subject_run::{has_connected_repository, is_ai_enabled};
 use super::suggested_fixes::SuggestedFixes;
 use super::suggestion::{code_fix_offer, Offer, OfferInput};
+use super::telemetry_ai_fix::link_insight;
 use crate::code_task::access::{select_of, table, text_at, Repository};
 use crate::code_task::context::{ContextBuilder, ContextInput, ProfileInput, ProfileWindowInput};
 use crate::code_task::gate::Blocker;
 use crate::code_task::{
     match_frames, normalize_path, read_message, start_task, CodeTaskApiState, Frame, StartedTask,
+    TurnLinks,
 };
 use crate::governance::AI_DISABLED_MESSAGE;
 
@@ -675,29 +677,6 @@ async fn assert_insight_offers_fix(
     Ok(())
 }
 
-/// The finding links its fix, once: a fix linked meanwhile (OneUptime opened one on its own, or
-/// someone else asked) keeps its link, and a closed finding stays closed.
-async fn link_insight(
-    pool: &PgPool,
-    project_id: Uuid,
-    insight_id: Uuid,
-    task_id: Uuid,
-) -> Result<(), DbError> {
-    sqlx::query(
-        r#"UPDATE "AIInsight" SET "status" = 'FixOpened', "fixAiRunId" = $3,
-                  "version" = "version" + 1, "updatedAt" = now()
-            WHERE "_id" = $1 AND "projectId" = $2 AND "fixAiRunId" IS NULL
-              AND "status" IN ('Detected', 'ActionRequired') AND "deletedAt" IS NULL"#,
-    )
-    .bind(insight_id)
-    .bind(project_id)
-    .bind(task_id)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-    Ok(())
-}
-
 /// The service's name, when the person may read it (`getServiceName`).
 async fn service_name(fixes: &SuggestedFixes, request: &ProfileFixRequest<'_>) -> Option<String> {
     let query = Map::from_iter([
@@ -821,6 +800,7 @@ pub async fn create_fix_task(
                 request.file_name,
             )],
             base_branch: None,
+            links: TurnLinks::default(),
         },
     )
     .await?;

@@ -455,7 +455,9 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         StatusCode::FORBIDDEN
     );
 
-    // AWS events webhook (unauthorized + unsubscribe + active + pending + subscriptionId + empty payload).
+    // AWS events: refused without the secret; what is not an EventBridge event - the SNS
+    // messages of older integrations included - is refused; an event of another source is
+    // acknowledged, and AWS is asked nothing.
     assert_eq!(
         send(
             &api_app,
@@ -470,39 +472,46 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         StatusCode::UNAUTHORIZED
     );
     for payload in [
-        json!({"licenseArn": "sub-ext-1", "action": "unsubscribe-success"}),
-        json!({"subscriptionId": "sub-ext-1", "action": "subscribe-success"}),
-        json!({"licenseArn": "sub-ext-1", "action": "other-event"}),
-        json!({"other": true}),
+        b"{\"licenseArn\": \"sub-ext-1\", \"action\": \"unsubscribe-success\"}".to_vec(),
+        b"{\"other\": true}".to_vec(),
+        b"not-json".to_vec(),
     ] {
+        let (status, _, body) = send(
+            &api_app,
+            "POST",
+            "/marketplace/aws/events",
+            &[(AWS_EVENTS_SECRET_HEADER, "aws-secret-123")],
+            Some(payload),
+            Some("application/json"),
+        )
+        .await?;
         assert_eq!(
-            send(
-                &api_app,
-                "POST",
-                "/marketplace/aws/events",
-                &[(AWS_EVENTS_SECRET_HEADER, "aws-secret-123")],
-                Some(serde_json::to_vec(&payload)?),
-                Some("application/json"),
+            (status, body),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "message": "Not an EventBridge event." })
             )
-            .await?
-            .0,
-            StatusCode::OK
         );
     }
-
+    let asked = aws.seen().len();
     assert_eq!(
         send(
             &api_app,
             "POST",
             "/marketplace/aws/events",
             &[(AWS_EVENTS_SECRET_HEADER, "aws-secret-123")],
-            Some(b"not-json".to_vec()),
+            Some(serde_json::to_vec(&json!({
+                "detail-type": "License Deprovisioned",
+                "source": "aws.health",
+                "detail": { "license": { "arn": "sub-ext-1" } },
+            }))?),
             Some("application/json"),
         )
         .await?
         .0,
         StatusCode::OK
     );
+    assert_eq!(aws.seen().len(), asked);
 
     // Azure landing (missing token, unauthenticated -> Microsoft Sign-In, authenticated -> /accounts/marketplace) & webhook.
     assert_eq!(
@@ -547,51 +556,30 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         Some("/accounts/marketplace")
     );
 
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/azure/webhook",
-            &[],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/azure/webhook",
-            &[("authorization", "Bearer azure-bearer-123")],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    for action in ["Unsubscribe", "Suspend", "Reinstate"] {
+    // This server does not sell through Microsoft Marketplace or Google Cloud Marketplace
+    // (no adapter of either): their notifications are answered 404, whatever they carry.
+    for (uri, auth) in [
+        ("/marketplace/azure/webhook", "Bearer azure-bearer-123"),
+        ("/marketplace/google-cloud/events", "Bearer gcp-bearer-123"),
+    ] {
         assert_eq!(
             send(
                 &api_app,
                 "POST",
-                "/marketplace/azure/webhook",
-                &[("authorization", "Bearer azure-bearer-123")],
+                uri,
+                &[("authorization", auth)],
                 Some(serde_json::to_vec(
-                    &json!({"id": format!("op-{action}"),"subscriptionId":"sub-ext-1","action":action})
+                    &json!({"id":"op-1","subscriptionId":"sub-ext-1","action":"Unsubscribe"})
                 )?),
-                Some("application/json"),
+                Some("application/json")
             )
             .await?
             .0,
-            StatusCode::OK
+            StatusCode::NOT_FOUND
         );
     }
 
-    // GCP signup GET/POST & events webhook (unauth, 204 empty, active, cancelled).
+    // GCP signup GET/POST.
     assert_eq!(
         send(
             &api_app,
@@ -631,52 +619,6 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         .0,
         StatusCode::SEE_OTHER
     );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/google-cloud/events",
-            &[],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/google-cloud/events",
-            &[("authorization", "Bearer gcp-bearer-123")],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    for payload in [
-        json!({"eventType": "ENTITLEMENT_CANCELLED", "entitlement": {"id": "sub-ext-1"}}),
-        json!({"eventType": "ENTITLEMENT_ACTIVE", "entitlement": {"id": "sub-ext-1"}}),
-        json!({"eventType": "ENTITLEMENT_ACTIVE"}),
-    ] {
-        assert_eq!(
-            send(
-                &api_app,
-                "POST",
-                "/marketplace/google-cloud/events",
-                &[("authorization", "Bearer gcp-bearer-123")],
-                Some(serde_json::to_vec(&payload)?),
-                Some("application/json"),
-            )
-            .await?
-            .0,
-            StatusCode::OK
-        );
-    }
-
     // Resolver refusal branches (Refused, NotLive, Failed) across AWS/Azure/GCP.
     for refusal in [
         MarketplaceTokenRefusal::Refused("Plan unavailable"),
@@ -894,7 +836,7 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::NOT_IMPLEMENTED
     );
 
     // Billing-disabled returns 404 everywhere.

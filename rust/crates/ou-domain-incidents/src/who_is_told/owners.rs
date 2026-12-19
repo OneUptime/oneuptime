@@ -5,11 +5,9 @@
 //! and whom the project's owner rules add - each kept as an owner when the Created email reaches
 //! them, and said with why when it does not.
 
-use super::criteria::id_text;
 use super::model::{OwnerAddedBy, OwnerIds, OwnerKind, OwnerNotReached, OwnerProblem, Rule};
 use super::record_rules::{InheritSource, RecordRule};
 use crate::state::DomainError;
-use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -132,50 +130,8 @@ fn exact_once(ids: Vec<String>) -> Vec<String> {
 }
 
 /// The network device a monitor's step watches (`getDeviceIdForMonitor`): the step's own, else
-/// the first step's that watches one.
-pub fn device_id_for_monitor(monitor_steps: Option<&Value>, monitor_step_id: &str) -> String {
-    let data_of = |value: &Value| -> Value {
-        match value.get("_type") {
-            Some(_) => value.get("value").cloned().unwrap_or(Value::Null),
-            None => value.clone(),
-        }
-    };
-    let steps: Vec<Value> = monitor_steps
-        .map(data_of)
-        .and_then(|steps| steps.get("monitorStepsInstanceArray").cloned())
-        .and_then(|steps| steps.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .map(data_of)
-        .collect();
-    let device_of = |step: &Value| -> String {
-        step.get("networkDeviceMonitor")
-            .map(data_of)
-            .and_then(|monitor| {
-                monitor
-                    .get("networkDeviceId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default()
-    };
-    if !monitor_step_id.is_empty() {
-        if let Some(step) = steps
-            .iter()
-            .find(|step| id_text(step.get("id")) == monitor_step_id)
-        {
-            let device = device_of(step);
-            if !device.is_empty() {
-                return device;
-            }
-        }
-    }
-    steps
-        .iter()
-        .map(device_of)
-        .find(|device| !device.is_empty())
-        .unwrap_or_default()
-}
+/// the first step's that watches one - as the server's record creation reads it.
+pub use ou_workers::monitor_resources::device_id_for_monitor;
 
 /// What a resolve has read of who the Created email reaches, by lower-cased id, read once
 /// (`projectMembers`, `teamsWithMembers`, `teamNames`, `projectTeams`).
@@ -186,7 +142,8 @@ pub struct OwnersReached {
     team_names: HashMap<String, String>,
     project_teams: HashMap<String, bool>,
     device_owners: HashMap<String, OwnerIdLists>,
-    monitor_owners: HashMap<String, OwnerIdLists>,
+    /// Each resource's owners, by its source and lower-cased id.
+    resource_owners: HashMap<(InheritSource, String), OwnerIdLists>,
 }
 
 impl OwnersReached {
@@ -374,28 +331,49 @@ impl OwnersReached {
         Ok(owners)
     }
 
-    /// Who owns a monitor, read once (`InheritedOwnersCache`'s `monitors`): every row of its
-    /// owner tables.
-    pub async fn monitor_owners(
+    /// Who owns one resource a record is about, read once (`InheritedOwnersCache`): every row
+    /// of its owner tables, of whichever project.
+    pub async fn resource_owners(
         &mut self,
         pool: &PgPool,
-        monitor: &str,
+        source: InheritSource,
+        resource: &str,
     ) -> Result<OwnerIdLists, DomainError> {
-        let key = monitor.trim().to_lowercase();
-        if let Some(known) = self.monitor_owners.get(&key) {
+        let key = (source, resource.trim().to_lowercase());
+        if let Some(known) = self.resource_owners.get(&key) {
             return Ok(known.clone());
         }
-        let owners = match Uuid::parse_str(&key) {
+        let (users, teams, column) = owner_tables(source);
+        let owners = match Uuid::parse_str(&key.1) {
             Ok(id) => OwnerIdLists {
-                user_ids: owner_rows(pool, "MonitorOwnerUser", "monitorId", "userId", id, None)
-                    .await?,
-                team_ids: owner_rows(pool, "MonitorOwnerTeam", "monitorId", "teamId", id, None)
-                    .await?,
+                user_ids: owner_rows(pool, users, column, "userId", id, None).await?,
+                team_ids: owner_rows(pool, teams, column, "teamId", id, None).await?,
             },
             Err(_) => OwnerIdLists::default(),
         };
-        self.monitor_owners.insert(key, owners.clone());
+        self.resource_owners.insert(key, owners.clone());
         Ok(owners)
+    }
+
+    /// Who owns any of a source's resources (`InheritedOwnersCache.read`): their owners
+    /// together, in the resources' order, each once.
+    pub async fn owners_of(
+        &mut self,
+        pool: &PgPool,
+        source: InheritSource,
+        resources: &[String],
+    ) -> Result<OwnerIdLists, DomainError> {
+        let mut user_ids: Vec<String> = Vec::new();
+        let mut team_ids: Vec<String> = Vec::new();
+        for resource in resources {
+            let owners = self.resource_owners(pool, source, resource).await?;
+            user_ids.extend(owners.user_ids);
+            team_ids.extend(owners.team_ids);
+        }
+        Ok(OwnerIdLists {
+            user_ids: exact_once(user_ids),
+            team_ids: exact_once(team_ids),
+        })
     }
 
     /// A team of the project's name, as read; empty for a person, and another project's team.
@@ -404,6 +382,27 @@ impl OwnersReached {
             .get(&id.to_lowercase())
             .cloned()
             .unwrap_or_default()
+    }
+}
+
+/// A source's owner tables of people and of teams, and the column they name a resource by
+/// (`ownerTables`).
+fn owner_tables(source: InheritSource) -> (&'static str, &'static str, &'static str) {
+    match source {
+        InheritSource::Monitors => ("MonitorOwnerUser", "MonitorOwnerTeam", "monitorId"),
+        InheritSource::Hosts => ("HostOwnerUser", "HostOwnerTeam", "hostId"),
+        InheritSource::KubernetesClusters => (
+            "KubernetesClusterOwnerUser",
+            "KubernetesClusterOwnerTeam",
+            "kubernetesClusterId",
+        ),
+        InheritSource::DockerHosts => {
+            ("DockerHostOwnerUser", "DockerHostOwnerTeam", "dockerHostId")
+        }
+        InheritSource::PodmanHosts => {
+            ("PodmanHostOwnerUser", "PodmanHostOwnerTeam", "podmanHostId")
+        }
+        InheritSource::Services => ("ServiceOwnerUser", "ServiceOwnerTeam", "serviceId"),
     }
 }
 
@@ -614,7 +613,6 @@ fn owners_not_reached(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn rule(
         id: &str,
@@ -689,22 +687,6 @@ mod tests {
         // Nobody owns what is inherited from: the rule adds only whom it names.
         let none = owner_rule_additions(&[&inherits], &HashMap::new());
         assert_eq!(none.user_ids, vec!["bob"]);
-    }
-
-    #[test]
-    fn the_network_device_a_monitor_watches_is_its_step_s_else_the_first_step_s_that_watches_one() {
-        let steps = json!({
-            "_type": "MonitorSteps",
-            "value": { "monitorStepsInstanceArray": [
-                { "_type": "MonitorStep", "value": { "id": "s1" } },
-                { "_type": "MonitorStep", "value": { "id": "s2", "networkDeviceMonitor": { "networkDeviceId": "device-2" } } },
-                { "_type": "MonitorStep", "value": { "id": "s3", "networkDeviceMonitor": { "networkDeviceId": "device-3" } } }
-            ] }
-        });
-        assert_eq!(device_id_for_monitor(Some(&steps), "s3"), "device-3");
-        assert_eq!(device_id_for_monitor(Some(&steps), "s1"), "device-2");
-        assert_eq!(device_id_for_monitor(Some(&steps), ""), "device-2");
-        assert_eq!(device_id_for_monitor(None, "s1"), "");
     }
 
     #[test]

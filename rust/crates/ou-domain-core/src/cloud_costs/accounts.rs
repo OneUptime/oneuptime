@@ -187,12 +187,14 @@ async fn find_account(
 }
 
 /// One account seen: found, or created and its timeline started; then marked seen, its
-/// cloud's name kept, and taken by the connection when no other reads it.
+/// cloud's name kept, taken by the connection when no other reads it, and marked listed in full
+/// when the inventory listed it to its last page now (`listedInFullAt`, `inventoryListedAt`).
 async fn record_account_seen(
     pool: &PgPool,
     finder: &Finder<'_>,
     account_id: &str,
     provider_name: &str,
+    listed_in_full_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<Uuid, sqlx::Error> {
     let found = find_account(pool, finder.project_id, finder.provider, account_id).await?;
@@ -208,8 +210,8 @@ async fn record_account_seen(
                 r#"INSERT INTO "CloudAccount"
                    ("_id", "version", "projectId", "provider", "accountId", "name",
                     "cloudConnectionId", "providerAccountName", "lastSeenAt",
-                    "createdAt", "updatedAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8)
+                    "inventoryListedAt", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $8)
                    ON CONFLICT DO NOTHING
                    RETURNING "_id""#,
             )
@@ -221,6 +223,7 @@ async fn record_account_seen(
             .bind(finder.connection_id)
             .bind((!provider_name.is_empty()).then(|| short(provider_name)))
             .bind(now)
+            .bind(listed_in_full_at)
             .fetch_optional(pool)
             .await?;
             match created {
@@ -241,13 +244,15 @@ async fn record_account_seen(
         r#"UPDATE "CloudAccount"
            SET "lastSeenAt" = $2,
                "providerAccountName" = COALESCE($3, "providerAccountName"),
-               "cloudConnectionId" = COALESCE("cloudConnectionId", $4)
+               "cloudConnectionId" = COALESCE("cloudConnectionId", $4),
+               "inventoryListedAt" = COALESCE($5, "inventoryListedAt")
            WHERE "_id" = $1"#,
     )
     .bind(id)
     .bind(now)
     .bind(new_name)
     .bind(connection.is_none().then_some(finder.connection_id))
+    .bind(listed_in_full_at)
     .execute(pool)
     .await?;
     Ok(id)
@@ -261,6 +266,19 @@ pub async fn keep_accounts(
     finder: &Finder<'_>,
     account_ids: &[String],
     names: &BTreeMap<String, String>,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    keep_accounts_listed(pool, finder, account_ids, names, &[], now).await
+}
+
+/// [`keep_accounts`] after an inventory: each account it listed in full (`listed_in_full`, by
+/// its id lower-cased) is marked listed now (`listedInFullAt`).
+pub async fn keep_accounts_listed(
+    pool: &PgPool,
+    finder: &Finder<'_>,
+    account_ids: &[String],
+    names: &BTreeMap<String, String>,
+    listed_in_full: &[String],
     now: DateTime<Utc>,
 ) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
@@ -277,7 +295,12 @@ pub async fn keep_accounts(
             .get(&account_id.to_lowercase())
             .map(|name| name.trim())
             .unwrap_or_default();
-        if let Err(error) = record_account_seen(pool, finder, account_id, name, now).await {
+        let listed_at = listed_in_full
+            .contains(&account_id.to_lowercase())
+            .then_some(now);
+        if let Err(error) =
+            record_account_seen(pool, finder, account_id, name, listed_at, now).await
+        {
             tracing::error!(
                 "Cloud connection {}: account {account_id} could not be recorded: {error}",
                 finder.connection_id

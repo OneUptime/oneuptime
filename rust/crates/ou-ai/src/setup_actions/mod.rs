@@ -13,10 +13,24 @@
 //!
 //! A setup action waits for the person's approval in every permission mode, Auto-run included,
 //! and the actions one answer asks for run in their plan's order ([`SetupAction::plan_order`]).
+//!
+//! Ask AI's other actions ([`ACTIONS`]) are made the same way, but are no setup action
+//! ([`SetupAction::is_setup_action`]): the conversation's permission mode decides whether one
+//! waits for the person's approval or runs at once, as Node's ordinary mutations did -
+//! `create_workflow` ([`workflow`]).
 
+pub mod monitor;
 pub mod monitor_records;
+pub mod plan_limits;
+pub mod reads;
+pub mod runner;
+pub mod service_monitor;
+pub mod service_recommendations;
+pub mod slo;
+pub mod status_page;
 pub mod website;
 pub mod words;
+pub mod workflow;
 
 use std::sync::Arc;
 
@@ -55,6 +69,10 @@ pub struct SetupActionContext {
     pub billing_enabled: bool,
     /// The products the server switched off; none means every product is on.
     pub products: Option<ServerProducts>,
+    /// Where the server is reached (`<protocol>://<host>`), for the link of what it publishes.
+    pub public_origin: Option<String>,
+    /// What the project's plan holds a setup to before its card is shown.
+    pub plan_limits: plan_limits::PlanLimits,
 }
 
 impl std::fmt::Debug for SetupActionContext {
@@ -229,6 +247,13 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
     fn products(&self) -> &'static [ou_db_pg::server_products::ProductKey];
     /// Where it runs in its plan once approved, lowest first (`SETUP_PLAN_ORDER`).
     fn plan_order(&self) -> u32;
+    /// Whether it is one of the setup actions (`ObservabilityTool.setupAction`): it asks for
+    /// the person's approval in every permission mode, Auto-run included, takes from the model
+    /// only what its schema takes, and is part of its answer's plan. An action that is not
+    /// one asks only in Ask for approval, and runs at once in Auto-run.
+    fn is_setup_action(&self) -> bool {
+        true
+    }
     /// Its card's title, from its arguments (`buildActionTitle`).
     fn title(&self, args: &Map<String, Value>) -> Sentence;
     /// The arguments it runs with and what its card says (`prepareMutation`). Reads only, as
@@ -258,15 +283,25 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// The setup actions this server runs, in the toolbox's order.
-pub static SETUP_ACTIONS: [&dyn SetupAction; 1] = [&website::SetUpWebsiteMonitoring];
+/// The actions Ask AI makes on this server, in the toolbox's order: the setup actions, then
+/// `create_workflow`.
+pub static ACTIONS: [&dyn SetupAction; 6] = [
+    &website::SetUpWebsiteMonitoring,
+    &monitor::SetUpMonitor,
+    &service_monitor::SetUpServiceMonitor,
+    &slo::SetUpSlo,
+    &status_page::PublishStatusPage,
+    &workflow::CreateWorkflow,
+];
 
-/// The setup action of this name.
+/// The action of this name.
+pub fn action(name: &str) -> Option<&'static dyn SetupAction> {
+    ACTIONS.iter().copied().find(|action| action.name() == name)
+}
+
+/// The setup action of this name (`AIToolbox.isSetupAction`).
 pub fn setup_action(name: &str) -> Option<&'static dyn SetupAction> {
-    SETUP_ACTIONS
-        .iter()
-        .copied()
-        .find(|action| action.name() == name)
+    action(name).filter(|action| action.is_setup_action())
 }
 
 /// The order a turn's approved calls run in (`orderForRun`): as asked, except setup actions,
@@ -326,7 +361,7 @@ fn is_granted_any(held: &HeldPermissions, group: &[&str]) -> bool {
 
 /// Whether the person holds one of the group, and no block on any of it (`holdsAnyOf` with
 /// `labelledBlocksRefuse`).
-fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
+pub(crate) fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
     !is_blocked_from_any(held, group) && is_granted_any(held, group)
 }
 
@@ -554,6 +589,50 @@ pub(crate) fn arg_bool(args: &Map<String, Value>, key: &str) -> Option<bool> {
     }
 }
 
+/// A number argument, when the call has one (`ToolArgs.getOptionalNumber`): none for nothing,
+/// null or "", the number of a number or of text, and NaN for anything else.
+pub(crate) fn arg_optional_number(args: &Map<String, Value>, key: &str) -> Option<f64> {
+    match args.get(key) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.is_empty() => None,
+        Some(Value::Number(number)) => Some(number.as_f64().unwrap_or(f64::NAN)),
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(js_number_of(text.trim())),
+        Some(_) => Some(f64::NAN),
+    }
+}
+
+/// The number JavaScript reads from trimmed text (`Number(text)`): decimal, with an exponent,
+/// `Infinity`, or hexadecimal, octal or binary digits after `0x`, `0o` or `0b`; NaN otherwise.
+fn js_number_of(text: &str) -> f64 {
+    let radix = |prefix: &str, radix: u32| {
+        let digits = text
+            .strip_prefix(prefix)
+            .or_else(|| text.strip_prefix(&prefix.to_uppercase()))?;
+        u64::from_str_radix(digits, radix)
+            .ok()
+            .map(|value| value as f64)
+    };
+    if let Some(value) = radix("0x", 16)
+        .or_else(|| radix("0o", 8))
+        .or_else(|| radix("0b", 2))
+    {
+        return value;
+    }
+    match text {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    // Rust also reads "inf" and "nan", which JavaScript does not.
+    let is_decimal = text
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-'));
+    if !is_decimal {
+        return f64::NAN;
+    }
+    text.parse::<f64>().unwrap_or(f64::NAN)
+}
+
 /// A whole number argument, clamped, `default` when there is none (`ToolArgs.getNumber`).
 pub(crate) fn arg_number(
     args: &Map<String, Value>,
@@ -622,6 +701,26 @@ mod tests {
         assert_eq!(arg_number(&args, "c", 5, 1, 1440), 5);
         assert_eq!(arg_number(&args, "d", 5, 1, 1440), 1440);
         assert_eq!(arg_number(&args, "missing", 5, 1, 1440), 5);
+    }
+
+    #[test]
+    fn an_optional_number_is_read_as_node_reads_it() {
+        let args = object(json!({
+            "a": 5432, "b": " 443 ", "c": "", "d": null, "e": "x", "f": true, "g": "0x10",
+            "h": "   ", "i": "1e3", "j": "inf"
+        }));
+        let read = |key: &str| arg_optional_number(&args, key);
+        assert_eq!(read("a"), Some(5432.0));
+        assert_eq!(read("b"), Some(443.0));
+        assert_eq!(read("c"), None);
+        assert_eq!(read("d"), None);
+        assert_eq!(read("missing"), None);
+        assert!(read("e").is_some_and(f64::is_nan));
+        assert!(read("f").is_some_and(f64::is_nan));
+        assert_eq!(read("g"), Some(16.0));
+        assert!(read("h").is_some_and(f64::is_nan));
+        assert_eq!(read("i"), Some(1000.0));
+        assert!(read("j").is_some_and(f64::is_nan));
     }
 
     #[test]

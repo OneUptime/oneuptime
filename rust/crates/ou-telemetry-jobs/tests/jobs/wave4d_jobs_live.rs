@@ -17,9 +17,10 @@ use ou_telemetry_jobs::entity_jobs::{
     PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
-    classify_database_image, compute_receiving_silence_cutoff, prune_unseen_apps,
-    CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
-    MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
+    classify_database_image, compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources,
+    prune_unseen_apps, CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB,
+    DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED,
+    STATUS_DISCONNECTED,
 };
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -191,6 +192,90 @@ async fn apps_that_sent_nothing_for_a_month_go(pool: &PgPool, pid: Uuid) -> Test
             "live/web/r1",
         ]
     );
+    Ok(())
+}
+
+/// The resource an app is tied to.
+async fn tied_to(pool: &PgPool, app_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "platformCloudResourceId" FROM "CloudApp" WHERE "_id" = $1"#)
+        .bind(app_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// Every project's App Service apps are tied again to the site each runs as, a second sweep
+/// changes nothing, and an app whose site was archived lets it go while the other project's
+/// stays tied (`linkAppsToTheirCloudResources`).
+#[tokio::test]
+async fn every_projects_apps_are_tied_again_to_the_cloud_resources_they_run_as() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut apps: Vec<(Uuid, Uuid)> = Vec::new();
+    for _ in 0..2 {
+        let pid = seed_project(&pool).await?;
+        let site = format!(
+            "/subscriptions/{}/resourceGroups/shop/providers/Microsoft.Web/sites/checkout",
+            Uuid::new_v4()
+        );
+        let environment_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind"
+               ) VALUES (1, $1, 'shop', $2, 'shop', 'environment') RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(format!("shop-{}", pid.simple()))
+        .fetch_one(&pool)
+        .await?;
+        let site_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+                   "cloudProvider", "cloudResourceType", "providerResourceId", "lastSeenAt"
+               ) VALUES (1, $1, 'checkout', $2, $2, 'resource', 'azure', 'Microsoft.Web/sites', $3, NOW())
+               RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(format!("checkout-{}", pid.simple()))
+        .bind(&site)
+        .fetch_one(&pool)
+        .await?;
+        // Its telemetry names the site by its own ID, lowercased.
+        let app_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudApp" (
+                   "version", "projectId", "cloudResourceId", "name", "appKey", "cloudPlatform",
+                   "providerResourceId", "lastSeenAt"
+               ) VALUES (1, $1, $2, 'checkout', 'checkout', 'azure_app_service', $3, NOW())
+               RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(environment_id)
+        .bind(site.to_lowercase())
+        .fetch_one(&pool)
+        .await?;
+        apps.push((app_id, site_id));
+    }
+    let deadline = JobDeadline::none();
+    assert_eq!(
+        link_apps_to_their_cloud_resources(&deps(&pool), &deadline).await?,
+        2
+    );
+    for (app_id, site_id) in &apps {
+        assert_eq!(tied_to(&pool, *app_id).await?, Some(*site_id));
+    }
+    assert_eq!(
+        link_apps_to_their_cloud_resources(&deps(&pool), &deadline).await?,
+        0
+    );
+
+    let (gone_app, gone_site) = apps[0];
+    sqlx::query(r#"UPDATE "CloudResource" SET "isArchived" = TRUE WHERE "_id" = $1"#)
+        .bind(gone_site)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        link_apps_to_their_cloud_resources(&deps(&pool), &deadline).await?,
+        1
+    );
+    assert_eq!(tied_to(&pool, gone_app).await?, None);
+    assert_eq!(tied_to(&pool, apps[1].0).await?, Some(apps[1].1));
     Ok(())
 }
 

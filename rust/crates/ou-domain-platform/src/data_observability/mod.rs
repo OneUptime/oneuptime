@@ -47,6 +47,7 @@ pub mod database_agent_state;
 pub mod database_agents;
 pub mod dataverse_tables;
 pub mod event_monitor;
+pub mod failing_rows;
 pub mod js;
 pub mod metric_rows;
 pub mod overview;
