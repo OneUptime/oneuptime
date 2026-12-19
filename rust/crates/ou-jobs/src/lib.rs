@@ -1155,7 +1155,11 @@ mod tests {
             ["Bulk:Other", "Bulk:Worker"]
         );
         let counted = |queue: &str, outcome: &str| {
-            ENQUEUE_COUNT.sum_of(&[("messaging.destination.name", queue), ("outcome", outcome)])
+            ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", queue),
+                ("outcome", outcome),
+            ])
         };
         assert_eq!(counted("Bulk:Worker", "enqueued"), 3.0);
         assert_eq!(counted("Bulk:Worker", "deduplicated"), 2.0);
