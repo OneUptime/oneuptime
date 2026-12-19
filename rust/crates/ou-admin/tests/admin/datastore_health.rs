@@ -1506,6 +1506,22 @@ async fn the_server_setup_checklists_open_steps_are_found_from_its_answer() -> T
     );
     assert!(!ids(&report).contains(&"setup-ai-provider"));
     assert!(!ids(&report).contains(&"setup-https"));
+    // Worst first, as Node's `evaluate` answered: every finding to fix, those of the checks
+    // made after the checklist's too, before the checklist's step worth a look.
+    let levels: Vec<u8> = report
+        .findings
+        .iter()
+        .map(|finding| finding.level.rank())
+        .collect();
+    assert!(
+        levels.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{:?}",
+        report
+            .findings
+            .iter()
+            .map(|finding| (finding.id.as_str(), finding.level))
+            .collect::<Vec<_>>()
+    );
 
     // Not all of it could be read: said so, and what was read is said.
     let mut partly = answer;
