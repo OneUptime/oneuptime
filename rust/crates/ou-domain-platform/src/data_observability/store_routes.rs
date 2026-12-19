@@ -40,6 +40,7 @@ use crate::data_observability::table_health_ingest::{
 use crate::data_observability::table_reads::{
     late_tables_of_ai_apps, spend_summary, table_dashboards, table_errors, table_sensitivity,
 };
+use crate::data_observability::watched_tables::WatchedTableLimit;
 use crate::security_data::{
     DATA_PRODUCT_BADGE_NOT_SERVED, DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY,
 };
@@ -336,6 +337,23 @@ route!(
             .map_err(db)?;
         call.collect_stores(&[id]).await?;
         Ok(json!({ "requestedAt": iso(call.now) }))
+    }
+);
+
+route!(
+    /// `POST /data-observability/watched-tables` (`WatchedTableLimit.read`): what the project's
+    /// watched tables cost - whether anything is billed, whether tables are charged yet, how many
+    /// it watches, their month's cost, the rates, and whether it may add more.
+    read_watched_tables,
+    DO_READ,
+    |call| {
+        WatchedTableLimit {
+            pool: &call.pool,
+            billing: &call.watched_tables,
+        }
+        .read(call.project_id)
+        .await
+        .map_err(db)
     }
 );
 
@@ -925,6 +943,10 @@ pub fn routes() -> Router<SharedState> {
         .route("/data-observability/stores/{id}/remove", post(remove_store))
         .route("/data-observability/stores/{id}/delete", post(delete_store))
         .route("/data-observability/database-agents", post(database_agents))
+        .route(
+            "/data-observability/watched-tables",
+            post(read_watched_tables),
+        )
         .route(
             "/data-observability/storage-paths",
             post(list_storage_paths),

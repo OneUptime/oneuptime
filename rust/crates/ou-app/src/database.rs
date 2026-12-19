@@ -28,6 +28,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
@@ -53,13 +55,17 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
-use ou_model_hooks::{DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay};
+use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_model_hooks::{
+    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
+};
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1265,8 +1271,13 @@ struct HookRelays {
     schedule_change_teller: ScheduleChangeTellerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     undelivered_levels: UndeliveredLevelsRelay,
+    /// The work on incidents' call transcripts, which takes back what was posted of a deleted
+    /// call's transcript.
+    call_transcripts: CallTranscriptsRelay,
     /// What reads a pull request linked to a security case.
     linked_pull_requests: LinkedPullRequestsRelay,
+    /// What finds the deploy that shipped a pull request linked to a security case.
+    linked_fix_deploys: ShippedLinkDeploysRelay,
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
@@ -1291,7 +1302,8 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
-        .with_undelivered_levels(relays.undelivered_levels.clone());
+        .with_undelivered_levels(relays.undelivered_levels.clone())
+        .with_call_transcripts(relays.call_transcripts.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1351,7 +1363,10 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone())
         // A pull request linked to a security case is read through the reader the server fills
         // once its database service is built.
-        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()));
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()))
+        // One linked merged already is followed to its deploy at once, through the finder the
+        // server fills once its database service is built.
+        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()));
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
         security_data_deps = security_data_deps.with_protected_addresses(Arc::new(
@@ -1378,6 +1393,29 @@ fn register_model_hooks_inner(
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
+}
+
+/// What finds the deploy that shipped a pull request linked to a security case
+/// (`FixProductionVerifier.findDeployContainingFix`): the project's recorded changes, a later
+/// commit than the merge told by its host's compare - GitHub's as the OneUptime GitHub App, when
+/// this server is configured with one; GitLab's, Forgejo's and Gitea's through each repository's
+/// connection and the egress guard.
+pub(crate) fn linked_fix_deploys(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+) -> FixProductionVerifier {
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
+    let verifier = FixProductionVerifier::new(
+        datastores.postgres.clone(),
+        Arc::clone(service),
+        datastores.clickhouse.clone(),
+    )
+    .with_code_hosts(CodeHosts::guarded(Arc::clone(service), block_private));
+    match crate::features::github_app(env) {
+        Some(app) => verifier.with_github_app(Arc::new(app)),
+        None => verifier,
+    }
 }
 
 /// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
@@ -1494,6 +1532,9 @@ pub struct AppDatabase {
     /// What counts and sends a new private user's invitation: filled once the identity routes,
     /// whose mail and counts it uses, are built.
     private_user_invitations: PrivateUserInvitationsRelay,
+    /// What sends a status page subscriber created through the API its confirmation or welcome:
+    /// filled once the status page domain is built.
+    status_page_subscriber_messages: StatusPageSubscriberMessagesRelay,
     relays: HookRelays,
     /// The key a playbook step's approval buttons are signed under, once the installation's token
     /// signing key is loaded.
@@ -1538,9 +1579,11 @@ impl AppDatabase {
         // it reads is built, below.
         let workspace_messaging = WorkspaceMessagingRelay::new();
         let private_user_invitations = PrivateUserInvitationsRelay::new();
+        let status_page_subscriber_messages = StatusPageSubscriberMessagesRelay::new();
         let deps = model_hook_deps(env, datastores)
             .with_workspace_messaging(workspace_messaging.clone())
-            .with_private_user_invitations(private_user_invitations.clone());
+            .with_private_user_invitations(private_user_invitations.clone())
+            .with_status_page_subscriber_messages(status_page_subscriber_messages.clone());
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -1696,6 +1739,9 @@ impl AppDatabase {
         relays
             .linked_pull_requests
             .fill(Arc::new(linked_pull_request_reader(env, &service)));
+        relays
+            .linked_fix_deploys
+            .fill(Arc::new(linked_fix_deploys(env, &service, datastores)));
         Ok(Self {
             config,
             service,
@@ -1707,6 +1753,7 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             private_user_invitations,
+            status_page_subscriber_messages,
             relays,
             approval_signing_key,
             trial_gate,
@@ -1728,6 +1775,12 @@ impl AppDatabase {
                 Arc::new(SystemClock) as Arc<dyn CacheClock>,
             ),
         }
+    }
+
+    /// How a project's way to pay is read where billing is on (`PayAsYouGoBillingService
+    /// .canUsePayAsYouGo`): `None` on a server without billing.
+    pub fn payg_admission(&self) -> Option<Arc<PgBillingProjectAdmission>> {
+        self.payg_admission.clone()
     }
 
     /// Whether a project may run what is billed as it is used, as a monitor's create asks
@@ -1830,6 +1883,13 @@ impl AppDatabase {
         self.relays.undelivered_levels.fill(levels);
     }
 
+    /// Hands the work on incidents' call transcripts to the model hooks: an incident's call that
+    /// is deleted takes back through it what OneUptime AI read in its transcript, wherever it was
+    /// posted. The first one handed over stays.
+    pub fn set_call_transcripts(&self, transcripts: CallTranscripts) {
+        self.relays.call_transcripts.fill(transcripts);
+    }
+
     /// Signs a playbook step's approval buttons, in the messages the workspace engine posts, under
     /// the installation's token signing key (`TokenSigningKey.get`), now that it is loaded.
     pub fn set_approval_signing_key(&self, token_signing_key: &str) {
@@ -1846,5 +1906,11 @@ impl AppDatabase {
     /// identity routes to fill.
     pub fn private_user_invitations(&self) -> PrivateUserInvitationsRelay {
         self.private_user_invitations.clone()
+    }
+
+    /// Where the status page subscribers' hooks find what sends a new subscriber its
+    /// confirmation or welcome, for the status page domain to fill.
+    pub fn status_page_subscriber_messages(&self) -> StatusPageSubscriberMessagesRelay {
+        self.status_page_subscriber_messages.clone()
     }
 }

@@ -779,3 +779,74 @@ async fn finding9_shipped_workflow_template_scripts_execute_without_error() {
         })
     );
 }
+
+/// JavaScript's `i` flag without `u` upper-cases characters to compare them, and never matches
+/// one outside ASCII to one inside it: `k` is not the Kelvin sign, nor `s` the long s, whichever
+/// engine runs the expression (#15601). With the `u` flag it folds case as Unicode does. The
+/// answers are V8's.
+#[tokio::test]
+async fn ignore_case_without_u_matches_letters_as_javascript_does() {
+    assert_js(
+        r#"
+        const kelvin = "K";
+        const longS = "ſ";
+        return {
+            kelvin: /^k$/i.test(kelvin),
+            longS: /^s$/i.test(longS),
+            upperCase: /^K$/i.test("k") && /^s$/i.test("S"),
+            kelvinItself: /^K$/i.test(kelvin),
+            kelvinToK: /^K$/i.test("k"),
+            hexEscape: /^\x6b$/i.test(kelvin),
+            range: /^[a-z]+$/i.test("Kelvin"),
+            rangeKelvin: /^[a-z]$/i.test(kelvin),
+            rangeLongS: /^[a-z]$/i.test(longS),
+            negated: /[^k]/i.test("K"),
+            negatedKelvin: /[^k]/i.test(kelvin),
+            accented: /^é$/i.test("É"),
+            sigma: /^σ$/i.test("ς"),
+            sharpS: /^ß$/i.test("ẞ"),
+            ohm: /^ω$/i.test("Ω"),
+            word: /^\w$/i.test(longS),
+            notWord: /^\W$/i.test(longS),
+            replaced: "Kelvin kelvin Kelvin".replace(/kelvin/gi, "x"),
+            lookahead: /(?=k)k/i.test(kelvin),
+            backreference: /(k)\1/i.test("k" + kelvin),
+            backreferenceCase: /(k)\1/i.test("kK"),
+            multiline: /^s$/im.test("a\n" + longS),
+            multilineCase: /^s$/im.test("a\nS"),
+            unicodeKelvin: /^k$/iu.test(kelvin),
+            unicodeLongS: /^s$/iu.test(longS),
+            constructed: new RegExp("^k$", "i").test(kelvin),
+        };
+        "#,
+        json!({
+            "kelvin": false,
+            "longS": false,
+            "upperCase": true,
+            "kelvinItself": true,
+            "kelvinToK": false,
+            "hexEscape": false,
+            "range": true,
+            "rangeKelvin": false,
+            "rangeLongS": false,
+            "negated": false,
+            "negatedKelvin": true,
+            "accented": true,
+            "sigma": true,
+            "sharpS": false,
+            "ohm": false,
+            "word": false,
+            "notWord": true,
+            "replaced": "x x \u{212A}elvin",
+            "lookahead": false,
+            "backreference": false,
+            "backreferenceCase": true,
+            "multiline": false,
+            "multilineCase": true,
+            "unicodeKelvin": true,
+            "unicodeLongS": true,
+            "constructed": false,
+        }),
+    )
+    .await;
+}

@@ -458,6 +458,57 @@ async fn what_is_found_is_triaged_by_itself_as_its_products_rules_say() -> TestR
 }
 
 #[tokio::test]
+async fn a_pull_request_that_waits_for_its_verdict_has_its_problem_triaged() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    // Traces opens its pull requests on its own; its one rule fixes without asking, and
+    // investigates nothing.
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableTraceInsights" = TRUE, "enableAutomaticTraceRemediation" = TRUE
+            WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType", investigates, fixes, "executionMode")
+           VALUES (1, $1, 'Fix traces', 'Trace', FALSE, TRUE, 'FullAuto')"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    // A failing operation's pull request waits for the verdict: it is triaged. A slow one's
+    // waits for none: it is not.
+    let failing = f
+        .found(Found {
+            insight_type: "TraceFailingOperation",
+            ..NEW_EXCEPTION
+        })
+        .await?;
+    f.found(Found {
+        insight_type: "TraceSlowOperation",
+        ..NEW_EXCEPTION
+    })
+    .await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(f.triaged().await?, vec![failing]);
+
+    // With the product opening none on its own, the rule's fix waits for nothing.
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableAutomaticTraceRemediation" = FALSE WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    f.found(Found {
+        insight_type: "TraceFailingOperation",
+        ..NEW_EXCEPTION
+    })
+    .await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn what_ai_insights_looks_for_is_triaged_until_three_triages_failed() -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);
     sqlx::query(

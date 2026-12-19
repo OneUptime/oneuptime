@@ -39,6 +39,7 @@ use crate::code_fix::ci_repair::CiRepairs;
 use crate::code_fix::fix_pull_request_read::FixPullRequestReads;
 use crate::code_fix::github_deliveries::GitHubDeliveries;
 use crate::code_fix::pull_request_opener::CodeHosts;
+use crate::production_review::queue::ProductionReviewQueue;
 
 /// Where the name the installation goes by is read, when it has one of its own
 /// (`EnterpriseEdition.getProductBranding().productName`).
@@ -101,6 +102,8 @@ pub struct CodeWebhooks {
     server_products: Option<ServerProducts>,
     /// What repairs a failing check on one of OneUptime AI's pull requests.
     ci_repairs: Option<CiRepairs>,
+    /// Where a production review of a pull request is asked for.
+    production_reviews: Option<ProductionReviewQueue>,
 }
 
 impl std::fmt::Debug for CodeWebhooks {
@@ -134,7 +137,17 @@ impl CodeWebhooks {
             product_name: None,
             server_products: None,
             ci_repairs: None,
+            production_reviews: None,
         }
+    }
+
+    /// Asks `queue` for a production review of a pull request that changed, or that someone who
+    /// can write asked one for. Without it, a pull request is never reviewed against production,
+    /// and a command for one says this server does not do it.
+    #[must_use]
+    pub fn with_production_reviews(mut self, queue: ProductionReviewQueue) -> Self {
+        self.production_reviews = Some(queue);
+        self
     }
 
     /// Keeps what a merged or closed pull request teaches its repository, with `capture`.

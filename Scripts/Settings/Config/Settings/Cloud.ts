@@ -166,6 +166,52 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "WATCHED_TABLES_INCLUDED_PER_PROJECT",
+      type: SettingType.Number,
+      min: 0,
+      helm: "billing.watchedTables.includedPerProject",
+      template: {
+        value: "100",
+        isNewBlock: true,
+        comment: [
+          "What Data Observability's watched tables cost. Only used with BILLING_ENABLED=true.",
+          "A view is free, and so is any table of a database nobody is watching.",
+          "Tables every project watches free.",
+        ],
+      },
+    },
+    {
+      name: "WATCHED_TABLE_PRICE_IN_USD",
+      type: SettingType.Number,
+      min: 0,
+      helm: "billing.watchedTables.pricePerTableInUSD",
+      template: {
+        value: "1",
+        comment: ["What each table past those costs a month, in USD."],
+      },
+    },
+    {
+      name: "WATCHED_TABLE_VOLUME_THRESHOLD",
+      type: SettingType.Number,
+      min: 0,
+      helm: "billing.watchedTables.volumeThreshold",
+      template: {
+        value: "1000",
+        comment: [
+          "Past this many tables, each further table costs WATCHED_TABLE_VOLUME_PRICE_IN_USD.",
+        ],
+      },
+    },
+    {
+      name: "WATCHED_TABLE_VOLUME_PRICE_IN_USD",
+      type: SettingType.Number,
+      min: 0,
+      helm: "billing.watchedTables.volumePricePerTableInUSD",
+      template: {
+        value: "0.25",
+      },
+    },
+    {
       name: "WATCHED_TABLE_STRIPE_PRICE_ID",
       type: SettingType.String,
       helm: "billing.watchedTables.stripePriceId",

@@ -1,8 +1,10 @@
 //! What Code does with a code host's webhook (`ou_ai::code_webhooks`), as the core domain's
 //! webhook routes hand it one (`ou_domain_core::CodeWebhookHandler`): they verify it and read
 //! it once, and this answers people in their threads as the OneUptime GitHub App, starts the
-//! runs they ask for, and follows OneUptime AI's pull requests - and repairs the ones whose CI
-//! fails ([`ci_repairs`]), which the `AIAgent:SyncPullRequestStates` job does too.
+//! runs they ask for, asks for the production reviews of the pull requests that change or
+//! that people ask about ([`crate::production_reviews`]), and follows OneUptime AI's pull
+//! requests - and repairs the ones whose CI fails ([`ci_repairs`]), which the
+//! `AIAgent:SyncPullRequestStates` job does too.
 
 use std::sync::Arc;
 
@@ -96,6 +98,9 @@ pub fn live(
     .with_server_products(products)
     .with_code_hosts(CodeHosts::guarded(database.service(), block_private))
     .with_ci_repairs(ci_repairs)
+    // A pull request that changed, or one someone asked about, is reviewed against production
+    // by the review jobs.
+    .with_production_reviews(crate::production_reviews::queue(datastores))
     // What a pull request a webhook says was merged or closed teaches its repository.
     .with_lessons(
         ou_ai::code_fix::lessons::capture::LessonCapture::new(
