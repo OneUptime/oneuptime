@@ -1,8 +1,10 @@
 //! A run that works out a fix, on the investigation engine (Node's
-//! `AIInvestigationEngine.executeRun`, as `RemediationPlanRunner` and `RemediationExecutionRunner`
-//! use it): OneUptime AI reads the incident or alert with the tools an investigation reads with,
-//! from a brief its runner wrote, each step written to the run as it happens. Its answer is
-//! handed to the runner, which settles the fix with it; nothing is posted of the answer itself.
+//! `AIInvestigationEngine.executeRun`, as `RemediationPlanRunner`, `RemediationExecutionRunner`
+//! and `McpRemediationRunner` use it): OneUptime AI reads the incident or alert with the tools an
+//! investigation reads with, from a brief its runner wrote, as its runner's persona says, each
+//! step written to the run as it happens. A fix through MCP servers also changes through them, as
+//! its toolkit's change handler decides. Its answer is handed to the runner, which settles the
+//! fix with it; nothing is posted of the answer itself.
 //!
 //! What is read is read for everyone who may see the incident or alert, as an investigation's
 //! report is: the project's other private incidents and alerts are left out. The run keeps to the
@@ -15,12 +17,14 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::agentic::{
-    AgenticStepRunRequest, AgenticStepRunner, ExternalMcpToolExecutor, ObservabilityToolExecutor,
+    ActionGate, ActionVerdict, AgenticStepRunRequest, AgenticStepRunner, ExternalMcpToolExecutor,
+    ObservabilityToolExecutor,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
@@ -29,11 +33,10 @@ use crate::external_mcp::toolkit::{McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS}
 use crate::investigation::{Attempt, QueuedRunServices, RunTaken, ATTEMPT_SUPERSEDED};
 use crate::investigation_engine::{
     offered_tools, ActivityEvent, EngineLlm, EngineTools, RunActivity, RunTool,
-    INVESTIGATION_PERSONA, INVESTIGATION_QUESTION,
 };
 use crate::investigation_impact::take_impact_numbers;
 use crate::investigation_report::build_branded_report;
-use crate::llm::LLMMessage;
+use crate::llm::{LLMMessage, LLMToolCall, LLMToolDefinition};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::omit_embedded_data;
 use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext};
@@ -51,6 +54,11 @@ pub(crate) struct FixRun {
     pub(crate) subject: Subject,
     /// What its model calls are logged as (`AI_REMEDIATION_PLANNING_FEATURE`).
     pub(crate) feature: &'static str,
+    /// Who OneUptime AI is in it, and how it works (`personaOverride`; an investigation's
+    /// `INVESTIGATION_PERSONA` by default).
+    pub(crate) persona: String,
+    /// What it is asked, before the brief (`questionOverride`).
+    pub(crate) question: String,
     /// The brief its runner wrote (`contextSummary`).
     pub(crate) brief: String,
     /// What is added to the persona: what the run may do with the project's MCP servers.
@@ -59,8 +67,12 @@ pub(crate) struct FixRun {
     pub(crate) ai_context_rules: Vec<AiContextRule>,
     /// Its own tools.
     pub(crate) run_tools: Vec<Arc<dyn RunTool>>,
-    /// The project's MCP servers it may read.
+    /// The project's MCP servers it may read - and, for a fix through them, change through.
     pub(crate) mcp: Option<McpRunToolkit>,
+    /// For a fix through MCP servers: `call_mcp_tool` as it is offered there, any tool of the
+    /// servers, each change decided by the toolkit's change handler. Without it, the run calls
+    /// only their tools that read.
+    pub(crate) mcp_call_tool: Option<LLMToolDefinition>,
     /// The LLM provider its rule picked (`AIRun.llmProviderId`).
     pub(crate) preferred_provider: Option<Uuid>,
 }
@@ -162,11 +174,15 @@ where
 
     let mut offered = offered_tools(services.clickhouse.is_some(), false);
     if run.mcp.is_some() {
-        offered.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
+        offered.push(LIST_MCP_TOOLS.to_string());
+        if run.mcp_call_tool.is_none() {
+            offered.push(CALL_MCP_TOOL.to_string());
+        }
     }
     let mut system = format!(
-        "{}\n\n{INVESTIGATION_PERSONA}",
-        build_run_system_prompt(Utc::now(), &offered)
+        "{}\n\n{}",
+        build_run_system_prompt(Utc::now(), &offered),
+        run.persona
     );
     for instructions in &run.additional_instructions {
         system.push_str("\n\n");
@@ -216,7 +232,7 @@ where
         run.feature,
         vec![
             LLMMessage::system(system),
-            LLMMessage::user(format!("{INVESTIGATION_QUESTION}\n\n{}", seed.text)),
+            LLMMessage::user(format!("{}\n\n{}", run.question, seed.text)),
         ],
         ProjectLlmBackend::request_provider_config(),
     );
@@ -226,6 +242,12 @@ where
     step.allowed_toolbox_tool_names = Some(offered);
     step.inject_observability_instructions = false;
     step.extra_tools = tools.run_tool_definitions();
+    // A fix through MCP servers calls any of their tools; what becomes of a change, its toolkit
+    // decides.
+    if let Some(definition) = run.mcp_call_tool {
+        step.action_tools = vec![definition];
+        step.action_gate = Some(Arc::new(ChangesDecidedByTheToolkit));
+    }
     step.redact_tool_outputs = true;
     step.redact_output_secrets = true;
     step.protect_request_parameters = true;
@@ -371,4 +393,21 @@ where
         }
     }
     ended
+}
+
+/// Offers a fix's `call_mcp_tool` as a tool that may change something. Every call of it goes on
+/// to the run's toolkit, whose change handler decides each change once it knows whether the tool
+/// reads only: recorded for a person's approval, or recorded and then made.
+#[derive(Debug)]
+struct ChangesDecidedByTheToolkit;
+
+#[async_trait]
+impl ActionGate for ChangesDecidedByTheToolkit {
+    fn is_action(&self, name: &str) -> bool {
+        name == CALL_MCP_TOOL
+    }
+
+    async fn gate(&self, _call: &mut LLMToolCall, _round: &[LLMToolCall]) -> ActionVerdict {
+        ActionVerdict::Run
+    }
 }
