@@ -357,7 +357,7 @@ pub struct WaitsOn {
     pub issue: Option<&'static str>,
 }
 
-/// Where the Data Observability and Data Security routes are tracked.
+/// Where the Data Security routes and Ask AI's Data Security actions are tracked.
 const DATA_ROUTES_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14516";
 /// Where the Code product's routes, a pull request's production watch among them, are tracked.
 const CODE_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14464";
@@ -372,10 +372,6 @@ pub fn waits_on(name: &str) -> WaitsOn {
     };
     let renamed = |why: &'static str| WaitsOn { why, issue: None };
     match name {
-        "get_data_table_lineage" => waits(
-            "the route it reads, POST /api/data-observability/tables/lineage/answer, is not served by this server yet.",
-            DATA_ROUTES_ISSUE,
-        ),
         "apply_setup_health_fix"
         | "set_up_paging"
         | "add_to_on_call_policy"
@@ -412,8 +408,6 @@ pub fn waits_on(name: &str) -> WaitsOn {
 /// before it could run them. None is listed; a call of one is answered with an error the agent
 /// can read - never a success, as nothing is done (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Data Observability (WorkflowTools): its route is not served yet (#14516).
-    "get_data_table_lineage",
     // Setup (SetupTools): their Ask AI actions are not ported to this server yet.
     "apply_setup_health_fix",
     "set_up_paging",
@@ -592,6 +586,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DataProduct")
                 || table.starts_with("DataCheck")
                 || name == "get_data_table_freshness"
+                || name == "get_data_table_lineage"
         }
         "cloud-costs" => {
             table.starts_with("CloudCost")
