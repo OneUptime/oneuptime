@@ -36,7 +36,7 @@ const AFTER_A_FAILED_CHANGE: &str = "Skipped because an earlier change failed.";
 const AFTER_THE_FIX_SETTLED: &str = "Skipped: this fix was settled (verified, failed, or actioned by a person) before the change was made.";
 
 /// `text` held to `max` UTF-16 units with Node's mark (`capText`).
-fn capped(text: &str, max: usize) -> String {
+pub(super) fn capped(text: &str, max: usize) -> String {
     if text.encode_utf16().count() <= max {
         return text.to_string();
     }
@@ -142,7 +142,7 @@ async fn is_still_executable(pool: &PgPool, id: Uuid) -> bool {
 }
 
 /// Keeps the plan as it stands (`persistPlan`).
-async fn persist(pool: &PgPool, id: Uuid, plan: &Value) -> Result<(), String> {
+pub(super) async fn persist(pool: &PgPool, id: Uuid, plan: &Value) -> Result<(), String> {
     sqlx::query(
         r#"UPDATE "AutoRemediationSuggestion"
               SET "mcpToolCallPlan" = $2, "updatedAt" = now(), "version" = "version" + 1
