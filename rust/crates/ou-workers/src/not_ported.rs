@@ -326,7 +326,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",
