@@ -898,6 +898,7 @@ pub(crate) async fn trigger_manual_round_two_fix(
                         "regressionFollowUp".to_string(),
                         payload.regression_follow_up,
                     )]),
+                    ..TurnLinks::default()
                 },
             },
         )
