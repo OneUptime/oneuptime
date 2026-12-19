@@ -216,13 +216,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/evidence",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
@@ -382,7 +375,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
-        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
+        missing: "Said on the case's timeline that OneUptime then checks the attack is turned away; a case's steps are not checked on this server yet.",
     },
 ];
 

@@ -9,6 +9,13 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::auto_remediation::approval::Approver;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::{
+    build_code_task_router, CodeTaskApiState, DECLARED_CODE_NOT_DECLARED_MESSAGE,
+};
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::usage::AiUsage;
 use ou_ai::{
     approve_and_execute_suggestion_pg, build_app_pipelines_router, evaluate_rules_for_incident,
     AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore,
@@ -21,7 +28,8 @@ use uuid::Uuid;
 
 use crate::support::{TestResult, World};
 
-/// The AI routes as the server serves them, over the world's database, and who signs in.
+/// The AI routes as the server serves them - the pipelines', and Code's, which ask for a fix's
+/// step in the code that declares it - over the world's database, and who signs in.
 struct Server<'a> {
     world: &'a World,
     people: Arc<InMemoryAuthResolver>,
@@ -72,10 +80,32 @@ impl<'a> Server<'a> {
             None => state,
         };
         state.register_project(world.project_id.to_string(), 10_000);
+        let store = Arc::new(PgAiStore::new(
+            world.pool.clone(),
+            Arc::clone(&world.services.db),
+        ));
+        let usage = AiUsage::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+        let code = CodeTaskApiState::new(
+            people.clone(),
+            Arc::clone(&world.services.db),
+            world.pool.clone(),
+            store.clone(),
+            store,
+            usage,
+            billing,
+        );
         Self {
             world,
             people,
-            app: build_app_pipelines_router(Arc::new(state)),
+            app: build_app_pipelines_router(Arc::new(state))
+                .merge(Router::new().nest("/api", build_code_task_router(Arc::new(code)))),
         }
     }
 
@@ -472,20 +502,33 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
     let incident_not_found = json!("Incident not found (or you do not have access to it).");
     let on_fix = json!({ "suggestionId": fix });
 
-    // A fix's round and its lasting code change: read by who reads the fix.
-    for path in [
-        "/api/auto-remediation/round",
-        "/api/auto-remediation/declared-code-owner",
-    ] {
-        let (status, _, answer) = server.post(path, on_fix.clone(), &reads_runbooks).await?;
-        assert_eq!(
-            (status, answer["message"].clone()),
-            (StatusCode::BAD_REQUEST, fix_not_found.clone()),
-            "{path}"
-        );
-        let (status, _, answer) = server.post(path, on_fix.clone(), &member).await?;
-        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
-    }
+    // A fix's round: read by who reads the fix.
+    let round = "/api/auto-remediation/round";
+    let (status, _, answer) = server.post(round, on_fix.clone(), &reads_runbooks).await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (StatusCode::BAD_REQUEST, fix_not_found.clone())
+    );
+    let (status, _, answer) = server.post(round, on_fix.clone(), &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Its step's lasting code change, which Code answers as Node's error handler does: read by
+    // who reads the fix, and none for a restart that nothing declares.
+    let owner = "/api/auto-remediation/declared-code-owner";
+    let on_step = json!({ "suggestionId": fix, "sequence": 1 });
+    let (status, _, answer) = server.post(owner, on_step.clone(), &reads_runbooks).await?;
+    assert_eq!(
+        (status, answer["error"].clone()),
+        (StatusCode::BAD_REQUEST, fix_not_found.clone())
+    );
+    let (status, _, answer) = server.post(owner, on_step, &member).await?;
+    assert_eq!(
+        (status, answer["error"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!(DECLARED_CODE_NOT_DECLARED_MESSAGE)
+        )
+    );
 
     // A dry run: the bar of an approval, beginning with reading the fix.
     let (status, _, answer) = server

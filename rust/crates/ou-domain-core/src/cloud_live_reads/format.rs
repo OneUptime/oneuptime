@@ -126,9 +126,29 @@ pub fn live(value: &Value) -> String {
     live_text(&value_text(value), LIVE_READ_MAX_VALUE_LENGTH, false)
 }
 
+/// `Date.parse` of a time a cloud writes: an ISO time, an offset written without its colon too
+/// (`+0000`, as Lambda writes `LastModified`), which V8 reads as well. Epoch milliseconds.
+pub fn parse_live_time(text: &str) -> Option<i64> {
+    if let Some(ms) = crate::product_feedback::rules::parse_js_date(text) {
+        return Some(ms);
+    }
+    let bytes = text.as_bytes();
+    let length = bytes.len();
+    let offset_without_colon = length > 5
+        && matches!(bytes.get(length - 5), Some(b'+' | b'-'))
+        && bytes
+            .get(length - 4..)
+            .is_some_and(|digits| digits.iter().all(u8::is_ascii_digit));
+    if !offset_without_colon {
+        return None;
+    }
+    let (head, minutes) = text.split_at(length - 2);
+    crate::product_feedback::rules::parse_js_date(&format!("{head}:{minutes}"))
+}
+
 /// `liveTime`: ISO 8601 in UTC, to the second (or the millisecond); "" when it is no time.
 pub fn live_time(value: &str, milliseconds: bool) -> String {
-    let Some(ms) = crate::product_feedback::rules::parse_js_date(value.trim()) else {
+    let Some(ms) = parse_live_time(value.trim()) else {
         return String::new();
     };
     live_time_of_millis(ms, milliseconds)
@@ -340,6 +360,14 @@ mod tests {
             "2026-10-27T10:00:05.123Z"
         );
         assert_eq!(live_time("not a time", false), "");
+        assert_eq!(
+            live_time("2026-12-18T08:30:00.000+0000", false),
+            "2026-12-18T08:30:00Z"
+        );
+        assert_eq!(
+            live_time("2026-12-18T10:30:00.000+0200", false),
+            "2026-12-18T08:30:00Z"
+        );
         let tags = json!({"b": "2", "a": ["x", "y"], "c": {"no": "objects"}});
         assert_eq!(
             live_entries(tags.as_object(), 20),
