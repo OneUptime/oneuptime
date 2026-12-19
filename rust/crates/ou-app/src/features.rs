@@ -2356,6 +2356,13 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // A citation's telemetry loaded again for someone who may read only some resources' is read
+    // from those alone, as the analytics routes work them out (#14462).
+    state_builder = state_builder.with_telemetry_read_scopes(Arc::new(
+        ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
+            context.datastores.postgres.clone(),
+        ))),
+    ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",

@@ -60,7 +60,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),

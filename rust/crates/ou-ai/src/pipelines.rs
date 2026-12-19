@@ -657,6 +657,10 @@ pub struct AiState {
     /// (`AutoRemediationRoundRateLimit`): Valkey, which every server shares, in production; none
     /// counts nothing.
     round_counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Whose telemetry someone may read (`ou-analytics-api`'s read scopes): what a citation's
+    /// telemetry is held to when it is loaded again for someone who may read only some
+    /// resources' (#14462). Without it, that telemetry is not loaded for them.
+    telemetry_read_scopes: Option<Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -798,7 +802,26 @@ impl AiState {
             wrong_keys_shared: false,
             lesson_store: None,
             round_counters: None,
+            telemetry_read_scopes: None,
         }
+    }
+
+    /// Works out whose telemetry someone may read with `scopes`, for a citation's telemetry
+    /// loaded again for someone who may read only some resources' (#14462).
+    #[must_use]
+    pub fn with_telemetry_read_scopes(
+        mut self,
+        scopes: Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>,
+    ) -> Self {
+        self.telemetry_read_scopes = Some(scopes);
+        self
+    }
+
+    /// Whose telemetry someone may read, where the server worked it out.
+    pub(crate) fn telemetry_read_scopes(
+        &self,
+    ) -> Option<&Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>> {
+        self.telemetry_read_scopes.as_ref()
     }
 
     /// Counts each person's reads of an AI fix's round and presses of Try again in `counters`
