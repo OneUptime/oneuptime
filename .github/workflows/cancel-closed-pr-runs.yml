@@ -25,12 +25,15 @@ name: Cancel Closed PR Runs
 # "<name>-<PR number>".
 
 on:
-  # pull_request_target, not pull_request: this file is read from the base
-  # branch, so it also runs for pull requests from forks (with no approval) and
-  # a pull request cannot change what it does. It is safe because nothing here
-  # checks out or runs the pull request's code, and the token has no
-  # permissions.
-  pull_request_target:
+  # pull_request, not pull_request_target. This ran on pull_request_target until
+  # 2026-12-02, when GitHub began restricting that event on public repositories
+  # by default: every run since ended in startup_failure, and no pull request's
+  # CI was cancelled (#15024). On pull_request each pull request runs its own
+  # copy of this file, which is harmless: the token has no permissions, nothing
+  # is checked out or run, and a job only joins a concurrency group, which any
+  # workflow a pull request adds could do too. A pull request from a
+  # first-time contributor's fork waits for approval, as its CI does.
+  pull_request:
     types: [closed]
 
 permissions: {}
