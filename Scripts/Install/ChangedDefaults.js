@@ -6,6 +6,7 @@ const path = require("path");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { lastAssignmentOf, withValue } = require("./EditConfig");
 const { listed } = require("./StartOutput");
+const { ELSEWHERE_SETTING } = require("./ScaleTiers");
 
 /*
  * WHY
@@ -66,31 +67,34 @@ const BACKUP_PASSWORD_WHY =
 const BACKUP_DIRECTORY_WHY =
   "./Backups is the Backups folder beside config.env, which /Backups also means unless a folder /Backups exists at the server's root";
 
-// config.env runs a Compose profile or scale overlay that starts bundled Valkey.
-const usesValkeyComposeProfile = (settings) => {
-  const profiles = String(settings.get("COMPOSE_PROFILES") || "")
-    .split(/[\s,]+/)
-    .map((entry) => {
-      return entry.trim().toLowerCase();
-    });
+// The scale tiers that run OneUptime's server beside the app, sharing its Valkey.
+const TIERS_SHARING_VALKEY = ["worker", "critical-worker", "telemetry-writer"];
 
-  if (
-    profiles.some((profile) => {
-      return (
-        profile === "ha" ||
-        profile === "worker" ||
-        profile === "critical-worker" ||
-        profile === "telemetry-writer"
-      );
-    })
-  ) {
-    return true;
-  }
+/*
+ * config.env runs a Compose profile that starts the bundled Valkey for
+ * OneUptime's processes to share - ha, or a scale tier's - or names a tier
+ * on another server that shares this one's (ScaleTiers.js): emptying
+ * VALKEY_HOST there could leave the app keeping its cache apart from theirs.
+ * The scale overlay with no profile starts no Valkey, and its one app takes
+ * the new default as the stock install's does: it used to keep valkey there,
+ * which pointed the app at a Valkey Compose did not start (#14660).
+ */
+const usesValkeyComposeProfile = (settings) => {
+  const namedIn = (key) => {
+    return String(settings.get(key) || "")
+      .split(/[\s,]+/)
+      .map((entry) => {
+        return entry.trim().toLowerCase();
+      });
+  };
 
   return (
-    String(settings.get("COMPOSE_FILE") || "").indexOf(
-      "docker-compose.scale.yml",
-    ) !== -1
+    namedIn("COMPOSE_PROFILES").some((profile) => {
+      return profile === "ha" || TIERS_SHARING_VALKEY.indexOf(profile) !== -1;
+    }) ||
+    namedIn(ELSEWHERE_SETTING).some((tier) => {
+      return TIERS_SHARING_VALKEY.indexOf(tier) !== -1;
+    })
   );
 };
 
@@ -272,7 +276,8 @@ const CHANGED_DEFAULTS = [
     why: "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA",
     migrate: "auto",
     tellWhen: usesValkeyComposeProfile,
-    tellWhy: "config.env runs a Compose HA or scale profile that starts Valkey",
+    tellWhy:
+      "config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it",
   },
 ];
 
