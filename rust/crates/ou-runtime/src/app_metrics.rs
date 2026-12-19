@@ -1995,10 +1995,8 @@ pub mod access {
         &MARKETPLACE_USAGE_REPORT_COUNT,
     ];
 
-    /// Those this release does not record yet: the connection reads', the license's, billing's
-    /// and the marketplaces'.
-    pub static NOT_RECORDED: [&Metric; 8] = [
-        &CONNECTION_READ_DUE_UNCLAIMED,
+    /// Those this release does not record yet: the license's, billing's and the marketplaces'.
+    pub static NOT_RECORDED: [&Metric; 7] = [
         &LICENSE_SYNC_COUNT,
         &BILLING_WEBHOOK_COUNT,
         &BILLING_METERED_REPORT_COUNT,
