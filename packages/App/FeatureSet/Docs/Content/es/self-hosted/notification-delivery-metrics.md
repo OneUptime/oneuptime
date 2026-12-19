@@ -72,6 +72,8 @@ Esto se aplica a todas las métricas que OneUptime envía sobre sí mismo. Un ba
 
 ## Las métricas
 
+This release records the messages handed to providers and how long each provider took, and not yet `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `notification.delivery.count` and `notification.delivery.duration`: the panels and objectives that read those stay empty.
+
 | Métrica | Tipo | Unidad | Qué responde |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | Contador | `1` | Cuántos registros pidieron notificaciones |
