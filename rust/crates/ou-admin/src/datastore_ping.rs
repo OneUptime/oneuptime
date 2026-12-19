@@ -3,6 +3,13 @@
 //! `DatastoreErrorReadings.ts` and `DatastoreErrors.ts`): a changed password, a
 //! host name that does not resolve, `max_connections` used up and OneUptime's
 //! own pool held by slow queries each need another fix.
+//!
+//! A pool full while the ping waits is the `postgres` finding, as in Node.
+//! Node also said `postgres-pool-exhausted` when queries waited for a
+//! connection of the pool as the check began and as it ended, while
+//! PostgreSQL answered, with how many waited (#12767). That cannot apply on
+//! this server: sqlx's pool keeps no count of the queries that wait for one
+//! of its connections, and the finding's words are that count.
 
 use std::fmt;
 use std::future::Future;
@@ -114,6 +121,26 @@ pub(crate) async fn ping_postgres(pool: &PgPool) -> Result<(), PingFailure> {
 }
 
 impl PingFailure {
+    /// Whether a full disk explains PostgreSQL not answering so
+    /// (`STOPPED_BY_DISK_ERRORS`): nothing listens, nothing answers, it is
+    /// starting or recovering, its disk is full, or it said something else.
+    /// A pool that is full, a password refused or a host that does not
+    /// resolve is not a disk's doing.
+    pub(crate) fn is_explained_by_disk(&self) -> bool {
+        match self {
+            Self::Slow => true,
+            Self::PoolFull { .. } => false,
+            Self::Failed(failure) => matches!(
+                failure.kind,
+                DatastoreFailureKind::Refused
+                    | DatastoreFailureKind::Unreachable
+                    | DatastoreFailureKind::Starting
+                    | DatastoreFailureKind::DiskFull
+                    | DatastoreFailureKind::Unknown
+            ),
+        }
+    }
+
     /// The finding of `datastore`, which did not answer: what happened, with
     /// its error's first line, and the fix for that on this install
     /// (`datastoreErrorFinding`). Something to fix, whatever the reason.

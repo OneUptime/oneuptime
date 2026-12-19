@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_ai::llm_provider_choice::RuleLlmProviderChoice;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
@@ -26,14 +27,14 @@ use crate::support::{time_of, TestResult, World};
 
 /// The model of the run, answering as scripted, recording what it was asked.
 #[derive(Debug, Default)]
-struct ScriptedModel {
+pub(crate) struct ScriptedModel {
     answers: Mutex<VecDeque<Answer>>,
     asked: Mutex<Vec<AiLogRequest>>,
 }
 
 /// One scripted answer.
 #[derive(Debug, Clone)]
-enum Answer {
+pub(crate) enum Answer {
     /// Calls a tool with these arguments.
     Tool(&'static str, Value),
     /// Writes this answer.
@@ -41,7 +42,7 @@ enum Answer {
 }
 
 impl ScriptedModel {
-    fn answering(answers: Vec<Answer>) -> Arc<Self> {
+    pub(crate) fn answering(answers: Vec<Answer>) -> Arc<Self> {
         Arc::new(Self {
             answers: Mutex::new(answers.into()),
             asked: Mutex::default(),
@@ -49,7 +50,7 @@ impl ScriptedModel {
     }
 
     /// What the run's first call was told: its system prompt and its question.
-    fn first_prompt(&self) -> (String, String) {
+    pub(crate) fn first_prompt(&self) -> (String, String) {
         let asked = self.asked.lock();
         let Some(first) = asked.first() else {
             return (String::new(), String::new());
@@ -64,6 +65,38 @@ impl ScriptedModel {
                 .join("\n")
         };
         (of(MessageRole::System), of(MessageRole::User))
+    }
+
+    /// What the run's tools answered it, in order, as its last call was told.
+    pub(crate) fn tool_answers(&self) -> Vec<String> {
+        let asked = self.asked.lock();
+        asked
+            .last()
+            .map(|last| {
+                last.messages
+                    .iter()
+                    .filter(|message| message.role == MessageRole::Tool)
+                    .map(|message| message.content.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The tools its first call was offered: each one's name and description.
+    pub(crate) fn offered_tools(&self) -> Vec<(String, String)> {
+        let asked = self.asked.lock();
+        asked
+            .first()
+            .and_then(|first| first.tools.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tool| (tool.name, tool.description))
+            .collect()
+    }
+
+    /// How many times the model was asked.
+    pub(crate) fn times_asked(&self) -> usize {
+        self.asked.lock().len()
     }
 }
 
@@ -161,7 +194,7 @@ impl World {
     }
 
     /// The project's default LLM provider.
-    async fn llm_provider(&self) -> TestResult<Uuid> {
+    pub(crate) async fn llm_provider(&self) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "LlmProvider" ("_id", "version", "name", "slug", "llmType", "modelName", "projectId", "isGlobalLlm", "isDefault")
@@ -176,7 +209,7 @@ impl World {
     }
 
     /// The incident's only fix, made by the rules.
-    async fn only_fix(&self) -> TestResult<Uuid> {
+    pub(crate) async fn only_fix(&self) -> TestResult<Uuid> {
         let fixes: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "AutoRemediationSuggestion" WHERE "incidentId" = $1"#,
         )
@@ -191,6 +224,16 @@ impl World {
 
     /// Claims the queued run `run_id` as the queue's worker does, and works it.
     async fn work(&self, run_id: Uuid, model: &Arc<ScriptedModel>) -> TestResult<String> {
+        self.work_reaching(run_id, model, None).await
+    }
+
+    /// The same, reaching the project's MCP servers with `external_mcp`.
+    pub(crate) async fn work_reaching(
+        &self,
+        run_id: Uuid,
+        model: &Arc<ScriptedModel>,
+        external_mcp: Option<ExternalMcpAccess>,
+    ) -> TestResult<String> {
         sqlx::query(
             r#"UPDATE "AIRun" SET "status" = 'Running', "startedAt" = now(),
                    "lastHeartbeatAt" = now(), "attemptCount" = COALESCE("attemptCount", 0) + 1
@@ -204,7 +247,7 @@ impl World {
             clickhouse: None,
             project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
-            external_mcp: None,
+            external_mcp,
             model_service: None,
             remediation: Some(self.services.clone()),
         };
@@ -217,7 +260,7 @@ impl World {
     }
 
     /// The run `run_id`'s status, and its activity in order.
-    async fn run_state(&self, run_id: Uuid) -> TestResult<(String, Vec<String>)> {
+    pub(crate) async fn run_state(&self, run_id: Uuid) -> TestResult<(String, Vec<String>)> {
         let status: String = sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE "_id" = $1"#)
             .bind(run_id)
             .fetch_one(&self.pool)
@@ -244,7 +287,7 @@ impl World {
 }
 
 /// The reasons of a decision's entries.
-fn reasons(entries: &[Value]) -> Vec<&str> {
+pub(crate) fn reasons(entries: &[Value]) -> Vec<&str> {
     entries
         .iter()
         .filter_map(|entry| entry["reason"].as_str())
