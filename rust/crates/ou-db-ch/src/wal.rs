@@ -1,6 +1,7 @@
 //! Bounded CRC32-framed fsync local-disk WAL ring buffer (`IngestBuffer`,
 //! `LocalDiskWal`, ADR-002).
 
+use crate::wal_claim::{claim_wal_dir, WalDirClaim};
 use crate::ClickHouseError;
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
@@ -60,6 +61,11 @@ pub struct WalConfig {
     pub backpressure_status: u16,
     /// Maximum bytes for `dead-letter.jsonl` before rotating to `dead-letter.jsonl.1`.
     pub max_dead_letter_bytes: u64,
+    /// Whether `dir` is a root other processes keep their logs in too, such as a volume every
+    /// container of the app mounts (#14872): the log is then kept in a directory of it of this
+    /// process's own, and takes over those no running process holds
+    /// ([`crate::wal_claim::claim_wal_dir`]). `false`: the log is `dir` itself.
+    pub shared_root: bool,
 }
 
 impl WalConfig {
@@ -72,6 +78,7 @@ impl WalConfig {
             fsync_on_write: true,
             backpressure_status: 503,
             max_dead_letter_bytes: DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
+            shared_root: false,
         }
     }
 
@@ -118,6 +125,7 @@ impl WalConfig {
             fsync_on_write: true,
             backpressure_status: 503,
             max_dead_letter_bytes: DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
+            shared_root: false,
         }
     }
 }
@@ -139,6 +147,8 @@ pub struct LocalDiskWal {
     flush_lock: tokio::sync::Mutex<()>,
     dead_letter_lock: Mutex<()>,
     dead_letter_count: AtomicU64,
+    /// The directory of a shared root this log holds while it is open (`shared_root`).
+    _claim: Option<WalDirClaim>,
 }
 
 impl std::fmt::Debug for LocalDiskWal {
@@ -224,8 +234,18 @@ fn cleanup_temp_segments(dir: &Path) -> Result<(), ClickHouseError> {
 
 impl LocalDiskWal {
     /// Opens or creates a `LocalDiskWal` directory, recovering and truncating any
-    /// partial torn frames from a previous crash.
-    pub fn open(config: WalConfig) -> Result<Self, ClickHouseError> {
+    /// partial torn frames from a previous crash. With `shared_root`, the directory is this
+    /// process's own of `config.dir`, holding what it took over ([`claim_wal_dir`]), and
+    /// [`Self::config`] names it.
+    pub fn open(mut config: WalConfig) -> Result<Self, ClickHouseError> {
+        let claim = if config.shared_root {
+            let claim = claim_wal_dir(&config.dir)?;
+            config.dir = claim.dir().to_path_buf();
+            config.shared_root = false;
+            Some(claim)
+        } else {
+            None
+        };
         fs::create_dir_all(&config.dir)?;
         cleanup_temp_segments(&config.dir)?;
         let segments = list_segment_files(&config.dir)?;
@@ -250,6 +270,7 @@ impl LocalDiskWal {
             flush_lock: tokio::sync::Mutex::new(()),
             dead_letter_lock: Mutex::new(()),
             dead_letter_count: AtomicU64::new(0),
+            _claim: claim,
         })
     }
 
@@ -751,6 +772,7 @@ mod tests {
             fsync_on_write: true,
             backpressure_status: 429,
             max_dead_letter_bytes: DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
+            shared_root: false,
         };
         let wal = LocalDiskWal::open(cfg.clone())?;
         let _ = format!("{wal:?}");

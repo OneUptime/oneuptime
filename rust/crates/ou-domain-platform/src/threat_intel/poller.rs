@@ -18,6 +18,7 @@
 //! is a newer version that makes the older one inactive, and a value an updated pattern no longer
 //! holds gets a revoked version of its own.
 
+use super::enricher::invalidate_project_cache;
 use super::indicator_range::is_indicator_range;
 use super::indicator_rows::{
     insert_indicator_rows, latest_versions_by_stix_ids, IndicatorRow, StoredVersion,
@@ -772,7 +773,12 @@ impl ThreatIntelPolls {
                 if let Some(cursor) = &result.cursor {
                     data.insert("cursor".to_string(), json!(cursor));
                 }
-                self.update_feed(feed.id, data).await.map(|_| ())
+                self.update_feed(feed.id, data).await?;
+                if result.indicators > 0 || result.let_go > 0 {
+                    // What the stamps at ingest match changed; the next batch sees it.
+                    invalidate_project_cache(feed.project_id);
+                }
+                Ok(())
             }
             _ => Err(SOURCE_NOT_READ.to_string()),
         }
@@ -922,6 +928,10 @@ impl ThreatIntelPolls {
             data.insert("cursor".to_string(), json!(cursor));
         }
         self.update_feed(feed.id, data).await?;
+        if result.indicator_rows_ingested > 0 || result.values_retracted > 0 {
+            // New or withdrawn indicators change what the stamps at ingest match.
+            invalidate_project_cache(feed.project_id);
+        }
         Ok(result)
     }
 }

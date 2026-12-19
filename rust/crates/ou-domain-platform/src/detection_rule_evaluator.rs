@@ -1806,6 +1806,10 @@ async fn read_matched_events_of(
         condition: &condition,
         group_expression: definition.group.as_ref(),
         group_values: &values,
+        group_by_observable: false,
+        group_ranges: &[],
+        group_range_addresses: &[],
+        exclude_class_uids: &[],
     };
     let share = matched_events_share(values.len());
     let settings = detection_read_settings();

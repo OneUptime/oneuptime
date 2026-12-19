@@ -23,8 +23,9 @@ use super::moves::{
     read_query_config, EvidenceOf, FormulaSlot, RetiredCloudMetricOutcome, RetiredCloudMetricQuery,
     RetiredCloudMetricRead, ThresholdSlot,
 };
-use super::slo_search::{parse_slo_metric_search, SearchValueOperator};
+use super::slo_search::parse_slo_metric_search;
 use super::slots::{Path, Slot};
+use crate::telemetry_search::SearchValueOperator;
 use ou_model_hooks::dashboard::{
     dashboard_component_entries, unwrap_dashboard_view_config, with_dashboard_arguments_read,
 };

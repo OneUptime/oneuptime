@@ -539,7 +539,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 각 `notification.*` 메트릭이 무엇을 세는지와 속성의 값은 [알림 전달 메트릭](/docs/self-hosted/notification-delivery-metrics)에 나와 있습니다.
 
-This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and not yet how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, the on-call policies that could not start and the maintenance events that could not move on time, the on-call shift reminders and calendar feeds, and not yet how long after their trigger or the time they were due they went out: `notification.time_to_send` and `notification.send.lag`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -550,7 +550,7 @@ This release records the incidents, alerts and episodes that call for notificati
 | `notification.send.lag` | 히스토그램 | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 나중에 보내는 알림이 예정 시각 후 공급자에 도달하기까지 걸린 시간 |
 | `notification.delivery.count` | 카운터 | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 공급자가 수락한 알림이 어떻게 끝났는지, 공급자가 보고한 대로 |
 | `notification.delivery.duration` | 히스토그램 | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 공급자가 수락한 후 각 알림이 끝나기까지 걸린 시간 |
-| `oneuptime.on_call.policy_start.failure.count` | 카운터 | `1` | `on_call.page.role` | 새 인시던트, 경고, 에피소드가 호출해야 했지만 시작하지 못해 아무도 호출되지 않은 온콜 정책 |
+| `oneuptime.on_call.policy_start.failure.count` | 카운터 | `1` | `on_call.page.role`, `notification.trigger.type` | 새 인시던트, 경고, 에피소드가 호출해야 했지만 시작하지 못해 아무도 호출되지 않은 온콜 정책 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 카운터 | `1` | `notification.trigger.type` | 서버가 멈출 때 규칙, 호출, 채널이 아직 실행 중이던 인시던트, 경고, 에피소드 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 카운터 | `1` | `scheduled_maintenance.state_change` | 제시간에 시작하거나 끝나지 못한 유지 관리 이벤트. 각각 다시 시도됨 |
 | `oncall_shift_reminders` | 카운터 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 온콜 교대 알림과 변경 안내, 결과별 |
@@ -561,7 +561,7 @@ This release records the incidents, alerts and episodes that call for notificati
 
 사람들이 열어 둔 페이지는 실시간 업데이트로 표시 중인 레코드를 따라갑니다.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -603,7 +603,7 @@ This release records the workflow runs and components, the runbook runs and step
 
 ### 로그인, 한도, 결제, 연동
 
-This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
+This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

@@ -150,38 +150,38 @@ pub struct DirectPageStepFeedTextInput {
 }
 
 /// `mdText`: `literals` around `values`, each value escaped for where it stands.
-fn md(literals: &[&str], values: &[MarkdownArg<'_>]) -> MarkdownText {
+pub(super) fn md(literals: &[&str], values: &[MarkdownArg<'_>]) -> MarkdownText {
     FeedMarkdown::template(literals, values)
 }
 
 /// Markdown written as it is.
-fn m(text: &MarkdownText) -> MarkdownArg<'_> {
+pub(super) fn m(text: &MarkdownText) -> MarkdownArg<'_> {
     MarkdownArg::Markdown(text)
 }
 
 /// Text, escaped where it stands.
-fn t(text: &str) -> MarkdownArg<'_> {
+pub(super) fn t(text: &str) -> MarkdownArg<'_> {
     MarkdownArg::Text(text)
 }
 
 /// `FeedMarkdown.join`.
-fn join(items: &[MarkdownText], separator: &str) -> MarkdownText {
+pub(super) fn join(items: &[MarkdownText], separator: &str) -> MarkdownText {
     let args: Vec<MarkdownArg<'_>> = items.iter().map(MarkdownArg::Markdown).collect();
     FeedMarkdown::join(&args, separator)
 }
 
 /// Whether `value` says anything (`hasMarkdown`).
-fn has_markdown(value: Option<&MarkdownText>) -> bool {
+pub(super) fn has_markdown(value: Option<&MarkdownText>) -> bool {
     value.is_some_and(|value| !js::trim(value.as_str()).is_empty())
 }
 
 /// `(value || "").trim()`.
-fn trimmed(value: Option<&String>) -> &str {
+pub(super) fn trimmed(value: Option<&String>) -> &str {
     js::trim(value.map_or("", String::as_str))
 }
 
 /// "On-call policy **PolicyX**", or "on-call policy ..." inside a sentence (`getPolicy`).
-fn policy(link: &MarkdownText, in_sentence: bool) -> MarkdownText {
+pub(super) fn policy(link: &MarkdownText, in_sentence: bool) -> MarkdownText {
     if in_sentence {
         md(&["on-call policy **", "**"], &[m(link)])
     } else {
@@ -331,7 +331,7 @@ fn rule_clause(input: &StepFeedTextInput) -> MarkdownText {
 }
 
 /// A message as a sentence of its own, ending once (`asSentence`).
-fn as_sentence(message: &str) -> MarkdownText {
+pub(super) fn as_sentence(message: &str) -> MarkdownText {
     if message.ends_with(['.', '!', '?']) {
         md(&["", ""], &[t(message)])
     } else {
@@ -648,7 +648,7 @@ fn step_headline(input: &StepFeedTextInput) -> MarkdownText {
 
 /// Who started a direct page, where a policy's run names the policy: "Workflow **Page SRE**",
 /// the person, or the product (`getDirectPagePager`).
-fn direct_page_pager(pager: &DirectPagePager, in_sentence: bool) -> MarkdownText {
+pub(super) fn direct_page_pager(pager: &DirectPagePager, in_sentence: bool) -> MarkdownText {
     let workflow_name = trimmed(pager.workflow_name.as_ref());
     if !workflow_name.is_empty() {
         return if in_sentence {

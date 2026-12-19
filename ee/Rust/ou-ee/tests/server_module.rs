@@ -294,7 +294,12 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
             spec.name
         );
     }
-    assert_eq!(executors.job_overrides().len(), 21);
+    // And the daily count of Data Observability's watched tables, the community server's job,
+    // run with their cost told to Stripe.
+    assert!(executors
+        .job_overrides()
+        .contains(&"DataObservability:CountWatchedTables"));
+    assert_eq!(executors.job_overrides().len(), 22);
     Ok(())
 }
 

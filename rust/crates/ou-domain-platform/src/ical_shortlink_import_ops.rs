@@ -8,13 +8,18 @@
 //!   success & failure, single-flight deduplication, 3500ms `/status/ready` ceiling,
 //!   process-only `/status/live`).
 
+use crate::calendar_feed_cache::{
+    maintenance_key, segments_key, CachedCalendarBody, CalendarFeedCache, FeedCacheKeys,
+    RenderClaim,
+};
+use crate::oncall_calendar_feed as oncall;
 use crate::state::{
-    CachedCalendarBody, CachedHealthOutcome, CalendarFeedKind, CalendarFeedRecord,
-    PlatformDomainState, ShortLinkRecord, StoreResult,
+    CachedHealthOutcome, CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord,
+    CalendarFeedSchedule, PlatformDomainState, ShortLinkRecord, StoreResult,
 };
 use crate::{
-    assert_authenticated_project_member, assert_can_write, assert_on_plan, PlatformError,
-    RequestHeaders,
+    assert_authenticated_project_member, assert_can_write, assert_credentials_present,
+    assert_on_plan, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -23,14 +28,15 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::{DateTime, Datelike as _, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, PlanType};
+use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
 use ou_security::{OnCallCalendarFeedRateLimit, RateLimitDecision};
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -689,7 +695,16 @@ async fn serve_public_ics_feed(
         return PlatformError::NotFound("Not found.".to_string()).into_response();
     }
 
-    // 4. Unkeyed SHA-256 lookup (current hash or 30-day rotated grace hash)
+    // 4. A personal feed's `?schedule=` that is not an id answers as an unknown link does:
+    // a URL its owner believed filtered never shows the whole feed (`readScheduleFilter`).
+    let schedule_filter = match schedule_filter.map(str::trim).filter(|f| !f.is_empty()) {
+        Some(filter) if crate::pg_store::id_of(filter).is_none() => {
+            return PlatformError::NotFound("Not found.".to_string()).into_response();
+        }
+        filter => filter,
+    };
+
+    // 5. Unkeyed SHA-256 lookup (current hash or 30-day rotated grace hash)
     let hash = hash_calendar_feed_token(token);
     let found = match state
         .store
@@ -699,111 +714,138 @@ async fn serve_public_ics_feed(
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };
-    let Some((mut feed, matched_previous)) = found else {
+    let Some((feed, matched_previous)) = found else {
         return PlatformError::NotFound("Not found.".to_string()).into_response();
     };
 
+    // 6. A rotated-out link past its 30 days is as unknown as any other.
     let now = state.config.now();
-    let disposition = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
-        "inline; filename=\"oneuptime-maintenance.ics\""
-    } else {
-        "inline; filename=\"oneuptime-on-call.ics\""
-    };
-    let prod_id = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
-        "-//OneUptime//Scheduled Maintenance Calendar Feed//EN"
-    } else {
-        "-//OneUptime//On-Call Calendar Feed//EN"
-    };
+    if matched_previous && !feed.previous_token_expires_at.is_some_and(|exp| now < exp) {
+        return PlatformError::NotFound("Not found.".to_string()).into_response();
+    }
 
-    // 5. Previous rotated token grace check
+    if kind == CalendarFeedKind::ScheduledMaintenanceProject {
+        return serve_maintenance_feed(state, &method, headers, &feed, matched_previous, now).await;
+    }
+    serve_on_call_feed(
+        state,
+        &method,
+        headers,
+        &feed,
+        matched_previous,
+        &hash,
+        schedule_filter,
+        now,
+    )
+    .await
+}
+
+/// The rest of a scheduled maintenance feed's fetch, once its link is known: a calendar kept
+/// for the 300 s its `Cache-Control` promises, under the link, when its token was minted and
+/// the UTC day, with one render of a key shared by the requests that arrive while it runs
+/// (`MaintenanceCalendarFeedCache.getOrRender`). A render that fails is an error, as Node's
+/// was: nothing stale is served.
+async fn serve_maintenance_feed(
+    state: &PlatformDomainState,
+    method: &Method,
+    headers: &RequestHeaders,
+    feed: &CalendarFeedRecord,
+    matched_previous: bool,
+    now: DateTime<Utc>,
+) -> Response {
+    let disposition = "inline; filename=\"oneuptime-maintenance.ics\"";
+    let prod_id = "-//OneUptime//Scheduled Maintenance Calendar Feed//EN";
+    let is_head = *method == Method::HEAD;
     if matched_previous {
-        let within_grace = feed.previous_token_expires_at.is_some_and(|exp| now < exp);
-        if !within_grace {
-            return PlatformError::NotFound("Not found.".to_string()).into_response();
-        }
         return send_empty_calendar(
-            &feed,
+            feed,
             prod_id,
             disposition,
             "This calendar link was rotated. Subscribe to the new link from OneUptime to resume updates.",
             headers,
-            method == Method::HEAD,
+            is_head,
         );
     }
-
-    // 6. Empty-calendar 200 cases (disabled, plan, removed member)
     if !feed.is_enabled {
         return send_empty_calendar(
-            &feed,
+            feed,
             prod_id,
             disposition,
             "This calendar feed is currently disabled in OneUptime.",
             headers,
-            method == Method::HEAD,
+            is_head,
         );
     }
     if !feed.plan_enabled {
         return send_empty_calendar(
-            &feed,
+            feed,
             prod_id,
             disposition,
             "Calendar feeds are not included in this project's current plan.",
             headers,
-            method == Method::HEAD,
-        );
-    }
-    if kind == CalendarFeedKind::OnCallUser && !feed.owner_is_project_member {
-        return send_empty_calendar(
-            &feed,
-            prod_id,
-            disposition,
-            "This personal calendar feed owner is no longer a member of this project.",
-            headers,
-            method == Method::HEAD,
+            is_head,
         );
     }
 
-    // 7. Render concurrency cap (`RENDER_CONCURRENCY = 4`) + stale-while-error fallback
-    let Ok(_permit) = state.calendar_render_semaphore.try_acquire() else {
-        return stale_or_503(
-            state,
-            &feed.id,
-            disposition,
-            method == Method::HEAD,
-            headers,
-        );
+    let key = maintenance_key(feed, now);
+    let cache = &state.calendar_feed_cache;
+    let kept = match cache.maintenance_body(&key).await {
+        Some(kept) => kept,
+        None => match cache.claim_maintenance(&key) {
+            RenderClaim::Mine(ticket) => {
+                // Failing, the ticket is dropped unfinished: whoever waits is told so.
+                let made = match render_maintenance(state, feed, prod_id, now).await {
+                    Ok(made) => made,
+                    Err(err) => return err.into_response(),
+                };
+                cache.keep_maintenance_body(&key, &made).await;
+                ticket.finish(Some(&made));
+                made
+            }
+            RenderClaim::Theirs(working) => match CalendarFeedCache::joined(working).await {
+                Some(made) => made,
+                None => {
+                    return PlatformError::Internal(
+                        "The maintenance calendar could not be rendered.".to_string(),
+                    )
+                    .into_response()
+                }
+            },
+        },
     };
+    // Only a real, current, turned-on link's fetch is worth counting.
+    record_feed_fetch(state, feed, method, headers, now, false).await;
+    build_ics_http_response(
+        &kept.body,
+        &kept.etag,
+        kept.last_modified,
+        disposition,
+        None,
+        headers,
+        is_head,
+    )
+}
 
+/// A project's maintenance calendar, rendered now (`TeamMaintenanceCalendar.render`): its
+/// `Last-Modified` is when it was rendered.
+async fn render_maintenance(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    prod_id: &str,
+    now: DateTime<Utc>,
+) -> Result<CachedCalendarBody, PlatformError> {
     if feed.simulate_render_delay_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(
             feed.simulate_render_delay_ms,
         ))
         .await;
     }
-
     if feed.simulate_render_error {
-        return stale_or_503(
-            state,
-            &feed.id,
-            disposition,
-            method == Method::HEAD,
-            headers,
-        );
+        return Err(PlatformError::Internal(
+            "The maintenance calendar could not be rendered.".to_string(),
+        ));
     }
-
-    // 8. Build events inside UTC-midnight window with MAX_EVENTS = 5000 auto-shrinking
-    // A store that cannot be read fails the render, as a render that throws does.
-    let Ok((events, truncated)) = build_feed_events(state, &feed, now, schedule_filter).await
-    else {
-        return stale_or_503(
-            state,
-            &feed.id,
-            disposition,
-            method == Method::HEAD,
-            headers,
-        );
-    };
-
+    let (events, _) = maintenance_events(state, feed, now).await?;
     let meta = ICalendarMeta {
         product_id: prod_id.to_string(),
         name: Some(feed.calendar_name.clone()),
@@ -816,171 +858,594 @@ async fn serve_public_ics_feed(
         refresh_interval: Some(feed.refresh_interval.clone()),
         last_modified: Some(feed.last_modified),
     };
-
-    let Ok(body) = serialize_icalendar(&meta, &events) else {
-        return stale_or_503(
-            state,
-            &feed.id,
-            disposition,
-            method == Method::HEAD,
-            headers,
-        );
-    };
-
-    let etag = compute_strong_etag(&body);
-    state.calendar_body_cache.write().insert(
-        feed.id.clone(),
-        CachedCalendarBody {
-            body: body.clone(),
-            etag: etag.clone(),
-            last_modified: feed.last_modified,
-            cached_at: now,
-        },
-    );
-
-    feed.fetch_count = feed.fetch_count.saturating_add(1);
-    feed.last_fetched_at = Some(now);
-    feed.last_fetched_client = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|ua| ua.chars().take(120).collect());
-    feed.last_render_truncated = truncated;
-    // The calendar is sent whether or not its fetch could be recorded.
-    if let Err(err) = state.store.upsert_calendar_feed(feed.clone()).await {
-        tracing::warn!(%err, feed_id = %feed.id, "could not record a calendar feed's fetch");
-    }
-
-    build_ics_http_response(
-        &body,
-        &etag,
-        feed.last_modified,
-        disposition,
-        None,
-        headers,
-        method == Method::HEAD,
-    )
+    let body = serialize_icalendar(&meta, &events)
+        .map_err(|err| PlatformError::Internal(format!("{err}")))?;
+    Ok(CachedCalendarBody {
+        etag: compute_strong_etag(&body),
+        body,
+        last_modified: now,
+        truncated: false,
+    })
 }
 
-async fn build_feed_events(
+/// What one fetch of an on-call feed is served (`FeedRenderOutcome`).
+enum OnCallOutcome {
+    /// A calendar: rendered now, kept from a render of the last five minutes, or the last
+    /// good one (`stale`).
+    Calendar {
+        kept: CachedCalendarBody,
+        stale: bool,
+        truncated: bool,
+    },
+    /// Nothing can be served (`Unavailable`).
+    Unavailable,
+}
+
+/// The rest of an on-call feed's fetch, once its link is known (`serveFeed`): the reasons it
+/// shows nothing decided before anything is rendered or read from a cache, then the render,
+/// then the fetch written down.
+#[allow(clippy::too_many_arguments)]
+async fn serve_on_call_feed(
     state: &PlatformDomainState,
+    method: &Method,
+    headers: &RequestHeaders,
     feed: &CalendarFeedRecord,
-    now: DateTime<Utc>,
+    matched_previous: bool,
+    hash: &str,
     schedule_filter: Option<&str>,
-) -> StoreResult<(Vec<ICalendarEvent>, bool)> {
-    let midnight = Utc
-        .with_ymd_and_hms(
-            now.date_naive().year(),
-            now.date_naive().month(),
-            now.date_naive().day(),
-            0,
-            0,
-            0,
-        )
-        .single()
-        .unwrap_or(now);
+    now: DateTime<Utc>,
+) -> Response {
+    let disposition = "inline; filename=\"oneuptime-on-call.ics\"";
+    let is_head = *method == Method::HEAD;
+    let kind = on_call_kind(feed.kind);
 
-    if feed.kind == CalendarFeedKind::ScheduledMaintenanceProject {
-        let win_start = midnight - Duration::days(90);
-        let win_end = midnight + Duration::days(365);
-        let mut items: Vec<ICalendarEvent> = state
-            .store
-            .list_scheduled_maintenances(&feed.project_id)
-            .await?
-            .into_iter()
-            .filter(|m| m.ends_at > win_start && m.starts_at < win_end && m.ends_at > m.starts_at)
-            .map(|m| ICalendarEvent {
-                uid: format!("maintenance-{}@oneuptime", m.id),
-                dt_stamp: feed.last_modified,
-                start: m.starts_at,
-                end: m.ends_at,
-                summary: m.title,
-                description: (!m.description.is_empty()).then_some(m.description),
-                location: None,
-                url: None,
-                last_modified: Some(m.updated_at),
-                sequence: None,
-                status: Some("CONFIRMED"),
-                transparency: Some("OPAQUE"),
-                categories: vec!["Scheduled Maintenance".to_string()],
-            })
-            .collect();
-        items.sort_by_key(|e| (e.start, e.uid.clone()));
-        let truncated = items.len() > CALENDAR_MAX_EVENTS;
-        items.truncate(CALENDAR_MAX_EVENTS);
-        return Ok((items, truncated));
-    }
-
-    let past_days = i64::from(feed.past_days.min(MAX_ON_CALL_PAST_DAYS));
-    let future_days = i64::from(
-        feed.future_days
-            .clamp(MIN_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_FUTURE_DAYS),
-    );
-    // CalendarFeedWindow.computeFeedWindow: from midnight `past_days` ago to
-    // the end of the `future_days`-th day after today.
-    let win_start = midnight - Duration::days(past_days);
-    let win_end = midnight + Duration::days(future_days + 1);
-
-    let effective_schedule = schedule_filter.or(feed.schedule_id.as_deref());
-    let effective_user = if feed.kind == CalendarFeedKind::OnCallUser {
-        feed.user_id.as_deref()
+    // Somebody who left the project, a link replaced, a feed turned off: an empty calendar
+    // saying so, which makes a subscribed calendar clear its copy. Not a fetch to count.
+    let refusal = if feed.kind == CalendarFeedKind::OnCallUser && !feed.owner_is_project_member {
+        Some(oncall::NOT_A_PROJECT_MEMBER_REASON)
+    } else if matched_previous {
+        Some(oncall::TOKEN_ROTATED_REASON)
+    } else if !feed.is_enabled {
+        Some(oncall::FEED_DISABLED_REASON)
     } else {
         None
     };
-
-    let mut shifts = state
-        .store
-        .list_calendar_shifts(&feed.project_id, effective_user, effective_schedule)
-        .await?;
-    // MaterializedShiftUtil.sortByStart: by start, then schedule, then shift.
-    shifts
-        .sort_by(|a, b| (a.start, &a.schedule_id, &a.uid).cmp(&(b.start, &b.schedule_id, &b.uid)));
-
-    let in_window: Vec<ICalendarEvent> = shifts
-        .iter()
-        .filter(|s| s.end > win_start && s.start < win_end && s.end > s.start)
-        .map(|s| ICalendarEvent {
-            uid: s.uid.clone(),
-            dt_stamp: feed.last_modified,
-            start: s.start,
-            end: s.end,
-            summary: s.summary.clone(),
-            description: s.description.clone(),
-            location: None,
-            url: s.url.clone(),
-            last_modified: Some(s.last_modified),
-            sequence: None,
-            status: Some("CONFIRMED"),
-            transparency: Some("TRANSPARENT"),
-            categories: vec!["On-Call".to_string()],
-        })
-        .collect();
-    Ok(shrink_window_to_fit(in_window, win_start))
+    let outcome = match refusal {
+        Some(reason) => {
+            match empty_outcome(kind, &oncall::CalendarNames::default(), None, reason, now) {
+                Ok(outcome) => outcome,
+                Err(err) => return err.into_response(),
+            }
+        }
+        None => match render_on_call_feed(state, feed, kind, hash, schedule_filter, now).await {
+            Ok(outcome) => outcome,
+            Err(err) => return err.into_response(),
+        },
+    };
+    let OnCallOutcome::Calendar {
+        kept,
+        stale,
+        truncated,
+    } = outcome
+    else {
+        return PlatformError::ServiceUnavailable {
+            message: "The calendar feed cannot be rendered right now. Please try again later."
+                .to_string(),
+            retry_after_secs: Some(oncall::RENDER_CAP_RETRY_AFTER_SECONDS),
+        }
+        .into_response();
+    };
+    if refusal.is_none() {
+        record_feed_fetch(state, feed, method, headers, now, truncated || stale).await;
+    }
+    build_ics_http_response(
+        &kept.body,
+        &kept.etag,
+        kept.last_modified,
+        disposition,
+        stale.then_some(STALE_WARNING_HEADER),
+        headers,
+        is_head,
+    )
 }
 
-/// `OnCallCalendarFeedUtil.shrinkWindowToFit`: past `CALENDAR_MAX_EVENTS`,
-/// the feed ends at midnight (UTC) of the day of the first event that does
-/// not fit, or at that event's start when that midnight is not after the
-/// feed's start. `events` are sorted by start, so at most
-/// `CALENDAR_MAX_EVENTS` start before it (Node's slice to the maximum
-/// after the cut never takes anything off).
-fn shrink_window_to_fit(
-    events: Vec<ICalendarEvent>,
-    feed_start: DateTime<Utc>,
-) -> (Vec<ICalendarEvent>, bool) {
-    let Some(first_excluded) = events.get(CALENDAR_MAX_EVENTS).map(|e| e.start) else {
-        return (events, false);
+fn on_call_kind(kind: CalendarFeedKind) -> oncall::OnCallFeedKind {
+    match kind {
+        CalendarFeedKind::OnCallSchedule => oncall::OnCallFeedKind::Schedule,
+        CalendarFeedKind::OnCallProject => oncall::OnCallFeedKind::Project,
+        CalendarFeedKind::OnCallUser | CalendarFeedKind::ScheduledMaintenanceProject => {
+            oncall::OnCallFeedKind::Personal
+        }
+    }
+}
+
+/// The empty calendar that says why it shows nothing (`buildEmptyOutcome`): sent as it is
+/// made, never kept, and modified when it is sent.
+fn empty_outcome(
+    kind: oncall::OnCallFeedKind,
+    names: &oncall::CalendarNames,
+    timezone: Option<&str>,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<OnCallOutcome, PlatformError> {
+    let body = oncall::render_empty(kind, names, timezone, reason)?;
+    Ok(OnCallOutcome::Calendar {
+        kept: CachedCalendarBody {
+            etag: compute_strong_etag(&body),
+            body,
+            last_modified: now,
+            truncated: false,
+        },
+        stale: false,
+        truncated: false,
+    })
+}
+
+/// What an on-call feed is rendered from, or why it shows nothing (`RenderContext`).
+struct OnCallContext {
+    schedules: Vec<CalendarFeedSchedule>,
+    names: oncall::CalendarNames,
+    viewer_timezone: Option<String>,
+    calendar_timezone: Option<String>,
+}
+
+/// Who may see what in a feed, decided on every fetch (`resolveContext`): an empty calendar's
+/// reason, its names and zone, or the schedules the feed is rendered from.
+fn on_call_context(
+    feed: &CalendarFeedRecord,
+    schedule_filter: Option<&str>,
+    facts: CalendarFeedFacts,
+) -> Result<OnCallContext, (&'static str, oncall::CalendarNames, Option<String>)> {
+    let mut names = oncall::CalendarNames::default();
+    match feed.kind {
+        CalendarFeedKind::OnCallSchedule => {
+            let Some(schedule) = facts.schedules.first().cloned() else {
+                return Err((oncall::SCHEDULE_MISSING_REASON, names, None));
+            };
+            names.schedule_name = Some(schedule.name.clone());
+            if !feed.plan_enabled {
+                return Err((oncall::PLAN_REASON, names, schedule.timezone));
+            }
+            Ok(OnCallContext {
+                calendar_timezone: schedule.timezone.clone(),
+                schedules: vec![schedule],
+                names,
+                viewer_timezone: None,
+            })
+        }
+        CalendarFeedKind::OnCallProject => {
+            if !facts.project_exists {
+                return Err((oncall::PROJECT_MISSING_REASON, names, None));
+            }
+            names.project_name = facts.project_name;
+            if !feed.plan_enabled {
+                return Err((oncall::PLAN_REASON, names, None));
+            }
+            if facts.schedules.is_empty() {
+                return Err((oncall::NO_PROJECT_SCHEDULES_REASON, names, None));
+            }
+            Ok(OnCallContext {
+                schedules: facts.schedules,
+                names,
+                viewer_timezone: None,
+                calendar_timezone: None,
+            })
+        }
+        CalendarFeedKind::OnCallUser | CalendarFeedKind::ScheduledMaintenanceProject => {
+            if !facts.owner_exists {
+                return Err((oncall::USER_MISSING_REASON, names, None));
+            }
+            let viewer = facts.owner_timezone;
+            if !feed.plan_enabled {
+                return Err((oncall::PLAN_REASON, names, viewer));
+            }
+            names.filter_schedule_name = facts.filter_schedule_name;
+            if facts.schedules.is_empty() {
+                let reason = if schedule_filter.is_some() {
+                    oncall::FILTERED_SCHEDULE_REASON
+                } else {
+                    oncall::NO_SCHEDULES_REASON
+                };
+                return Err((reason, names, viewer));
+            }
+            Ok(OnCallContext {
+                schedules: facts.schedules,
+                names,
+                calendar_timezone: viewer.clone(),
+                viewer_timezone: viewer,
+            })
+        }
+    }
+}
+
+/// An on-call feed's calendar (`OnCallCalendarFeedRenderer.render`): its context, then its
+/// body from the last five minutes, else a render in one of the process's slots from each
+/// schedule's shifts (kept an hour and shared by every feed that reads it), else the last
+/// good body, else nothing.
+async fn render_on_call_feed(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    kind: oncall::OnCallFeedKind,
+    hash: &str,
+    schedule_filter: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<OnCallOutcome, PlatformError> {
+    let window = feed_window(feed, now);
+    let facts = state
+        .store
+        .read_calendar_feed_facts(feed, schedule_filter, window.start, window.end)
+        .await?;
+    let context = match on_call_context(feed, schedule_filter, facts) {
+        Ok(context) => context,
+        Err((reason, names, timezone)) => {
+            return empty_outcome(kind, &names, timezone.as_deref(), reason, now);
+        }
     };
-    let day_start = first_excluded
-        .date_naive()
-        .and_time(chrono::NaiveTime::MIN)
-        .and_utc();
-    let feed_end = if day_start <= feed_start {
-        first_excluded
-    } else {
-        day_start
+    let keys = FeedCacheKeys::new(
+        feed,
+        hash,
+        schedule_filter,
+        window.past_days,
+        window.future_days,
+        &context.schedules,
+        now,
+    );
+
+    // Rendered in the last 300 s: served that render, neither rendered again nor timed.
+    if let Some(kept) = state.calendar_feed_cache.body(&keys.body).await {
+        let truncated = kept.truncated;
+        return Ok(OnCallOutcome::Calendar {
+            kept,
+            stale: false,
+            truncated,
+        });
+    }
+
+    let Ok(_permit) = state.calendar_render_semaphore.try_acquire() else {
+        return Ok(last_good_or_unavailable(state, &keys).await);
     };
-    let kept = events.into_iter().filter(|e| e.start < feed_end).collect();
-    (kept, true)
+    let started = std::time::Instant::now();
+    if feed.simulate_render_delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(
+            feed.simulate_render_delay_ms,
+        ))
+        .await;
+    }
+    if feed.simulate_render_error {
+        return Ok(last_good_or_unavailable(state, &keys).await);
+    }
+    match render_from_schedules(state, feed, kind, &context, &window, &keys, now).await {
+        Ok(Some(outcome)) => {
+            if let OnCallOutcome::Calendar { kept, .. } = &outcome {
+                ou_runtime::app_metrics::notification::record_calendar_render(
+                    match kind {
+                        oncall::OnCallFeedKind::Personal => "user",
+                        oncall::OnCallFeedKind::Schedule => "schedule",
+                        oncall::OnCallFeedKind::Project => "project",
+                    },
+                    started.elapsed(),
+                    kept.body.matches("BEGIN:VEVENT").count(),
+                );
+            }
+            Ok(outcome)
+        }
+        // Too complex to work out whole, and a complete body is kept: that is better.
+        Ok(None) => Ok(last_good_or_unavailable(state, &keys).await),
+        Err(err) => {
+            tracing::warn!(%err, feed_id = %feed.id, "an on-call calendar feed could not be rendered");
+            Ok(last_good_or_unavailable(state, &keys).await)
+        }
+    }
+}
+
+/// The render itself, from each schedule's shifts: `None` when a schedule was too complex to
+/// work out whole and a complete body is kept to serve instead.
+#[allow(clippy::too_many_arguments)]
+async fn render_from_schedules(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    kind: oncall::OnCallFeedKind,
+    context: &OnCallContext,
+    window: &FeedWindow,
+    keys: &FeedCacheKeys,
+    now: DateTime<Utc>,
+) -> Result<Option<OnCallOutcome>, PlatformError> {
+    let segments = load_schedule_segments(
+        state,
+        &feed.project_id,
+        &context.schedules,
+        (window.start, window.end),
+        now,
+    )
+    .await?;
+    let capped: Vec<&oncall::ScheduleSegments> = segments
+        .iter()
+        .filter(|segment| segment.truncated)
+        .collect();
+    if !capped.is_empty()
+        && state
+            .calendar_feed_cache
+            .last_good(&keys.last_good)
+            .await
+            .is_some()
+    {
+        tracing::warn!(feed_id = %feed.id, "an on-call calendar feed hit the iteration cap; serving its last good body");
+        return Ok(None);
+    }
+
+    // Every schedule's shifts before a personal feed keeps its owner's: a policy's override
+    // hands its shift to somebody else, and the owner's own event says so.
+    let mut all_shifts: Vec<MaterializedShift> = segments
+        .iter()
+        .flat_map(|segment| segment.shifts.iter().cloned())
+        .collect();
+    oncall::sort_by_start(&mut all_shifts);
+    let shifts: Vec<MaterializedShift> = match (kind, feed.user_id.as_deref()) {
+        (oncall::OnCallFeedKind::Personal, Some(owner)) => all_shifts
+            .iter()
+            .filter(|shift| shift.user_id.eq_ignore_ascii_case(owner))
+            .cloned()
+            .collect(),
+        _ => all_shifts.clone(),
+    };
+    let fit = oncall::shrink_window_to_fit(&shifts, window.start, window.end, CALENDAR_MAX_EVENTS);
+    let mut notes = Vec::new();
+    if fit.truncated {
+        notes.push(format!(
+            "Shortened to {} days ahead because the feed would exceed {CALENDAR_MAX_EVENTS} events.",
+            (i64::from(window.future_days) - fit.days_dropped).max(0)
+        ));
+    }
+    if !capped.is_empty() {
+        let names: Vec<&str> = capped
+            .iter()
+            .map(|segment| segment.schedule_name.as_str())
+            .collect();
+        notes.push(format!(
+            "Some shifts may be missing: the schedule {} is too complex to expand fully. Simplify its layers or shorten the feed window.",
+            names.join(", ")
+        ));
+    }
+    let dashboard_url = format!(
+        "{}://{}/dashboard",
+        state.config.http_protocol.trim().trim_end_matches("://"),
+        state.config.host.trim_end_matches('/')
+    );
+    let (gap_events, gaps_truncated) =
+        if kind != oncall::OnCallFeedKind::Personal && feed.include_coverage_gaps {
+            oncall::feed_gap_events(
+                &segments,
+                window.start,
+                fit.feed_end,
+                feed.minimum_gap_minutes,
+                &dashboard_url,
+            )
+        } else {
+            (Vec::new(), false)
+        };
+    if gaps_truncated {
+        notes.push(format!(
+            "Only the first {} coverage gaps are shown.",
+            oncall::MAX_GAP_EVENTS
+        ));
+    }
+    let rendered = oncall::render(oncall::FeedRender {
+        kind,
+        shifts: &fit.shifts,
+        context_shifts: &all_shifts,
+        dashboard_url: &dashboard_url,
+        viewer_timezone: context.viewer_timezone.as_deref(),
+        calendar_timezone: context.calendar_timezone.as_deref(),
+        names: &context.names,
+        notes: &notes,
+        gap_events,
+        now,
+    })?;
+    let truncated = fit.truncated || !capped.is_empty() || gaps_truncated;
+    // `Last-Modified` is when this body was rendered, not the schedules' last edit (which
+    // the body carries as LAST-MODIFIED): the body changes with no edit too, as the window
+    // rolls at midnight and shifts start, and a client asking with If-Modified-Since alone
+    // must not be told nothing changed while its calendar runs out of shifts.
+    let kept = CachedCalendarBody {
+        etag: compute_strong_etag(&rendered.body),
+        body: rendered.body,
+        last_modified: now,
+        truncated,
+    };
+    state.calendar_feed_cache.keep_body(&keys.body, &kept).await;
+    // A body missing shifts is never the last good one: the next complete render would be
+    // shadowed by it on the next failure.
+    if capped.is_empty() {
+        state
+            .calendar_feed_cache
+            .keep_last_good(&keys.last_good, &kept)
+            .await;
+    }
+    Ok(Some(OnCallOutcome::Calendar {
+        kept,
+        stale: false,
+        truncated,
+    }))
+}
+
+/// Each of `schedules`' shifts over `window`, in their order (`loadScheduleSegmentsBatch`):
+/// those kept, those another fetch of this process is working out, and the rest worked out
+/// together in one pass and kept for the next feed or `/my-shifts` that reads them
+/// (`getOrRenderScheduleSegmentsBatch`).
+async fn load_schedule_segments(
+    state: &PlatformDomainState,
+    project_id: &str,
+    schedules: &[CalendarFeedSchedule],
+    window: (DateTime<Utc>, DateTime<Utc>),
+    now: DateTime<Utc>,
+) -> Result<Vec<oncall::ScheduleSegments>, PlatformError> {
+    let (window_start, window_end) = window;
+    let cache = &state.calendar_feed_cache;
+    let mut found: HashMap<String, oncall::ScheduleSegments> = HashMap::new();
+    let mut missing: Vec<CalendarFeedSchedule> = Vec::new();
+    let mut mine = Vec::new();
+    let mut joining = Vec::new();
+    let mut seen = HashSet::new();
+    for schedule in schedules {
+        if !seen.insert(schedule.id.as_str()) {
+            continue;
+        }
+        let key = segments_key(
+            &schedule.id,
+            schedule.shift_config_version,
+            window_start,
+            window_end,
+        );
+        if let Some(kept) = cache.schedule_segments(&key).await {
+            found.insert(schedule.id.clone(), kept);
+            continue;
+        }
+        match cache.claim_segments(&key) {
+            RenderClaim::Mine(render) => {
+                missing.push(schedule.clone());
+                mine.push((schedule.id.clone(), key, render));
+            }
+            RenderClaim::Theirs(working) => joining.push((schedule.id.clone(), working)),
+        }
+    }
+    if !missing.is_empty() {
+        // Failing, every claim is dropped unfinished: whoever waits is told it failed.
+        let worked_out = state
+            .store
+            .materialize_calendar_schedules(project_id, &missing, window_start, window_end, now)
+            .await?;
+        for (id, key, render) in mine {
+            let segments = worked_out
+                .iter()
+                .find(|segments| segments.schedule_id == id);
+            if let Some(segments) = segments {
+                cache.keep_schedule_segments(&key, segments).await;
+                found.insert(id, segments.clone());
+            }
+            render.finish(segments);
+        }
+    }
+    for (id, working) in joining {
+        let Some(segments) = CalendarFeedCache::joined(working).await else {
+            return Err(PlatformError::Internal(
+                "a schedule another fetch was working out could not be worked out".to_string(),
+            ));
+        };
+        found.insert(id, segments);
+    }
+    Ok(schedules
+        .iter()
+        .filter_map(|schedule| found.remove(&schedule.id))
+        .collect())
+}
+
+/// The last good body, flagged stale, else nothing at all (`fallBackToLastGood`).
+async fn last_good_or_unavailable(
+    state: &PlatformDomainState,
+    keys: &FeedCacheKeys,
+) -> OnCallOutcome {
+    match state.calendar_feed_cache.last_good(&keys.last_good).await {
+        Some(kept) => OnCallOutcome::Calendar {
+            kept,
+            stale: true,
+            truncated: true,
+        },
+        None => OnCallOutcome::Unavailable,
+    }
+}
+
+/// What a served fetch of a calendar feed tells its settings (`recordFetch`): one more fetch,
+/// when, the kind of calendar app (never the raw `User-Agent`), and whether what it was served
+/// left events out (an on-call feed's alone); written for a `GET` at most once in five
+/// minutes (`shouldRecordFetch`). The calendar is sent whether or not this could be written.
+async fn record_feed_fetch(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    method: &Method,
+    headers: &HeaderMap,
+    now: DateTime<Utc>,
+    truncated: bool,
+) {
+    if !oncall::should_record_fetch(*method == Method::GET, feed.last_fetched_at, now) {
+        return;
+    }
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let mut fetched = feed.clone();
+    fetched.fetch_count = fetched.fetch_count.saturating_add(1);
+    fetched.last_fetched_at = Some(now);
+    fetched.last_fetched_client = Some(
+        oncall::classify_calendar_client(user_agent)
+            .unwrap_or("Other")
+            .to_string(),
+    );
+    fetched.last_render_truncated = truncated;
+    if let Err(err) = state.store.record_calendar_feed_fetch(&fetched).await {
+        tracing::warn!(%err, feed_id = %feed.id, "could not record a calendar feed's fetch");
+    }
+}
+
+/// An on-call feed's days and the instants it runs between
+/// (`CalendarFeedWindow.computeFeedWindow`).
+struct FeedWindow {
+    past_days: u32,
+    future_days: u32,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+}
+
+/// From midnight (UTC) `past_days` ago to the end of the `future_days`-th day after today,
+/// each clamped as `CalendarFeedWindow` clamps it.
+fn feed_window(feed: &CalendarFeedRecord, now: DateTime<Utc>) -> FeedWindow {
+    let past_days = feed.past_days.min(MAX_ON_CALL_PAST_DAYS);
+    let future_days = feed
+        .future_days
+        .clamp(MIN_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_FUTURE_DAYS);
+    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
+    FeedWindow {
+        past_days,
+        future_days,
+        start: midnight - Duration::days(i64::from(past_days)),
+        end: midnight + Duration::days(i64::from(future_days) + 1),
+    }
+}
+
+/// A maintenance feed's events: the project's maintenance from 90 days back to a year ahead.
+async fn maintenance_events(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    now: DateTime<Utc>,
+) -> StoreResult<(Vec<ICalendarEvent>, bool)> {
+    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
+    let win_start = midnight - Duration::days(90);
+    let win_end = midnight + Duration::days(365);
+    let mut items: Vec<ICalendarEvent> = state
+        .store
+        .list_scheduled_maintenances(&feed.project_id)
+        .await?
+        .into_iter()
+        .filter(|m| m.ends_at > win_start && m.starts_at < win_end && m.ends_at > m.starts_at)
+        .map(|m| ICalendarEvent {
+            uid: format!("maintenance-{}@oneuptime", m.id),
+            dt_stamp: feed.last_modified,
+            start: m.starts_at,
+            end: m.ends_at,
+            summary: m.title,
+            description: (!m.description.is_empty()).then_some(m.description),
+            location: None,
+            url: None,
+            last_modified: Some(m.updated_at),
+            sequence: None,
+            status: Some("CONFIRMED"),
+            transparency: Some("OPAQUE"),
+            categories: vec!["Scheduled Maintenance".to_string()],
+        })
+        .collect();
+    items.sort_by_key(|e| (e.start, e.uid.clone()));
+    let truncated = items.len() > CALENDAR_MAX_EVENTS;
+    items.truncate(CALENDAR_MAX_EVENTS);
+    Ok((items, truncated))
 }
 
 fn send_empty_calendar(
@@ -1015,30 +1480,53 @@ fn send_empty_calendar(
     )
 }
 
-fn stale_or_503(
-    state: &PlatformDomainState,
-    feed_id: &str,
-    disposition: &'static str,
-    is_head: bool,
-    req_headers: &HeaderMap,
-) -> Response {
-    if let Some(cached) = state.calendar_body_cache.read().get(feed_id).cloned() {
-        return build_ics_http_response(
-            &cached.body,
-            &cached.etag,
-            cached.last_modified,
-            disposition,
-            Some(STALE_WARNING_HEADER),
-            req_headers,
-            is_head,
-        );
+/// How long a calendar may be kept by its client (`CALENDAR_RESPONSE_MAX_AGE_SECONDS`).
+const CALENDAR_RESPONSE_MAX_AGE_SECONDS: i64 = 300;
+
+/// An instant as HTTP dates are written (`Date.toUTCString`).
+fn http_date(at: DateTime<Utc>) -> String {
+    at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+}
+
+/// Whether the client's copy is the one it would be sent (Express's `req.fresh`): a request
+/// that asks with neither `If-None-Match` nor `If-Modified-Since`, or with
+/// `Cache-Control: no-cache`, never is; `If-None-Match` must name this `ETag` (`*` names any),
+/// and `If-Modified-Since` must be no earlier than `Last-Modified`.
+fn is_fresh(req_headers: &HeaderMap, etag: &str, last_modified: DateTime<Utc>) -> bool {
+    let text = |name: header::HeaderName| req_headers.get(name).and_then(|v| v.to_str().ok());
+    let modified_since = text(header::IF_MODIFIED_SINCE);
+    let none_match = text(header::IF_NONE_MATCH);
+    if modified_since.is_none() && none_match.is_none() {
+        return false;
     }
-    PlatformError::ServiceUnavailable {
-        message: "The calendar feed cannot be rendered right now. Please try again later."
-            .to_string(),
-        retry_after_secs: Some(60),
+    let asks_no_cache = text(header::CACHE_CONTROL).is_some_and(|value| {
+        value
+            .split(',')
+            .any(|directive| directive.trim() == "no-cache")
+    });
+    if asks_no_cache {
+        return false;
     }
-    .into_response()
+    if let Some(none_match) = none_match.filter(|value| *value != "*") {
+        let weak = format!("W/{etag}");
+        let named = none_match
+            .split([',', ' '])
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+            .any(|tag| tag == etag || tag == weak || format!("W/{tag}") == etag);
+        if !named {
+            return false;
+        }
+    }
+    if let Some(since) = modified_since {
+        let Ok(since) = DateTime::parse_from_rfc2822(since.trim()) else {
+            return false;
+        };
+        if last_modified.timestamp() > since.timestamp() {
+            return false;
+        }
+    }
+    true
 }
 
 fn compute_strong_etag(body: &str) -> String {
@@ -1081,26 +1569,16 @@ fn build_ics_http_response(
         ],
         [
             (header::ETAG, etag.to_string()),
+            (header::LAST_MODIFIED, http_date(last_modified)),
             (
-                header::LAST_MODIFIED,
-                last_modified
-                    .format("%a, %d %b %Y %H:%M:%S GMT")
-                    .to_string(),
+                header::EXPIRES,
+                http_date(Utc::now() + Duration::seconds(CALENDAR_RESPONSE_MAX_AGE_SECONDS)),
             ),
         ],
         warning.map(|w| [(header::WARNING, HeaderValue::from_static(w))]),
     );
 
-    let inm_match = req_headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|raw| {
-            raw.trim() == "*"
-                || raw
-                    .split(',')
-                    .any(|tag| tag.trim().trim_start_matches("W/") == etag)
-        });
-    if inm_match {
+    if is_fresh(req_headers, etag, last_modified) {
         return (StatusCode::NOT_MODIFIED, headers, ()).into_response();
     }
     if is_head {
@@ -1113,13 +1591,46 @@ fn build_ics_http_response(
 // Session Calendar Feed Management Routes
 // ============================================================================
 
+/// A feed's settings as its status gives them (`buildFeedStatus`): a personal feed's whether
+/// it shows the shifts its owner covers for others, and its days; a schedule or project
+/// feed's whether it shows coverage gaps and the shortest it shows, its days, and whether
+/// its link is regenerated when a member leaves; a maintenance feed's days. A feed that does
+/// not exist yet has the on-call settings a new one starts with (`defaultSettings`).
+fn feed_settings_json(feed: Option<&CalendarFeedRecord>, kind: CalendarFeedKind) -> Option<Value> {
+    let (past_days, future_days) = feed.map_or(
+        (DEFAULT_ON_CALL_PAST_DAYS, DEFAULT_ON_CALL_FUTURE_DAYS),
+        |f| (f.past_days, f.future_days),
+    );
+    match kind {
+        CalendarFeedKind::OnCallUser => Some(json!({
+            "includeCoveringShifts": feed.is_none_or(|f| f.include_covering_shifts),
+            "pastDays": past_days,
+            "futureDays": future_days,
+        })),
+        CalendarFeedKind::OnCallSchedule | CalendarFeedKind::OnCallProject => Some(json!({
+            "includeCoverageGaps": feed.is_some_and(|f| f.include_coverage_gaps),
+            "minimumGapMinutes": feed.map_or(60, |f| f.minimum_gap_minutes),
+            "pastDays": past_days,
+            "futureDays": future_days,
+            "rotateWhenMemberLeaves": feed.is_some_and(|f| f.rotate_when_member_leaves),
+        })),
+        CalendarFeedKind::ScheduledMaintenanceProject => feed.map(|_| {
+            json!({
+                "pastDays": past_days,
+                "futureDays": future_days,
+            })
+        }),
+    }
+}
+
 fn build_feed_status_json(
     state: &PlatformDomainState,
     feed: Option<&CalendarFeedRecord>,
     kind: CalendarFeedKind,
 ) -> Value {
+    let settings = feed_settings_json(feed, kind);
     let Some(f) = feed else {
-        return json!({
+        let mut absent = json!({
             "exists": false,
             "feedId": Value::Null,
             "isEnabled": false,
@@ -1127,6 +1638,10 @@ fn build_feed_status_json(
             "tokenHint": Value::Null,
             "urls": Value::Null,
         });
+        if let (Some(fields), Some(settings)) = (absent.as_object_mut(), settings) {
+            fields.insert("settings".to_string(), settings);
+        }
+        return absent;
     };
     let decrypted = ou_crypto::decrypt_strict(&f.encrypted_token, &state.config.encryption_secret);
     let needs_regeneration = decrypted.is_none();
@@ -1164,10 +1679,7 @@ fn build_feed_status_json(
         "lastFetchedClient": f.last_fetched_client,
         "fetchCount": f.fetch_count,
         "lastRenderTruncated": f.last_render_truncated,
-        "settings": {
-            "pastDays": f.past_days,
-            "futureDays": f.future_days,
-        },
+        "settings": settings,
         "urls": urls,
     })
 }
@@ -1210,6 +1722,10 @@ async fn rotate_or_mint_feed(
             is_enabled: true,
             plan_enabled: true,
             owner_is_project_member: true,
+            include_covering_shifts: true,
+            include_coverage_gaps: false,
+            minimum_gap_minutes: 60,
+            rotate_when_member_leaves: false,
             encrypted_token: encrypted,
             token_hash: new_hash,
             token_hint: hint,
@@ -1393,20 +1909,112 @@ async fn on_call_project_feed_rotate(
     )))
 }
 
+/// The caller's own shifts between `from` and `to` (`MY_SHIFTS_ROUTE`): in the project of
+/// their `tenantid` when they send one (the Dashboard), else in every project they are a
+/// member of now (the mobile app), worked out from each schedule's layers and overrides
+/// through the schedules the feeds keep, those to come as well as the current one, by start
+/// (`materializeUserShifts`). Held to half the render slots, so the feeds' calendar clients
+/// always have the other half: none free is a 503 the mobile app answers with its roster.
 async fn on_call_my_shifts(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    let shifts = state
+    let principal = assert_credentials_present(&headers)?;
+    let Some(user_id) = principal.user_id.clone() else {
+        return Err(PlatformError::NotAuthorized(
+            "A logged-in user is required.".to_string(),
+        ));
+    };
+    let project_ids = match principal.project_id.clone() {
+        Some(_) if !principal.is_project_member => {
+            return Err(PlatformError::NotAuthorized(
+                "You are not authorized to access this project's data.".to_string(),
+            ));
+        }
+        Some(project_id) => vec![project_id],
+        // Never one they left, even while a layer or an override of it still names them.
+        None => state.store.list_member_project_ids(&user_id).await?,
+    };
+    let now = state.config.now();
+    let (from, to) = oncall::my_shifts_window(
+        query.get("from").map(String::as_str),
+        query.get("to").map(String::as_str),
+        now,
+        i64::from(MAX_ON_CALL_PAST_DAYS),
+        i64::from(MAX_ON_CALL_FUTURE_DAYS),
+    )
+    .map_err(|message| PlatformError::BadData(message.to_string()))?;
+    if project_ids.is_empty() {
+        return Ok(Json(json!({
+            "shifts": [],
+            "truncated": false,
+            "generatedAt": oncall::iso_millis(now),
+        })));
+    }
+    let Some(_slot) = session_render_slot(&state) else {
+        return Err(PlatformError::ServiceUnavailable {
+            message: "The calendar feed cannot be rendered right now. Please try again later."
+                .to_string(),
+            retry_after_secs: Some(oncall::RENDER_CAP_RETRY_AFTER_SECONDS),
+        });
+    };
+    let window = oncall::my_shifts_days(from, to);
+    let mut by_project: BTreeMap<String, Vec<CalendarFeedSchedule>> = BTreeMap::new();
+    let mut project_names: HashMap<String, String> = HashMap::new();
+    for found in state
         .store
-        .list_calendar_shifts(&project_id, Some(&user_id), None)
-        .await?;
+        .list_user_shift_schedules(&user_id, &project_ids, window.0, window.1)
+        .await?
+    {
+        if let Some(name) = found.project_name {
+            project_names.insert(found.project_id.clone(), name);
+        }
+        by_project
+            .entry(found.project_id)
+            .or_default()
+            .push(found.schedule);
+    }
+    let mut segments = Vec::new();
+    for (project_id, schedules) in &by_project {
+        segments.extend(load_schedule_segments(&state, project_id, schedules, window, now).await?);
+    }
+    let mut shifts: Vec<MaterializedShift> = segments
+        .iter()
+        .flat_map(|segment| segment.shifts.iter())
+        .filter(|shift| shift.user_id.eq_ignore_ascii_case(&user_id))
+        .filter(|shift| shift.start < to && shift.end > from)
+        .cloned()
+        .collect();
+    oncall::sort_by_start(&mut shifts);
+    let shifts: Vec<Value> = shifts
+        .iter()
+        .map(|shift| {
+            let project_name = project_names
+                .get(&shift.project_id.to_string())
+                .map(String::as_str);
+            oncall::my_shift_json(shift, project_name, now)
+        })
+        .collect();
     Ok(Json(json!({
         "shifts": shifts,
-        "truncated": false,
-        "generatedAt": state.config.now().to_rfc3339(),
+        "truncated": segments.iter().any(|segment| segment.truncated),
+        "generatedAt": oncall::iso_millis(now),
     })))
+}
+
+/// A render slot for a signed-in person's read (`tryAcquireRenderSlot` leaving half the slots
+/// free): taken only while more than half of them are free, so the feeds' calendar clients,
+/// which answer a 503 with a stale or empty calendar, always have half of them.
+fn session_render_slot(state: &PlatformDomainState) -> Option<tokio::sync::SemaphorePermit<'_>> {
+    let slots = state.config.calendar_render_concurrency.max(1);
+    let kept_for_feeds = (slots / 2).min(slots - 1);
+    let slot = state.calendar_render_semaphore.try_acquire().ok()?;
+    // One of those kept for the feeds: given back at once.
+    if state.calendar_render_semaphore.available_permits() < kept_for_feeds {
+        return None;
+    }
+    Some(slot)
 }
 
 async fn maintenance_project_feed_current(

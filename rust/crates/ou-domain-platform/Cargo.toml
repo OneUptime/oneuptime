@@ -34,6 +34,9 @@ ou-crypto.workspace = true
 ou-data-classifier = { version = "18.8.0", path = "../ou-data-classifier" }
 ou-database-agent.workspace = true
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
+# The direct page of the project's security owners at automatic response's hourly limit, and
+# the shift materializer the on-call calendar feeds are rendered from.
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
@@ -46,6 +49,7 @@ ou-message-queues.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
@@ -82,8 +86,9 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["
 # The Bot Framework tokens the chat approval tests sign.
 aws-lc-rs.workspace = true
 ou-cache.workspace = true
-ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
+# A certificate authority of a test's own, trusted by a child process of the test.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true

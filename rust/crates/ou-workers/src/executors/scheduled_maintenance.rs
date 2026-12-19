@@ -375,14 +375,21 @@ async fn change_state_of_due_events(
                 match move_event(deps, change, event, &mut target_by_project).await {
                     Ok(true) => moved += 1,
                     Ok(false) => {}
-                    Err(err) => tracing::error!(
-                        project_id = %event.project_id,
-                        scheduled_maintenance_id = %event.id,
-                        "Scheduled maintenance event {} of project {} could not be {} on time; it is tried again on the next run, and the events after it are moved: {err}",
-                        event.id,
-                        event.project_id,
-                        change.done,
-                    ),
+                    Err(err) => {
+                        tracing::error!(
+                            project_id = %event.project_id,
+                            scheduled_maintenance_id = %event.id,
+                            "Scheduled maintenance event {} of project {} could not be {} on time; it is tried again on the next run, and the events after it are moved: {err}",
+                            event.id,
+                            event.project_id,
+                            change.done,
+                        );
+                        // Counted too, for whoever runs OneUptime
+                        // (`ScheduledMaintenanceStateChangeFailures`).
+                        ou_runtime::app_metrics::notification::count_maintenance_state_change_failure(
+                            matches!(change.to, BuiltIn::Ongoing),
+                        );
+                    }
                 }
             }
             match events.last() {

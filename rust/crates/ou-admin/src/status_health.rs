@@ -65,6 +65,18 @@ pub enum InstallationHealthLevel {
     Info,
 }
 
+impl InstallationHealthLevel {
+    /// Where a finding of this level is listed (`worstFirst`): what to fix first, then what is
+    /// worth a look, and what is only worth knowing last.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Fix => 0,
+            Self::Warn => 1,
+            Self::Info => 2,
+        }
+    }
+}
+
 /// A finding of OneUptime Health, as far as this route reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallationHealthFinding {

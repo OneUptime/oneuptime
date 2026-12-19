@@ -28,12 +28,18 @@ use ou_db_ch::{
 };
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_domain_incidents::escalation::{
+    DirectPageAbout, DirectPageRequest, DirectPageTargets, DirectPageWorkflow, EscalationEngine,
+};
+use ou_domain_incidents::policy_runs::jobs::paging_engine;
+use ou_domain_incidents::state::DomainError;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_workers::ExecutorDeps;
 use ou_workflow::oauth2_token::{
     outbound_user_agent, PgOAuth2TokenRefresher, PinnedTokenTransport,
 };
@@ -55,6 +61,7 @@ use uuid::Uuid;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
+use crate::edition::Edition;
 use crate::features::{Context, WiredParts};
 
 /// Production workflow engine and backing PostgreSQL stores.
@@ -110,6 +117,7 @@ fn build_parts(
     database: &AppDatabase,
     config: &AppConfig,
     env: &EnvSource,
+    edition: &Edition,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
 ) -> WorkflowParts {
     let pool = datastores.postgres.clone();
@@ -143,9 +151,30 @@ fn build_parts(
         datastores,
         env,
     ));
+    let mail = Arc::new(crate::mail::mail_service(
+        config,
+        env,
+        database,
+        Some(datastores.cache_backend()),
+    ));
+    // A step that pages people pages as the worker's on-call jobs page: through the on-call
+    // store and the live dispatcher, which reaches each person through their notification
+    // rules - a custom channel only while custom channels are active.
+    let paging_deps =
+        ExecutorDeps::new(pool.clone(), database.service(), datastores.cache_backend())
+            .with_env(env.clone())
+            .with_billing_enabled(crate::billing_enabled(env))
+            .with_mail_service(Arc::clone(&mail))
+            .with_enterprise_features(crate::licensing::server_features(
+                edition.is_enterprise(),
+                crate::billing_enabled(env),
+                database.licensing(),
+            ))
+            .with_workspace_messaging(Arc::new(database.workspace_messaging()));
     let on_call_backend = Arc::new(PgWorkflowOnCallPageBackend::new(
         pool.clone(),
         database.service(),
+        Arc::new(paging_engine(&paging_deps)),
     ));
     let runbook_backend = Arc::new(PgWorkflowRunbookBackend::new(
         pool.clone(),
@@ -174,12 +203,7 @@ fn build_parts(
             datastores,
             database,
             env,
-            Arc::new(crate::mail::mail_service(
-                config,
-                env,
-                database,
-                Some(datastores.cache_backend()),
-            )),
+            mail,
             config.base_url(),
         )));
 
@@ -224,25 +248,16 @@ fn build_parts(
 /// shared PostgreSQL (`PgApprovalStorage`), and [`LiveIntegrationBackend`],
 /// honoring `WORKFLOW_TIMEOUT_IN_MS`, `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`,
 /// `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`
-/// from `env` (`#14459` F8).
+/// from `env` (`#14459` F8), its Page steps paging through the notification channels
+/// `edition` has active.
 pub fn engine_with_env(
     datastores: &Datastores,
     database: &AppDatabase,
     config: &AppConfig,
     env: &EnvSource,
+    edition: &Edition,
 ) -> Arc<WorkflowEngine> {
-    build_parts(datastores, database, config, env, None).engine
-}
-
-/// Builds the production [`WorkflowEngine`] reading workflow runtime settings
-/// from the current process environment.
-pub fn engine(
-    datastores: &Datastores,
-    database: &AppDatabase,
-    config: &AppConfig,
-) -> Arc<WorkflowEngine> {
-    let env = EnvSource::from_process_env().unwrap_or_default();
-    engine_with_env(datastores, database, config, &env)
+    build_parts(datastores, database, config, env, edition, None).engine
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed
@@ -314,6 +329,7 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         context.database,
         context.config,
         context.env,
+        context.edition,
         Some(Arc::clone(&resolver)),
     );
     let app_cache = context.datastores.app_cache();
@@ -366,11 +382,13 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
 
 /// Live PostgreSQL-backed [`OnCallPageBackend`] creating Alerts, starting
 /// `OnCallDutyPolicyExecutionLog` runs (picked up by `OnCallDutyPolicy:ExecutePending`),
-/// and dispatching direct `UserOnCallLog` pages (picked up by
-/// `UserOnCallLog:ExecutePendingExecutions`).
+/// and paging people, teams and on-call schedules directly as Node's `startDirectPage` did
+/// ([`EscalationEngine::start_direct_page`]): a run with its timeline, each person reached
+/// through their notification rules by `pager`.
 struct PgWorkflowOnCallPageBackend {
     pool: PgPool,
     service: Arc<PgService>,
+    pager: Arc<EscalationEngine>,
 }
 
 impl fmt::Debug for PgWorkflowOnCallPageBackend {
@@ -381,8 +399,12 @@ impl fmt::Debug for PgWorkflowOnCallPageBackend {
 }
 
 impl PgWorkflowOnCallPageBackend {
-    fn new(pool: PgPool, service: Arc<PgService>) -> Self {
-        Self { pool, service }
+    fn new(pool: PgPool, service: Arc<PgService>, pager: Arc<EscalationEngine>) -> Self {
+        Self {
+            pool,
+            service,
+            pager,
+        }
     }
 
     async fn resolve_default_alert_severity(
@@ -495,198 +517,119 @@ impl PgWorkflowOnCallPageBackend {
         Ok(out)
     }
 
-    async fn resolve_team_members(
+    /// Which of `ids` name a row of `table` in the project: the teams and on-call schedules a
+    /// page names that are there to page (`OnCallPageService.resolveTargets`).
+    async fn ids_in_project(
         &self,
+        table: ProjectTable,
         project_uuid: Uuid,
-        team_ids: &[String],
-    ) -> Result<Vec<PagedPerson>, WorkflowError> {
-        let team_uuids: Vec<Uuid> = team_ids
+        ids: &[String],
+    ) -> Result<Vec<String>, WorkflowError> {
+        let uuids: Vec<Uuid> = ids
             .iter()
             .filter_map(|s| Uuid::parse_str(s.trim()).ok())
             .collect();
-        if team_uuids.is_empty() {
+        if uuids.is_empty() {
             return Ok(Vec::new());
         }
-        let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT DISTINCT u.\"_id\"::text, u.\"name\", u.\"email\" \
-             FROM \"User\" u \
-             INNER JOIN \"TeamMember\" tm ON tm.\"userId\" = u.\"_id\" \
-             WHERE tm.\"projectId\" = $1 AND tm.\"teamId\" = ANY($2) \
-             AND tm.\"hasAcceptedInvitation\" = true \
-             AND tm.\"deletedAt\" IS NULL AND u.\"deletedAt\" IS NULL",
-        )
-        .bind(project_uuid)
-        .bind(&team_uuids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| WorkflowError::Internal(format!("Team member lookup failed: {e}")))?;
-        Ok(rows
-            .into_iter()
-            .map(|(uid, name, email)| {
-                let display = name
-                    .filter(|n| !n.trim().is_empty())
-                    .or_else(|| email.clone())
-                    .unwrap_or_else(|| uid.clone());
-                PagedPerson {
-                    user_id: uid,
-                    name: display,
-                    email,
-                }
-            })
-            .collect())
-    }
-
-    async fn resolve_schedule_on_call_users(
-        &self,
-        project_uuid: Uuid,
-        schedule_ids: &[String],
-    ) -> Result<Vec<PagedPerson>, WorkflowError> {
-        let schedule_uuids: Vec<Uuid> = schedule_ids
-            .iter()
-            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-            .collect();
-        if schedule_uuids.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Prefer the live cached `currentUserIdOnRoster` on `OnCallDutyPolicySchedule`,
-        // falling back to active schedule layer users when the roster snapshot has not run yet.
-        let roster_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT DISTINCT u.\"_id\"::text, u.\"name\", u.\"email\" \
-             FROM \"OnCallDutyPolicySchedule\" s \
-             INNER JOIN \"User\" u ON u.\"_id\" = s.\"currentUserIdOnRoster\" \
-             WHERE s.\"projectId\" = $1 AND s.\"_id\" = ANY($2) \
-             AND s.\"deletedAt\" IS NULL AND u.\"deletedAt\" IS NULL",
-        )
-        .bind(project_uuid)
-        .bind(&schedule_uuids)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-
-        let rows = if !roster_rows.is_empty() {
-            roster_rows
-        } else {
-            sqlx::query_as(
-                "SELECT DISTINCT u.\"_id\"::text, u.\"name\", u.\"email\" \
-                 FROM \"OnCallDutyPolicyScheduleLayerUser\" lu \
-                 INNER JOIN \"User\" u ON u.\"_id\" = lu.\"userId\" \
-                 WHERE lu.\"projectId\" = $1 AND lu.\"onCallDutyPolicyScheduleId\" = ANY($2) \
-                 AND lu.\"deletedAt\" IS NULL AND u.\"deletedAt\" IS NULL",
-            )
+        let sql = match table {
+            ProjectTable::Team => {
+                "SELECT \"_id\" FROM \"Team\" \
+                 WHERE \"projectId\" = $1 AND \"_id\" = ANY($2) AND \"deletedAt\" IS NULL"
+            }
+            ProjectTable::OnCallSchedule => {
+                "SELECT \"_id\" FROM \"OnCallDutyPolicySchedule\" \
+                 WHERE \"projectId\" = $1 AND \"_id\" = ANY($2) AND \"deletedAt\" IS NULL"
+            }
+        };
+        let found: Vec<Uuid> = sqlx::query_scalar(sql)
             .bind(project_uuid)
-            .bind(&schedule_uuids)
+            .bind(&uuids)
             .fetch_all(&self.pool)
             .await
-            .map_err(|e| WorkflowError::Internal(format!("On-call schedule lookup failed: {e}")))?
-        };
-        Ok(rows
+            .map_err(|e| WorkflowError::Internal(format!("{} lookup failed: {e}", table.noun())))?;
+        let found: BTreeSet<Uuid> = found.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        Ok(uuids
             .into_iter()
-            .map(|(uid, name, email)| {
+            .filter(|id| found.contains(id) && seen.insert(*id))
+            .map(|id| id.to_string())
+            .collect())
+    }
+
+    /// The workflow's name now, which its page's run records (Node's `props.workflowName`);
+    /// none for a workflow that is not one, which names no workflow on the run.
+    async fn workflow_of(&self, workflow_id: &str) -> Option<DirectPageWorkflow> {
+        let id = Uuid::parse_str(workflow_id.trim()).ok()?;
+        let name: Option<String> = sqlx::query_scalar(
+            "SELECT \"name\" FROM \"Workflow\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(workflow_id = %id, error = %err, "Could not read the name of a workflow paging people");
+            None
+        })
+        .flatten();
+        Some(DirectPageWorkflow {
+            id: id.to_string(),
+            name: name.unwrap_or_default(),
+        })
+    }
+
+    /// The people a page reached, by name, in the order they were paged (`nameOutcome`).
+    async fn name_people(&self, user_ids: &[String]) -> Result<Vec<PagedPerson>, WorkflowError> {
+        let uuids: Vec<Uuid> = user_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .collect();
+        if uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT \"_id\", \"name\", \"email\" FROM \"User\" WHERE \"_id\" = ANY($1)",
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| WorkflowError::Internal(format!("Paged people lookup failed: {e}")))?;
+        let by_id: BTreeMap<Uuid, (Option<String>, Option<String>)> = rows
+            .into_iter()
+            .map(|(id, name, email)| (id, (name, email)))
+            .collect();
+        Ok(uuids
+            .into_iter()
+            .map(|id| {
+                let (name, email) = by_id.get(&id).cloned().unwrap_or((None, None));
+                let user_id = id.to_string();
                 let display = name
                     .filter(|n| !n.trim().is_empty())
                     .or_else(|| email.clone())
-                    .unwrap_or_else(|| uid.clone());
+                    .unwrap_or_else(|| user_id.clone());
                 PagedPerson {
-                    user_id: uid,
+                    user_id,
                     name: display,
                     email,
                 }
             })
             .collect())
     }
+}
 
-    async fn enqueue_direct_user_pages(
-        &self,
-        project_uuid: Uuid,
-        users: &[PagedPerson],
-        alert_id: Option<Uuid>,
-        incident_id: Option<Uuid>,
-        event_type: &str,
-        is_observer: bool,
-    ) -> Result<(), WorkflowError> {
-        let Some(exec_table) = find_table("OnCallDutyPolicyExecutionLog") else {
-            return Ok(());
-        };
-        let Some(user_log_table) = find_table("UserOnCallLog") else {
-            return Ok(());
-        };
+/// A table whose rows a page names by id.
+#[derive(Debug, Clone, Copy)]
+enum ProjectTable {
+    Team,
+    OnCallSchedule,
+}
 
-        let mut exec_data = Map::new();
-        exec_data.insert(
-            "projectId".to_string(),
-            Value::String(project_uuid.to_string()),
-        );
-        exec_data.insert("status".to_string(), Value::String("Executed".to_string()));
-        exec_data.insert(
-            "statusMessage".to_string(),
-            Value::String("Paged directly by workflow step.".to_string()),
-        );
-        exec_data.insert(
-            "userNotificationEventType".to_string(),
-            Value::String(event_type.to_string()),
-        );
-        exec_data.insert("isObserverPage".to_string(), Value::Bool(is_observer));
-        if let Some(aid) = alert_id {
-            exec_data.insert(
-                "triggeredByAlertId".to_string(),
-                Value::String(aid.to_string()),
-            );
+impl ProjectTable {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Team => "Team",
+            Self::OnCallSchedule => "On-call schedule",
         }
-        if let Some(iid) = incident_id {
-            exec_data.insert(
-                "triggeredByIncidentId".to_string(),
-                Value::String(iid.to_string()),
-            );
-        }
-        let exec_created = self
-            .service
-            .create(exec_table, exec_data, &InteractionProps::root(), Vec::new())
-            .await
-            .map_err(|e| {
-                WorkflowError::Internal(format!("Failed creating on-call execution log: {e}"))
-            })?;
-        let Some(exec_id) = exec_created.record.get("_id").and_then(Value::as_str) else {
-            return Ok(());
-        };
-
-        for person in users {
-            let mut ulog = Map::new();
-            ulog.insert(
-                "projectId".to_string(),
-                Value::String(project_uuid.to_string()),
-            );
-            ulog.insert("userId".to_string(), Value::String(person.user_id.clone()));
-            ulog.insert(
-                "onCallDutyPolicyExecutionLogId".to_string(),
-                Value::String(exec_id.to_string()),
-            );
-            ulog.insert("status".to_string(), Value::String("Executing".to_string()));
-            ulog.insert(
-                "statusMessage".to_string(),
-                Value::String("Paged by workflow step.".to_string()),
-            );
-            ulog.insert(
-                "userNotificationEventType".to_string(),
-                Value::String(event_type.to_string()),
-            );
-            if let Some(aid) = alert_id {
-                ulog.insert(
-                    "triggeredByAlertId".to_string(),
-                    Value::String(aid.to_string()),
-                );
-            }
-            if let Some(iid) = incident_id {
-                ulog.insert(
-                    "triggeredByIncidentId".to_string(),
-                    Value::String(iid.to_string()),
-                );
-            }
-            let _ = self
-                .service
-                .create(user_log_table, ulog, &InteractionProps::root(), Vec::new())
-                .await;
-        }
-        Ok(())
     }
 }
 
@@ -697,7 +640,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
             WorkflowError::BadData(format!("Invalid projectId: {}", request.project_id))
         })?;
 
-        let (alert_uuid, incident_uuid, event_type, record_label) = match &request.about {
+        let (alert_uuid, incident_uuid, event_type, record_title) = match &request.about {
             OnCallPageAbout::NewAlert {
                 title,
                 message,
@@ -740,7 +683,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                     .get("_id")
                     .and_then(Value::as_str)
                     .and_then(|s| Uuid::parse_str(s).ok());
-                (aid, None, "AlertCreated", format!("alert \"{title}\""))
+                (aid, None, "AlertCreated", title.clone())
             }
             OnCallPageAbout::Incident { incident_id } => {
                 let iid = Uuid::parse_str(incident_id.trim()).map_err(|_| {
@@ -767,12 +710,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                         error: Some(msg),
                     });
                 };
-                (
-                    None,
-                    Some(iid),
-                    "IncidentCreated",
-                    format!("incident \"{title}\""),
-                )
+                (None, Some(iid), "IncidentCreated", title)
             }
             OnCallPageAbout::Alert { alert_id } => {
                 let aid = Uuid::parse_str(alert_id.trim())
@@ -798,15 +736,15 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                         error: Some(msg),
                     });
                 };
-                (
-                    Some(aid),
-                    None,
-                    "AlertCreated",
-                    format!("alert \"{title}\""),
-                )
+                (Some(aid), None, "AlertCreated", title)
             }
         };
 
+        let record_label = if incident_uuid.is_some() {
+            format!("incident \"{record_title}\"")
+        } else {
+            format!("alert \"{record_title}\"")
+        };
         let is_observer = request.page_as == OnCallPageAs::Observers;
         let observer_note = if is_observer { " as observers" } else { "" };
 
@@ -910,37 +848,88 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
             });
         }
 
-        let paged_users = match request.target_kind {
+        // People, teams and schedules are paged directly, with no policy behind the page
+        // (`OnCallDutyPolicyExecutionLogService.startDirectPage`).
+        let mut targets = DirectPageTargets::default();
+        match request.target_kind {
             PageTargetKind::Users => {
-                self.resolve_users_by_ids_and_emails(
-                    project_uuid,
-                    &request.target_ids,
-                    &request.target_emails,
-                )
-                .await?
+                targets.user_ids = self
+                    .resolve_users_by_ids_and_emails(
+                        project_uuid,
+                        &request.target_ids,
+                        &request.target_emails,
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|person| person.user_id)
+                    .collect();
             }
             PageTargetKind::Teams => {
-                self.resolve_team_members(project_uuid, &request.target_ids)
-                    .await?
+                targets.team_ids = self
+                    .ids_in_project(ProjectTable::Team, project_uuid, &request.target_ids)
+                    .await?;
             }
             PageTargetKind::OnCallSchedules => {
-                self.resolve_schedule_on_call_users(project_uuid, &request.target_ids)
-                    .await?
+                targets.schedule_ids = self
+                    .ids_in_project(
+                        ProjectTable::OnCallSchedule,
+                        project_uuid,
+                        &request.target_ids,
+                    )
+                    .await?;
             }
-            PageTargetKind::OnCallPolicies => Vec::new(),
-        };
-
-        if !paged_users.is_empty() {
-            self.enqueue_direct_user_pages(
-                project_uuid,
-                &paged_users,
-                alert_uuid,
-                incident_uuid,
-                event_type,
-                is_observer,
-            )
-            .await?;
+            PageTargetKind::OnCallPolicies => {}
         }
+
+        let paged_users = if targets.count() == 0 {
+            Vec::new()
+        } else {
+            let about = match (incident_uuid, alert_uuid) {
+                (Some(iid), _) => DirectPageAbout::Incident {
+                    id: iid.to_string(),
+                },
+                (None, Some(aid)) => DirectPageAbout::Alert {
+                    id: aid.to_string(),
+                },
+                (None, None) => {
+                    return Err(WorkflowError::Internal(
+                        "The alert to page about was not created.".to_string(),
+                    ))
+                }
+            };
+            let run = self
+                .pager
+                .start_direct_page(DirectPageRequest {
+                    project_id: project_uuid.to_string(),
+                    about,
+                    title: record_title,
+                    targets,
+                    workflow: self.workflow_of(&request.workflow_id).await,
+                    is_observer_page: is_observer,
+                })
+                .await
+                .map_err(|err| match err {
+                    DomainError::BadData(message) => WorkflowError::BadData(message),
+                    other => {
+                        tracing::error!(
+                            project_id = %project_uuid,
+                            workflow_id = %request.workflow_id,
+                            error = %other,
+                            "A workflow's page could not be sent"
+                        );
+                        WorkflowError::Internal(format!(
+                            "Nobody was paged about {record_label}: the page could not be sent."
+                        ))
+                    }
+                })?;
+            let paged_ids: Vec<String> = run
+                .outcome
+                .paged
+                .iter()
+                .map(|paged| paged.user_id.clone())
+                .collect();
+            self.name_people(&paged_ids).await?
+        };
 
         let succeeded = !paged_users.is_empty();
         let names: Vec<&str> = paged_users.iter().map(|p| p.name.as_str()).collect();
@@ -1443,8 +1432,247 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
 
 #[cfg(test)]
 mod tests {
-    use super::build_webhook_ssrf_policy;
+    use super::{build_webhook_ssrf_policy, PgWorkflowOnCallPageBackend};
     use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_domain_incidents::escalation::EscalationEngine;
+    use ou_domain_incidents::pg::PgOnCallStore;
+    use ou_domain_incidents::state::{
+        DispatchedNotification, OnCallStore, RecordingNotificationDispatcher, SystemClock,
+    };
+    use ou_workflow::{
+        OnCallPageAbout, OnCallPageAs, OnCallPageBackend, OnCallPageRequest, PageTargetKind,
+        WorkflowError,
+    };
+    use sqlx::PgPool;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+    const ADA: &str = "22222222-2222-4222-8222-222222222222";
+    const TEAM: &str = "33333333-3333-4333-8333-333333333333";
+    const ALERT: &str = "44444444-4444-4444-8444-444444444444";
+    const WORKFLOW: &str = "55555555-5555-4555-8555-555555555555";
+
+    /// A project with Ada in a team of it, an alert, and the workflow "Page on-call".
+    async fn seed(pool: &PgPool) -> TestResult {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('{ADA}', 'Ada Lovelace', 'ada@example.com', 'ada-1', 1, 'System', now(), now());
+               INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('{PROJECT}', 'Acme', 'acme-1', 1, 'System', now(), now());
+               INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('{TEAM}', '{PROJECT}', 'SRE', 'sre-1', 1, 'System', now(), now());
+               INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId", "hasAcceptedInvitation", "invitationAcceptedAt", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES (gen_random_uuid(), '{TEAM}', '{PROJECT}', '{ADA}', true, now(), 1, 'System', now(), now());
+               INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('66666666-6666-4666-8666-666666666666', '{PROJECT}', 'Created', '#dc2626', 1, true, 1, 'System', now(), now());
+               INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('77777777-7777-4777-8777-777777777777', '{PROJECT}', 'Critical', 'critical-1', '#dc2626', 1, 1, 'System', now(), now());
+               INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('{ALERT}', '{PROJECT}', 'Disk full', '66666666-6666-4666-8666-666666666666', '77777777-7777-4777-8777-777777777777', 1, 'System', now(), now());
+               INSERT INTO "Workflow" ("_id", "projectId", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('{WORKFLOW}', '{PROJECT}', 'Page on-call', 'page-on-call-1', 1, 'System', now(), now());"#
+        )))
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The backend over `pool`, paging through a dispatcher that writes each page's
+    /// notification on it.
+    fn backend(
+        pool: &PgPool,
+    ) -> (
+        PgWorkflowOnCallPageBackend,
+        Arc<RecordingNotificationDispatcher>,
+    ) {
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let store: Arc<dyn OnCallStore> =
+            Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None));
+        let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(Arc::clone(
+            &store,
+        )));
+        let pager = EscalationEngine::new(store, dispatcher.clone(), Arc::new(SystemClock));
+        (
+            PgWorkflowOnCallPageBackend::new(pool.clone(), service, Arc::new(pager)),
+            dispatcher,
+        )
+    }
+
+    fn page_about_the_alert(
+        kind: PageTargetKind,
+        ids: &[&str],
+        emails: &[&str],
+    ) -> OnCallPageRequest {
+        OnCallPageRequest {
+            project_id: PROJECT.to_string(),
+            workflow_id: WORKFLOW.to_string(),
+            target_kind: kind,
+            target_ids: ids.iter().map(|id| (*id).to_string()).collect(),
+            target_emails: emails.iter().map(|email| (*email).to_string()).collect(),
+            unreadable_targets: Vec::new(),
+            about: OnCallPageAbout::Alert {
+                alert_id: ALERT.to_string(),
+            },
+            page_as: OnCallPageAs::Responders,
+        }
+    }
+
+    /// A workflow's Page Users step pages its person directly (#15893): a run of the workflow
+    /// with no policy, the person's line, and their page naming that line, handed to the
+    /// dispatcher that reaches them through their notification rules.
+    #[tokio::test]
+    async fn a_page_users_step_pages_its_person_through_a_run_with_its_line() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        seed(&pool).await?;
+        let (backend, dispatcher) = backend(&pool);
+        let result = backend
+            .page(page_about_the_alert(
+                PageTargetKind::Users,
+                &[],
+                &["ADA@example.com"],
+            ))
+            .await?;
+        assert!(result.succeeded, "{result:?}");
+        assert_eq!(
+            result.summary,
+            "Paged Ada Lovelace about alert \"Disk full\"."
+        );
+        assert_eq!(
+            result
+                .paged_users
+                .iter()
+                .map(|person| person.user_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![ADA]
+        );
+        assert_eq!(result.alert_id.as_deref(), Some(ALERT));
+
+        let (run_id, policy, status, message, workflow, workflow_name): (
+            Uuid,
+            Option<Uuid>,
+            String,
+            String,
+            Option<Uuid>,
+            Option<String>,
+        ) = sqlx::query_as(
+            r#"SELECT "_id", "onCallDutyPolicyId", "status", "statusMessage",
+                   "triggeredByWorkflowId", "triggeredByWorkflowName"
+               FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByAlertId" = $1::uuid"#,
+        )
+        .bind(ALERT)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (
+                policy,
+                status.as_str(),
+                message.as_str(),
+                workflow,
+                workflow_name.as_deref()
+            ),
+            (
+                None,
+                "Executing",
+                "1 person was paged.",
+                Some(Uuid::parse_str(WORKFLOW)?),
+                Some("Page on-call")
+            )
+        );
+        // Her page names her line, which says the page went out, and carries its notification.
+        let (line_status, notifications): (String, i64) = sqlx::query_as(
+            r#"SELECT t."status",
+                   (SELECT COUNT(*) FROM "UserOnCallLogTimeline" n WHERE n."userNotificationLogId" = u."_id")
+               FROM "UserOnCallLog" u
+               JOIN "OnCallDutyPolicyExecutionLogTimeline" t
+                 ON t."_id" = u."onCallDutyPolicyExecutionLogTimelineId"
+               WHERE u."onCallDutyPolicyExecutionLogId" = $1 AND u."userId" = $2::uuid
+                 AND t."alertSentToUserId" = $2::uuid"#,
+        )
+        .bind(run_id)
+        .bind(ADA)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (line_status.as_str(), notifications),
+            ("Notification Sent", 1)
+        );
+        assert_eq!(
+            dispatcher.sent(),
+            vec![DispatchedNotification {
+                kind: "page".to_string(),
+                project_id: PROJECT.to_string(),
+                target_id: ADA.to_string(),
+                message: format!("[{run_id}] Disk full"),
+            }]
+        );
+        Ok(())
+    }
+
+    /// A team that is not the project's pages nobody, and writes no run; a page that could not
+    /// be written is the step's error, never a page that went out (#15893).
+    #[tokio::test]
+    async fn a_page_that_reaches_nobody_or_fails_to_be_written_says_so() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        seed(&pool).await?;
+        let (backend, _) = backend(&pool);
+        let elsewhere = Uuid::new_v4().to_string();
+        let result = backend
+            .page(page_about_the_alert(
+                PageTargetKind::Teams,
+                &[&elsewhere],
+                &[],
+            ))
+            .await?;
+        assert!(!result.succeeded);
+        assert_eq!(
+            result.error.as_deref(),
+            Some("Nobody was paged about alert \"Disk full\".")
+        );
+        let runs: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog""#)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(runs, 0);
+
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION refuse_pages() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'pages are refused'; END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER refuse_pages BEFORE INSERT ON "UserOnCallLog"
+               FOR EACH ROW EXECUTE FUNCTION refuse_pages();"#,
+        )
+        .execute(&pool)
+        .await?;
+        let refused = backend
+            .page(page_about_the_alert(PageTargetKind::Teams, &[TEAM], &[]))
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(WorkflowError::Internal(message))
+                    if message == "Nobody was paged about alert \"Disk full\": the page could not be sent."
+            ),
+            "{refused:?}"
+        );
+        let status: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByAlertId" = $1::uuid"#,
+        )
+        .bind(ALERT)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(status, "Error");
+        Ok(())
+    }
 
     /// Workflows reach private addresses only with `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`, exactly
     /// as written, as in Node (`PrivateNetworkWebhookConfig`): a near miss keeps them shut.

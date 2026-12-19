@@ -17,8 +17,7 @@
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
 //! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
-//!   (`security_case_targets`), `CheckResponseSteps`, `CheckResponseStepsNow`,
-//!   `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
+//!   (`security_case_targets`), `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
 //!   `CloseSourceAlerts` (`#14475` Findings 5, 6, 7); `FollowLinkedPullRequests` is
 //!   [`crate::security_case_pull_request_follower`]'s
 //! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
@@ -26,23 +25,16 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
-use crate::security_entity_risk::score::entity_risk_key;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
-use ou_db_ch::{format_clickhouse_datetime64, ChParamType, QuerySettings, Statement};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_security::watchlist::{
-    ip_in_cidr, parse_cidr, OBSERVABLE_FILE_HASH_MD5, OBSERVABLE_FILE_HASH_SHA1,
-    OBSERVABLE_FILE_HASH_SHA256,
-};
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
 use std::time::Duration as StdDuration;
@@ -62,266 +54,9 @@ pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, Detectio
 // ============================================================================
 
 // ============================================================================
-// 3. Threat Intelligence Polling & Indicator Matching (#14474 Finding 4)
+// 3. Threat intel: `crate::threat_intel::poller` polls the feeds and `crate::threat_intel::matcher`
+// matches their indicators.
 // ============================================================================
-
-/// Matches recent `SecurityEventItemV1` rows against active ClickHouse
-/// `ThreatIntelIndicatorItemV1` rows (supporting exact IP, CIDR, domain, URL,
-/// email, and `file-hash-sha256`/`-sha1`/`-md5` observables) and creates real
-/// `"SecurityCase"` + `"SecurityDetection"` rows with non-null `securityCaseId`.
-pub async fn match_threat_intel_indicators(
-    deps: &ExecutorDeps,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot match threat intel indicators.".to_string());
-    };
-    let feeds = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "minimumConfidence", "lastEvaluatedAt"
-           FROM "ThreatIntelFeed"
-           WHERE "deletedAt" IS NULL AND COALESCE("isEnabled", false) = true
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch ThreatIntelFeeds for matching: {err}"))?;
-
-    let mut total_matches = 0u64;
-    for feed in feeds {
-        let feed_id: Uuid = feed.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = feed.try_get("projectId").map_err(|e| e.to_string())?;
-        let feed_name: String = feed.try_get("name").unwrap_or_default();
-        let min_conf: i32 = feed
-            .try_get::<Option<i32>, _>("minimumConfidence")
-            .unwrap_or(Some(0))
-            .unwrap_or(0);
-        let since = feed
-            .try_get::<Option<DateTime<Utc>>, _>("lastEvaluatedAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::minutes(15));
-
-        let mut ind_stmt =
-            Statement::from_sql("SELECT indicatorType, indicatorValue, confidence FROM ");
-        ind_stmt.push_identifier(ch.database());
-        ind_stmt.push_sql(".ThreatIntelIndicatorItemV1 WHERE projectId = ");
-        ind_stmt.push_param(ChParamType::String, project_id.to_string());
-        ind_stmt.push_sql(" AND feedId = ");
-        ind_stmt.push_param(ChParamType::String, feed_id.to_string());
-        ind_stmt.push_sql(" AND revoked = false AND confidence >= ");
-        ind_stmt.push_param(ChParamType::Int64, min_conf.to_string());
-        ind_stmt.push_sql(" LIMIT 5000");
-
-        let ind_rows = match ch
-            .query_statement_json_values(&ind_stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "ThreatIntelFeed" SET "lastMatchError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(feed_id)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-                continue;
-            }
-        };
-
-        if ind_rows.is_empty() {
-            let _ = sqlx::query(
-                r#"UPDATE "ThreatIntelFeed" SET "lastEvaluatedAt" = $2, "lastMatchError" = NULL, "updatedAt" = NOW() WHERE "_id" = $1"#,
-            )
-            .bind(feed_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await;
-            continue;
-        }
-
-        let mut exact_set: BTreeSet<String> = BTreeSet::new();
-        let mut cidr_list: Vec<String> = Vec::new();
-        for ir in &ind_rows {
-            let val = ir
-                .get("indicatorValue")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if val.is_empty() {
-                continue;
-            }
-            if parse_cidr(val).is_some() {
-                cidr_list.push(val.to_string());
-            } else {
-                exact_set.insert(val.to_ascii_lowercase());
-            }
-        }
-
-        let mut ev_stmt = Statement::from_sql(
-            "SELECT eventUid, time, severityName, message, principalUser, principalHost, \
-             principalIp, targetUser, targetHost, targetIp, targetResource, observables \
-             FROM ",
-        );
-        ev_stmt.push_identifier(ch.database());
-        ev_stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-        ev_stmt.push_param(ChParamType::String, project_id.to_string());
-        ev_stmt.push_sql(" AND time > ");
-        ev_stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
-        ev_stmt.push_sql(" AND time <= ");
-        ev_stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        ev_stmt.push_sql(" LIMIT 2000");
-
-        let ev_rows = match ch
-            .query_statement_json_values(&ev_stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "ThreatIntelFeed" SET "lastMatchError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(feed_id)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-                continue;
-            }
-        };
-
-        let mut feed_matches = 0u64;
-        for ev in &ev_rows {
-            if let Some(matched_val) = find_matching_threat_indicator(ev, &exact_set, &cidr_list) {
-                let entities = extract_entities_from_ch_event(ev);
-                let title = format!("Threat Intel Match ({feed_name}): {matched_val}");
-                let msg = ev.get("message").and_then(Value::as_str).unwrap_or(&title);
-                let grouping_key = format!("intel:{feed_id}:{}", entity_risk_key(&matched_val));
-                let case_id = ensure_security_case_for_detection(
-                    &deps.pool,
-                    project_id,
-                    &title,
-                    msg,
-                    "High",
-                    "Threat Intel",
-                    &grouping_key,
-                    &entities,
-                    &[],
-                    &[],
-                    now,
-                )
-                .await?;
-                let fp = sha256_hex(&format!("intel:{feed_id}:{matched_val}"));
-                let ev_uid = ev.get("eventUid").and_then(Value::as_str);
-                insert_or_update_security_detection(
-                    &deps.pool,
-                    project_id,
-                    case_id,
-                    &title,
-                    msg,
-                    "High",
-                    "Threat Intel",
-                    &fp,
-                    &feed_name,
-                    None,
-                    Some(feed_id),
-                    None,
-                    Some(&matched_val),
-                    &entities,
-                    &[],
-                    &[],
-                    1,
-                    ev_uid,
-                    std::slice::from_ref(ev),
-                    now,
-                )
-                .await?;
-                feed_matches += 1;
-            }
-        }
-        total_matches += feed_matches;
-
-        let _ = sqlx::query(
-            r#"UPDATE "ThreatIntelFeed"
-               SET "lastEvaluatedAt" = $2,
-                   "lastMatchAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastMatchAt" END,
-                   "lastMatchError" = NULL,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(feed_id)
-        .bind(now)
-        .bind(feed_matches as i64)
-        .execute(&deps.pool)
-        .await;
-    }
-
-    Ok(total_matches)
-}
-
-fn find_matching_threat_indicator(
-    ev: &Value,
-    exact_set: &BTreeSet<String>,
-    cidr_list: &[String],
-) -> Option<String> {
-    let ip_fields = ["principalIp", "targetIp"];
-    for f in ip_fields {
-        if let Some(ip) = ev
-            .get(f)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let lower = ip.to_ascii_lowercase();
-            if exact_set.contains(&lower) {
-                return Some(ip.to_string());
-            }
-            for cidr in cidr_list {
-                if ip_in_cidr(ip, cidr) {
-                    return Some(ip.to_string());
-                }
-            }
-        }
-    }
-    for f in [
-        "principalHost",
-        "targetHost",
-        "targetResource",
-        "principalUser",
-        "targetUser",
-    ] {
-        if let Some(v) = ev
-            .get(f)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let lower = v.to_ascii_lowercase();
-            if exact_set.contains(&lower) {
-                return Some(v.to_string());
-            }
-        }
-    }
-    if let Some(obs) = ev.get("observables").and_then(Value::as_array) {
-        for o in obs {
-            if let Some(raw) = o.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let lower = raw.to_ascii_lowercase();
-                let stripped = lower
-                    .strip_prefix(OBSERVABLE_FILE_HASH_SHA256)
-                    .or_else(|| lower.strip_prefix(OBSERVABLE_FILE_HASH_SHA1))
-                    .or_else(|| lower.strip_prefix(OBSERVABLE_FILE_HASH_MD5))
-                    .unwrap_or(&lower);
-                if exact_set.contains(stripped) || exact_set.contains(&lower) {
-                    return Some(stripped.to_string());
-                }
-                for cidr in cidr_list {
-                    if ip_in_cidr(raw, cidr) {
-                        return Some(raw.to_string());
-                    }
-                }
-            }
-        }
-    }
-    None
-}
 
 // ============================================================================
 // 4. Scheduled Security Hunts: `crate::security_hunts::scheduler`
@@ -493,251 +228,6 @@ pub async fn purge_expired_feed_fetches(pool: &PgPool, now: DateTime<Utc>) -> Re
 // Shared SecurityCase / SecurityDetection / HTTP Helpers
 // ============================================================================
 
-#[allow(clippy::too_many_arguments)]
-async fn ensure_security_case_for_detection(
-    pool: &PgPool,
-    project_id: Uuid,
-    title: &str,
-    description: &str,
-    severity: &str,
-    source: &str,
-    grouping_key: &str,
-    entities: &[Value],
-    mitre_tactics: &[String],
-    mitre_techniques: &[String],
-    now: DateTime<Utc>,
-) -> Result<Uuid, String> {
-    // Reuse an existing open case with the same groupingKey if present
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "SecurityCase"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "groupingKey" = $2
-           ORDER BY "createdAt" DESC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(grouping_key)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("Failed to check existing SecurityCase: {err}"))?;
-
-    if let Some(cid) = existing {
-        sqlx::query(
-            r#"UPDATE "SecurityCase"
-               SET "detectionCount" = COALESCE("detectionCount", 0) + 1,
-                   "lastDetectedAt" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(cid)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|err| format!("Failed to bump SecurityCase detectionCount: {err}"))?;
-        return Ok(cid);
-    }
-
-    let status_id: Uuid = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "SecurityCaseStatus"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY COALESCE("isNewStatus", false) DESC, "order" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("Failed to load SecurityCaseStatus: {err}"))?
-    .ok_or_else(|| format!("Project {project_id} has no SecurityCaseStatus configured."))?;
-
-    let priority_row = sqlx::query(
-        r#"SELECT "_id", "acknowledgeWithinInMinutes", "containWithinInMinutes"
-           FROM "SecurityCasePriority"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY
-             CASE
-               WHEN lower($2) IN ('critical', 'fatal') AND COALESCE("isCriticalPriority", false) THEN 0
-               WHEN lower($2) = 'high' AND COALESCE("isHighPriority", false) THEN 0
-               WHEN lower($2) = 'medium' AND COALESCE("isMediumPriority", false) THEN 0
-               WHEN lower($2) = 'low' AND COALESCE("isLowPriority", false) THEN 0
-               ELSE 1
-             END ASC,
-             "order" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(severity)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("Failed to load SecurityCasePriority: {err}"))?
-    .ok_or_else(|| format!("Project {project_id} has no SecurityCasePriority configured."))?;
-
-    let priority_id: Uuid = priority_row.try_get("_id").map_err(|e| e.to_string())?;
-    let ack_mins: Option<i32> = priority_row
-        .try_get("acknowledgeWithinInMinutes")
-        .unwrap_or(None);
-    let cont_mins: Option<i32> = priority_row
-        .try_get("containWithinInMinutes")
-        .unwrap_or(None);
-    let ack_due = ack_mins
-        .filter(|m| *m > 0)
-        .map(|m| now + Duration::minutes(i64::from(m)));
-    let cont_due = cont_mins
-        .filter(|m| *m > 0)
-        .map(|m| now + Duration::minutes(i64::from(m)));
-    let next_due = match (ack_due, cont_due) {
-        (Some(a), Some(c)) => Some(a.min(c)),
-        (a, c) => a.or(c),
-    };
-
-    let case_num: i32 = sqlx::query_scalar(
-        r#"UPDATE "Project"
-           SET "securityCaseCounter" = COALESCE("securityCaseCounter", 0) + 1
-           WHERE "_id" = $1
-           RETURNING "securityCaseCounter""#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None)
-    .unwrap_or(1);
-
-    let case_id = Uuid::new_v4();
-    let case_num_prefix = format!("SEC-{case_num}");
-    sqlx::query(
-        r#"INSERT INTO "SecurityCase" (
-               "_id", "projectId", "caseNumber", "caseNumberWithPrefix", "title", "description",
-               "source", "entities", "mitreTactics", "mitreTechniques", "detectionCount",
-               "firstDetectedAt", "lastDetectedAt", "groupingKey",
-               "securityCaseStatusId", "securityCasePriorityId",
-               "acknowledgeDueAt", "containDueAt", "nextDueAt", "nextTargetCheckAt",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES (
-               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $11, $12,
-               $13, $14, $15, $16, $17, $17, 1, 'System', $11, $11
-           )"#,
-    )
-    .bind(case_id)
-    .bind(project_id)
-    .bind(case_num)
-    .bind(&case_num_prefix)
-    .bind(title.chars().take(200).collect::<String>())
-    .bind(description)
-    .bind(source)
-    .bind(json!(entities))
-    .bind(json!(mitre_tactics))
-    .bind(json!(mitre_techniques))
-    .bind(now)
-    .bind(grouping_key)
-    .bind(status_id)
-    .bind(priority_id)
-    .bind(ack_due)
-    .bind(cont_due)
-    .bind(next_due)
-    .execute(pool)
-    .await
-    .map_err(|err| format!("Failed to insert SecurityCase: {err}"))?;
-
-    Ok(case_id)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_or_update_security_detection(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-    title: &str,
-    sample_message: &str,
-    severity: &str,
-    source: &str,
-    fingerprint: &str,
-    rule_name: &str,
-    detection_rule_id: Option<Uuid>,
-    threat_intel_feed_id: Option<Uuid>,
-    connection_id: Option<Uuid>,
-    group_value: Option<&str>,
-    entities: &[Value],
-    mitre_tactics: &[String],
-    mitre_techniques: &[String],
-    event_count: i32,
-    event_uid: Option<&str>,
-    matched_events: &[Value],
-    now: DateTime<Utc>,
-) -> Result<Uuid, String> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "SecurityDetection"
-           WHERE "projectId" = $1 AND "fingerprint" = $2 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("Failed to check SecurityDetection: {err}"))?;
-
-    if let Some(did) = existing {
-        sqlx::query(
-            r#"UPDATE "SecurityDetection"
-               SET "eventCount" = COALESCE("eventCount", 0) + $2,
-                   "fireCount" = COALESCE("fireCount", 0) + 1,
-                   "lastSeenAt" = $3,
-                   "sampleMessage" = $4,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(did)
-        .bind(event_count)
-        .bind(now)
-        .bind(sample_message)
-        .execute(pool)
-        .await
-        .map_err(|err| format!("Failed to update SecurityDetection: {err}"))?;
-        return Ok(did);
-    }
-
-    let det_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityDetection" (
-               "_id", "projectId", "securityCaseId", "title", "description", "severity",
-               "source", "fingerprint", "ruleName", "detectionRuleId", "threatIntelFeedId",
-               "securityEventConnectionId", "groupValue", "entities", "mitreTactics",
-               "mitreTechniques", "eventCount", "fireCount", "firstSeenAt", "lastSeenAt",
-               "sampleMessage", "eventUid", "matchedEvents", "version",
-               "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES (
-               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-               $17, 1, $18, $18, $19, $20, $21, 1, 'System', $18, $18
-           )"#,
-    )
-    .bind(det_id)
-    .bind(project_id)
-    .bind(security_case_id)
-    .bind(title.chars().take(200).collect::<String>())
-    .bind(sample_message)
-    .bind(severity)
-    .bind(source)
-    .bind(fingerprint)
-    .bind(rule_name)
-    .bind(detection_rule_id)
-    .bind(threat_intel_feed_id)
-    .bind(connection_id)
-    .bind(group_value)
-    .bind(json!(entities))
-    .bind(json!(mitre_tactics))
-    .bind(json!(mitre_techniques))
-    .bind(event_count)
-    .bind(now)
-    .bind(sample_message)
-    .bind(event_uid)
-    .bind(json!(matched_events))
-    .execute(pool)
-    .await
-    .map_err(|err| format!("Failed to insert SecurityDetection: {err}"))?;
-    Ok(det_id)
-}
-
 async fn insert_case_feed_entry(
     pool: &PgPool,
     project_id: Uuid,
@@ -764,33 +254,6 @@ async fn insert_case_feed_entry(
     .await
     .map_err(|err| format!("Failed to insert SecurityCaseFeed: {err}"))?;
     Ok(())
-}
-
-fn extract_entities_from_ch_event(ev: &Value) -> Vec<Value> {
-    let mut out = Vec::new();
-    let pairs = [
-        ("principalUser", "User"),
-        ("targetUser", "User"),
-        ("principalHost", "Host"),
-        ("targetHost", "Host"),
-        ("principalIp", "IP Address"),
-        ("targetIp", "IP Address"),
-    ];
-    let mut seen = BTreeSet::new();
-    for (col, ty) in pairs {
-        if let Some(val) = ev
-            .get(col)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let key = format!("{ty}:{}", val.to_ascii_lowercase());
-            if seen.insert(key) {
-                out.push(json!({ "type": ty, "value": val }));
-            }
-        }
-    }
-    out
 }
 
 pub(crate) async fn http_get_text(
@@ -824,10 +287,6 @@ pub(crate) async fn http_get_text(
         return Err(format!("HTTP {} fetching `{url}`", resp.status.as_u16()));
     }
     Ok(String::from_utf8_lossy(&resp.body).into_owned())
-}
-
-fn sha256_hex(s: &str) -> String {
-    hex::encode(Sha256::digest(s.as_bytes()))
 }
 
 pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
@@ -1053,12 +512,24 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "ThreatIntel:MatchThreatIntelIndicators" => {
-                let n = match_threat_intel_indicators(&self.deps, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // Feeds are checked while a minute of the job's time is left; a feed left over is
+                // checked next minute.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let (projects, feeds, result) =
+                    crate::threat_intel::matcher::ThreatIntelMatches::new(self.deps.clone())
+                        .match_due_feeds(budget)
+                        .await
+                        .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Matched {n} threat intel indicators against security events"),
+                    records_processed: result.total_matches,
+                    summary: format!(
+                        "Checked {feeds} threat intel feeds of {projects} projects: {} indicator values matched {} security events",
+                        result.matched_indicators, result.total_matches
+                    ),
                 })
             }
             "SecurityHunts:RunScheduledHunts" => {
@@ -1184,19 +655,6 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     summary: format!(
                         "Checked the response targets of {} security case(s): {} about to be missed or missed",
                         checked.checked, checked.alerts
-                    ),
-                })
-            }
-            "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
-                // Never fabricate `checkedAt = NOW()` on unchecked external steps!
-                let confirmed =
-                    crate::security_playbook_blocklist::record_blocks_taking_hold(&self.deps.pool)
-                        .await
-                        .map_err(HandlerError::Failed)?;
-                Ok(JobExecutionResult {
-                    records_processed: confirmed,
-                    summary: format!(
-                        "Verified block enforcement response steps ({confirmed} cases confirmed)"
                     ),
                 })
             }

@@ -4940,6 +4940,8 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             started_by_user_id: None,
             walks_escalation: false,
             is_observer_page: false,
+            triggered_by_workflow_id: None,
+            triggered_by_workflow_name: None,
         })
         .await?;
     w.oncall
@@ -4951,6 +4953,9 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             escalation_rule_id: Some(rule_id.to_string()),
             escalation_rule_order: Some(1),
             alerted_user_id: Some(MEMBER.to_string()),
+            team_id: None,
+            schedule_id: None,
+            overrided_by_user_id: None,
             status: "Notification Sent".to_string(),
             status_message: "Paged primary responder".to_string(),
             is_skipped: false,

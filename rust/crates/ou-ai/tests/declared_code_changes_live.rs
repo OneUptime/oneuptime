@@ -15,13 +15,14 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::auto_remediation::pull_request_notes::{FixPullRequestNotes, PullRequestOpened};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, CodeTaskApiState, CODE_TASK_ASK_REFUSED_MESSAGE,
-    CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE, DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE,
-    DECLARED_CODE_NOT_DECLARED_MESSAGE, DECLARED_CODE_NOT_LASTING_MESSAGE,
-    DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE, DECLARED_CODE_ROLLED_BACK_MESSAGE,
-    DECLARED_CODE_SEQUENCE_MESSAGE, DECLARED_CODE_STEP_NOT_FOUND_MESSAGE,
+    CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE, DECLARED_CODE_NOT_DECLARED_MESSAGE,
+    DECLARED_CODE_NOT_LASTING_MESSAGE, DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE,
+    DECLARED_CODE_ROLLED_BACK_MESSAGE, DECLARED_CODE_SEQUENCE_MESSAGE,
+    DECLARED_CODE_STEP_NOT_FOUND_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
@@ -166,6 +167,9 @@ async fn github() -> Result<GitHubApp, Box<dyn std::error::Error>> {
                 tree(&["clusters/prod/checkout/values.yaml"])
             }
             ("GET", "/repos/acme/web/git/trees/main?recursive=1") => tree(&["src/index.ts"]),
+            ("GET", "/repos/acme/infra/git/trees/main?recursive=1") => {
+                tree(&["README.md", "terraform/ecs.tf"])
+            }
             _ => {
                 return (
                     StatusCode::NOT_FOUND,
@@ -789,10 +793,9 @@ async fn a_step_that_cannot_be_asked_for_in_its_code_is_refused_and_nothing_is_w
             DECLARED_CODE_NOT_DECLARED_MESSAGE,
         ),
         (ask(&host, json!(1)), DECLARED_CODE_NOT_DECLARED_MESSAGE),
-        (
-            ask(&terraform, json!(1)),
-            DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE,
-        ),
+        // A change of a cloud resource its code declares, but not through the catalog: no value
+        // of the code is told from it.
+        (ask(&terraform, json!(1)), DECLARED_CODE_NOT_LASTING_MESSAGE),
     ] {
         for path in [
             "/auto-remediation/declared-code-owner",
@@ -1058,6 +1061,50 @@ async fn a_step_is_asked_for_once_as_a_code_task_its_record_hears_of() -> TestRe
             .contains("the Argo CD code in acme/manifests: Scale"),
         "{private_feed:?}"
     );
+
+    // The first task opened its pull request: the incident's feed, and its channels, link it
+    // (`onPullRequestOpened`). A run asked from no fix opens one nobody is told of here.
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(h.pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let messaging: Arc<dyn WorkspaceMessaging> = h.channels.clone();
+    let notes = FixPullRequestNotes::new(h.pool.clone(), service, messaging, None);
+    let url = "https://github.com/acme/shop-deploy/pull/7";
+    notes
+        .opened(PROJ, &task_id, url, "Keep checkout at 4 replicas")
+        .await;
+    notes
+        .opened(
+            PROJ,
+            &Uuid::new_v4().to_string(),
+            url,
+            "Another pull request",
+        )
+        .await;
+    let opened = format!(
+        "OneUptime AI opened a pull request to the Argo CD Application \"shop\" (namespace argocd) manifests that declare deployment/checkout, so the next sync keeps the fix: [Keep checkout at 4 replicas]({url})"
+    );
+    let feed = h.feed(INCIDENT).await?;
+    assert_eq!(
+        feed.last()
+            .map(|(_, markdown, _, user)| (markdown.clone(), user.clone())),
+        Some((opened.clone(), None))
+    );
+    assert_eq!(
+        feed.iter()
+            .filter(|(_, markdown, _, _)| markdown.contains("opened a pull request"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        h.channels
+            .posted
+            .lock()
+            .last()
+            .map(|message| message.markdown.clone()),
+        Some(opened)
+    );
     Ok(())
 }
 
@@ -1225,6 +1272,168 @@ async fn each_steps_task_is_listed_as_it_stands() -> TestResult {
     assert_eq!(
         (status, refused["error"].clone()),
         (StatusCode::BAD_REQUEST, json!("suggestionId is required."))
+    );
+    Ok(())
+}
+
+/// The checkout service's account, and the scale of it OneUptime AI made, which Terraform
+/// declares.
+const CLOUD_ACCOUNT: &str = "dec0de00-0000-4000-8000-0000000000e9";
+const REPO_INFRA: &str = "dec0de00-0000-4000-8000-0000000000b6";
+const CHECKOUT_ARN: &str = "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout";
+
+#[tokio::test]
+async fn a_cloud_step_declared_as_code_is_asked_for_in_its_code_once() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    // The AWS account the step's agent serves, its inventory's row of the service - tagged with
+    // the repository of its Terraform - and that repository.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "CloudAccount" (_id, version, "projectId", name, "accountId", provider)
+           VALUES ('{CLOUD_ACCOUNT}', 1, '{PROJ}', 'Prod', '123456789012', 'aws');
+           INSERT INTO "CloudResource" ("projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudResourceType", "providerResourceId",
+               "cloudAccountId", "cloudRegion", "cloudTags", "lastSeenAt", "isArchived", "version")
+           VALUES ('{PROJ}', 'checkout', 'checkout-cloud', 'aws:checkout', 'resource', 'aws',
+               'AWS::ECS::Service', '{CHECKOUT_ARN}', '123456789012', 'us-east-1',
+               '{{"team": "shop", "repository": "acme/infra", "replicas": 2}}', now(), false, 1);
+           INSERT INTO "CodeRepository" ("_id", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "gitHubAppInstallationId", "mainBranchName", "runnerId", "version", "createdAt", "updatedAt")
+           VALUES ('{REPO_INFRA}', '{PROJ}', 'infra', 'infra-declared', 'acme', 'infra', 'GitHub', '4242', 'main', '{RUNNER}', 1, now(), now());"#
+    )))
+    .execute(&h.pool)
+    .await?;
+    let scale = format!("cloud scale-out {CHECKOUT_ARN} --count 4");
+    let fix = h
+        .fix(
+            PROJ,
+            INCIDENT,
+            vec![json!({
+                "sequence": 1,
+                "stepType": "ResourceCommand",
+                "runnerId": AGENT,
+                "resourceType": "AwsAccount",
+                "resourceId": CLOUD_ACCOUNT,
+                "managedAsCode": "Terraform",
+                "command": scale,
+                "policyVerdict": "RequiresApproval",
+                "execution": {
+                    "status": "Succeeded",
+                    "output": "oneuptime-replaced-value: {\"count\":\"2\"}\nservice scaled",
+                },
+            })],
+            json!({}),
+        )
+        .await?;
+    let sentence = "Scale the ECS service checkout out to 4 tasks";
+
+    // The dialog: the change, where Terraform keeps its value, and the repository its tag names.
+    let (status, owner) = h
+        .post(
+            "/auto-remediation/declared-code-owner",
+            &h.owner,
+            json!({ "suggestionId": fix, "sequence": 1 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{owner}");
+    assert_eq!(
+        (
+            &owner["managedAsCode"],
+            &owner["codeKind"],
+            &owner["sentence"],
+            &owner["target"],
+        ),
+        (
+            &json!("Terraform"),
+            &json!("terraform"),
+            &json!(sentence),
+            &json!({ "resourceType": "aws_ecs_service", "attribute": "desired_count" }),
+        )
+    );
+    let offered: Vec<(Value, Value, Value)> = owner["candidates"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|candidate| {
+            (
+                candidate["fullName"].clone(),
+                candidate["reason"].clone(),
+                candidate["isBest"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        offered.first(),
+        Some(&(json!("acme/infra"), json!("named-by-tag"), json!(true))),
+        "{owner}"
+    );
+
+    // Asked: a Code task in the repository, asked the change and where it goes.
+    let ask = json!({ "suggestionId": fix, "sequence": 1, "codeRepositoryId": REPO_INFRA });
+    let (status, asked) = h
+        .post(
+            "/auto-remediation/declared-code-change",
+            &h.owner,
+            ask.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["wasAlreadyAsked"], json!(false));
+    let task_id = asked["taskId"].as_str().unwrap_or_default().to_string();
+    let (repository, context): (Uuid, Value) = sqlx::query_as(
+        r#"SELECT "codeRepositoryId", "taskContext" FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(repository.to_string(), REPO_INFRA);
+    assert_eq!(
+        context["declaredCodeChange"],
+        json!({
+            "suggestionId": fix,
+            "sequence": 1,
+            "resourceType": "AwsAccount",
+            "resourceId": CLOUD_ACCOUNT,
+            "command": scale,
+            "managedAsCode": "Terraform",
+        })
+    );
+    let message = [
+        format!("{sentence}, in the Terraform code that declares it, and open a pull request with that change."),
+        String::new(),
+        format!("OneUptime AI made this change on the live resource as `{scale}`, replacing 2. The resource is declared as code, so the next apply puts back whatever the code says: the code must say the same."),
+        String::new(),
+        "The resource:".to_string(),
+        format!("- id: {CHECKOUT_ARN}"),
+        "- name: checkout".to_string(),
+        // Its tags whose values are text, in the order the inventory keeps them.
+        "- tags: team=shop, repository=acme/infra".to_string(),
+        String::new(),
+        "In Terraform or OpenTofu, the value is most likely the `desired_count` of the `aws_ecs_service` that declares this resource: set it to 4.".to_string(),
+        "Find the resource by its name, id or tags. Change that one value and nothing else. If the code takes the value from a variable, change the value for this resource's environment only. If the value is not the code's to set - it comes from autoscaling, the code ignores changes to it, or another resource sets it - change nothing, and say where it comes from instead.".to_string(),
+    ]
+    .join("\n");
+    assert_eq!(context["request"]["message"], json!(message));
+    let note = format!(
+        "asked OneUptime AI for a pull request to the Terraform code in acme/infra: {sentence}. [View the task]({DASHBOARD}/{PROJ}/code/tasks/{task_id})"
+    );
+    assert_eq!(
+        h.feed(INCIDENT)
+            .await?
+            .last()
+            .map(|(_, markdown, _, user)| (markdown.clone(), user.clone())),
+        Some((note, Some(OWNER.to_string())))
+    );
+
+    // Asked again: the same task, nothing written.
+    let (status, again) = h
+        .post("/auto-remediation/declared-code-change", &h.owner, ask)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(
+        (again["taskId"].as_str(), &again["wasAlreadyAsked"]),
+        (Some(task_id.as_str()), &json!(true))
     );
     Ok(())
 }

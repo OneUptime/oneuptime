@@ -800,6 +800,37 @@ pub async fn ingest_otlp_metrics_raw(
     Ok(count)
 }
 
+/// [`ingest_otlp_metrics_raw`] of OneUptime's own reserved series, each row kept `retention_days`
+/// from its own time rather than from now: a Kubernetes cost metric from the start of its window,
+/// as Node's `KubernetesCostIngestService` stamped it.
+pub async fn ingest_reserved_metrics_kept_from_their_time(
+    buffer: &dyn IngestBuffer,
+    project_id: &str,
+    req: &OtlpMetricsRequest,
+    retention_days: i64,
+) -> Result<usize, WireCodecError> {
+    let now = Utc::now();
+    let mut rows = materialize_otlp_metrics_to_json(project_id, req, None, None, now, true);
+    for row in &mut rows {
+        let time = row
+            .get("time")
+            .and_then(Value::as_str)
+            .and_then(|text| {
+                chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok()
+            })
+            .map_or(now, |at| at.and_utc());
+        if let Some(row) = row.as_object_mut() {
+            row.insert(
+                "retentionDate".to_string(),
+                Value::String(format_ch_retention_date(time, retention_days)),
+            );
+        }
+    }
+    let count = rows.len();
+    write_ch_rows(buffer, "MetricItemV3", &rows).await?;
+    Ok(count)
+}
+
 /// Ingests an [`OtlpProfilesRequest`] through the budget gate and full `OtlpIngestService`
 /// (when wired) or canonical ClickHouse V3 buffer materializer.
 pub async fn ingest_otlp_profiles(
