@@ -196,6 +196,7 @@ fn already_assigned() -> DbError {
         key_columns: vec!["permission".to_string()],
         constraint: None,
         field: Some("permission".to_string()),
+        taken_by: None,
     }
 }
 
