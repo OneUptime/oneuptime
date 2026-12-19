@@ -116,7 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99) and outside pull requests registered for their deploy's health; Node also checked the fixes of frontend UX, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix and lowered the repository's autonomy.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of frontend UX, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
     ),
     partial(
         "AIInsight:ScanForInsights",
@@ -153,20 +153,20 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
-    not_run(
+    partial(
         "DataObservability:SyncBiDashboards",
         14516,
-        "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
+        "Reads Metabase, Superset, Tableau, Looker, Hightouch and Census dashboards and the watched tables behind them every hour, but not Power BI's - its datasets, views and refresh history - which Node read: a Power BI tool's read fails saying so, and keeps what the last read left.",
     ),
     partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AssessExposure",
         14516,
-        "Assessed a store's exposure; nothing here does.",
+        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, but reads none of the store's own access logs for the window and has OneUptime AI write none of it up, both of which Node did.",
     ),
     not_run(
         "DataSecurity:DecideDataTypes",
@@ -243,11 +243,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    not_run(
-        "DatabaseServer:DiscoverContainerDatabases",
-        15366,
-        "Recorded the databases running in Kubernetes, Docker and Podman with Node's sources and names; the job here wrote its own, duplicating Node's rows.",
-    ),
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
@@ -261,7 +256,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist.",
     ),
     partial(
         "OpenStack:RefreshUsage",

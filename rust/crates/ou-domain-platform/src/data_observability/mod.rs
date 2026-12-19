@@ -32,6 +32,7 @@
 pub mod alert_feedback;
 pub mod asset_facts;
 pub mod attention;
+pub mod bi;
 pub mod bi_lineage;
 pub mod bi_refresh;
 pub mod bi_refresh_check;

@@ -15,6 +15,7 @@ use ou_domain_platform::state::{
 };
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_defaults;
+use ou_security_connectors::ConnectorTransport;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -41,20 +42,34 @@ impl Platform {
         clickhouse: Option<ClickHouseClient>,
         trial_gate: Arc<dyn TrialFeatureGate>,
     ) -> TestResult<Option<Self>> {
-        Self::start_with(clickhouse, trial_gate, WatchedTableBilling::default()).await
+        Self::start_composed(clickhouse, trial_gate, |state| state).await
     }
 
     /// The platform of a server that charges for watched tables as `billing` says.
     pub async fn start_with_watched_table_billing(
         billing: WatchedTableBilling,
     ) -> TestResult<Option<Self>> {
-        Self::start_with(None, Arc::new(NothingHeldBack), billing).await
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_watched_table_billing(billing)
+        })
+        .await
     }
 
-    async fn start_with(
+    /// The platform of a server whose way out to the BI tools is `transport`: a test's fake tool.
+    pub async fn start_reading_bi_tools(
+        transport: Arc<dyn ConnectorTransport>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_bi_transport(transport)
+        })
+        .await
+    }
+
+    /// The platform, its state composed further by `compose`.
+    async fn start_composed(
         clickhouse: Option<ClickHouseClient>,
         trial_gate: Arc<dyn TrialFeatureGate>,
-        watched_table_billing: WatchedTableBilling,
+        compose: impl FnOnce(PlatformDomainState) -> PlatformDomainState,
     ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -96,8 +111,8 @@ impl Platform {
             Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(service)
-        .with_trial_gate(trial_gate)
-        .with_watched_table_billing(watched_table_billing);
+        .with_trial_gate(trial_gate);
+        let state = compose(state);
         let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
         let platform = Self {
             _database: database,
