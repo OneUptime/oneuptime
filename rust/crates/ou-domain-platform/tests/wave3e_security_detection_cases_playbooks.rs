@@ -34,8 +34,8 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    evaluate_due_detection_rules, match_threat_intel_indicators, purge_expired_feed_fetches,
-    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
+    evaluate_due_detection_rules, purge_expired_feed_fetches, remove_expired_watchlist_values,
+    review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
@@ -48,6 +48,7 @@ use ou_domain_platform::state::{
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
 };
+use ou_domain_platform::threat_intel::matcher::ThreatIntelMatches;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_schema_ir::PgTableDescriptor;
 use ou_security::event_normalizer::{normalize_security_event, SecurityEventFormat};
@@ -639,9 +640,11 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
         })],
     )
     .await?;
-    let ti_matches =
-        match_threat_intel_indicators(&deps, Utc::now() + Duration::seconds(5)).await?;
-    assert_eq!(ti_matches, 1);
+    // The range's one match (`threat_intel_matches` reads what a match opens and writes).
+    let (_, _, matched) = ThreatIntelMatches::new(deps.clone())
+        .match_due_feeds(std::time::Duration::from_secs(60))
+        .await?;
+    assert_eq!((matched.matched_indicators, matched.total_matches), (1, 1));
 
     // 4. Watchlist expiry recalculating valueCount (the reads of a list's address are
     // `security_watchlist_url_reads`')
