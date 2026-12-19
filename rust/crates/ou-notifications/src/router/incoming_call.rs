@@ -1150,6 +1150,151 @@ fn xml_response(xml: String) -> Response {
         .into_response()
 }
 
+// ============================================================================
+// The SIP voice gateway's answers (Node's SipVoiceGatewayIncomingCallProvider)
+// ============================================================================
+
+/// How the provider that sent an Incoming Call Policy webhook reads the
+/// policy's answer (Node's `getResponseContentType` and `generate*Response`
+/// of each call provider): TwiML, or the SIP voice gateway's steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncomingCallAnswerFormat {
+    /// `<Response>` TwiML.
+    Twiml,
+    /// A JSON array of `say`, `dial` and `hangup` steps, which the SIP voice
+    /// gateway runs on the call (`rust/crates/ou-sip-gateway/src/inbound.rs`),
+    /// spoken in `language` when the policy names none.
+    SipGatewayActions { language: String },
+}
+
+impl IncomingCallAnswerFormat {
+    /// The SIP voice gateway's steps when the call's provisioning is the
+    /// gateway's, or the request carries the gateway's signature (only the
+    /// gateway signs with `X-OneUptime-Signature`, and the request has been
+    /// verified before this is asked); TwiML otherwise.
+    pub fn of_request(
+        provider_config: Option<&ProjectCallSmsConfigRecord>,
+        headers: &HeaderMap,
+    ) -> Self {
+        let kind = provider_config
+            .and_then(|c| c.provider_type.as_deref())
+            .and_then(parse_telephony_provider_kind);
+        if kind != Some(TelephonyProviderKind::SipVoiceGateway)
+            && header_str(headers, "x-oneuptime-signature").is_none()
+        {
+            return Self::Twiml;
+        }
+        // `extractSipGatewaySettings`' voiceLanguage, else `en-US`.
+        let configured = provider_config
+            .and_then(|c| c.provider_config.as_ref())
+            .and_then(|cfg| {
+                ["voiceLanguage", "voice"].iter().find_map(|key| {
+                    cfg.get(*key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                })
+            });
+        Self::SipGatewayActions {
+            language: configured.unwrap_or("en-US").to_owned(),
+        }
+    }
+
+    /// Hangs up, saying `message` first when there is one.
+    fn hangup(&self, message: Option<&str>, language: Option<&str>) -> Response {
+        match self {
+            Self::Twiml => xml_response(generate_hangup_twiml(message, language)),
+            Self::SipGatewayActions { language: default } => sip_actions_response(
+                generate_hangup_sip_actions(message, sip_language(language, default)),
+            ),
+        }
+    }
+
+    /// Says `message`, then dials `to_phone_number`.
+    fn greeting_and_dial(
+        &self,
+        message: &str,
+        to_phone_number: &str,
+        from_phone_number: &str,
+        timeout_seconds: i32,
+        status_callback_url: &str,
+        language: Option<&str>,
+    ) -> Response {
+        match self {
+            Self::Twiml => xml_response(generate_greeting_and_dial_twiml(
+                message,
+                to_phone_number,
+                from_phone_number,
+                timeout_seconds,
+                status_callback_url,
+                language,
+            )),
+            Self::SipGatewayActions { language: default } => {
+                sip_actions_response(generate_greeting_and_dial_sip_actions(
+                    message,
+                    to_phone_number,
+                    from_phone_number,
+                    timeout_seconds,
+                    status_callback_url,
+                    sip_language(language, default),
+                ))
+            }
+        }
+    }
+}
+
+/// `getGreetingLanguage`: the policy's greeting language, else the default.
+fn sip_language<'a>(language: Option<&'a str>, default: &'a str) -> &'a str {
+    language
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or(default)
+}
+
+/// The SIP voice gateway's hangup (`generateHangupResponse`): `hangup`, after
+/// a `say` of `message` when there is one.
+pub fn generate_hangup_sip_actions(message: Option<&str>, language: &str) -> String {
+    let mut steps = Vec::new();
+    if let Some(text) = message.filter(|m| !m.is_empty()) {
+        steps.push(json!({"action": "say", "text": text, "language": language}));
+    }
+    steps.push(json!({"action": "hangup"}));
+    Value::Array(steps).to_string()
+}
+
+/// The SIP voice gateway's greeting and dial (`generateEscalationResponse`):
+/// a `say` of `message`, then a `dial` whose outcome is posted to
+/// `status_callback_url`.
+pub fn generate_greeting_and_dial_sip_actions(
+    message: &str,
+    to_phone_number: &str,
+    from_phone_number: &str,
+    timeout_seconds: i32,
+    status_callback_url: &str,
+    language: &str,
+) -> String {
+    json!([
+        {"action": "say", "text": message, "language": language},
+        {
+            "action": "dial",
+            "to": to_phone_number,
+            "from": from_phone_number,
+            "timeoutSeconds": timeout_seconds,
+            "statusCallbackUrl": status_callback_url,
+        },
+    ])
+    .to_string()
+}
+
+fn sip_actions_response(actions: String) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        actions,
+    )
+        .into_response()
+}
+
 fn plain_status(status: StatusCode, body: &'static str) -> Response {
     (status, body).into_response()
 }
@@ -1293,6 +1438,8 @@ pub fn extract_incoming_call_fields(
                         "uuid",
                         "conversation_uuid",
                         "call_id",
+                        // The SIP voice gateway's (`parseIncomingCallWebhook`).
+                        "callId",
                         "CallSid",
                     ],
                 );
@@ -1409,9 +1556,12 @@ pub fn verify_incoming_call_webhook(
         {
             plivo_tokens.insert(0, t);
         }
+        // `gatewaySecret` first, the key the dashboard saves it under
+        // (Node's extractSipGatewaySettings: gatewaySecret, then sharedSecret).
         if let Some(s) = collect_config_secret(
             cfg,
             &[
+                "gatewaySecret",
                 "sipWebhookSecret",
                 "webhookSecret",
                 "sharedSecret",
@@ -1627,6 +1777,7 @@ pub(crate) async fn handle_incoming_call_voice(
             return plain_status(StatusCode::FORBIDDEN, "Forbidden");
         }
     }
+    let answer = IncomingCallAnswerFormat::of_request(provider_config.as_ref(), &headers);
 
     let call_log = match store
         .create_call_log(&NewIncomingCallLog {
@@ -1657,10 +1808,10 @@ pub(crate) async fn handle_incoming_call_voice(
                 },
             )
             .await;
-        return xml_response(generate_hangup_twiml(
+        return answer.hangup(
             Some(INCOMING_CALL_POLICY_OFF_MESSAGE),
             policy.greeting_language.as_deref(),
-        ));
+        );
     }
 
     let first =
@@ -1700,10 +1851,7 @@ pub(crate) async fn handle_incoming_call_voice(
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE);
-        return xml_response(generate_hangup_twiml(
-            Some(msg),
-            policy.greeting_language.as_deref(),
-        ));
+        return answer.hangup(Some(msg), policy.greeting_language.as_deref());
     };
 
     if first_rule.order != 1 {
@@ -1749,14 +1897,14 @@ pub(crate) async fn handle_incoming_call_voice(
         .unwrap_or(called_phone);
     let ring_seconds = incoming_call_ring_seconds(first_rule.escalate_after_seconds);
 
-    xml_response(generate_greeting_and_dial_twiml(
+    answer.greeting_and_dial(
         greeting,
         &responder.phone_number,
         from_number,
         ring_seconds,
         &callback_url,
         policy.greeting_language.as_deref(),
-    ))
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -1912,10 +2060,11 @@ async fn handle_incoming_call_dial_status_inner(
             return plain_status(StatusCode::FORBIDDEN, "Forbidden");
         }
     }
+    let answer = IncomingCallAnswerFormat::of_request(provider_config.as_ref(), &headers);
 
     let item = match store.find_call_log_item_by_id(call_log_item_id).await {
         Ok(Some(it)) => it,
-        Ok(None) => return xml_response(generate_hangup_twiml(None, None)),
+        Ok(None) => return answer.hangup(None, None),
         Err(e) => {
             tracing::error!("Failed to load IncomingCallLogItem: {e}");
             return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
@@ -1931,7 +2080,7 @@ async fn handle_incoming_call_dial_status_inner(
 
     // Idempotency: if the call already ended, do not dial anyone again.
     if call_log.ended_at.is_some() {
-        return xml_response(generate_hangup_twiml(None, None));
+        return answer.hangup(None, None);
     }
 
     let fields = extract_incoming_call_fields(&body, &params);
@@ -1943,7 +2092,16 @@ async fn handle_incoming_call_dial_status_inner(
     let dial_duration_secs = fields.dial_duration_secs.unwrap_or(0);
 
     let is_answered = matches!(dial_call_status.as_str(), "completed" | "answered");
-    let caller_hung_up = !is_answered && matches!(call_status.as_str(), "completed" | "canceled");
+    // The SIP voice gateway also says so outright (`callerHungUp`, as Node's
+    // SipVoiceGatewayIncomingCallProvider read it).
+    let gateway_says_caller_hung_up = answer != IncomingCallAnswerFormat::Twiml
+        && serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|payload| payload.get("callerHungUp").and_then(Value::as_bool))
+            == Some(true);
+    let caller_hung_up = !is_answered
+        && (matches!(call_status.as_str(), "completed" | "canceled")
+            || gateway_says_caller_hung_up);
 
     let attempt_status = if is_answered {
         "Connected"
@@ -1982,7 +2140,7 @@ async fn handle_incoming_call_dial_status_inner(
                 },
             )
             .await;
-        return xml_response(generate_hangup_twiml(None, None));
+        return answer.hangup(None, None);
     }
 
     if caller_hung_up {
@@ -1996,7 +2154,7 @@ async fn handle_incoming_call_dial_status_inner(
                 },
             )
             .await;
-        return xml_response(generate_hangup_twiml(None, None));
+        return answer.hangup(None, None);
     }
 
     // Advance to the next escalation rule with an available responder.
@@ -2020,6 +2178,7 @@ async fn handle_incoming_call_dial_status_inner(
             )
             .await;
         return dial_next_responder(
+            &answer,
             store.as_ref(),
             &state.twilio_public_base_url,
             &policy,
@@ -2052,6 +2211,7 @@ async fn handle_incoming_call_dial_status_inner(
                 )
                 .await;
             return dial_next_responder(
+                &answer,
                 store.as_ref(),
                 &state.twilio_public_base_url,
                 &policy,
@@ -2088,13 +2248,11 @@ async fn handle_incoming_call_dial_status_inner(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE);
-    xml_response(generate_hangup_twiml(
-        Some(no_answer_msg),
-        policy.greeting_language.as_deref(),
-    ))
+    answer.hangup(Some(no_answer_msg), policy.greeting_language.as_deref())
 }
 
 async fn dial_next_responder(
+    answer: &IncomingCallAnswerFormat,
     store: &dyn IncomingCallStore,
     public_base: &str,
     policy: &IncomingCallPolicyRecord,
@@ -2127,14 +2285,14 @@ async fn dial_next_responder(
         .unwrap_or("");
     let ring_seconds = incoming_call_ring_seconds(rule.escalate_after_seconds);
 
-    xml_response(generate_greeting_and_dial_twiml(
+    answer.greeting_and_dial(
         INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
         &responder.phone_number,
         from_number,
         ring_seconds,
         &callback_url,
         policy.greeting_language.as_deref(),
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -2144,6 +2302,100 @@ mod tests {
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
+
+    fn sip_gateway_config(provider_config: Option<Value>) -> ProjectCallSmsConfigRecord {
+        ProjectCallSmsConfigRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            provider_type: Some("SipVoiceGateway".to_owned()),
+            twilio_account_sid: None,
+            twilio_auth_token: None,
+            twilio_primary_phone_number: None,
+            twilio_call_voice: None,
+            provider_config,
+            provider_secrets: None,
+        }
+    }
+
+    #[test]
+    fn the_sip_voice_gateway_is_answered_with_its_json_steps_and_twilio_with_twiml(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let none = HeaderMap::new();
+        let mut signed = HeaderMap::new();
+        signed.insert("x-oneuptime-signature", "sha256=abc".parse()?);
+        let gateway = sip_gateway_config(Some(json!({"voiceLanguage": " de-DE "})));
+        let mut twilio = sip_gateway_config(None);
+        twilio.provider_type = Some("Twilio".to_owned());
+
+        // The gateway's provisioning, or its signature, picks its steps.
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(Some(&gateway), &none),
+            IncomingCallAnswerFormat::SipGatewayActions {
+                language: "de-DE".to_owned()
+            }
+        );
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(None, &signed),
+            IncomingCallAnswerFormat::SipGatewayActions {
+                language: "en-US".to_owned()
+            }
+        );
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(Some(&twilio), &none),
+            IncomingCallAnswerFormat::Twiml
+        );
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(None, &none),
+            IncomingCallAnswerFormat::Twiml
+        );
+
+        // Node's SipVoiceGatewayIncomingCallProvider, step for step.
+        let dial: Value = serde_json::from_str(&generate_greeting_and_dial_sip_actions(
+            "Connecting you to SRE.",
+            "+14155550101",
+            "+14155550100",
+            20,
+            "https://oneuptime.example/notification/incoming-call/dial-status/a/b",
+            "fr-FR",
+        ))?;
+        assert_eq!(
+            dial,
+            json!([
+                {"action": "say", "text": "Connecting you to SRE.", "language": "fr-FR"},
+                {"action": "dial", "to": "+14155550101", "from": "+14155550100",
+                 "timeoutSeconds": 20,
+                 "statusCallbackUrl": "https://oneuptime.example/notification/incoming-call/dial-status/a/b"},
+            ])
+        );
+        let bye: Value = serde_json::from_str(&generate_hangup_sip_actions(None, "en-US"))?;
+        assert_eq!(bye, json!([{"action": "hangup"}]));
+        let said: Value =
+            serde_json::from_str(&generate_hangup_sip_actions(Some("All busy."), "en-US"))?;
+        assert_eq!(
+            said,
+            json!([
+                {"action": "say", "text": "All busy.", "language": "en-US"},
+                {"action": "hangup"},
+            ])
+        );
+        assert_eq!(sip_language(Some(" "), "en-US"), "en-US");
+        assert_eq!(sip_language(Some("ja-JP"), "en-US"), "ja-JP");
+        Ok(())
+    }
+
+    #[test]
+    fn extracts_the_sip_voice_gateways_incoming_call_and_dial_status_fields() {
+        let incoming = br#"{"callId":"gw-call-1","from":"+19998887777","to":"+14155550100"}"#;
+        let fields = extract_incoming_call_fields(incoming, &parse_form_params(incoming));
+        assert_eq!(fields.called_phone.as_deref(), Some("+14155550100"));
+        assert_eq!(fields.caller_phone.as_deref(), Some("+19998887777"));
+        assert_eq!(fields.provider_call_id.as_deref(), Some("gw-call-1"));
+
+        let dialed = br#"{"callId":"gw-call-1","status":"busy","duration":0,"callerHungUp":false}"#;
+        let status = extract_incoming_call_fields(dialed, &parse_form_params(dialed));
+        assert_eq!(status.dial_call_status.as_deref(), Some("busy"));
+        assert_eq!(status.dial_duration_secs, Some(0));
+    }
 
     #[test]
     fn extracts_telnyx_and_vonage_json_incoming_call_fields() {

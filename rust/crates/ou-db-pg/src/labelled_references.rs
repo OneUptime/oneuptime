@@ -40,6 +40,12 @@ impl LabelJoin {
 pub(crate) struct LabelledReference {
     pub(crate) column: &'static str,
     pub(crate) kinds: Vec<LabelJoin>,
+    /// The tables of those kinds, in the same order: what a read for everyone who may see a
+    /// subject weighs the row by (`read_audience`).
+    pub(crate) tables: Vec<&'static str>,
+    /// Whether the column's name says nothing of what it names, so it may name a record of any
+    /// kind that carries labels (Node's `anyKindColumns`).
+    pub(crate) of_any_kind: bool,
 }
 
 /// Plain id columns, by `Table.column`, that name a record carrying no labels although their
@@ -99,6 +105,8 @@ struct LabelledModels {
     by_name: Vec<(String, &'static PgTableDescriptor)>,
     /// The labels of every model that carries any.
     all: Vec<LabelJoin>,
+    /// Those models' tables, in the same order.
+    all_tables: Vec<&'static str>,
 }
 
 impl LabelledModels {
@@ -108,9 +116,14 @@ impl LabelledModels {
             .map(|table| (table.table_name.to_lowercase(), table))
             .collect();
         by_name.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        let labelled: Vec<(&'static str, LabelJoin)> = pg_tables()
+            .iter()
+            .filter_map(|table| LabelJoin::of(table).map(|labels| (table.table_name, labels)))
+            .collect();
         Self {
             by_name,
-            all: pg_tables().iter().filter_map(LabelJoin::of).collect(),
+            all: labelled.iter().map(|(_, labels)| labels.clone()).collect(),
+            all_tables: labelled.iter().map(|(table, _)| *table).collect(),
         }
     }
 
@@ -136,8 +149,10 @@ impl LabelledModels {
     fn named_by(&self, table: &'static PgTableDescriptor) -> Vec<LabelledReference> {
         let mut references: Vec<LabelledReference> = Vec::new();
         let mut keys: HashSet<&'static str> = HashSet::new();
-        let mut add = |column: &'static str, named: Option<&PgTableDescriptor>| {
-            let Some(labels) = named.and_then(LabelJoin::of) else {
+        let mut add = |column: &'static str, named: Option<&'static PgTableDescriptor>| {
+            let Some((named, labels)) =
+                named.and_then(|named| LabelJoin::of(named).map(|labels| (named, labels)))
+            else {
                 return;
             };
             match references
@@ -146,11 +161,14 @@ impl LabelledModels {
             {
                 Some(reference) if !reference.kinds.contains(&labels) => {
                     reference.kinds.push(labels);
+                    reference.tables.push(named.table_name);
                 }
                 Some(_) => {}
                 None => references.push(LabelledReference {
                     column,
                     kinds: vec![labels],
+                    tables: vec![named.table_name],
+                    of_any_kind: false,
                 }),
             }
         };
@@ -187,6 +205,8 @@ impl LabelledModels {
         references.extend(of_any_kind.into_iter().map(|column| LabelledReference {
             column,
             kinds: self.all.clone(),
+            tables: self.all_tables.clone(),
+            of_any_kind: true,
         }));
         references
     }

@@ -63,12 +63,19 @@ async fn execute_js_on_stack(
     let code = code.to_string();
     let args = args.clone();
     let thread_host = Arc::clone(&host);
+    // A clock always; an I/O driver only for a bridge that opens sockets here (see
+    // `HttpBridge::opens_sockets`).
+    let opens_sockets = host.http_bridge.opens_sockets();
     std::thread::Builder::new()
         .name("ou-sandbox-js".to_string())
         .stack_size(stack_bytes)
         .spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            runtime.enable_time();
+            if opens_sockets {
+                runtime.enable_io();
+            }
+            let result = runtime
                 .build()
                 .map_err(interpreter_unavailable)
                 .and_then(|runtime| runtime.block_on(run_script(&code, &args, thread_host)));

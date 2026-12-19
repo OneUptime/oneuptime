@@ -257,6 +257,28 @@ pub fn labelled_member_headers<'a>(
     vec![("authorization", bearer(user_id)), ("tenantid", project_id)]
 }
 
+/// The session of a member of `project_id` holding each of `grants`: a permission, and the
+/// labels it reaches only records of (none: every record).
+pub fn member_with_grants<'a>(
+    user_id: &'a str,
+    project_id: &'a str,
+    grants: &[(&str, &[String])],
+) -> Vec<(&'a str, &'a str)> {
+    register_project(project_id);
+    let permissions = UserTenantAccessPermission {
+        permissions: grants
+            .iter()
+            .map(|(name, labels)| UserPermission {
+                label_ids: labels.to_vec(),
+                ..UserPermission::allow(*name)
+            })
+            .collect(),
+        is_sso_sign_in_awaited: false,
+    };
+    resolver().set_user_tenant_permissions(user_id, project_id, permissions, Vec::new());
+    vec![("authorization", bearer(user_id)), ("tenantid", project_id)]
+}
+
 /// A signed-in session naming `project_id`, of someone who is not its member.
 pub fn outsider_headers<'a>(user_id: &'a str, project_id: &'a str) -> Vec<(&'a str, &'a str)> {
     register_project(project_id);

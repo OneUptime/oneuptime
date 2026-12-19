@@ -338,21 +338,23 @@ fn references_of(table: &PgTableDescriptor) -> Vec<LabelledReference> {
     let Some((key, resources)) = telemetry_resource_kinds(table) else {
         return references;
     };
-    let kinds = resources.into_iter().map(|(_, labels)| labels);
     match references
         .iter_mut()
         .find(|reference| reference.column == key)
     {
         Some(reference) => {
-            for kind in kinds {
+            for (table, kind) in resources {
                 if !reference.kinds.contains(&kind) {
                     reference.kinds.push(kind);
+                    reference.tables.push(table);
                 }
             }
         }
         None => references.push(LabelledReference {
             column: key,
-            kinds: kinds.collect(),
+            tables: resources.iter().map(|(table, _)| *table).collect(),
+            kinds: resources.into_iter().map(|(_, labels)| labels).collect(),
+            of_any_kind: false,
         }),
     }
     references

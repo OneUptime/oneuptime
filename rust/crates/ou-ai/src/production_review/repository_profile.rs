@@ -668,43 +668,56 @@ impl ChangeTelemetry for ClickHouseRepositoryReads {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<NewExceptionType>, String> {
-        let rows = sqlx::query(
-            r#"SELECT "exceptionType", "message", "occuranceCount", "stackTrace"
-               FROM "TelemetryException"
-               WHERE "projectId" = $1 AND "primaryEntityId" = $2 AND "firstSeenInRelease" = $3
-                 AND "firstSeenAt" >= $4 AND "firstSeenAt" <= $5 AND "deletedAt" IS NULL
-               ORDER BY "occuranceCount" DESC NULLS LAST
-               LIMIT 5"#,
-        )
-        .bind(project_id)
-        .bind(service_id)
-        .bind(version)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        rows.iter()
-            .map(|row| {
-                let text = |column: &str| {
-                    row.try_get::<Option<String>, _>(column)
-                        .map(Option::unwrap_or_default)
-                };
-                Ok(NewExceptionType {
-                    exception_type: text("exceptionType")?,
-                    message: text("message")?,
-                    occurrence_count: row
-                        .try_get::<Option<i64>, _>("occuranceCount")?
-                        .unwrap_or(0)
-                        .max(0) as u64,
-                    stack_trace: row
-                        .try_get::<Option<String>, _>("stackTrace")?
-                        .filter(|trace| !trace.is_empty()),
-                })
-            })
-            .collect::<Result<Vec<_>, sqlx::Error>>()
-            .map_err(|error| error.to_string())
+        read_new_exception_types(&self.pool, project_id, service_id, version, from, to).await
     }
+}
+
+/// The exception types of a service first seen in `version`, first seen between `from` and `to`
+/// (`RecentChangesContext.readNewExceptionTypes`).
+pub(crate) async fn read_new_exception_types(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+    version: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<NewExceptionType>, String> {
+    let rows = sqlx::query(
+        r#"SELECT "exceptionType", "message", "occuranceCount", "stackTrace"
+           FROM "TelemetryException"
+           WHERE "projectId" = $1 AND "primaryEntityId" = $2 AND "firstSeenInRelease" = $3
+             AND "firstSeenAt" >= $4 AND "firstSeenAt" <= $5 AND "deletedAt" IS NULL
+           ORDER BY "occuranceCount" DESC NULLS LAST
+           LIMIT 5"#,
+    )
+    .bind(project_id)
+    .bind(service_id)
+    .bind(version)
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    rows.iter()
+        .map(|row| {
+            let text = |column: &str| {
+                row.try_get::<Option<String>, _>(column)
+                    .map(Option::unwrap_or_default)
+            };
+            Ok(NewExceptionType {
+                exception_type: text("exceptionType")?,
+                message: text("message")?,
+                occurrence_count: row
+                    .try_get::<Option<i64>, _>("occuranceCount")?
+                    .unwrap_or(0)
+                    .max(0) as u64,
+                stack_trace: row
+                    .try_get::<Option<String>, _>("stackTrace")?
+                    .filter(|trace| !trace.is_empty()),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(|error| error.to_string())
 }
 
 #[async_trait]

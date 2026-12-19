@@ -9,7 +9,8 @@ use ou_telemetry::exception::{
     grouping_text_v1, is_changed_only_where_folded, is_non_actionable_error_class,
     is_reported_exception_event, keyed_fingerprint_of_text, keyed_fingerprint_v1,
     normalize_exception_text, normalize_frame_function, normalize_frame_module, parse_stack_trace,
-    resolve_group_fingerprint, sha256_hex, ExceptionContent, ExceptionGroupingBasis,
+    read_deployment_environment, read_resource_release, resolve_group_fingerprint, sha256_hex,
+    ExceptionContent, ExceptionGroupingBasis,
 };
 use ou_telemetry::otlp_codec::{
     decode_traces_json, span_to_row, LogItemV3, RowMaterializeContext, ScalarEntityKeys, SpanItemV3,
@@ -285,10 +286,16 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
         status_message: Some("err".to_string()),
         has_exception: true,
         attributes: BTreeMap::from([
-            ("service.version".to_string(), "1.2.3".to_string()),
+            ("resource.service.version".to_string(), "1.2.3".to_string()),
+            (
+                "resource.deployment.environment.name".to_string(),
+                " prod ".to_string(),
+            ),
+            // The span's own are neither its release nor its environment.
+            ("service.version".to_string(), "9.9.9".to_string()),
             (
                 "deployment.environment.name".to_string(),
-                "prod".to_string(),
+                "span-env".to_string(),
             ),
         ]),
         attribute_keys: Vec::new(),
@@ -909,4 +916,67 @@ fn an_event_s_declared_class_is_read_as_it_arrived() -> TestResult {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].message.as_deref(), Some("Coupon has expired"));
     Ok(())
+}
+
+fn stored(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// #15594: a resource's environment is the first of its two keys that holds a non-blank value,
+/// trimmed (Node's `readDeploymentEnvironment`), and its release its `service.version`: never one
+/// the span or the record sets on itself.
+#[test]
+fn an_exception_s_environment_and_release_are_its_resource_s() {
+    let environment =
+        |entries: &[(&str, &str)]| read_deployment_environment(&stored(entries), "resource.");
+    assert_eq!(
+        environment(&[("resource.deployment.environment.name", " production ")]).as_deref(),
+        Some("production")
+    );
+    // A blank new key falls through to the old one; a set one wins over it.
+    assert_eq!(
+        environment(&[
+            ("resource.deployment.environment.name", " \t"),
+            ("resource.deployment.environment", "staging\n"),
+        ])
+        .as_deref(),
+        Some("staging")
+    );
+    assert_eq!(
+        environment(&[
+            ("resource.deployment.environment.name", "prod"),
+            ("resource.deployment.environment", "staging"),
+        ])
+        .as_deref(),
+        Some("prod")
+    );
+    assert_eq!(
+        environment(&[("deployment.environment.name", "span-env")]),
+        None
+    );
+    assert_eq!(
+        environment(&[("resource.deployment.environment", "  ")]),
+        None
+    );
+    // Keys read with no prefix, as a resource's own attributes are named.
+    assert_eq!(
+        read_deployment_environment(&stored(&[("deployment.environment", "qa")]), "").as_deref(),
+        Some("qa")
+    );
+
+    assert_eq!(
+        read_resource_release(&stored(&[("resource.service.version", "1.4.2")])).as_deref(),
+        Some("1.4.2")
+    );
+    assert_eq!(
+        read_resource_release(&stored(&[("service.version", "9.9.9")])),
+        None
+    );
+    assert_eq!(
+        read_resource_release(&stored(&[("resource.service.version", "")])),
+        None
+    );
 }
