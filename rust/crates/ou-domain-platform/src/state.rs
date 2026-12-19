@@ -4402,6 +4402,10 @@ pub struct PlatformDomainState {
     /// the Data Observability actions that change what is watched. Nothing
     /// where no server composed it.
     pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// The server's Microsoft Teams app, which the project and its people
+    /// connect with (`MICROSOFT_TEAMS_APP_*`): none set up where no server
+    /// composed it.
+    pub teams_connect: crate::teams_connect::TeamsConnectApp,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4481,6 +4485,7 @@ impl PlatformDomainState {
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
+            teams_connect: crate::teams_connect::TeamsConnectApp::default(),
         }
     }
 
@@ -4547,6 +4552,7 @@ impl PlatformDomainState {
         .with_subscriber_notifier(notifier);
         state.mail_service = mail_service;
         state.external_calendar_reader = external_calendar_reader;
+        state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
