@@ -243,11 +243,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    not_run(
-        "DatabaseServer:DiscoverContainerDatabases",
-        15366,
-        "Recorded the databases running in Kubernetes, Docker and Podman with Node's sources and names; the job here wrote its own, duplicating Node's rows.",
-    ),
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,

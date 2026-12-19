@@ -179,9 +179,6 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 )
                 .await?
             }
-            "DatabaseServer:DiscoverContainerDatabases" => {
-                domain_jobs::discover_container_databases(&self.deps, &ctx.deadline).await?
-            }
             "Docker:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
