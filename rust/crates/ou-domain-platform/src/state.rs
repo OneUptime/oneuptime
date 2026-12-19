@@ -2695,6 +2695,11 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<CalendarFeedRecord>>;
     /// Upserts a calendar feed.
     async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()>;
+    /// Records a served fetch of `fetched` (`recordFetch`): its fetch count, when and by what
+    /// it was last fetched and whether that fetch was served a shortened body, and nothing
+    /// else, so a fetch that began before its link was rotated or turned off writes none of
+    /// that back.
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()>;
     /// Returns materialized on-call shift events for a feed scope.
     async fn list_calendar_shifts(
         &self,
@@ -3999,6 +4004,16 @@ impl PlatformStore for InMemoryPlatformStore {
 
     async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()> {
         self.calendar_feeds.write().insert(feed.id.clone(), feed);
+        Ok(())
+    }
+
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        if let Some(kept) = self.calendar_feeds.write().get_mut(&fetched.id) {
+            kept.fetch_count = fetched.fetch_count;
+            kept.last_fetched_at = fetched.last_fetched_at;
+            kept.last_fetched_client = fetched.last_fetched_client.clone();
+            kept.last_render_truncated = fetched.last_render_truncated;
+        }
         Ok(())
     }
 

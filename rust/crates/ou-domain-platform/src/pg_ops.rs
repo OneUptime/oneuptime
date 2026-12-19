@@ -797,6 +797,59 @@ impl PgPlatformStore {
         Ok(())
     }
 
+    /// `recordFetch`'s `updateOneById`: the fetch's columns alone, and the row's version and
+    /// update time, as TypeORM moves them on with any update.
+    pub(crate) async fn pg_record_calendar_feed_fetch(
+        &self,
+        fetched: &CalendarFeedRecord,
+    ) -> StoreResult<()> {
+        let Some(feed_uuid) = id_of(&fetched.id) else {
+            return Ok(());
+        };
+        let client = fetched
+            .last_fetched_client
+            .as_deref()
+            .map(|s| truncate_chars(s, 100));
+        let fetch_i32 = i32::try_from(fetched.fetch_count).unwrap_or(i32::MAX);
+        let sql = match fetched.kind {
+            CalendarFeedKind::OnCallUser => {
+                r#"UPDATE "UserOnCallCalendarFeed" SET "lastFetchedAt" = $2,
+                       "lastFetchedClient" = $3, "fetchCount" = $4, "lastRenderTruncated" = $5,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            CalendarFeedKind::OnCallSchedule => {
+                r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed" SET "lastFetchedAt" = $2,
+                       "lastFetchedClient" = $3, "fetchCount" = $4, "lastRenderTruncated" = $5,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            CalendarFeedKind::OnCallProject => {
+                r#"UPDATE "ProjectOnCallCalendarFeed" SET "lastFetchedAt" = $2,
+                       "lastFetchedClient" = $3, "fetchCount" = $4, "lastRenderTruncated" = $5,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            // ScheduledMaintenanceCalendarFeed has no lastRenderTruncated column.
+            CalendarFeedKind::ScheduledMaintenanceProject => {
+                r#"UPDATE "ScheduledMaintenanceCalendarFeed" SET "lastFetchedAt" = $2,
+                       "lastFetchedClient" = $3, "fetchCount" = $4,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+        };
+        let mut query = sqlx::query(sql)
+            .bind(feed_uuid)
+            .bind(fetched.last_fetched_at)
+            .bind(client)
+            .bind(fetch_i32);
+        if fetched.kind != CalendarFeedKind::ScheduledMaintenanceProject {
+            query = query.bind(fetched.last_render_truncated);
+        }
+        query.execute(self.pool()).await.map_err(failed)?;
+        Ok(())
+    }
+
     pub(crate) async fn pg_list_calendar_shifts(
         &self,
         project_id: &str,

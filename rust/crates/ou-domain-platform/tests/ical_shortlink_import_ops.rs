@@ -2104,7 +2104,7 @@ async fn a_feed_answers_through_a_store_that_fails() -> TestResult {
         vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
     );
 
-    store.fail("upsert_calendar_feed");
+    store.fail("record_calendar_feed_fetch");
     let counted_or_not = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(counted_or_not.status, StatusCode::OK);
     let body = counted_or_not.text()?;
@@ -2368,20 +2368,24 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
     state.config.set_now(Some(now));
     let router = common::router(Arc::clone(&state));
     let (project_id, user_id) = (project.to_string(), user.to_string());
-    let minted = send(
-        &router,
-        Method::POST,
-        "/api/on-call-calendar/feed/rotate",
-        &user_headers(&user_id, &project_id),
-        None,
-    )
-    .await?;
-    let token = minted.json()?["urls"]["https"]
-        .as_str()
-        .and_then(|u| u.split("/on-call-calendar/user/").nth(1))
-        .and_then(|s| s.strip_suffix("/shifts.ics"))
-        .ok_or("no feed url")?
-        .to_string();
+    let rotate = || async {
+        let minted = send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/feed/rotate",
+            &user_headers(&user_id, &project_id),
+            None,
+        )
+        .await?;
+        let token = minted.json()?["urls"]["https"]
+            .as_str()
+            .and_then(|u| u.split("/on-call-calendar/user/").nth(1))
+            .and_then(|s| s.strip_suffix("/shifts.ics"))
+            .ok_or("no feed url")?
+            .to_string();
+        TestResult::Ok(token)
+    };
+    let token = rotate().await?;
     let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
     let renders = || ON_CALL_CALENDAR_RENDER_DURATION.count_of(&[(FEED_KIND, "user")]);
 
@@ -2446,6 +2450,33 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
     assert_eq!(stale.text()?, off_body);
     assert_eq!(renders(), 3);
     assert_eq!(fetches_of(&state, &token).await?, (6, true));
+
+    // A fetch's bookkeeping writes its own columns alone (`recordFetch`): one that began
+    // before the link was rotated leaves the new link as it is.
+    let (began, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::OnCallUser,
+            &hash_calendar_feed_token(&token),
+        )
+        .await?
+        .ok_or("the feed")?;
+    let new_token = rotate().await?;
+    let mut fetched = began;
+    fetched.fetch_count = fetched.fetch_count.saturating_add(1);
+    fetched.last_fetched_at = Some(now);
+    state.store.record_calendar_feed_fetch(&fetched).await?;
+    let (current, via_previous) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::OnCallUser,
+            &hash_calendar_feed_token(&new_token),
+        )
+        .await?
+        .ok_or("the new link no longer opens the feed")?;
+    assert!(!via_previous);
+    assert_eq!(current.fetch_count, 7);
+    assert_eq!(fetches_of(&state, &token).await?, (7, true));
 
     pool.close().await;
     drop(database);

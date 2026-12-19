@@ -757,6 +757,11 @@ impl PlatformStore for ScriptedStore {
         self.inner.upsert_calendar_feed(feed).await
     }
 
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        self.gate("record_calendar_feed_fetch")?;
+        self.inner.record_calendar_feed_fetch(fetched).await
+    }
+
     async fn list_calendar_shifts(
         &self,
         project_id: &str,

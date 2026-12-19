@@ -1301,6 +1301,10 @@ impl PlatformStore for PgPlatformStore {
         self.pg_upsert_calendar_feed(feed).await
     }
 
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        self.pg_record_calendar_feed_fetch(fetched).await
+    }
+
     async fn list_calendar_shifts(
         &self,
         project_id: &str,

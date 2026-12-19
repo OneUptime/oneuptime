@@ -914,7 +914,7 @@ async fn record_fetch(
         .and_then(|v| v.to_str().ok())
         .map(|ua| ua.chars().take(120).collect());
     fetched.last_render_truncated = truncated;
-    if let Err(err) = state.store.upsert_calendar_feed(fetched).await {
+    if let Err(err) = state.store.record_calendar_feed_fetch(&fetched).await {
         tracing::warn!(%err, feed_id = %feed.id, "could not record a calendar feed's fetch");
     }
 }
