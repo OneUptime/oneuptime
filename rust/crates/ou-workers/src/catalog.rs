@@ -550,7 +550,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// cases on their code hosts, runs scheduled hunts as the people who set them and tells their
 /// people what they found, and, for Data Security, finds each project's data stores, evaluates them, samples their content, groups
 /// their issues and tells their owners
-/// (`ou_domain_platform::data_security::executor::JOBS`),
+/// (`ou_domain_platform::data_security::executor::JOBS`), and has OneUptime AI work on each
+/// new issue and propose owners for the stores that have none, and the owner rules they share,
+/// through the project's AI (`ou_domain_platform::data_security::ai::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
@@ -591,12 +593,16 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DataSecurity:AiEvaluateIssue",
     "DataSecurity:Discover",
     "DataSecurity:DiscoverProject",
     "DataSecurity:EvaluateAll",
     "DataSecurity:EvaluateProject",
     "DataSecurity:GroupIssues",
     "DataSecurity:NotifyOwners",
+    "DataSecurity:ProposeOwnerRules",
+    "DataSecurity:ProposeProjectStoreOwners",
+    "DataSecurity:ProposeStoreOwners",
     "DataSecurity:ScanDueStores",
     "DataSecurity:ScanStore",
     "DeviceManagementConnection:Read",

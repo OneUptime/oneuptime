@@ -6,6 +6,7 @@ mod datastore_health;
 mod datastore_versions;
 mod global_probe_release;
 mod ingress_certificates;
+mod live_updates_behind_the_named_proxy;
 mod migrations_health;
 mod realtime_connections;
 mod server_setup_backups;

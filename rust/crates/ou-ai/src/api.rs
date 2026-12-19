@@ -259,7 +259,9 @@ fn tenant_of(props: &InteractionProps) -> Result<Uuid, DbError> {
 
 /// `CommonAPI.assertAuthenticatedProjectPrincipal`: a member of the project, or one of its API
 /// keys.
-fn assert_authenticated_project_principal(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_principal(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     assert_credentials_present(props)?;
     let project_id = tenant_of(props)?;
     let is_someone = props.user_id.is_some() || props.user_type == UserType::Api;
