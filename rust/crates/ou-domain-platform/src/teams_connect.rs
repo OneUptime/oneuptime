@@ -93,6 +93,9 @@ pub struct TeamsConnectApp {
     pub graph_origin: String,
     /// What the requests to Microsoft may reach.
     pub ssrf_policy: SsrfPolicy,
+    /// `APP_VERSION`, as the image sets it: the app package's version
+    /// (`AppVersion`).
+    pub app_version: Option<String>,
 }
 
 impl Default for TeamsConnectApp {
@@ -113,6 +116,7 @@ impl TeamsConnectApp {
             sign_in_origin: hosts.sign_in_origin.trim_end_matches('/').to_owned(),
             graph_origin: hosts.graph_origin.trim_end_matches('/').to_owned(),
             ssrf_policy: SsrfPolicy::default(),
+            app_version: None,
         }
     }
 
@@ -132,6 +136,10 @@ impl TeamsConnectApp {
             client_id: read("MICROSOFT_TEAMS_APP_CLIENT_ID"),
             client_secret: read("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
             app_tenant_id: read("MICROSOFT_TEAMS_APP_TENANT_ID"),
+            app_version: env
+                .get("APP_VERSION")
+                .filter(|version| !version.is_empty())
+                .map(str::to_owned),
             ..Self::for_cloud(cloud)
         }
     }
