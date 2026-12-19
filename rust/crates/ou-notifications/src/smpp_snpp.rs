@@ -10,8 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_http_kit::{SsrfPolicy, TrustRoots};
-use rustls::ClientConfig;
+use ou_http_kit::SsrfPolicy;
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -513,6 +512,21 @@ pub async fn send_smpp_sms(
 /// Default RFC 1861 SNPP port (`444`).
 pub const DEFAULT_SNPP_PORT: u16 = 444;
 
+/// How long each step of an SNPP dialogue waits for the server, when the account does not say
+/// (`DEFAULT_SNPP_TIMEOUT_MS`).
+pub const DEFAULT_SNPP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What an SNPP account is configured with beyond its server, its credentials and its TLS trust
+/// (Node's `SnppProviderConfig`, as `SnppSmsProvider.sendSms` read it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnppSettings {
+    /// `useMultiLineData`: the page goes out with `DATA`, even a page of one line.
+    pub use_multi_line_data: bool,
+    /// `timeoutMs`: how long the connection, and each answer of the server, is waited for
+    /// ([`DEFAULT_SNPP_TIMEOUT`] when unset).
+    pub timeout_ms: Option<u64>,
+}
+
 /// Parsed SNPP 3-digit status response line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnppResponse {
@@ -593,7 +607,12 @@ pub struct SnppSendRequest {
     pub pager_id: String,
     pub message: String,
     pub use_multi_line_data: bool,
+    /// How long the connection, and each answer of the server, is waited for (`timeoutMs`).
     pub timeout: Duration,
+    /// The CA (PEM) the server's TLS certificate must chain to (`customCaPem`).
+    pub custom_ca_pem: Option<String>,
+    /// Whether the server's TLS certificate is checked (`rejectUnauthorized`).
+    pub reject_unauthorized: bool,
 }
 
 impl std::fmt::Debug for SnppSendRequest {
@@ -605,17 +624,28 @@ impl std::fmt::Debug for SnppSendRequest {
             .field("login_id", &self.login_id)
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("pager_id", &self.pager_id)
+            .field("use_multi_line_data", &self.use_multi_line_data)
+            .field("timeout", &self.timeout)
+            .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
+            .field("reject_unauthorized", &self.reject_unauthorized)
             .finish()
     }
 }
 
+/// The server's next answer, waited for `timeout` at most (`readLine`).
 async fn read_snpp_reply<S: AsyncRead + Unpin>(
     reader: &mut BufReader<S>,
+    timeout: Duration,
 ) -> Result<SnppResponse, TelephonyError> {
     let mut line = String::new();
-    let n = reader
-        .read_line(&mut line)
+    let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
         .await
+        .map_err(|_| {
+            TelephonyError::Transport(format!(
+                "SNPP: Timed out after {}ms waiting for server response.",
+                timeout.as_millis()
+            ))
+        })?
         .map_err(|e| TelephonyError::Transport(format!("SNPP read failed: {e}")))?;
     if n == 0 {
         return Err(TelephonyError::Transport(
@@ -630,7 +660,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     req: &SnppSendRequest,
 ) -> Result<SnppResponse, TelephonyError> {
     let mut reader = BufReader::new(stream);
-    let greeting = read_snpp_reply(&mut reader).await?;
+    let greeting = read_snpp_reply(&mut reader, req.timeout).await?;
     if greeting.code != 220 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -659,7 +689,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .write_all(cmd.as_bytes())
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP LOGI failed: {e}")))?;
-        let resp = read_snpp_reply(&mut reader).await?;
+        let resp = read_snpp_reply(&mut reader, req.timeout).await?;
         if resp.code != 250 {
             return Err(TelephonyError::Provider {
                 provider: "Snpp".to_owned(),
@@ -680,7 +710,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
         .write_all(format!("PAGE {pager}\r\n").as_bytes())
         .await
         .map_err(|e| TelephonyError::Transport(format!("SNPP PAGE failed: {e}")))?;
-    let page_resp = read_snpp_reply(&mut reader).await?;
+    let page_resp = read_snpp_reply(&mut reader, req.timeout).await?;
     if page_resp.code != 250 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -695,20 +725,29 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .write_all(b"DATA\r\n")
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP DATA failed: {e}")))?;
-        let data_start = read_snpp_reply(&mut reader).await?;
-        if data_start.code != 354 {
+        let data_start = read_snpp_reply(&mut reader, req.timeout).await?;
+        if data_start.code == 354 {
+            let block = encode_snpp_data_block(&req.message);
+            reader
+                .get_mut()
+                .write_all(block.as_bytes())
+                .await
+                .map_err(|e| TelephonyError::Transport(format!("SNPP DATA body failed: {e}")))?;
+        } else if data_start.code == 500 && !req.use_multi_line_data {
+            // A level-1 server without DATA: the page on one line, as Node fell back to it.
+            let single = sanitize_snpp_single_line(&req.message);
+            reader
+                .get_mut()
+                .write_all(format!("MESS {single}\r\n").as_bytes())
+                .await
+                .map_err(|e| TelephonyError::Transport(format!("SNPP MESS failed: {e}")))?;
+        } else {
             return Err(TelephonyError::Provider {
                 provider: "Snpp".to_owned(),
                 status_code: data_start.code,
                 message: format!("SNPP DATA rejected ({})", data_start.code),
             });
         }
-        let block = encode_snpp_data_block(&req.message);
-        reader
-            .get_mut()
-            .write_all(block.as_bytes())
-            .await
-            .map_err(|e| TelephonyError::Transport(format!("SNPP DATA body failed: {e}")))?;
     } else {
         let single = sanitize_snpp_single_line(&req.message);
         reader
@@ -717,7 +756,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP MESS failed: {e}")))?;
     }
-    let msg_resp = read_snpp_reply(&mut reader).await?;
+    let msg_resp = read_snpp_reply(&mut reader, req.timeout).await?;
     if msg_resp.code != 250 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -731,7 +770,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
         .write_all(b"SEND\r\n")
         .await
         .map_err(|e| TelephonyError::Transport(format!("SNPP SEND failed: {e}")))?;
-    let send_resp = read_snpp_reply(&mut reader).await?;
+    let send_resp = read_snpp_reply(&mut reader, req.timeout).await?;
     if send_resp.code != 250 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -741,7 +780,11 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let _ = reader.get_mut().write_all(b"QUIT\r\n").await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), read_snpp_reply(&mut reader)).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        read_snpp_reply(&mut reader, req.timeout),
+    )
+    .await;
     Ok(send_resp)
 }
 
@@ -754,18 +797,30 @@ pub async fn send_snpp_page(
         resolve_validated_tcp_target(policy, &req.host, req.port, req.use_tls, "SNPP").await?;
     let tcp = tokio::time::timeout(req.timeout, TcpStream::connect(addr))
         .await
-        .map_err(|_| TelephonyError::Transport("SNPP connection timed out".to_owned()))?
+        .map_err(|_| {
+            TelephonyError::Transport(format!(
+                "SNPP connection to {}:{} failed (Connection timed out after {}ms).",
+                req.host,
+                req.port,
+                req.timeout.as_millis()
+            ))
+        })?
         .map_err(|e| TelephonyError::Transport(format!("SNPP connect failed: {e}")))?;
 
+    // Each answer of the server is waited for the account's timeout, as Node's `readLine`.
     if req.use_tls {
-        let tls_stream = wrap_tls(tcp, &req.host, req.timeout, "SNPP").await?;
-        tokio::time::timeout(req.timeout, run_snpp_dialogue(tls_stream, req))
-            .await
-            .map_err(|_| TelephonyError::Transport("SNPP dialogue timed out".to_owned()))?
+        let tls_stream = wrap_tls_trusting(
+            tcp,
+            &req.host,
+            req.timeout,
+            "SNPP",
+            req.custom_ca_pem.as_deref(),
+            req.reject_unauthorized,
+        )
+        .await?;
+        run_snpp_dialogue(tls_stream, req).await
     } else {
-        tokio::time::timeout(req.timeout, run_snpp_dialogue(tcp, req))
-            .await
-            .map_err(|_| TelephonyError::Transport("SNPP dialogue timed out".to_owned()))?
+        run_snpp_dialogue(tcp, req).await
     }
 }
 
@@ -855,28 +910,6 @@ pub(crate) async fn wrap_tls_trusting(
         .and_then(|inner| inner.strip_suffix(']'))
         .unwrap_or(bare);
     let server_name = ServerName::try_from(bare.to_owned()).map_err(|e| {
-        TelephonyError::Validation(format!("{label}: invalid TLS server name '{host}': {e}"))
-    })?;
-    tokio::time::timeout(timeout, connector.connect(server_name, tcp))
-        .await
-        .map_err(|_| TelephonyError::Transport(format!("{label}: TLS handshake timed out")))?
-        .map_err(|e| TelephonyError::Transport(format!("{label}: TLS handshake failed: {e}")))
-}
-
-pub(crate) async fn wrap_tls(
-    tcp: TcpStream,
-    host: &str,
-    timeout: Duration,
-    label: &str,
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, TelephonyError> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| TelephonyError::Transport(format!("{label}: TLS config failed: {e}")))?
-        .with_root_certificates(TrustRoots::of_process().store())
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(config));
-    let server_name = ServerName::try_from(host.to_owned()).map_err(|e| {
         TelephonyError::Validation(format!("{label}: invalid TLS server name '{host}': {e}"))
     })?;
     tokio::time::timeout(timeout, connector.connect(server_name, tcp))

@@ -414,9 +414,14 @@ fn build_alt_config_from_maps(
                 .map(str::to_owned)
                 .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
+        // The password as it was written, spaces and all (`readRawString`).
         TelephonyProviderKind::Snpp => (
             read_json_str(cfg, &["loginId", "login_id", "username", "api_key"]).unwrap_or_default(),
-            read_json_str(sec, &["password", "api_secret"]),
+            sec.get("password")
+                .and_then(Value::as_str)
+                .filter(|password| !password.is_empty())
+                .map(str::to_owned)
+                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
         _ => (
             read_json_str(sec, &["apiKey", "api_key", "authToken", "secret"])
@@ -465,6 +470,18 @@ fn build_alt_config_from_maps(
     let mut use_tls = use_tls;
     let mut from = from;
     let mut smpp = crate::smpp_snpp::SmppSettings::default();
+    let mut snpp = crate::smpp_snpp::SnppSettings::default();
+    if kind == TelephonyProviderKind::Snpp {
+        // `SnppSmsProvider.sendSms`: the CA among the secrets first, switches and numbers
+        // written as text too; below zero is no wait at all, as Node's timers took it.
+        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
+        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
+        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
+        snpp = crate::smpp_snpp::SnppSettings {
+            use_multi_line_data: read_json_switch(cfg, "useMultiLineData").unwrap_or(false),
+            timeout_ms: read_json_number(cfg, "timeoutMs").map(|ms| ms.max(0.0) as u64),
+        };
+    }
     if kind == TelephonyProviderKind::Smpp {
         // `SmppSmsProvider.sendSms`: the sender as `sourceAddr` (the API's) or `fromNumber` (the
         // dashboard's), the CA among the secrets first, switches written as text too.
@@ -547,6 +564,7 @@ fn build_alt_config_from_maps(
         custom_ca_pem,
         reject_unauthorized,
         smpp,
+        snpp,
     })
 }
 
