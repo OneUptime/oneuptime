@@ -930,6 +930,16 @@ mod tests {
 
     #[test]
     fn a_snapshot_keeps_what_was_read_to_its_limits_and_names_the_hunt_and_detection() {
+        // More attributes than a snapshot keeps: how the address was known is kept before any.
+        let mut attributes: Map<String, Value> = (0..SNAPSHOT_ATTRIBUTES_MAX)
+            .map(|n| (format!("attr-{n:03}"), json!(n)))
+            .collect();
+        attributes.insert("zeta".into(), json!("z"));
+        attributes.insert("empty".into(), json!(""));
+        attributes.insert(
+            "oneuptime.request.forwarded_by".into(),
+            json!("198.51.100.200"),
+        );
         let row = json!({
             "time": "2026-12-18 10:00:00.123",
             "eventUid": "evt-1",
@@ -937,12 +947,7 @@ mod tests {
             "message": "x".repeat(5000),
             "targetPort": "443",
             "observables": ["a", "a", "b", 7],
-            "attributes": {
-                "zeta": "z",
-                "oneuptime.request.forwarded_by": "198.51.100.200",
-                "alpha": "a",
-                "empty": "",
-            },
+            "attributes": attributes,
         });
         let hunt = NamedBy {
             id: "h-1".into(),
@@ -962,16 +967,17 @@ mod tests {
         assert_eq!(snapshot["message"].as_str().map(str::len), Some(4000));
         assert_eq!(snapshot["targetPort"], 443);
         assert_eq!(snapshot["observables"], json!(["a", "b", "7"]));
-        assert_eq!(
-            snapshot["attributes"]
-                .as_object()
-                .map(|attributes| attributes.keys().cloned().collect::<Vec<_>>()),
-            Some(vec![
-                "oneuptime.request.forwarded_by".to_string(),
-                "alpha".to_string(),
-                "zeta".to_string()
-            ])
-        );
+        let kept = snapshot["attributes"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(kept.len(), SNAPSHOT_ATTRIBUTES_MAX);
+        assert_eq!(kept["oneuptime.request.forwarded_by"], "198.51.100.200");
+        assert_eq!(kept["attr-000"], "0");
+        // The rest by name: the last of them, and what is empty, are left out.
+        assert!(!kept.contains_key("zeta"));
+        assert!(!kept.contains_key("attr-099"));
+        assert!(!kept.contains_key("empty"));
         assert_eq!(
             snapshot["hunt"],
             json!({ "id": "h-1", "name": "Encoded PowerShell" })
