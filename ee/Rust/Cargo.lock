@@ -2143,6 +2143,7 @@ dependencies = [
  "http",
  "hyper",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-code-host",
  "ou-config",
@@ -3265,6 +3266,7 @@ dependencies = [
  "chrono",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-monitor-text",
  "serde",
  "serde_json",
 ]

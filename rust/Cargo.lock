@@ -2292,6 +2292,7 @@ dependencies = [
  "hyper",
  "ou-ai",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-code-host",
  "ou-config",
@@ -3578,6 +3579,7 @@ dependencies = [
  "flate2",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-monitor-text",
  "serde",
  "serde_json",
 ]

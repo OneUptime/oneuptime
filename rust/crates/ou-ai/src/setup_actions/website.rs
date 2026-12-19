@@ -14,6 +14,7 @@ use super::monitor_records::{
     parse_website_address, read_check_every_minutes, MonitorCheckingFacts, RecordWords,
     WebsiteAddress, MONITORS_CHECKING_ADDRESS_READ_LIMIT, WEBSITE_MONITOR_SEEDS_MISSING,
 };
+use super::plan_limits::{monitor_plan_refused, read_monitor_plan_refusal};
 use super::reads::{
     create_with_free_name, describe_monitor_price, read_as_person, read_monitor_seeds,
     read_setup_records_language, row_flag, row_id,
@@ -21,7 +22,7 @@ use super::reads::{
 use super::words::{text, CardWords, PluralTemplate, Sentence, SentenceValue};
 use super::{
     arg_bool, arg_string, create_permissions, ActionFailure, ActionResult, Prepared, SetupAction,
-    SetupActionContext, SetupRefusal,
+    SetupActionContext, SetupRefusal, ToolRefusal,
 };
 
 /// The tool's name (`SET_UP_WEBSITE_MONITORING_TOOL_NAME`).
@@ -173,7 +174,7 @@ async fn count_new_monitor_locations(ctx: &SetupActionContext) -> Option<i64> {
 }
 
 /// The project's newest Website and API monitors, read as the person (`readWebsiteMonitors`).
-async fn read_website_monitors(
+pub(crate) async fn read_website_monitors(
     ctx: &SetupActionContext,
 ) -> Result<Vec<Map<String, Value>>, DbError> {
     let mut query = Map::new();
@@ -442,6 +443,13 @@ impl SetupAction for SetUpWebsiteMonitoring {
         }
         if let Ok(None) = read_monitor_seeds(ctx).await {
             return Some(SetupRefusal::told(WEBSITE_MONITOR_SEEDS_MISSING));
+        }
+        // The plan's room, for the whole plan; unreadable now, running it says why.
+        if let Ok(Some(refusal)) = read_monitor_plan_refusal(ctx).await {
+            return Some(SetupRefusal {
+                told_model: monitor_plan_refused(&refusal),
+                refusal: Some(ToolRefusal::Plan),
+            });
         }
         None
     }
