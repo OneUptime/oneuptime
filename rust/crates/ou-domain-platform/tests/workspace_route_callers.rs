@@ -52,7 +52,7 @@ const MANAGING: &[(&str, &str, &str)] = &[
         "You do not have permission to connect this project to Slack.",
     ),
     (
-        "DELETE",
+        "PUT",
         "/api/slack/channel-cache",
         "You do not have permission to edit this project's Slack channels.",
     ),

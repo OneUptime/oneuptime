@@ -3,9 +3,10 @@
 //! and what production showed after each check - counting only those the caller may read.
 //!
 //! And `POST /ai-agent-task-pull-request/revert-pull-request`, which reverts a merged fix
-//! production showed made things worse ([`super::revert`]), and `/retry-regressed-fix`, which
+//! production showed made things worse ([`super::revert`]), `/retry-regressed-fix`, which
 //! fixes it again in a second round told what the first changed and what production showed
-//! ([`super::round_two`]).
+//! ([`super::round_two`]), and `/get-production-verdict`, where a pull request OneUptime follows
+//! is on its way to a production verdict ([`super::external_watch`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::table;
+use super::external_watch::{get_pull_request_verdict, watch_pull_request};
 use super::filter::{carried_records_sql, readable_runs_sql};
 use super::present::PRODUCTION_CHECKS;
 use super::reads::fetch;
@@ -76,6 +78,94 @@ fn follow_up_of(props: &InteractionProps, body: &Map<String, Value>) -> Result<F
         user_id,
         pull_request_id,
     })
+}
+
+/// What a body that is not a JSON object is refused with (`readBodyObject`).
+const BODY_NOT_AN_OBJECT_MESSAGE: &str = "Request body must be a JSON object.";
+
+/// `CommonAPI.assertTenantScoped`: the project of a caller who brought credentials.
+fn assert_tenant_scoped(props: &InteractionProps) -> Result<Uuid, DbError> {
+    if props.is_anonymous() {
+        return Err(DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    props
+        .normalized_tenant_id()
+        .and_then(|tenant| Uuid::parse_str(&tenant).ok())
+        .ok_or_else(|| DbError::BadData(TENANT_REQUIRED_MESSAGE.to_string()))
+}
+
+/// `AIAgentTaskPullRequestAPI.readBodyObject`: the JSON object asked; none, or `null`, is an
+/// empty one.
+fn read_body_object(raw: &[u8]) -> Result<Map<String, Value>, DbError> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice(raw) {
+        Ok(Value::Object(body)) => Ok(body),
+        Ok(Value::Null) => Ok(Map::new()),
+        _ => Err(DbError::BadData(BODY_NOT_AN_OBJECT_MESSAGE.to_string())),
+    }
+}
+
+/// `POST /ai-agent-task-pull-request/get-production-verdict` (`ExternalPullRequestWatch
+/// .getPullRequestVerdict`): where a pull request OneUptime follows is on its way to a
+/// production verdict, and the verdict once there is one - for a person, or a project's API key.
+pub(crate) async fn production_verdict(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let body = body_of(&raw);
+    let props = match caller(&state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result: Result<Value, DbError> = async {
+        let project_id = assert_tenant_scoped(&props)?;
+        let asked = read_body_object(&raw)?;
+        get_pull_request_verdict(&state, &props, project_id, &asked).await
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /ai-agent-task-pull-request/watch-pull-request` (`ExternalPullRequestWatch
+/// .watchPullRequest`): a pull request OneUptime AI did not open - a person's, or an outside
+/// agent's - registered to be followed through its merge and deploy to a production verdict, by
+/// a person or a project's API key that may ask AI in its repository.
+pub(crate) async fn external_pull_request_watch(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let body = body_of(&raw);
+    let props = match caller(&state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result: Result<Value, DbError> = async {
+        let project_id = assert_tenant_scoped(&props)?;
+        let asked = read_body_object(&raw)?;
+        watch_pull_request(&state, &props, project_id, &asked, chrono::Utc::now()).await
+    }
+    .await;
+    answer(result, &props)
 }
 
 /// `POST /ai-agent-task-pull-request/revert-pull-request` (`GitRevertPullRequest

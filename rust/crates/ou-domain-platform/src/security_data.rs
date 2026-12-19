@@ -603,7 +603,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route("/security-case/overview", post(security_case_overview))
         .route(
             "/security-case/entity-activity",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_entity_activity::post_entity_activity),
         )
         .route(
             "/security-case/connections",
@@ -623,7 +623,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case/incident-security",
-            refusing(MethodFilter::POST, &INCIDENT_SECURITY),
+            post(crate::security_incident_security::post_incident_security),
         )
         .route(
             "/security-case/setup/{action}",
@@ -760,16 +760,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::security_block_check::post_check),
         )
         .route(
-            "/security-block/repeat-offenders",
-            post(crate::security_repeat_offenders_route::post_repeat_offenders),
-        )
-        .route(
             "/security-block/destinations",
             post(crate::security_block_reads::post_destinations),
         )
         .route(
             "/security-block/for-values",
             post(crate::security_block_reads::post_for_values),
+        )
+        .route(
+            "/security-block/repeat-offenders",
+            post(crate::security_repeat_offenders_route::post_repeat_offenders),
         )
         .route(
             "/security-block-cloud-waf/candidates",
@@ -3656,11 +3656,13 @@ static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
 /// `SecurityCaseAPI`'s reads of the events around a case or a resource:
 /// `/entity-activity`, `/connections`, `/connections/telemetry`,
 /// `/resource-security` and `/resource-security-scope`.
-static READING_SECURITY_EVENTS: Unserved =
+pub(crate) static READING_SECURITY_EVENTS: Unserved =
     Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
 
-/// `SecurityCaseAPI`'s `/incident-security`.
-static INCIDENT_SECURITY: Unserved = Unserved::thrown(
+/// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
+/// ([`crate::security_incident_security`]); only a server without the database to read it from
+/// answers that it does not serve it.
+pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Member,

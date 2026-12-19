@@ -10,14 +10,15 @@ use crate::node_rows::{ContentRead, NodeRow};
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
-    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
+    CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent, DashboardRecord,
+    DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
+    FormSecuritySettings, HashedSecret, NoticeRecipient, PlatformConfig, PlatformStore,
+    PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -947,13 +948,21 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
-        self.pg_find_status_page_owner_emails(status_page_id, creator_user_id)
+    ) -> StoreResult<Vec<NoticeRecipient>> {
+        self.pg_find_status_page_notice_recipients(status_page_id, creator_user_id)
             .await
+    }
+
+    async fn find_user_name_or_email(&self, user_id: &str) -> StoreResult<Option<String>> {
+        self.pg_find_user_name_or_email(user_id).await
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        self.pg_find_status_page_name(status_page_id).await
     }
 
     async fn get_scheduled_maintenance(
@@ -1292,6 +1301,10 @@ impl PlatformStore for PgPlatformStore {
         self.pg_upsert_calendar_feed(feed).await
     }
 
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        self.pg_record_calendar_feed_fetch(fetched).await
+    }
+
     async fn list_calendar_shifts(
         &self,
         project_id: &str,
@@ -1299,6 +1312,17 @@ impl PlatformStore for PgPlatformStore {
         schedule_id: Option<&str>,
     ) -> StoreResult<Vec<CalendarShiftEvent>> {
         self.pg_list_calendar_shifts(project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+        self.pg_list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
             .await
     }
 

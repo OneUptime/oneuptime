@@ -92,6 +92,7 @@ use crate::session_length_change::register_session_length_hooks;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
 use crate::vercel_marketplace_sign_in::build_vercel_sign_in_router;
+use crate::watched_table_billing::register_watched_table_count;
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
 
@@ -896,7 +897,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
     fn register_worker_jobs(
         &self,
         executors: &mut DomainExecutorRegistry,
-        _deps: &ExecutorDeps,
+        deps: &ExecutorDeps,
         env: &EnvSource,
         datastores: &Datastores,
     ) {
@@ -908,10 +909,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let audit_recorder = self.audit_recorder_for(datastores, Some(env));
         let governance_store = self.governance_store_for(datastores);
         let billing_provider = self.stripe_for(env, datastores);
+        let tables_provider = billing_provider.clone();
         let cache = datastores
             .cache
             .as_ref()
             .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let tables_cache = cache.clone();
         let lock = datastores
             .cache
             .as_ref()
@@ -943,6 +946,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .with_dashboard_url(dashboard_url),
         );
         register_enterprise_worker_jobs(executors, job_ctx);
+        // The daily count of Data Observability's watched tables, with their cost told to Stripe
+        // (`WatchedTableMeteredPlan.reportCost`): the community server's count, handed the report.
+        register_watched_table_count(executors, deps, env, tables_provider, tables_cache);
     }
 }
 
