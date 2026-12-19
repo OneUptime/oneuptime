@@ -13,6 +13,7 @@
 //! - [`gcp_read`]: a Google Cloud connection's projects, from Cloud Monitoring
 //!   ([`gcp_catalog`]), with the metrics people added ([`gcp_added`]) and their split reads
 //!   ([`gcp_split`]);
+//! - [`collection`]: how a resource's metrics were collected, from what the reads kept;
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
 //! - [`payload`]: the OTLP/JSON the metrics ingest takes;
 //! - [`resource_sync`]: the connection's resources, kept in step;
@@ -45,6 +46,7 @@ pub mod azure_metrics;
 pub mod azure_read;
 pub mod change_window;
 pub mod changes;
+pub mod collection;
 pub mod gcp_added;
 pub mod gcp_catalog;
 pub mod gcp_changes;
