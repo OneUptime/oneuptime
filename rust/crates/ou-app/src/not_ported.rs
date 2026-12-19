@@ -307,13 +307,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
-        table: "SecurityBlock",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14511,
-        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
-    },
-    NotPortedHook {
         table: "SecurityBlockCloudWaf",
         when: &[When::Create],
         gap: Gap::Partial,
