@@ -1029,7 +1029,21 @@ pub async fn serve_with_shutdown_and_drain(
         }
     }
 
+    // A boot that failed, or a server that ends on an error, says how with
+    // the error's first line before it stops (Node's `recordFailedStart` and
+    // `recordCrash`, #12763): before the background tasks drain, which would
+    // say it stopped. A server that was serving crashed; one whose routes
+    // were never built failed to start.
+    let fatal = fatal_rx.borrow().clone();
     let routes = routes_rx.borrow().clone();
+    if let Some(error) = fatal.as_deref() {
+        let end = if routes.is_some() {
+            ou_app::FatalEnd::Crashed
+        } else {
+            ou_app::FatalEnd::FailedToStart
+        };
+        ou_app::record_fatal_end(env, config.role.as_str(), &env.app_version(), end, error).await;
+    }
     if let Some(routes) = routes {
         let drain_budget = budget.remaining().max(Duration::from_millis(100));
         let _ = routes.drain_background_tasks(drain_budget).await;
@@ -1049,7 +1063,6 @@ pub async fn serve_with_shutdown_and_drain(
         let _ = own_telemetry_task.await;
     }
 
-    let fatal = fatal_rx.borrow().clone();
     if let Some(fatal) = fatal {
         return Err(fatal);
     }
@@ -1208,7 +1221,20 @@ async fn run_args(
         boot_warnings::log_shipped_secret_warnings(env);
     }
 
-    serve_with_shutdown(&config, env, state, signal, enterprise).await
+    let served = serve_with_shutdown(&config, env, state, signal, enterprise).await;
+    // A boot that failed before the server composed - its port taken, its
+    // edition refused - says so too, once (`recordFailedStart`).
+    if let Err(error) = &served {
+        ou_app::record_fatal_end(
+            env,
+            config.role.as_str(),
+            &env.app_version(),
+            ou_app::FatalEnd::FailedToStart,
+            error,
+        )
+        .await;
+    }
+    served
 }
 
 /// Waits for either `SIGINT` (Ctrl-C) or `SIGTERM` (on Unix).

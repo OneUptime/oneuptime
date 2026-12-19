@@ -13,6 +13,7 @@ mod lineage;
 mod pages;
 mod products;
 mod reconciliations;
+mod records;
 mod stores;
 mod support;
 mod table_page;
