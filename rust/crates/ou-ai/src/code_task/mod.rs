@@ -89,7 +89,6 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{DbError, InteractionProps, PgService};
-use ou_model_hooks::DashboardUrl;
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -169,7 +168,9 @@ pub struct CodeTaskApiState {
     /// Where Try again presses are counted (Valkey, or the process's own cache); none lets
     /// every press through, as Node does without Valkey.
     counters: Option<Arc<dyn AtomicCacheBackend>>,
-    /// The Dashboard's address, a revert's pull request links into.
+    /// The Dashboard's address (`DashboardClientUrl`), which a task's links start with: a
+    /// revert's pull request and the feed of a pull request asked for from a fix link to their
+    /// task. None when it is not known.
     dashboard_url: Option<String>,
     /// The locks a task's next turn is made under (`Semaphore`, as Node takes them).
     locks: Semaphore,
@@ -192,8 +193,6 @@ pub struct CodeTaskApiState {
     /// What posts to an incident's or alert's Slack, Microsoft Teams and Mattermost channels: a
     /// pull request asked for from a fix of one is said there, as on its feed.
     messaging: Arc<dyn WorkspaceMessaging>,
-    /// Where the Dashboard is (`DashboardClientUrl`): the feed links to the task it asked for.
-    dashboard_url: String,
     /// Where the name the installation goes by is read, when it has one of its own.
     product_name: Option<Arc<dyn ProductNameSource>>,
 }
@@ -230,7 +229,6 @@ impl CodeTaskApiState {
             exception_fixes: None,
             clickhouse: None,
             messaging: Arc::new(NotPortedWorkspaceMessaging),
-            dashboard_url: DashboardUrl::default().as_str().to_string(),
             product_name: None,
         }
     }
@@ -266,13 +264,6 @@ impl CodeTaskApiState {
     /// says of a pull request asked for from a fix is said on the feed alone.
     pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
         self.messaging = messaging;
-        self
-    }
-
-    /// Links to the Dashboard at `dashboard_url` (`https://oneuptime.example.com/dashboard`);
-    /// Node's own when nothing is set, `http://localhost/dashboard`.
-    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
-        self.dashboard_url = dashboard_url.into().trim_end_matches('/').to_string();
         self
     }
 
@@ -363,7 +354,8 @@ impl CodeTaskApiState {
         self.dashboard_url.as_deref()
     }
 
-    /// A task's links start with the Dashboard at `dashboard_url`.
+    /// A task's links start with the Dashboard at `dashboard_url`
+    /// (`https://oneuptime.example.com/dashboard`).
     #[must_use]
     pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
         self.dashboard_url = Some(dashboard_url.into());

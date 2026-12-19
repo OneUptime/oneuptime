@@ -2901,9 +2901,13 @@ async fn handle_sms_status_callback_per_log(
             crate::delivery_reports::count_sms_report(
                 log.status.as_deref(),
                 next_status,
-                crate::delivery_reports::provider_config_of_query(uri.query()),
-                log.user_on_call_log_timeline_id.is_some(),
-                log.project_id.as_deref(),
+                crate::delivery_reports::ReportedMessage {
+                    provider: DeliveryProvider::Twilio,
+                    config: crate::delivery_reports::provider_config_of_query(uri.query()),
+                    is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                    project_id: log.project_id.as_deref(),
+                    written_at: log.created_at,
+                },
                 crate::delivery_reports::twilio_reason(error_code),
             );
         }
@@ -2999,25 +3003,26 @@ async fn handle_call_status_callback_per_log(
     // How the call ended, for OneUptime Health > Delivery (`recordCallEnd`): once a call, by its
     // status callback - a machine's answer written first by its answering machine callback is
     // an answered call too.
-    let config = crate::delivery_reports::provider_config_of_query(uri.query());
-    let is_on_call_page = log.user_on_call_log_timeline_id.is_some();
+    let message = crate::delivery_reports::ReportedMessage {
+        provider: DeliveryProvider::Twilio,
+        config: crate::delivery_reports::provider_config_of_query(uri.query()),
+        is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+        project_id: log.project_id.as_deref(),
+        written_at: log.created_at,
+    };
+    // How long the call lasted, in seconds, as Twilio says: what its answer's time leaves out.
+    let lasted = params
+        .get("CallDuration")
+        .and_then(|v| v.first())
+        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_secs);
     if log.status.as_deref() == Some("Voicemail") {
-        crate::delivery_reports::count_call_report(
-            "Voicemail",
-            config,
-            is_on_call_page,
-            log.project_id.as_deref(),
-        );
+        crate::delivery_reports::count_twilio_call_report("Voicemail", message, lasted);
     }
     if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
         || log.status.as_deref() == Some("Success")
     {
-        crate::delivery_reports::count_call_report(
-            next_status,
-            config,
-            is_on_call_page,
-            log.project_id.as_deref(),
-        );
+        crate::delivery_reports::count_twilio_call_report(next_status, message, lasted);
         let _ = store
             .update_call_log_status(&log.id, next_status, None, error_code)
             .await;
@@ -3448,9 +3453,13 @@ async fn handle_gateway_status_callback_per_log(
                     crate::delivery_reports::count_sms_report(
                         log.status.as_deref(),
                         next_status,
-                        ou_delivery_ledger::DeliveryConfig::Server,
-                        log.user_on_call_log_timeline_id.is_some(),
-                        log.project_id.as_deref(),
+                        crate::delivery_reports::ReportedMessage {
+                            provider: DeliveryProvider::SmsAndCallGateway,
+                            config: DeliveryConfig::Server,
+                            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                            project_id: log.project_id.as_deref(),
+                            written_at: log.created_at,
+                        },
                         None,
                     );
                 }
@@ -3507,9 +3516,13 @@ async fn handle_gateway_status_callback_per_log(
             // How the call ended on the server's own gateway (`recordCallEnd`).
             crate::delivery_reports::count_call_report(
                 next_status,
-                ou_delivery_ledger::DeliveryConfig::Server,
-                log.user_on_call_log_timeline_id.is_some(),
-                log.project_id.as_deref(),
+                crate::delivery_reports::ReportedMessage {
+                    provider: DeliveryProvider::SmsAndCallGateway,
+                    config: DeliveryConfig::Server,
+                    is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                    project_id: log.project_id.as_deref(),
+                    written_at: log.created_at,
+                },
             );
             let _ = store
                 .update_call_log_status(&log.id, next_status, Some(msg), error_code)

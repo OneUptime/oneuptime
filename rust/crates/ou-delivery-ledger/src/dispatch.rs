@@ -364,6 +364,17 @@ pub enum DeliveryStatus {
 }
 
 impl DeliveryStatus {
+    /// As `notification.delivery.count`'s `outcome` says it (`NotificationDeliveryStatus`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Undelivered => "undelivered",
+            Self::Failed => "failed",
+            Self::Answered => "answered",
+            Self::NotAnswered => "not_answered",
+        }
+    }
+
     /// As the counts name it (`LEDGER_OUTCOME_OF_DELIVERY_STATUS`).
     pub fn outcome(self) -> DeliveryOutcome {
         match self {
@@ -382,17 +393,48 @@ impl DeliveryStatus {
 pub struct DeliveryReport {
     pub channel: DeliveryChannel,
     pub config: DeliveryConfig,
+    /// The provider that took it, as `notification.send.count` said it.
+    pub provider: DeliveryProvider,
     pub is_on_call_page: bool,
     pub status: DeliveryStatus,
+    /// How long after the provider took it the message ended so, when that is
+    /// known (`timeToStatusInMs`): a push's receipt says nothing of when Apple
+    /// or Google took it.
+    pub time_to_status: Option<Duration>,
     /// Why it never arrived, as the provider's code ([`reason`]).
     pub failure_reason: Option<String>,
     pub project_id: Option<String>,
 }
 
-/// Counts a message's final status (`recordDelivery`). Its caller counts each
-/// message's final status once: on the move of the message's own log row into
-/// it, never on every callback.
+/// Counts a message's final status (`recordDelivery`), and records it in
+/// `notification.delivery.count`, with its time in
+/// `notification.delivery.duration` when known, by channel, provider, whose
+/// account, whether it paged someone on call and the status
+/// (`getDeliveryAttributes`). Its caller counts each message's final status
+/// once: on the move of the message's own log row into it, never on every
+/// callback.
 pub fn count_delivery(report: DeliveryReport) {
+    let attributes = [
+        (notification::CHANNEL, report.channel.as_str()),
+        (notification::PROVIDER, report.provider.as_str()),
+        (
+            notification::PROVIDER_CONFIG,
+            provider_config(report.config),
+        ),
+        (
+            notification::ON_CALL_PAGE,
+            if report.is_on_call_page {
+                "true"
+            } else {
+                "false"
+            },
+        ),
+        (notification::OUTCOME, report.status.as_str()),
+    ];
+    notification::DELIVERY_COUNT.add(1.0, &attributes);
+    if let Some(took) = report.time_to_status {
+        notification::DELIVERY_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+    }
     count(
         report.channel,
         report.config,
@@ -563,6 +605,40 @@ mod tests {
         dispatch.set_failure_reason(Some("smtp:535".to_string()));
         dispatch.set_failure_reason(Some("net:ECONNRESET".to_string()));
         assert_eq!(dispatch.failure_reason(), Some("smtp:535"));
+    }
+
+    #[test]
+    fn a_final_status_is_recorded_by_its_provider_with_its_time_when_known() {
+        count_delivery(DeliveryReport {
+            channel: DeliveryChannel::Sms,
+            config: DeliveryConfig::Project,
+            provider: DeliveryProvider::Telnyx,
+            is_on_call_page: true,
+            status: DeliveryStatus::Failed,
+            time_to_status: Some(Duration::from_millis(1500)),
+            failure_reason: None,
+            project_id: None,
+        });
+        let failed = sent_as("sms", "telnyx", "project", "true", "failed");
+        assert_eq!(notification::DELIVERY_COUNT.sum_of(&failed), 1.0);
+        assert_eq!(notification::DELIVERY_DURATION.count_of(&failed), 1);
+        assert_eq!(notification::DELIVERY_DURATION.sum_of(&failed), 1500.0);
+
+        // A push's receipt says nothing of when it was delivered: counted, not timed.
+        count_delivery(DeliveryReport {
+            channel: DeliveryChannel::Push,
+            config: DeliveryConfig::Server,
+            provider: DeliveryProvider::PushRelay,
+            is_on_call_page: false,
+            status: DeliveryStatus::Delivered,
+            time_to_status: None,
+            failure_reason: None,
+            project_id: None,
+        });
+        let delivered = sent_as("push", "push_relay", "global", "false", "delivered");
+        assert_eq!(notification::DELIVERY_COUNT.sum_of(&delivered), 1.0);
+        assert_eq!(notification::DELIVERY_DURATION.count_of(&delivered), 0);
+        assert_eq!(DeliveryStatus::NotAnswered.as_str(), "not_answered");
     }
 
     #[test]
