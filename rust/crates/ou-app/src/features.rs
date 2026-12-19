@@ -1583,6 +1583,15 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             |name| context.env.get(name).map(str::to_string),
         ),
     ));
+    // The server setup checklist, for each of its steps that is open.
+    let state = state.with_server_setup_source(crate::core_domain::server_setup_source(
+        context.config,
+        context.env,
+        context.datastores,
+        context.database,
+        context.edition,
+        context.datastores.cache_backend(),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

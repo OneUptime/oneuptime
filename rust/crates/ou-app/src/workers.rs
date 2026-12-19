@@ -774,6 +774,14 @@ fn executor_deps_watching(
                 composition.datastores.postgres.clone(),
                 |name| composition.env.get(name).map(str::to_string),
             ),
+        )))
+        .with_server_setup_source(Some(crate::core_domain::server_setup_source(
+            &composition.config,
+            &composition.env,
+            &composition.datastores,
+            &composition.database,
+            &composition.edition,
+            Arc::clone(&cache),
         ))),
     );
     let mut deps = ExecutorDeps::new(
