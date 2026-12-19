@@ -48,6 +48,8 @@ Chartet lagrer hvert datalager på et PersistentVolumeClaim, der `<release>` er 
 
 Nøklene ligger ikke på et volum: Chartet holder dem i Secret-en `<release>-secrets`, med mindre du setter dem i verdiene dine. `helm uninstall` lar den Secret-en og volumene stå, og sletter du navnerommet, slettes begge. Oppbevar en kopi av nøklene utenfor klyngen: se [Ta vare på nøklene dine](/docs/installation/kubernetes#ta-vare-på-nøklene-dine).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Hvor mye en sikkerhetskopi kan miste
 
 En gjenoppretting henter tilbake øyeblikket sikkerhetskopien ble tatt, og mister det som ble skrevet etterpå: Tiden mellom to sikkerhetskopier er hvor mye du kan miste, gjenopprettingspunktet ditt. Hvor lang tid en gjenoppretting tar, gjenopprettingstiden din, avhenger av størrelsen på dataene og av diskene dine.

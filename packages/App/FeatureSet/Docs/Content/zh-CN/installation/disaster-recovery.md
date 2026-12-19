@@ -48,6 +48,8 @@ chart 把每个数据存储保存在一个 PersistentVolumeClaim 上，其中 `<
 
 密钥不在卷上：chart 把它们保存在 `<release>-secrets` Secret 中，除非你在 values 中设置了它们。`helm uninstall` 会保留该 Secret 和这些卷，而删除命名空间会把两者都删除。请在集群之外保留一份密钥副本：请参阅[保管你的密钥](/docs/installation/kubernetes#保管你的密钥)。
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## 一次备份可能丢失多少数据
 
 恢复会把数据带回其备份创建的那一刻，并丢失之后写入的内容：两次备份之间的时间就是你可能丢失的量，即你的恢复点。恢复需要多长时间，即你的恢复时间，取决于数据的大小和你的磁盘。

@@ -45,7 +45,10 @@ use ou_auth::oidc::{verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet, 
 use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
 use ou_config::{ConfigWarning, EnvSource};
-use ou_db_ch::{ClickHouseClient, TelemetryWriterClient, TelemetryWriterSettings, WalConfig};
+use ou_db_ch::{
+    ClickHouseClient, ClickHouseError, TelemetryWriterClient, TelemetryWriterSettings, WalConfig,
+    WalRecord,
+};
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -87,7 +90,7 @@ use ou_telemetry::drop_filter_drops::{self, DropFilterDropRecorder, PgDropCountW
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
-use ou_telemetry::wal_writer::IngestLossSink;
+use ou_telemetry::wal_writer::{IngestLossSink, WalHandoff};
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
@@ -1161,14 +1164,7 @@ pub(crate) fn wal_delivery_client(
     let Some(settings) = settings else {
         return Ok(client);
     };
-    let limits = CacheRateLimitStore::new(composition.datastores.app_cache());
-    let cluster_key = ClusterKeyAuthorization::new(
-        composition.env.get_non_empty("ONEUPTIME_SECRET"),
-        signing_key.active_key(),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(limits))),
-        ClientIpResolver::from_env(&composition.env),
-    )
-    .installation_cluster_key();
+    let cluster_key = installation_cluster_key(composition, signing_key);
     let writer = TelemetryWriterClient::new(settings, &cluster_key)
         .map_err(|error| format!("TELEMETRY_WRITER_URL: {error}"))?;
     tracing::info!(
@@ -1176,6 +1172,64 @@ pub(crate) fn wal_delivery_client(
         "Telemetry is posted to the telemetry writers (TELEMETRY_WRITER_URL), which insert it into ClickHouse."
     );
     Ok(client.delivering_through(writer))
+}
+
+/// The key this installation's processes present to each other's internal routes.
+fn installation_cluster_key(composition: &Composition, signing_key: &TokenSigningKey) -> String {
+    let limits = CacheRateLimitStore::new(composition.datastores.app_cache());
+    ClusterKeyAuthorization::new(
+        composition.env.get_non_empty("ONEUPTIME_SECRET"),
+        signing_key.active_key(),
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(limits))),
+        ClientIpResolver::from_env(&composition.env),
+    )
+    .installation_cluster_key()
+}
+
+/// Where this process hands what its telemetry log still holds as it stops, when ClickHouse
+/// did not take it: the replicas `TELEMETRY_WAL_HANDOFF_URL` names (#14872), which the Helm
+/// chart sets to the Service of the pod's own Deployment. `None` without it.
+pub(crate) fn wal_handoff(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> Result<Option<Arc<dyn WalHandoff>>, String> {
+    let mut warnings = Vec::new();
+    let settings = TelemetryWriterSettings::handoff_from_env(&composition.env, &mut warnings);
+    log_setting_warnings(&warnings);
+    let Some(settings) = settings else {
+        return Ok(None);
+    };
+    let cluster_key = installation_cluster_key(composition, signing_key);
+    let replicas = TelemetryWriterClient::new(settings, &cluster_key)
+        .map_err(|error| format!("TELEMETRY_WAL_HANDOFF_URL: {error}"))?;
+    tracing::info!(
+        url = replicas.url(),
+        "As it stops, this process hands the telemetry ClickHouse did not take to another replica (TELEMETRY_WAL_HANDOFF_URL)."
+    );
+    Ok(Some(Arc::new(HandOffToReplicas(replicas))))
+}
+
+/// How many replicas a stopping process asks to take a batch: one that refuses it - the post
+/// came back to this process, or its log is full - is followed by another, on a new connection.
+const HANDOFF_ATTEMPTS: usize = 3;
+
+/// Hands a stopping process's telemetry to another replica's `/telemetry-writer/handoff`.
+struct HandOffToReplicas(TelemetryWriterClient);
+
+#[async_trait]
+impl WalHandoff for HandOffToReplicas {
+    async fn hand_off(&self, record: &WalRecord, from: &str) -> Result<(), ClickHouseError> {
+        let mut refused = None;
+        for _ in 0..HANDOFF_ATTEMPTS {
+            match self.0.hand_off(&record.table, &record.payload, from).await {
+                Ok(()) => return Ok(()),
+                Err(error) => refused = Some(error),
+            }
+        }
+        Err(refused.unwrap_or_else(|| {
+            ClickHouseError::Http("no replica took the telemetry handed off".to_string())
+        }))
+    }
 }
 
 /// Builds the production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys,

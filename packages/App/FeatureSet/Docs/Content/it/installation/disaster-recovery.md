@@ -48,6 +48,8 @@ Il chart tiene ogni datastore su un PersistentVolumeClaim, dove `<release>` è i
 
 Le chiavi non stanno su un volume: il chart le tiene nel Secret `<release>-secrets`, a meno che tu non le imposti nei tuoi valori. `helm uninstall` lascia al loro posto quel Secret e i volumi, ed eliminare il namespace li elimina entrambi. Tieni una copia delle chiavi fuori dal cluster: vedi [Conservare le chiavi](/docs/installation/kubernetes#conservare-le-chiavi).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Quanto può perdere un backup
 
 Un ripristino riporta il momento in cui è stato fatto il suo backup, e perde ciò che è stato scritto dopo: il tempo tra due backup è quanto puoi perdere, il tuo punto di ripristino. Quanto dura un ripristino, il tuo tempo di ripristino, dipende dalla dimensione dei dati e dai tuoi dischi.

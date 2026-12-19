@@ -903,6 +903,7 @@
     {"name":"PORT","group":"internal","type":"string","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"PROBE_INGEST_URL","group":"internal","type":"string","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"RUN_DATABASE_MIGRATIONS_ON_BOOT","group":"internal","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"internal"},
+    {"name":"TELEMETRY_WAL_HANDOFF_URL","group":"internal","type":"url","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"UPDATE_CHANNEL","group":"internal","type":"string","restart":"process","readBy":["app"],"helm":"updateCheck.channel","owner":"internal"}
   ],
   "notRead": [
