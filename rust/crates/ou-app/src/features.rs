@@ -2245,6 +2245,7 @@ fn ai(
     )
     .with_server_products(server_products)
     .with_try_again_counters(context.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", context.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
         context.datastores.cache.as_deref(),
     ))
@@ -2486,6 +2487,13 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // A citation's telemetry loaded again for someone who may read only some resources' is read
+    // from those alone, as the analytics routes work them out (#14462).
+    state_builder = state_builder.with_telemetry_read_scopes(Arc::new(
+        ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
+            context.datastores.postgres.clone(),
+        ))),
+    ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",
@@ -3698,6 +3706,7 @@ pub(crate) fn code_tasks_for_jobs(
     )
     .with_server_products(server_products)
     .with_try_again_counters(composition.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
         composition.datastores.cache.as_deref(),
     ))
