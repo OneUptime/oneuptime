@@ -2822,14 +2822,8 @@ async fn probe_syslog(
         .as_deref()
         .and_then(|s| Uuid::parse_str(s.trim()).ok());
     let now = Utc::now();
-    let logs = build_probe_syslog_logs(
-        work.pool(),
-        probe_uuid,
-        probe_project_uuid,
-        messages,
-        now,
-    )
-    .await;
+    let logs =
+        build_probe_syslog_logs(work.pool(), probe_uuid, probe_project_uuid, messages, now).await;
 
     // 1. Each project's processing, read before its share is counted.
     let mut processing: HashMap<Uuid, NamedLogProcessing> = HashMap::new();
@@ -2837,10 +2831,7 @@ async fn probe_syslog(
         if processing.contains_key(&log.project_id) {
             continue;
         }
-        match otlp
-            .named_log_processing(&log.project_id.to_string())
-            .await
-        {
+        match otlp.named_log_processing(&log.project_id.to_string()).await {
             Ok(read) => {
                 processing.insert(log.project_id, read);
             }
@@ -3022,10 +3013,14 @@ async fn write_scrub_value_counts(state: &ProbeIngestState, sidecars: &ScrubSide
             .await
             .map_err(|error| error.to_string())
     } else {
-        write_ch_rows(state.ingest_buffer.as_ref(), "ScrubRuleValueCountV1", &counts)
-            .await
-            .map(|_| ())
-            .map_err(|_| "the buffer refused them".to_string())
+        write_ch_rows(
+            state.ingest_buffer.as_ref(),
+            "ScrubRuleValueCountV1",
+            &counts,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|_| "the buffer refused them".to_string())
     };
     if let Err(error) = written {
         tracing::warn!("The scrub rules' counts of a probe's syslog were not kept: {error}");

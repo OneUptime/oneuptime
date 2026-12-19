@@ -156,7 +156,10 @@ fn heard(address: &str, line: &str, message: &str) -> Value {
 }
 
 impl Site {
-    async fn forward(&self, messages: Vec<Value>) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    async fn forward(
+        &self,
+        messages: Vec<Value>,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
         let body = json!({
             "probeId": self.probe_id.to_string(),
             "probeKey": PROBE_KEY,
@@ -277,7 +280,10 @@ async fn a_probes_syslog_is_filed_under_its_devices_service_and_read_by_the_proj
             ),
         ])
         .await?;
-    assert_eq!((status, answer), (StatusCode::OK, json!({"result": "processing"})));
+    assert_eq!(
+        (status, answer),
+        (StatusCode::OK, json!({"result": "processing"}))
+    );
 
     // The health check was dropped; the rest stored.
     let rows = site.buffer.rows_for_table("LogItemV3");
@@ -301,10 +307,7 @@ async fn a_probes_syslog_is_filed_under_its_devices_service_and_read_by_the_proj
         assert_eq!(row["entityKeys"], json!([key]));
         // Kept for the project's thirty days.
         let kept_for = retention_date(row)? - Utc::now();
-        assert!(
-            (29..=30).contains(&kept_for.num_days()),
-            "{kept_for} {row}"
-        );
+        assert!((29..=30).contains(&kept_for.num_days()), "{kept_for} {row}");
     }
     assert_eq!(text(&rows[2], "syslog.unmatched"), Some("true"));
 
@@ -314,7 +317,10 @@ async fn a_probes_syslog_is_filed_under_its_devices_service_and_read_by_the_proj
         text(login, "syslog.structured.auth_32473.password"),
         Some("[REDACTED]")
     );
-    assert_eq!(text(login, "syslog.structured.auth_32473.user"), Some("ada"));
+    assert_eq!(
+        text(login, "syslog.structured.auth_32473.user"),
+        Some("ada")
+    );
     assert_eq!(
         text(login, "syslog.structured.raw"),
         Some(r#"[auth@32473 user="ada" password="[REDACTED\]"]"#)

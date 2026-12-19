@@ -131,7 +131,13 @@ async fn probes_register_and_stay_alive_in_nodes_tables() -> TestResult {
     let forged = post_json(&routes, "/incoming-email/sendgrid/forged", &email, &[]).await?;
     assert_eq!(forged.status, 403, "{}", forged.body);
     let unset = services.env(&[]);
-    let unconfigured = probes::router(&unset, &datastores, &database, "probe-test-signing-key", None);
+    let unconfigured = probes::router(
+        &unset,
+        &datastores,
+        &database,
+        "probe-test-signing-key",
+        None,
+    );
     let path = format!("/incoming-email/sendgrid/{webhook_secret}");
     let refused = post_json(&unconfigured, &path, &email, &[]).await?;
     assert_eq!(refused.status, 400, "{}", refused.body);

@@ -543,10 +543,7 @@ mod tests {
 
     #[test]
     fn a_value_is_written_back_with_rfc_5424_s_escapes() {
-        assert_eq!(
-            escape_structured_data_value(r#"a"b\c]d"#),
-            r#"a\"b\\c\]d"#
-        );
+        assert_eq!(escape_structured_data_value(r#"a"b\c]d"#), r#"a\"b\\c\]d"#);
         assert_eq!(escape_structured_data_value("[REDACTED]"), r"[REDACTED\]");
     }
 }

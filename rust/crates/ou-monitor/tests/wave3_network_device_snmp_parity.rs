@@ -35,8 +35,8 @@ use ou_monitor::network_device_stale::{
 };
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::probe_flow_syslog::{
-    build_network_flow_v1_rows, build_probe_syslog_logs,
-    insert_network_flows_clickhouse, insert_syslog_rows_clickhouse,
+    build_network_flow_v1_rows, build_probe_syslog_logs, insert_network_flows_clickhouse,
+    insert_syslog_rows_clickhouse,
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{MonitorRecords, RecordKind};

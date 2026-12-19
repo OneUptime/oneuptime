@@ -7,7 +7,9 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, Utc};
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::probe_flow_syslog::{build_probe_syslog_logs, format_ch_datetime64, ProbeSyslogLog};
+use ou_monitor::probe_flow_syslog::{
+    build_probe_syslog_logs, format_ch_datetime64, ProbeSyslogLog,
+};
 use ou_network_events::syslog::message::parse_syslog_message;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;

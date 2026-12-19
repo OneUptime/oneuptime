@@ -22,8 +22,8 @@ use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_security::{CacheRateLimitStore, ClientIpResolver, WrongComponentKeyLimit};
 use ou_telemetry::auth::TelemetryIngestionSwitch;
-use ou_telemetry::ProductionOtlpRuntime;
 use ou_telemetry::PgValkeyBudgetGate;
+use ou_telemetry::ProductionOtlpRuntime;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
