@@ -8,6 +8,8 @@
 //! - Large bounded quantifiers (`\w{1,255}`, `a{1,10000}`) in O(1) compiled memory
 //! - ECMAScript LineTerminators (`\n`, `\r`, `\u2028`, `\u2029`) for `.`, `^`, `$` with `/m` & `/s`
 //! - ASCII `\w`, `\W`, `\d`, `\D`, `\b`, `\B` and identity escapes in non-unicode mode
+//! - ECMAScript 2025 modifier groups (`(?i:...)`, `(?-i:...)`, `(?ims-ims:...)`), which turn the
+//!   `i`, `m` and `s` flags on or off inside the group alone
 //!
 //! Execution is strictly step-bounded (`MAX_BACKTRACK_STEPS`) so catastrophic backtracking
 //! terminates cleanly instead of stalling the sandbox thread.
@@ -74,6 +76,19 @@ enum Node {
         body: Box<Node>,
     },
     Backref(usize),
+    /// A modifier group (`(?ims-ims:...)`): its body read with these flags.
+    Modified {
+        flags: Flags,
+        body: Box<Node>,
+    },
+}
+
+/// The flags a part of a pattern is read with: the expression's own, or a modifier group's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flags {
+    ignore_case: bool,
+    multiline: bool,
+    dot_all: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +175,8 @@ struct Parser<'a> {
     chars: Vec<(usize, char)>,
     pos: usize,
     unicode: bool,
+    /// The flags the part of the pattern being read is read with.
+    flags: Flags,
     group_count: usize,
     named_groups: Vec<(String, usize)>,
     named_lookup: HashMap<String, usize>,
@@ -168,13 +185,14 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, unicode: bool) -> Self {
+    fn new(src: &'a str, unicode: bool, flags: Flags) -> Self {
         let chars: Vec<(usize, char)> = src.char_indices().collect();
         Self {
             src,
             chars,
             pos: 0,
             unicode,
+            flags,
             group_count: 0,
             named_groups: Vec::new(),
             named_lookup: HashMap::new(),
@@ -343,6 +361,58 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `(?ims-ims: ... )` (ECMAScript 2025): the flags before the hyphen on and those after it
+    /// off, inside the group alone - each at most once, none on both sides, and at least one.
+    fn parse_modifier_group(&mut self) -> Result<Node, SandboxError> {
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        let mut saw_hyphen = false;
+        loop {
+            match self.bump() {
+                Some(':') => break,
+                Some('-') if saw_hyphen => {
+                    return Err(self.syntax_err("Multiple dashes in flag group"))
+                }
+                Some('-') => saw_hyphen = true,
+                Some(flag @ ('i' | 'm' | 's')) => {
+                    if added.contains(&flag) || removed.contains(&flag) {
+                        return Err(self.syntax_err("Repeated flag in flag group"));
+                    }
+                    if saw_hyphen {
+                        removed.push(flag);
+                    } else {
+                        added.push(flag);
+                    }
+                }
+                _ => return Err(self.syntax_err("Invalid group")),
+            }
+        }
+        if added.is_empty() && removed.is_empty() {
+            return Err(self.syntax_err("Invalid flag group"));
+        }
+        let outer = self.flags;
+        let mut flags = outer;
+        for (flag, on) in added
+            .iter()
+            .map(|flag| (*flag, true))
+            .chain(removed.iter().map(|flag| (*flag, false)))
+        {
+            match flag {
+                'i' => flags.ignore_case = on,
+                'm' => flags.multiline = on,
+                _ => flags.dot_all = on,
+            }
+        }
+        self.flags = flags;
+        let body = self.parse_alternation();
+        self.flags = outer;
+        let body = body?;
+        self.expect_close_paren()?;
+        Ok(Node::Modified {
+            flags,
+            body: Box::new(body),
+        })
+    }
+
     fn parse_group(&mut self) -> Result<Node, SandboxError> {
         if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.syntax_err("Regular expression too deeply nested"));
@@ -352,6 +422,7 @@ impl<'a> Parser<'a> {
         let res = if self.peek() == Some('?') {
             self.bump();
             match self.peek() {
+                Some('i' | 'm' | 's' | '-') => self.parse_modifier_group(),
                 Some(':') => {
                     self.bump();
                     let body = self.parse_alternation()?;
@@ -785,6 +856,9 @@ struct Matcher<'a> {
     text: &'a str,
     chars: Vec<(usize, char)>,
     steps: usize,
+    /// The flags the node being matched is read with: the expression's own, or those of the
+    /// modifier group it is in.
+    flags: Flags,
 }
 
 impl<'a> Matcher<'a> {
@@ -794,6 +868,11 @@ impl<'a> Matcher<'a> {
             text,
             chars: text.char_indices().collect(),
             steps: 0,
+            flags: Flags {
+                ignore_case: re.ignore_case,
+                multiline: re.multiline,
+                dot_all: re.dot_all,
+            },
         }
     }
 
@@ -843,7 +922,7 @@ impl<'a> Matcher<'a> {
             }
             Node::Literal(expected) => {
                 let &(_, ch) = self.chars.get(pos)?;
-                if chars_equal(*expected, ch, self.re.ignore_case) {
+                if chars_equal(*expected, ch, self.flags.ignore_case) {
                     cont(self, pos + 1, caps)
                 } else {
                     None
@@ -851,7 +930,7 @@ impl<'a> Matcher<'a> {
             }
             Node::Dot => {
                 let &(_, ch) = self.chars.get(pos)?;
-                if self.re.dot_all || !is_line_terminator(ch) {
+                if self.flags.dot_all || !is_line_terminator(ch) {
                     cont(self, pos + 1, caps)
                 } else {
                     None
@@ -861,7 +940,7 @@ impl<'a> Matcher<'a> {
                 let &(_, ch) = self.chars.get(pos)?;
                 let hit = items
                     .iter()
-                    .any(|it| class_item_matches(it, ch, self.re.ignore_case));
+                    .any(|it| class_item_matches(it, ch, self.flags.ignore_case));
                 if hit ^ *negated {
                     cont(self, pos + 1, caps)
                 } else {
@@ -872,13 +951,13 @@ impl<'a> Matcher<'a> {
                 let ok = match kind {
                     AnchorKind::Start => {
                         pos == 0
-                            || (self.re.multiline
+                            || (self.flags.multiline
                                 && pos > 0
                                 && is_line_terminator(self.chars[pos - 1].1))
                     }
                     AnchorKind::End => {
                         pos == self.chars.len()
-                            || (self.re.multiline
+                            || (self.flags.multiline
                                 && pos < self.chars.len()
                                 && is_line_terminator(self.chars[pos].1))
                     }
@@ -946,6 +1025,21 @@ impl<'a> Matcher<'a> {
                     _ => None,
                 }
             }
+            Node::Modified { flags, body } => {
+                // Its body with its flags; what follows it with the flags around it, given back
+                // when what follows fails and the body is tried another way.
+                let outer = self.flags;
+                self.flags = *flags;
+                let found = self.eval_node(body, pos, caps, &mut |m, end_pos, next_caps| {
+                    let inner = m.flags;
+                    m.flags = outer;
+                    let found = cont(m, end_pos, next_caps);
+                    m.flags = inner;
+                    found
+                });
+                self.flags = outer;
+                found
+            }
             Node::Backref(group_idx) => {
                 if *group_idx == 0 || *group_idx >= caps.len() {
                     return None;
@@ -962,7 +1056,7 @@ impl<'a> Matcher<'a> {
                     if !chars_equal(
                         self.chars[cap_start + offset].1,
                         self.chars[pos + offset].1,
-                        self.re.ignore_case,
+                        self.flags.ignore_case,
                     ) {
                         return None;
                     }
@@ -1134,7 +1228,15 @@ impl BacktrackRegex {
         dot_all: bool,
         unicode: bool,
     ) -> Result<Self, SandboxError> {
-        let parser = Parser::new(pattern, unicode);
+        let parser = Parser::new(
+            pattern,
+            unicode,
+            Flags {
+                ignore_case,
+                multiline,
+                dot_all,
+            },
+        );
         let (root, group_count, named_groups) = parser.parse_all()?;
         Ok(Self {
             root,

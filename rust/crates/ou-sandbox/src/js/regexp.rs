@@ -461,7 +461,9 @@ fn needs_backtrack_engine(pattern: &str, multiline: bool) -> bool {
         }
         if b == b'(' && i + 2 < len && bytes[i + 1] == b'?' {
             let c = bytes[i + 2];
-            if c == b'=' || c == b'!' {
+            // A look-ahead, or a modifier group (`(?i:...)`, `(?-s:...)`): its flags hold inside
+            // it alone, which the backtracking engine reads.
+            if matches!(c, b'=' | b'!' | b'i' | b'm' | b's' | b'-') {
                 return true;
             }
             if c == b'<' && i + 3 < len && matches!(bytes[i + 3], b'=' | b'!') {
