@@ -3455,3 +3455,108 @@ async fn my_shifts_are_a_persons_shifts_to_come_from_the_layers_in_nodes_shape()
     drop(database);
     Ok(())
 }
+
+/// The settings of the feed status `path` answers, or of the rotate or publish it answers.
+async fn feed_settings(
+    router: &axum::Router,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> TestResult<Value> {
+    let answer = send(router, method, path, headers, None).await?;
+    assert_eq!(answer.status, StatusCode::OK, "{path}: {:?}", answer.text());
+    Ok(answer.json()?["settings"].clone())
+}
+
+/// Every feed status gives its feed's settings for its kind as Node's did (`buildFeedStatus`):
+/// before the feed exists, those a new one starts with (`defaultSettings`); once its row is
+/// changed, the changed ones, in its status and in the answer to rotating it. On PostgreSQL.
+#[tokio::test]
+async fn a_feed_status_gives_its_feeds_settings_for_its_kind() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", None).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let (primary, _) =
+        schedule_with_layer(&pool, project, "Primary", now - Duration::days(30), &[ola]).await?;
+    let router = common::router(feeds_on(&pool, now));
+    let (project_id, ola_id) = (project.to_string(), ola.to_string());
+    let auth = user_headers(&ola_id, &project_id);
+    let personal = "/api/on-call-calendar/feed";
+    let schedule = format!("/api/on-call-calendar/schedule-feed/{primary}");
+    let shared = "/api/on-call-calendar/project-feed";
+
+    // None exists yet: the settings a new one starts with.
+    let shared_defaults = json!({
+        "includeCoverageGaps": false,
+        "minimumGapMinutes": 60,
+        "pastDays": 2,
+        "futureDays": 90,
+        "rotateWhenMemberLeaves": false,
+    });
+    assert_eq!(
+        feed_settings(&router, Method::GET, &format!("{personal}/current"), &auth).await?,
+        json!({"includeCoveringShifts": true, "pastDays": 2, "futureDays": 90})
+    );
+    for path in [&schedule, shared] {
+        assert_eq!(
+            feed_settings(&router, Method::GET, &format!("{path}/current"), &auth).await?,
+            shared_defaults
+        );
+    }
+
+    // Each made, then changed on its row.
+    for path in [
+        format!("{personal}/rotate"),
+        format!("{schedule}/publish"),
+        format!("{shared}/publish"),
+    ] {
+        send(&router, Method::POST, &path, &auth, None).await?;
+    }
+    for change in [
+        r#"UPDATE "UserOnCallCalendarFeed" SET "includeCoveringShifts" = false,
+               "pastDays" = 7, "futureDays" = 30 WHERE "projectId" = $1"#,
+        r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed" SET "includeCoverageGaps" = true,
+               "minimumGapMinutes" = 15, "rotateWhenMemberLeaves" = true, "pastDays" = 1,
+               "futureDays" = 14 WHERE "projectId" = $1"#,
+        r#"UPDATE "ProjectOnCallCalendarFeed" SET "includeCoverageGaps" = true,
+               "minimumGapMinutes" = 120, "pastDays" = 0, "futureDays" = 180
+           WHERE "projectId" = $1"#,
+    ] {
+        let changed = sqlx::query(change).bind(project).execute(&pool).await?;
+        assert_eq!(changed.rows_affected(), 1, "{change}");
+    }
+    let mine = json!({"includeCoveringShifts": false, "pastDays": 7, "futureDays": 30});
+    let the_schedules = json!({
+        "includeCoverageGaps": true,
+        "minimumGapMinutes": 15,
+        "pastDays": 1,
+        "futureDays": 14,
+        "rotateWhenMemberLeaves": true,
+    });
+    let the_projects = json!({
+        "includeCoverageGaps": true,
+        "minimumGapMinutes": 120,
+        "pastDays": 0,
+        "futureDays": 180,
+        "rotateWhenMemberLeaves": false,
+    });
+    for (path, expected) in [
+        (personal.to_string(), &mine),
+        (schedule.clone(), &the_schedules),
+        (shared.to_string(), &the_projects),
+    ] {
+        for (method, action) in [(Method::GET, "current"), (Method::POST, "rotate")] {
+            assert_eq!(
+                &feed_settings(&router, method, &format!("{path}/{action}"), &auth).await?,
+                expected,
+                "{path}/{action}"
+            );
+        }
+    }
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}

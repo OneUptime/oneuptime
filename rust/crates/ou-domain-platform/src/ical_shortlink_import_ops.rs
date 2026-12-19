@@ -1591,13 +1591,46 @@ fn build_ics_http_response(
 // Session Calendar Feed Management Routes
 // ============================================================================
 
+/// A feed's settings as its status gives them (`buildFeedStatus`): a personal feed's whether
+/// it shows the shifts its owner covers for others, and its days; a schedule or project
+/// feed's whether it shows coverage gaps and the shortest it shows, its days, and whether
+/// its link is regenerated when a member leaves; a maintenance feed's days. A feed that does
+/// not exist yet has the on-call settings a new one starts with (`defaultSettings`).
+fn feed_settings_json(feed: Option<&CalendarFeedRecord>, kind: CalendarFeedKind) -> Option<Value> {
+    let (past_days, future_days) = feed.map_or(
+        (DEFAULT_ON_CALL_PAST_DAYS, DEFAULT_ON_CALL_FUTURE_DAYS),
+        |f| (f.past_days, f.future_days),
+    );
+    match kind {
+        CalendarFeedKind::OnCallUser => Some(json!({
+            "includeCoveringShifts": feed.is_none_or(|f| f.include_covering_shifts),
+            "pastDays": past_days,
+            "futureDays": future_days,
+        })),
+        CalendarFeedKind::OnCallSchedule | CalendarFeedKind::OnCallProject => Some(json!({
+            "includeCoverageGaps": feed.is_some_and(|f| f.include_coverage_gaps),
+            "minimumGapMinutes": feed.map_or(60, |f| f.minimum_gap_minutes),
+            "pastDays": past_days,
+            "futureDays": future_days,
+            "rotateWhenMemberLeaves": feed.is_some_and(|f| f.rotate_when_member_leaves),
+        })),
+        CalendarFeedKind::ScheduledMaintenanceProject => feed.map(|_| {
+            json!({
+                "pastDays": past_days,
+                "futureDays": future_days,
+            })
+        }),
+    }
+}
+
 fn build_feed_status_json(
     state: &PlatformDomainState,
     feed: Option<&CalendarFeedRecord>,
     kind: CalendarFeedKind,
 ) -> Value {
+    let settings = feed_settings_json(feed, kind);
     let Some(f) = feed else {
-        return json!({
+        let mut absent = json!({
             "exists": false,
             "feedId": Value::Null,
             "isEnabled": false,
@@ -1605,6 +1638,10 @@ fn build_feed_status_json(
             "tokenHint": Value::Null,
             "urls": Value::Null,
         });
+        if let (Some(fields), Some(settings)) = (absent.as_object_mut(), settings) {
+            fields.insert("settings".to_string(), settings);
+        }
+        return absent;
     };
     let decrypted = ou_crypto::decrypt_strict(&f.encrypted_token, &state.config.encryption_secret);
     let needs_regeneration = decrypted.is_none();
@@ -1642,10 +1679,7 @@ fn build_feed_status_json(
         "lastFetchedClient": f.last_fetched_client,
         "fetchCount": f.fetch_count,
         "lastRenderTruncated": f.last_render_truncated,
-        "settings": {
-            "pastDays": f.past_days,
-            "futureDays": f.future_days,
-        },
+        "settings": settings,
         "urls": urls,
     })
 }
@@ -1691,6 +1725,7 @@ async fn rotate_or_mint_feed(
             include_covering_shifts: true,
             include_coverage_gaps: false,
             minimum_gap_minutes: 60,
+            rotate_when_member_leaves: false,
             encrypted_token: encrypted,
             token_hash: new_hash,
             token_hint: hint,
