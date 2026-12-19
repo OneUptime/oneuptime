@@ -1,5 +1,5 @@
 //! Model hooks for security & data records whose required/computed columns
-//! Node's services populate (`#14474`, `#14475`, `#14476`, `#14477`, `#14442`):
+//! Node's services populate (`#14474`, `#14476`, `#14477`, `#14442`):
 //! - `SecurityUserErasureRequest` (`SecurityUserErasureRequestService.ts`):
 //!   validates `userToErase`/`reference`, computes `tokens` (`ScrubHashToken`),
 //!   stamps `requestedAt`, `status = 'Pending'`, zeroed counters, and `requestedByUserId`.
@@ -9,23 +9,17 @@
 //!   the 64-hex-char secret, stores keyed hash + `secretHint` + `secretMadeAt`, returns
 //!   the one-time plaintext secret on create, refuses direct secret-column writes on
 //!   update, and queues blocklist reconciliation.
-//! - `SecurityBlockCloudWaf` (`SecurityBlockCloudWafService.ts`):
-//!   resolves `cloudResourceId` -> `CloudResource` to fill `cloudConnectionId`,
-//!   `cloudProvider`, `wafId`, `name`, `region`, and defaults `clientAddress`/`status`.
 //!
 //! A `SecurityPlaybookRun`'s hooks are `ou-domain-security`'s, with the engine that runs it.
 
-use super::common::{
-    date_text, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
-    SecurityDataHookDeps,
-};
+use super::common::{date_text, id_of, now, person_of, select, text_of, SecurityDataHookDeps};
 use super::network_address_block::parse as parse_address_block;
 use super::security_blocklist_jobs::{queue_reconcile, queue_reconciles, ReconcileOptions};
 use async_trait::async_trait;
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
-    relation_id, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use ou_security::log_parsers::js::{js_prefix, js_trim};
 use rand::RngCore;
@@ -716,208 +710,5 @@ impl ModelHooks for SecurityBlocklistFeedHooks {
             }
         }
         Ok(OnFind::new(find_by))
-    }
-}
-
-// ============================================================================
-// SecurityBlockCloudWaf Hooks (SecurityBlockCloudWafService.ts, #14475)
-// ============================================================================
-
-#[derive(Debug)]
-struct CloudWafCreateCarry {
-    project_id: String,
-    cloud_connection_id: String,
-    cloud_provider: String,
-    waf_id: String,
-    name: String,
-    region: Option<String>,
-}
-
-/// Model hooks for `SecurityBlockCloudWaf` (`#14475`).
-#[derive(Debug, Clone)]
-pub struct SecurityBlockCloudWafHooks {
-    deps: SecurityDataHookDeps,
-}
-
-impl SecurityBlockCloudWafHooks {
-    /// Builds `SecurityBlockCloudWafHooks`.
-    pub fn new(deps: SecurityDataHookDeps) -> Self {
-        Self { deps }
-    }
-}
-
-#[async_trait]
-impl ModelHooks for SecurityBlockCloudWafHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let project_id = id_of(&create_by.data, "projectId")
-            .or_else(|| create_by.props.normalized_tenant_id())
-            .ok_or_else(|| {
-                DbError::BadData(
-                    "Choose the Web ACL or WAF policy to enforce your blocklist on.".to_string(),
-                )
-            })?;
-        let cloud_resource_id = relation_id::read_consistent(
-            &create_by.data,
-            &["cloudResourceId", "cloudResource"],
-            "Cloud Resource",
-        )?;
-
-        create_by
-            .data
-            .entry("clientAddress".to_string())
-            .or_insert_with(|| json!("SourceIp"));
-
-        // Resolve cloudConnectionId, cloudProvider, wafId, name, region from CloudResource
-        // when not directly supplied by root callers.
-        let resolved = if let Some(ref res_id) = cloud_resource_id {
-            create_by
-                .data
-                .insert("cloudResourceId".to_string(), json!(res_id));
-            create_by.data.remove("cloudResource");
-
-            let res_table = table("CloudResource")?;
-            let q = object([("_id", json!(res_id)), ("projectId", json!(project_id))]);
-            let cols = select(&[
-                "_id",
-                "cloudConnectionId",
-                "provider",
-                "providerResourceId",
-                "name",
-                "region",
-            ]);
-            let row = ctx
-                .service
-                .find_by(
-                    res_table,
-                    q,
-                    Some(&cols),
-                    None,
-                    0,
-                    1,
-                    &InteractionProps::root(),
-                    false,
-                )
-                .await?
-                .rows
-                .into_iter()
-                .next()
-                .ok_or_else(|| {
-                    DbError::BadData(
-                        "That cloud WAF resource could not be found in this project.".to_string(),
-                    )
-                })?;
-
-            let cloud_connection_id = id_of(&row, "cloudConnectionId").ok_or_else(|| {
-                DbError::BadData(
-                    "That cloud WAF resource has no cloud connection attached.".to_string(),
-                )
-            })?;
-            let cloud_provider = truthy_text_of(&row, "provider")
-                .unwrap_or("AWS")
-                .to_string();
-            let waf_id = truthy_text_of(&row, "providerResourceId")
-                .map(ToString::to_string)
-                .unwrap_or_else(|| res_id.clone());
-            let name = truthy_text_of(&row, "name")
-                .map(|s| s.chars().take(100).collect())
-                .unwrap_or_else(|| "Cloud WAF".to_string());
-            let region = truthy_text_of(&row, "region").map(ToString::to_string);
-
-            CloudWafCreateCarry {
-                project_id: project_id.clone(),
-                cloud_connection_id,
-                cloud_provider,
-                waf_id,
-                name,
-                region,
-            }
-        } else {
-            let cloud_connection_id =
-                id_of(&create_by.data, "cloudConnectionId").ok_or_else(|| {
-                    DbError::BadData(
-                        "Choose the Web ACL or WAF policy to enforce your blocklist on."
-                            .to_string(),
-                    )
-                })?;
-            let cloud_provider = truthy_text_of(&create_by.data, "cloudProvider")
-                .unwrap_or("AWS")
-                .to_string();
-            let waf_id = truthy_text_of(&create_by.data, "wafId")
-                .ok_or_else(|| {
-                    DbError::BadData(
-                        "Choose the Web ACL or WAF policy to enforce your blocklist on."
-                            .to_string(),
-                    )
-                })?
-                .to_string();
-            let name = truthy_text_of(&create_by.data, "name")
-                .unwrap_or("Cloud WAF")
-                .chars()
-                .take(100)
-                .collect();
-            let region = truthy_text_of(&create_by.data, "region").map(ToString::to_string);
-            CloudWafCreateCarry {
-                project_id: project_id.clone(),
-                cloud_connection_id,
-                cloud_provider,
-                waf_id,
-                name,
-                region,
-            }
-        };
-
-        Ok(OnCreate::with_carry_forward(
-            create_by,
-            CarryForward::new(resolved),
-        ))
-    }
-
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_create.carry_forward.take::<CloudWafCreateCarry>() else {
-            return Ok(());
-        };
-        let data = &mut on_create.create_by.data;
-        data.insert("projectId".to_string(), json!(carry.project_id));
-        data.insert(
-            "cloudConnectionId".to_string(),
-            json!(carry.cloud_connection_id),
-        );
-        data.insert("cloudProvider".to_string(), json!(carry.cloud_provider));
-        data.insert("wafId".to_string(), json!(carry.waf_id));
-        data.insert("name".to_string(), json!(carry.name));
-        if let Some(region) = carry.region {
-            data.entry("region".to_string())
-                .or_insert_with(|| json!(region));
-        }
-        data.entry("status".to_string())
-            .or_insert_with(|| json!("Checking"));
-        Ok(())
-    }
-
-    async fn on_create_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        if let Some(project_id) =
-            id_of(&created, "projectId").or_else(|| id_of(&on_create.create_by.data, "projectId"))
-        {
-            queue_reconcile(
-                self.deps.postgres.as_ref(),
-                self.deps.cache.as_deref(),
-                &project_id,
-            )
-            .await;
-        }
-        Ok(created)
     }
 }
