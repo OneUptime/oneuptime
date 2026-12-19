@@ -174,7 +174,10 @@ async fn step(world: &World, fix_id: Uuid) -> TestResult<Value> {
 }
 
 /// The Code tasks asked for the fix: their ids, repositories, askers and task contexts.
-async fn tasks_of(world: &World, fix_id: Uuid) -> TestResult<Vec<(Uuid, Uuid, Option<Uuid>, Value)>> {
+async fn tasks_of(
+    world: &World,
+    fix_id: Uuid,
+) -> TestResult<Vec<(Uuid, Uuid, Option<Uuid>, Value)>> {
     Ok(sqlx::query_as(
         r#"SELECT "_id", "codeRepositoryId", "userId", "taskContext" FROM "AIRun"
            WHERE "triggeredByAutoRemediationSuggestionId" = $1 AND "runType" = 'CodeFix'
@@ -306,10 +309,15 @@ async fn a_change_argo_cd_puts_back_is_proposed_as_it_runs_and_asked_of_code_onc
         "{message}"
     );
     // The incident, as OneUptime reads it, is the task's context.
-    let items = context["request"]["context"].as_array().cloned().unwrap_or_default();
+    let items = context["request"]["context"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(items.len(), 1, "{items:?}");
     assert!(
-        items[0].to_string().contains(&world.incident_id.to_string()),
+        items[0]
+            .to_string()
+            .contains(&world.incident_id.to_string()),
         "{items:?}"
     );
     let lasting = step(&world, fix_id).await?["gitOpsLastingFix"].take();
@@ -406,7 +414,10 @@ async fn a_fix_that_was_rolled_back_has_its_proposal_withdrawn_once() -> TestRes
         lasting_notes(&world).await?,
         [proposed_note(sentence), withdrawn]
     );
-    verify_remediations(&services, after_its_window + Duration::minutes(15), &|| true).await?;
+    verify_remediations(&services, after_its_window + Duration::minutes(15), &|| {
+        true
+    })
+    .await?;
     assert_eq!(lasting_notes(&world).await?.len(), 2);
     Ok(())
 }
@@ -456,10 +467,7 @@ async fn nothing_is_asked_where_two_repositories_declare_the_workload_alike() ->
 
     // Neither is evidently the one: nothing is proposed, and nothing asked.
     assert_eq!(tasks_of(&world, fix_id).await?.len(), 0);
-    assert_eq!(
-        step(&world, fix_id).await?["gitOpsLastingFix"],
-        Value::Null
-    );
+    assert_eq!(step(&world, fix_id).await?["gitOpsLastingFix"], Value::Null);
     assert_eq!(lasting_notes(&world).await?, Vec::<String>::new());
     Ok(())
 }
