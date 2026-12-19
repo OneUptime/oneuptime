@@ -749,11 +749,12 @@ export const AI_INSIGHTS_SWITCHES: Array<
     /*
      * What the server's scan does not look for yet (#14466): new and rising
      * exceptions, latency regressions, error log spikes, regressions right
-     * after a deploy and metric and data drift are (ou-ai's insight_scan);
-     * feature flag, LLM, RUM and funnel regressions are not.
+     * after a deploy, user frustration, Web Vitals regressions and product
+     * funnel drops in RUM apps, and metric and data drift are (ou-ai's
+     * insight_scan); LLM and feature flag regressions are not.
      */
     note: translationKey(
-      "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy, not yet for other regressions or problems.",
+      "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs or feature flag regressions.",
     ),
   },
   {

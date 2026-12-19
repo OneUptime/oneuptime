@@ -3872,6 +3872,16 @@ pub trait NetworkInventoryStore: Send + Sync {
             }],
         }))
     }
+    /// What a resource's `collection` route reads of it and of the connection it is linked to
+    /// (`CloudResourceMetrics.loadTarget`, #10291): none where this store keeps no connection's
+    /// reads, so its resources' metrics have no collection to say.
+    async fn get_cloud_resource_collection_target(
+        &self,
+        _project_id: &str,
+        _resource_id: &str,
+    ) -> Result<Option<crate::cloud_reads::collection::CollectionTarget>, DomainError> {
+        Ok(None)
+    }
     /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`).
     async fn save_cloud_connection_added_metrics(
         &self,

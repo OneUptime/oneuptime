@@ -510,10 +510,47 @@ async fn a_declined_global_oidc_sign_in_on_the_web_is_told_on_a_page() -> TestRe
     Ok(())
 }
 
+/// A provider that cannot be reached when the person comes back - it is down, its name does
+/// not resolve, or what it answers is no discovery document - is told as any exchange that
+/// failed: Node's sentence, with a 400, never a 500 carrying the error's own words (#14078). The
+/// login session is taken away, and nobody is signed in.
+async fn a_provider_that_cannot_be_reached_at_the_callback_is_told_as_a_failed_exchange(
+) -> TestResult {
+    let failed = "OIDC token exchange or validation failed. Please contact your administrator.";
+    let down = Arc::new(Provider::default());
+    let garbled = Arc::new(Provider::default());
+    garbled.set(DISCOVERY, &"<html>502 Bad Gateway</html>")?;
+    for idp in [down, garbled] {
+        let app = app_with(idp)?;
+        for callback in CALLBACKS {
+            let id = Uuid::new_v4().to_string();
+            app.store
+                .seed_oidc_provider(provider(&id, callback.owner()));
+            let (cookie, session) = login_session(&app, callback, &id, false)?;
+            let uri = format!("{}?code=code-1&state={}", callback.path(&id), session.state);
+            let (status, headers, body) = call(&app, &uri, Some(&cookie)).await?;
+            let answer = (status, refusal(&body)?);
+            assert_eq!(
+                answer,
+                (StatusCode::BAD_REQUEST, failed.to_string()),
+                "{uri}"
+            );
+            assert!(takes_away(&headers, &callback.session_cookie(&id)), "{uri}");
+            assert!(app
+                .store
+                .find_user_by_email("ada@example.com")
+                .await?
+                .is_none());
+        }
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_callback_reads_its_login_session_before_anything_else,
     a_callback_refuses_a_provider_gone_off_or_incomplete_in_nodes_words,
     an_address_the_provider_has_not_verified_is_told_on_a_page,
     a_mobile_global_oidc_sign_in_that_stops_goes_back_to_the_app,
     a_declined_global_oidc_sign_in_on_the_web_is_told_on_a_page,
+    a_provider_that_cannot_be_reached_at_the_callback_is_told_as_a_failed_exchange,
 );

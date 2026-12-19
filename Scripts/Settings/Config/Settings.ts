@@ -59,6 +59,9 @@ import {
  *     hold;
  *   - HelmChart/Public/oneuptime/files/setting-names.txt, the names the
  *     chart's extraEnv may set (NOTES.txt names any other);
+ *   - rust/crates/ou-config/src/settings_list.json, through which the Rust
+ *     services read each setting's value as OneUptime reads it, and each
+ *     server process tells the others the settings it runs with;
  *   - the docs' settings reference (self-hosted/settings-reference.md).
  *
  * The support bundle lists every setting here that is not a secret
