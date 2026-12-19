@@ -7,7 +7,9 @@
 //! dashboard's writes (#14465): acknowledging an incident writes its state timeline row, whose
 //! hooks move the incident and notify as the dashboard's button does.
 
-use crate::catalog::{McpOperation, McpToolAccess, McpToolDescriptor, ToolAnnotations};
+use crate::catalog::{
+    McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure, ToolAnnotations,
+};
 use ou_db_pg::{find_table, list_order_spec, CreateBy, InteractionProps, PgService};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -358,7 +360,7 @@ async fn find_state(
     kind: Kind,
     flag: Flag,
     is_oauth: bool,
-) -> Result<Map<String, Value>, String> {
+) -> Result<Map<String, Value>, McpToolFailure> {
     let mut query = Map::new();
     query.insert(flag.column().to_owned(), Value::Bool(true));
     let mut sort = Map::new();
@@ -375,20 +377,20 @@ async fn find_state(
             false,
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| McpToolFailure::of_refusal(&error))?;
     found
         .rows
         .into_iter()
         .next()
         .filter(|row| row.get("_id").is_some_and(|id| !id.is_null()))
         .ok_or_else(|| {
-            format!(
+            McpToolFailure::from(format!(
                 "Could not find the project's '{}' {} state. {} may lack permission to read {} states.",
                 flag.friendly(),
                 kind.noun(),
                 describe_caller(is_oauth),
                 kind.noun()
-            )
+            ))
         })
 }
 
@@ -470,7 +472,7 @@ async fn change_state(
     kind: Kind,
     flag: Flag,
     id: Uuid,
-) -> Result<Value, String> {
+) -> Result<Value, McpToolFailure> {
     let state = find_state(service, props, kind, flag, is_oauth).await?;
     let state_id = text_of(&state, "_id");
     let state_name = text_of(&state, "name");
@@ -484,10 +486,10 @@ async fn change_state(
                     name if name.is_empty() => "its current state".to_owned(),
                     name => name,
                 };
-                return Err(format!(
+                return Err(McpToolFailure::from(format!(
                     "{} {id} is already acknowledged: it is in '{current_name}', which is '{state_name}' or a state after it. It was left as it is.",
                     kind.title()
-                ));
+                )));
             }
         }
     }
@@ -502,7 +504,7 @@ async fn change_state(
             CreateBy::new(data, props.clone()),
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| McpToolFailure::of_refusal(&error))?;
 
     let mut answer = Map::new();
     answer.insert("success".to_owned(), Value::Bool(true));
@@ -531,7 +533,7 @@ async fn create_note(
     id_field: &str,
     id: Uuid,
     note: String,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, McpToolFailure> {
     let mut data = Map::new();
     data.insert(id_field.to_owned(), Value::String(id.to_string()));
     data.insert("note".to_owned(), Value::String(note));
@@ -539,7 +541,7 @@ async fn create_note(
     let created = service
         .create_with(table(table_name)?, CreateBy::new(data, props.clone()))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| McpToolFailure::of_refusal(&error))?;
     Ok(created
         .record
         .get("_id")
@@ -552,7 +554,7 @@ async fn add_incident_note(
     props: &InteractionProps,
     project_id: Option<&str>,
     args: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, McpToolFailure> {
     let incident_id = require_uuid(args, "incidentId")?;
     let note = require_string(args, "note")?;
     let public = args.get("visibility").and_then(Value::as_str) == Some("public");
@@ -590,7 +592,7 @@ async fn add_alert_note(
     props: &InteractionProps,
     project_id: Option<&str>,
     args: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, McpToolFailure> {
     let alert_id = require_uuid(args, "alertId")?;
     let note = require_string(args, "note")?;
     let note_id = create_note(
@@ -699,25 +701,25 @@ async fn move_in_list(
     service: &PgService,
     props: &InteractionProps,
     args: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, McpToolFailure> {
     let resource = args.get("resource").and_then(Value::as_str).unwrap_or("");
     let Some(list) = find_movable_list(resource) else {
         let names: Vec<&str> = movable_lists()
             .iter()
             .map(|list| list.singular_name)
             .collect();
-        return Err(format!(
+        return Err(McpToolFailure::from(format!(
             "{} is no list whose rows can be moved. Pass resource as one of: {}.",
             args.get("resource").cloned().unwrap_or(Value::Null),
             names.join(", ")
-        ));
+        )));
     };
     let id = require_uuid(args, "id")?;
     let place_of_id = require_uuid(args, "placeOfId")?;
     let moved = service
         .move_in_list(list.table, id, place_of_id, props)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| McpToolFailure::of_refusal(&error))?;
     let changed = moved.to_wire_json()["changedRows"].clone();
     let count = changed.as_array().map_or(0, Vec::len);
     let message = if count == 0 {
@@ -754,7 +756,7 @@ pub async fn run_workflow_tool(
     is_oauth: bool,
     name: &str,
     args: &Map<String, Value>,
-) -> Option<Result<Value, String>> {
+) -> Option<Result<Value, McpToolFailure>> {
     let state_change =
         |kind: Kind, flag: Flag, key: &str| require_uuid(args, key).map(|id| (kind, flag, id));
     let result = match name {
@@ -778,7 +780,7 @@ pub async fn run_workflow_tool(
                 Ok((kind, flag, id)) => {
                     change_state(service, props, project_id, is_oauth, kind, flag, id).await
                 }
-                Err(message) => Err(message),
+                Err(message) => Err(McpToolFailure::from(message)),
             }
         }
         ADD_INCIDENT_NOTE_TOOL_NAME => add_incident_note(service, props, project_id, args).await,

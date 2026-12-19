@@ -149,16 +149,23 @@ async fn pg_whatsapp_status_store_tracks_monotonic_transitions_and_queued_sends(
         WhatsAppStatusTransition::Stale
     );
     // Delivered -> Read succeeds, then Read -> Delivered/Failed is rejected.
+    // What it moved from, whose message it is and when it was sent, for OneUptime Health >
+    // Delivery and `notification.delivery.duration`.
+    let moved = store
+        .transition_status("wamid.pg.1", WhatsAppDeliveryStatus::Read, None)
+        .await?;
+    let WhatsAppStatusTransition::Updated(moved) = moved else {
+        return Err(format!("not moved: {moved:?}").into());
+    };
+    assert!(moved.created_at.is_some(), "{moved:?}");
     assert_eq!(
-        store
-            .transition_status("wamid.pg.1", WhatsAppDeliveryStatus::Read, None)
-            .await?,
-        // What it moved from, and whose message it is, for OneUptime Health > Delivery.
-        WhatsAppStatusTransition::Updated(ou_notifications::WhatsAppStatusMoved {
+        moved,
+        ou_notifications::WhatsAppStatusMoved {
             from: Some(WhatsAppDeliveryStatus::Delivered),
             project_id: Some(project_id),
             is_on_call_page: false,
-        })
+            created_at: moved.created_at,
+        }
     );
     assert_eq!(
         store
