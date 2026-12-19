@@ -368,20 +368,20 @@ pub async fn start_with_auth(
     let runbook_signing_key = crate::keys::token_signing_key(&pool, env)
         .await
         .map_err(|err| format!("the background jobs cannot start: {err}"))?;
-    let ai_parts =
-        crate::features::build_ai_parts_for_composition(composition, &runbook_signing_key);
-    let ai_service = Arc::clone(&ai_parts.ai_service);
+    let ai_service =
+        crate::features::build_ai_service_for_composition(composition, &runbook_signing_key);
     let runbook_step_executor = crate::features::runbook_step_executor_on(Arc::clone(&ai_service));
-    // The Profiler's reads the insight scan finds slow code with, and Code's state it opens the
-    // products' automatic pull requests through, built before the resolver is handed to the
-    // runbooks.
+    // The Profiler's reads the insight scan finds slow code with, built before the resolver is
+    // handed to the runbooks.
     let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
-    let insight_scan_code = crate::features::code_tasks_for_composition(
+    // Code's tasks, as Code's routes start them: the second round the production checks start
+    // on their own for a regressed fix, and the pull requests the insight scan opens on its own.
+    let jobs_code_tasks = crate::features::code_tasks_for_jobs(
         composition,
         Arc::clone(&auth_resolver),
-        &ai_parts,
+        &runbook_signing_key,
         Arc::clone(&insight_scan_reads),
-        server_products.clone(),
+        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
     );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
@@ -489,8 +489,9 @@ pub async fn start_with_auth(
             // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
             // once an hour for each project, claimed in the cache.
             .with_telemetry_reads(Arc::clone(&insight_scan_reads))
-            // The products' pull requests their AI rules open on their own, through Code.
-            .with_code_fixes(insight_scan_code)
+            // The pull requests the products' AI rules and AI Insights' fix switch open on
+            // their own, through Code.
+            .with_code_fixes(Arc::clone(&jobs_code_tasks))
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -549,6 +550,10 @@ pub async fn start_with_auth(
                 composition,
                 code_hosts.clone(),
                 Arc::clone(&insight_scan_reads),
+            )
+            .with_round_two(
+                Arc::clone(&jobs_code_tasks),
+                Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
             ),
         }),
     );
@@ -815,6 +820,14 @@ fn executor_deps_watching(
                 composition.datastores.postgres.clone(),
                 |name| composition.env.get(name).map(str::to_string),
             ),
+        )))
+        .with_server_setup_source(Some(crate::core_domain::server_setup_source(
+            &composition.config,
+            &composition.env,
+            &composition.datastores,
+            &composition.database,
+            &composition.edition,
+            Arc::clone(&cache),
         )))
         .with_device_poll_capacity(Some(Arc::new(
             ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
@@ -1498,7 +1511,12 @@ fn fix_production_verifier(
     .with_publisher(crate::ai_events::publisher_for_jobs(
         &composition.config,
         &composition.datastores,
-    ));
+    ))
+    // A regressed fix's demotion is kept where the Closed Loop page reads it, and a verdict
+    // comment is written once for every replica, linking into the Dashboard.
+    .with_cache(composition.datastores.cache_backend())
+    .with_atomic_cache(composition.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()));
     if let Some(github_app) = crate::features::github_app(&composition.env) {
         verifier = verifier.with_github_app(Arc::new(github_app));
     }
