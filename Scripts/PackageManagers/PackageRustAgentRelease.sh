@@ -549,6 +549,11 @@ ManifestType: installer
 ManifestVersion: 1.6.0
 EOF
 
+# The licence link names the release's tag, as ReleaseNotesUrl does, never a
+# branch: a link on main broke the winget pull request of every release
+# whose LICENSE was not at that path on main any more (18.7.1, #14914), and
+# Microsoft's validator refuses a manifest whose link answers 404. The tag
+# holds the LICENSE the release was built with for as long as it exists.
 cat >"$WINGET_DIR/OneUptime.InfrastructureAgent.locale.en-US.yaml" <<EOF
 # yaml-language-server: \$schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: OneUptime.InfrastructureAgent
@@ -561,7 +566,7 @@ Author: $VENDOR
 PackageName: $PACKAGE
 PackageUrl: $DOCS_URL
 License: Apache-2.0
-LicenseUrl: https://github.com/OneUptime/oneuptime/blob/main/LICENSE
+LicenseUrl: https://github.com/OneUptime/oneuptime/blob/$VERSION/LICENSE
 Copyright: Copyright (c) $VENDOR
 ShortDescription: Agent that sends a server's metrics to a OneUptime Server / VM monitor
 Description: |-

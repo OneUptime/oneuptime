@@ -70253,7 +70253,7 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.",
-  "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy.": "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy.",
+  "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs, product funnel drops or feature flag regressions.": "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs, product funnel drops or feature flag regressions.",
   "Blocked Email Domains": "Blocked Email Domains",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts."
 }

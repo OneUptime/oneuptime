@@ -250,6 +250,36 @@ fn alt_provider_status_mappers_and_validators_match_node_parity() {
     assert_eq!(map_sip_voice_gateway_outcome("rejected"), Some("Error"));
 }
 
+/// A SIP Voice Gateway callback's status message is written as Node's
+/// `processSipVoiceGatewayStatusCallback` wrote it: the gateway's words (else
+/// that it reported the status), then the SIP code and the key, in brackets.
+#[test]
+fn a_sip_voice_gateway_status_message_reads_as_nodes() {
+    use ou_notifications::router::alt_callbacks::sip_voice_gateway_status_message;
+    let failed = json!({
+        "status": "failed",
+        "statusMessage": " unable to verify the first certificate ",
+        "sipStatusCode": 0,
+    });
+    assert_eq!(
+        sip_voice_gateway_status_message(Some(&failed), "failed", Some("0"), None),
+        "unable to verify the first certificate (SIP 0)"
+    );
+    assert_eq!(
+        sip_voice_gateway_status_message(
+            Some(&json!({"status": "answered"})),
+            "answered",
+            Some("200"),
+            Some("1")
+        ),
+        "SIP Voice Gateway reported call status: answered. (SIP 200, DTMF 1)"
+    );
+    assert_eq!(
+        sip_voice_gateway_status_message(None, "no_answer", None, None),
+        "SIP Voice Gateway reported call status: no_answer."
+    );
+}
+
 #[test]
 fn telnyx_ed25519_and_vonage_hs256_verifiers_enforce_crypto_and_freshness() -> TestResult {
     let rng = SystemRandom::new();

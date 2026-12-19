@@ -7,6 +7,7 @@
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use ou_ai::code_host_commits::CodeHostCommits;
+use ou_ai::code_task::RepositoryReaders;
 use ou_analytics_api::AnalyticsApiState;
 use ou_db_pg::{find_table, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
@@ -41,6 +42,8 @@ pub(crate) struct Reader<'a> {
     pub(crate) analytics: Option<&'a AnalyticsApiState>,
     /// What repositories' histories are opened with, when this server reads them.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
+    /// What repositories' files are read with, when this server reads them.
+    pub(crate) code_readers: Option<&'a RepositoryReaders>,
     pub(crate) caller: &'a ToolCaller,
 }
 
