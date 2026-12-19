@@ -43,11 +43,13 @@ use crate::exception::{
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
+use crate::database_engine_readings::EngineReadingsBatch;
 use crate::host_readings::{
     run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
 };
 use crate::ingest_refusals::count_switched_off;
 use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
+use crate::inventory::snapshot_throttle::SnapshotThrottle;
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
@@ -1055,6 +1057,7 @@ impl OtlpIngestService {
         let mut swap_rate_rows: HashMap<(String, String, String), SwapRateRows> = HashMap::new();
         let mut heartbeats = HostHeartbeats::of(&req.resource_metrics);
         let mut left_out = LeftOutData::default();
+        let mut engine_readings = EngineReadingsBatch::default();
 
         for sent in &req.resource_metrics {
             if self
@@ -1175,6 +1178,14 @@ impl OtlpIngestService {
                 volume_claim.as_deref(),
                 now,
             );
+            // What a database's engine reports, as its alert templates read it.
+            if let Some(database_id) = resolved.database_id() {
+                engine_readings.observe(
+                    database_id,
+                    inventory::attributes_of(rm),
+                    &rm.scope_metrics,
+                );
+            }
             if let Some(vcenter_id) = resolved
                 .infra_ids
                 .get(&NonServiceResourceKind::VMwareVCenter)
@@ -1357,6 +1368,9 @@ impl OtlpIngestService {
                     self.store_openstack_summaries(authorized, worked_out.openstack_summaries)
                         .await;
                 }
+            }
+            if !engine_readings.is_empty() {
+                engine_readings.flush(pool, &SnapshotThrottle::global()).await;
             }
         }
         self.service_resolver

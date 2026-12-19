@@ -7,6 +7,7 @@
 
 use crate::harness::{attributes, harness, nanos, says, text, Harness, Reading, TestResult};
 use chrono::Utc;
+use ou_telemetry::database_engine_readings::{self, ENGINE_READINGS_CACHE_NAMESPACE};
 use ou_telemetry::correlation::{
     entity_key, key_for_database_endpoint, key_for_database_server_row, EntityType,
 };
@@ -598,5 +599,63 @@ async fn a_database_discovery_archived_is_restored_when_its_collector_reports() 
         &json!({"id": archived.to_string(), "isArchived": false, "autoArchivedAt": null}),
     );
     assert_eq!(feed(&h, "DatabaseServerRestored").await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_database_s_engine_readings_are_kept_with_the_health_its_templates_give() -> TestResult
+{
+    let h = ou_testkit::or_skip!(harness().await?);
+    let batch = |backends: f64| {
+        scoped_metrics(
+            POSTGRES_RECEIVER,
+            &RECEIVER,
+            &[
+                ("postgresql.backends", backends, &[]),
+                ("postgresql.connection.max", 100.0, &[]),
+                // Not a metric any template reads.
+                ("postgresql.table.vacuum.count", 3.0, &[]),
+            ],
+        )
+    };
+    let health = || async {
+        h.row(
+            r#"SELECT _id::text AS id, "engineReadings" AS readings, "engineHealth" AS health,
+                  "engineReadingsAt" IS NOT NULL AS "readAt"
+               FROM "DatabaseServer" WHERE "projectId" = $1"#,
+        )
+        .await
+    };
+
+    // 85 of 100 connections: the Warning line (80%) is crossed, the Critical one (95%) is not.
+    h.metrics(vec![batch(85.0)]).await?;
+    let row = health().await?;
+    says(&row, &json!({ "health": "degraded", "readAt": true }));
+    let instance = &row["readings"]["instances"]["orders-db.example.com:5432"];
+    assert_eq!(
+        instance["values"],
+        json!({ "Sum|postgresql.backends|": 85, "Sum|postgresql.connection.max|": 100 })
+    );
+    assert!(instance["at"].as_str().is_some_and(|at| at.ends_with('Z')), "{instance}");
+
+    // Within the minute, another batch's readings wait for the next window.
+    h.metrics(vec![batch(99.0)]).await?;
+    says(&health().await?, &json!({ "health": "degraded" }));
+
+    // The next window: 99 of 100 crosses the Critical line.
+    let id = text(&row, "id").to_string();
+    database_engine_readings::clear_memo();
+    h.forget_keys(&[format!(
+        "{ENGINE_READINGS_CACHE_NAMESPACE}-{id}:orders-db.example.com:5432"
+    )])
+    .await;
+    h.metrics(vec![batch(99.0)]).await?;
+    let row = health().await?;
+    says(&row, &json!({ "health": "unhealthy" }));
+    assert_eq!(
+        row["readings"]["instances"]["orders-db.example.com:5432"]["values"]
+            ["Sum|postgresql.backends|"],
+        json!(99)
+    );
     Ok(())
 }

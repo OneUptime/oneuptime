@@ -18,6 +18,7 @@ pub mod cloud_connection_service;
 pub mod cloud_stream_summary;
 pub mod container_stats_percent_unit;
 pub mod correlation;
+pub mod database_engine_readings;
 pub mod database_servers;
 pub mod database_workloads;
 pub mod decompress;
