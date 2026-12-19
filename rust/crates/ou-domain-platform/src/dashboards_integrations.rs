@@ -4853,73 +4853,6 @@ async fn upsert_workspace_project_token(
     }
 }
 
-async fn upsert_workspace_user_token(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    user_id: Uuid,
-    workspace_type: &str,
-    workspace_user_id: &str,
-    auth_token: &str,
-    misc_data: &Value,
-) -> Result<(), String> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "WorkspaceUserAuthToken"
-           WHERE "projectId" = $1
-             AND "userId" = $2
-             AND "workspaceType" = $3
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .bind(workspace_type)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    if let Some(id) = existing {
-        sqlx::query(
-            r#"UPDATE "WorkspaceUserAuthToken"
-               SET "workspaceUserId" = $2,
-                   "authToken" = $3,
-                   "miscData" = $4,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#,
-        )
-        .bind(id)
-        .bind(workspace_user_id)
-        .bind(auth_token)
-        .bind(misc_data)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    } else {
-        sqlx::query(
-            r#"INSERT INTO "WorkspaceUserAuthToken" (
-                   "_id", "createdAt", "updatedAt", "version",
-                   "projectId", "userId", "workspaceType",
-                   "workspaceUserId", "authToken", "miscData", "createdByActorType"
-               ) VALUES (
-                   $1, NOW(), NOW(), 1,
-                   $2, $3, $4,
-                   $5, $6, $7, 'System'
-               )"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(user_id)
-        .bind(workspace_type)
-        .bind(workspace_user_id)
-        .bind(auth_token)
-        .bind(misc_data)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 // ---------- Slack Connect / Settings / Channels ----------
 
 async fn slack_app_manifest(State(state): State<Arc<PlatformDomainState>>) -> Response {
@@ -5675,7 +5608,7 @@ async fn matrix_auth_user(
             Uuid::parse_str(&record.project_id),
             Uuid::parse_str(&record.user_id),
         ) {
-            let _ = upsert_workspace_user_token(
+            let _ = crate::connect_callback::save_person_link(
                 pool,
                 proj_uuid,
                 user_uuid,
