@@ -22,6 +22,7 @@ pub mod k8s_logs;
 pub mod kubectl_guard;
 pub mod openstack_ai;
 pub mod otlp;
+pub mod posture;
 pub mod proxmox;
 pub mod redact;
 pub mod resource_ai;

@@ -1736,6 +1736,14 @@ impl AppDatabase {
         self.payg_admission.clone()
     }
 
+    /// Whether a project may run what is billed as it is used, as a monitor's create asks
+    /// (`PayAsYouGoBillingService`): on OneUptime Cloud only; none on a self-hosted server.
+    pub fn pay_as_you_go(&self) -> Option<Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>> {
+        self.payg_admission.as_ref().map(|admission| {
+            Arc::clone(admission) as Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>
+        })
+    }
+
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`):
     /// on OneUptime Cloud, the features that connect out or run code until the
     /// project pays; nothing on a self-hosted server.
