@@ -12,6 +12,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -54,6 +55,7 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -2871,8 +2873,8 @@ struct Opened {
 }
 
 impl Cloud {
-    /// The person Vercel sent opens `query` (`/identity/vercel/sso?...`) on `sign_in`, with
-    /// Vercel exchanging the code for a token of `claims`.
+    /// The person Vercel sent opens `query` (`/identity/vercel/sso?...`) on `sign_in` from
+    /// 203.0.113.7, with Vercel exchanging the code for a token of `claims`.
     async fn open(
         &self,
         sign_in: &Router,
@@ -2891,6 +2893,7 @@ impl Cloud {
                 Request::builder()
                     .uri(format!("/vercel/sso?{query}"))
                     .header(header::USER_AGENT, "Mozilla/5.0 (Macintosh)")
+                    .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 7], 50_000))))
                     .body(Body::empty())?,
             )
             .await?;
@@ -3017,6 +3020,11 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
         )
         .await?;
     assert_eq!(session["additionalInfo"]["signInMethod"], json!("Vercel"));
+    // The session is of her browser, at the address it connected from.
+    assert_eq!(
+        (&session["ipAddress"], &session["userAgent"]),
+        (&json!("203.0.113.7"), &json!("Mozilla/5.0 (Macintosh)"))
+    );
     // Her permissions are built again, now she is in the project.
     let graces_id = account["_id"].as_str().unwrap_or_default().to_string();
     assert_eq!(rebuilt.0.lock().clone(), vec![graces_id.clone()]);

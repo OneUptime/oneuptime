@@ -15,6 +15,7 @@
 //! verification link first. Only on OneUptime Cloud, where the integration's credentials are set.
 
 use crate::cloud_marketplace_adapters::{MarketplacePurchase, PurchaseStatus};
+use crate::vercel_marketplace_billing::said;
 use crate::vercel_marketplace_provider::{VercelCaller, VercelPerson, VercelProvider};
 use axum::extract::{Query, Request, State};
 use axum::response::Response;
@@ -243,7 +244,7 @@ impl VercelSignIn {
             Ok(user) => user,
             Err(refusal) => return Ok(refusal),
         };
-        let user_id = Uuid::parse_str(&user.id).map_err(|err| err.to_string())?;
+        let user_id = Uuid::parse_str(&user.id).map_err(said)?;
         self.ensure_memberships(identity, user_id, person.is_admin, &purchases)
             .await?;
         // In the project now, but this account signs in with its password (and its second
@@ -373,7 +374,7 @@ impl VercelSignIn {
             .bind(user_id)
             .fetch_optional(self.provider.pool())
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
             let members = find_table("TeamMember").ok_or("this server has no team members")?;
             if let Some((member_id, accepted)) = existing {
                 if accepted != Some(true) {
@@ -382,7 +383,7 @@ impl VercelSignIn {
                     records
                         .update_one_by_id(members, member_id, accept, None, &props)
                         .await
-                        .map_err(|err| err.to_string())?;
+                        .map_err(said)?;
                     is_changed = true;
                 }
                 continue;
@@ -396,7 +397,7 @@ impl VercelSignIn {
             .bind(team_name)
             .fetch_optional(self.provider.pool())
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
             let Some(team) = team else {
                 tracing::error!(
                     "Project {project_id} of Vercel resource {} has no {team_name} team to add a Vercel user to.",
@@ -426,7 +427,7 @@ impl VercelSignIn {
                 .permissions
                 .refresh_all_permissions(&user_id.to_string())
                 .await
-                .map_err(|err| err.to_string())?;
+                .map_err(said)?;
         }
         Ok(())
     }
@@ -479,6 +480,11 @@ mod tests {
         assert!(matches!(
             Stopped::from("the database is down".to_string()),
             Stopped::Failed(_)
+        ));
+        // What the identity routes could not do is for the log only.
+        assert!(matches!(
+            Stopped::from(ou_auth::AuthError::Internal("the store is down".to_string())),
+            Stopped::Failed(err) if err == "the store is down"
         ));
     }
 }
