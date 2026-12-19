@@ -1510,3 +1510,335 @@ async fn a_cases_plan_reads_the_blocks_in_force_on_its_values_and_where_each_hol
     assert_eq!(body["cannotTell"], false);
     Ok(())
 }
+
+/// A project with an incident on the host web-1 ("Web 1"), the Docker host docker-2 and the
+/// cluster prod-eu ("Prod"), and its security cases: one that declared the incident, closed since;
+/// open ones naming web-1 (in another case), prod-eu, or nothing the incident affects; a closed
+/// one naming web-1. Returns the project, the incident, the host, the cluster and the cases.
+async fn seed_incident_project(pool: &PgPool) -> TestResult<(String, String, [String; 7])> {
+    let ids = [(); 14].map(|()| Uuid::new_v4());
+    let [project, incident, state, severity, host, docker, cluster, open, closed, priority, declared, naming_host, naming_cluster, naming_nothing] =
+        ids;
+    let closed_naming = Uuid::new_v4();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{project}', 'Incidents', 'incidents-{s}', 1, 'System', NOW(), NOW());
+           INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+           VALUES ('{state}', 1, '{project}', 'Created', 'created-{s}', '#ef4444', 1, true, NOW(), NOW());
+           INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+           VALUES ('{severity}', 1, '{project}', 'High', 'high-{s}', '#ef4444', 1, NOW(), NOW());
+           INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt", "createdAt", "updatedAt")
+           VALUES ('{incident}', 1, '{project}', 'Checkout is down', 'checkout-{s}', '{state}', '{severity}', NOW(), NOW(), NOW());
+           INSERT INTO "Host" (_id, version, "projectId", name, slug, "hostIdentifier")
+           VALUES ('{host}', 1, '{project}', 'Web 1', 'web-1-{s}', 'web-1');
+           INSERT INTO "DockerHost" (_id, version, "projectId", name, slug, "hostIdentifier")
+           VALUES ('{docker}', 1, '{project}', 'docker-2', 'docker-2-{s}', 'docker-2');
+           INSERT INTO "KubernetesCluster" (_id, version, "projectId", name, slug, "clusterIdentifier")
+           VALUES ('{cluster}', 1, '{project}', 'Prod', 'prod-{s}', 'prod-eu');
+           INSERT INTO "IncidentHost" ("incidentId", "hostId") VALUES ('{incident}', '{host}');
+           INSERT INTO "IncidentDockerHost" ("incidentId", "dockerHostId") VALUES ('{incident}', '{docker}');
+           INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId") VALUES ('{incident}', '{cluster}');
+           INSERT INTO "SecurityCaseStatus" ("_id", "projectId", "name", "slug", "color", "order", "isNewStatus", "isClosedStatus", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{open}', '{project}', 'New', 'new-{s}', '#ef4444', 1, true, false, 1, 'System', NOW(), NOW()),
+                  ('{closed}', '{project}', 'Closed', 'closed-{s}', '#22c55e', 4, false, true, 1, 'System', NOW(), NOW());
+           INSERT INTO "SecurityCasePriority" ("_id", "projectId", "name", "slug", "color", "order", "isMediumPriority", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{priority}', '{project}', 'High', 'high-{s}', '#f97316', 2, true, 1, 'System', NOW(), NOW());
+           INSERT INTO "SecurityCase" ("_id", "projectId", "title", "caseNumberWithPrefix", "source", "securityCaseStatusId", "securityCasePriorityId", "entities", "lastDetectedAt", "incidentId", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{declared}', '{project}', 'Ransomware on web-1', 'SC-1', 'Manual', '{closed}', '{priority}', '[{{"type": "Host", "value": "web-1"}}]', NOW() - INTERVAL '3 hours', '{incident}', 1, 'System', NOW(), NOW()),
+                  ('{naming_host}', '{project}', 'Brute force on web-1', 'SC-2', 'Manual', '{open}', '{priority}', '[{{"type": "User", "value": "root"}}, {{"type": "Host", "value": "WEB-1"}}]', NOW() - INTERVAL '1 hour', NULL, 1, 'System', NOW(), NOW()),
+                  ('{naming_cluster}', '{project}', 'Crypto miner in prod-eu', 'SC-3', 'Manual', '{open}', '{priority}', '[{{"type": "KubernetesCluster", "value": "prod-eu"}}]', NOW() - INTERVAL '2 hours', NULL, 1, 'System', NOW(), NOW()),
+                  ('{naming_nothing}', '{project}', 'Phishing of ana', 'SC-4', 'Manual', '{open}', '{priority}', '[{{"type": "User", "value": "ana"}}]', NOW(), NULL, 1, 'System', NOW(), NOW()),
+                  ('{closed_naming}', '{project}', 'Old scan of web-1', 'SC-5', 'Manual', '{closed}', '{priority}', '[{{"type": "Host", "value": "web-1"}}]', NOW(), NULL, 1, 'System', NOW(), NOW());"#,
+        s = project.simple()
+    )))
+    .execute(pool)
+    .await?;
+    Ok((
+        project.to_string(),
+        incident.to_string(),
+        [
+            host,
+            cluster,
+            declared,
+            naming_host,
+            naming_cluster,
+            naming_nothing,
+            closed_naming,
+        ]
+        .map(|id| id.to_string()),
+    ))
+}
+
+#[tokio::test]
+async fn an_incident_s_security_card_lists_the_case_that_declared_it_and_the_open_cases_naming_what_it_affects(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, incident, [host, cluster, declared, naming_host, naming_cluster, ..]) =
+        seed_incident_project(&pool).await?;
+    let state = pg_state(&pool);
+    let path = "/api/security-case/incident-security";
+
+    let admin = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        path,
+        json!({ "incidentId": incident }),
+    )
+    .await?;
+    assert_eq!(admin.status, StatusCode::OK, "{}", admin.text()?);
+    let body: Value = admin.json()?;
+    // The case that declared it, whatever its status, with its priority and where it stands.
+    let declared_by = body["declaredBy"].as_array().ok_or("declaredBy")?;
+    assert_eq!(declared_by.len(), 1);
+    assert_eq!(declared_by[0]["id"], json!(declared));
+    assert_eq!(declared_by[0]["number"], json!("SC-1"));
+    assert_eq!(declared_by[0]["title"], json!("Ransomware on web-1"));
+    assert_eq!(declared_by[0]["priorityName"], json!("High"));
+    assert_eq!(declared_by[0]["priorityColor"], json!("#f97316"));
+    assert_eq!(declared_by[0]["statusName"], json!("Closed"));
+    assert_eq!(declared_by[0]["statusColor"], json!("#22c55e"));
+    assert!(declared_by[0]["lastDetectedAt"].is_string());
+    // The open cases naming what it affects, the latest detected first, each with the records
+    // it names; not the one that declared it, a closed one, or one naming nothing it affects.
+    assert_eq!(body["namingItsResourcesCount"], json!(2));
+    let naming: Vec<(&str, &Value)> = body["namingItsResources"]
+        .as_array()
+        .ok_or("namingItsResources")?
+        .iter()
+        .map(|case| (case["id"].as_str().unwrap_or_default(), &case["resources"]))
+        .collect();
+    assert_eq!(
+        naming,
+        vec![
+            (
+                naming_host.as_str(),
+                &json!([{ "kind": "Host", "id": host, "name": "Web 1" }])
+            ),
+            (
+                naming_cluster.as_str(),
+                &json!([{ "kind": "KubernetesCluster", "id": cluster, "name": "Prod" }])
+            ),
+        ]
+    );
+
+    // An incident the project does not have is not found; an ID that is none is refused.
+    let unknown = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        path,
+        json!({ "incidentId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown.json()?,
+        json!({ "error": "This incident could not be found." })
+    );
+    let invalid = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        path,
+        json!({ "incidentId": "web-1" }),
+    )
+    .await?;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid.json()?,
+        json!({ "error": "A valid incident ID is required." })
+    );
+
+    // A member who may not read security cases is told what it takes, and nothing else.
+    let member = ask(
+        &state,
+        (&project, "ReadProjectMonitor"),
+        path,
+        json!({ "incidentId": incident }),
+    )
+    .await?;
+    assert_eq!(
+        member.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        member.text()?
+    );
+    assert_eq!(
+        member.json()?,
+        json!({ "error": "Reading security cases takes a Security role, or Project Owner or Project Admin." })
+    );
+    Ok(())
+}
+
+/// A security event of `source` at `at` naming `observables`, of OCSF class `class_uid` and
+/// severity `severity_id`.
+fn observed_event(
+    project: &str,
+    source: Uuid,
+    at: DateTime<Utc>,
+    observables: &[&str],
+    (class_uid, severity_id): (i64, i64),
+) -> Value {
+    let mut event = security_event(project, source, &Uuid::new_v4().to_string(), at, "seen");
+    if let Some(fields) = event.as_object_mut() {
+        fields.insert("observables".to_string(), json!(observables));
+        fields.insert("classUid".to_string(), json!(class_uid));
+        fields.insert("severityId".to_string(), json!(severity_id));
+    }
+    event
+}
+
+#[tokio::test]
+async fn a_case_s_entities_are_told_how_active_they_were_in_the_events_the_reader_may_read(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let state = state_over(
+        PgPlatformStore::new(pool.clone(), &PlatformConfig::default()).with_clickhouse(ch.clone()),
+    );
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    // Two services; payments-api is labelled Payments.
+    let label = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'Payments', $3, '#000000')"#,
+    )
+    .bind(label)
+    .bind(project_id)
+    .bind(format!("payments-{}", label.simple()))
+    .execute(&pool)
+    .await?;
+    let (payments, billing) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, name) in [(payments, "payments-api"), (billing, "billing-api")] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1, $2)"#)
+        .bind(payments)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+    let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
+    let ago = |minutes: i64| now - Duration::minutes(minutes);
+    let other = Uuid::new_v4().to_string();
+    store_events(
+        &ch,
+        &[
+            observed_event(
+                &project,
+                payments,
+                ago(60),
+                &["web-1", "10.0.0.5"],
+                (1007, 3),
+            ),
+            observed_event(&project, payments, ago(120), &["web-1"], (2004, 5)),
+            observed_event(&project, billing, ago(30), &["web-1", "root"], (3002, 2)),
+            // Ten days ago: past the week a lookup reads unless asked for more.
+            observed_event(&project, payments, ago(10 * 24 * 60), &["web-1"], (1007, 1)),
+            // Another project's.
+            observed_event(&other, payments, ago(10), &["web-1"], (1007, 6)),
+        ],
+    )
+    .await?;
+    let path = "/api/security-case/entity-activity";
+    let values = json!(["web-1", "root", " ", "nobody", 7]);
+
+    // A Project Admin reads every source's events: over the last week, the busiest first.
+    let admin = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        path,
+        json!({ "values": values }),
+    )
+    .await?;
+    assert_eq!(admin.status, StatusCode::OK, "{}", admin.text()?);
+    assert_eq!(
+        admin.json()?,
+        json!({
+            "hours": 168,
+            "activity": [
+                {
+                    "value": "web-1",
+                    "eventCount": 3,
+                    "findingCount": 1,
+                    "maxSeverityId": 5,
+                    "firstSeen": ago(120).to_rfc3339_opts(SecondsFormat::Millis, true),
+                    "lastSeen": ago(30).to_rfc3339_opts(SecondsFormat::Millis, true),
+                },
+                {
+                    "value": "root",
+                    "eventCount": 1,
+                    "findingCount": 0,
+                    "maxSeverityId": 2,
+                    "firstSeen": ago(30).to_rfc3339_opts(SecondsFormat::Millis, true),
+                    "lastSeen": ago(30).to_rfc3339_opts(SecondsFormat::Millis, true),
+                },
+            ],
+        })
+    );
+    // Asked for thirty days and more, it reads thirty days.
+    let month = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        path,
+        json!({ "values": ["web-1"], "hours": "100000" }),
+    )
+    .await?;
+    let month: Value = month.json()?;
+    assert_eq!(month["hours"], json!(720));
+    assert_eq!(month["activity"][0]["eventCount"], json!(4));
+
+    // Pat reads security events of the services labelled Payments only: billing's events are
+    // not counted, and root, named by billing's alone, is not told.
+    let pat_user = Uuid::new_v4().to_string();
+    let pat = member_headers(&pat_user, &project, "SecurityViewer");
+    common::resolver().set_user_tenant_permissions(
+        &pat_user,
+        &project,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadSecurityEvent")
+                .with_scope(PermissionScope::Labels)
+                .with_labels([label.to_string()])],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let pats = send_json(
+        &common::router(Arc::clone(&state)),
+        Method::POST,
+        path,
+        &pat,
+        &json!({ "values": values }),
+    )
+    .await?;
+    assert_eq!(pats.status, StatusCode::OK, "{}", pats.text()?);
+    let pats: Value = pats.json()?;
+    assert_eq!(pats["activity"].as_array().map(Vec::len), Some(1));
+    assert_eq!(pats["activity"][0]["value"], json!("web-1"));
+    assert_eq!(pats["activity"][0]["eventCount"], json!(2));
+    assert_eq!(pats["activity"][0]["findingCount"], json!(1));
+
+    // A member whose role reads no security events is refused.
+    let member = ask(
+        &state,
+        (&project, "ReadProjectMonitor"),
+        path,
+        json!({ "values": values }),
+    )
+    .await?;
+    assert_eq!(
+        member.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        member.text()?
+    );
+    Ok(())
+}

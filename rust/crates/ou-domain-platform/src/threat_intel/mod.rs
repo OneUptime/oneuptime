@@ -1,6 +1,8 @@
 //! Threat intel feeds' indicators, read from their sources (Node's `ThreatIntel` utilities):
 //!
 //! - [`poller`]: `ThreatIntel:PollThreatIntelFeeds`, each due feed read from its source;
+//! - [`enricher`]: the `threat.*` stamps put on each security event an indicator names, as it is
+//!   stored;
 //! - [`taxii`]: a TAXII 2.1 collection's STIX objects, and [`stix_pattern`] the patterns read;
 //! - [`list_source`]: a list at an https address, read by [`indicator_list`];
 //! - [`indicator_range`]: an address range as one indicator;
@@ -8,6 +10,7 @@
 //! - [`matcher`]: `ThreatIntel:MatchThreatIntelIndicators`, each enabled feed's indicators joined
 //!   against the events since its last check ([`indicator_matches`], [`range_sql`]).
 
+pub mod enricher;
 pub mod indicator_list;
 pub mod indicator_matches;
 pub mod indicator_range;

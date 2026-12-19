@@ -268,6 +268,24 @@ async fn send_json(
     Ok((status, parsed))
 }
 
+/// The pull requests runs were told to have opened, as they were first recorded.
+#[derive(Default)]
+struct OpenedPullRequests {
+    told: parking_lot::Mutex<Vec<(String, String, String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl ou_ai::auto_remediation::pull_request_notes::PullRequestOpened for OpenedPullRequests {
+    async fn opened(&self, project_id: &str, run_id: &str, pull_request_url: &str, title: &str) {
+        self.told.lock().push((
+            project_id.to_string(),
+            run_id.to_string(),
+            pull_request_url.to_string(),
+            title.to_string(),
+        ));
+    }
+}
+
 #[tokio::test]
 async fn pg_conversations_messages_runs_events_and_approvals() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1934,9 +1952,11 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             93, 184, 216, 34,
         ))],
     );
+    let opened = Arc::new(OpenedPullRequests::default());
     let state = Arc::new(
         AiState::with_pipeline_store(default_provider(), billing, llm, pg_store.clone())
-            .with_dns_lookup(dns),
+            .with_dns_lookup(dns)
+            .with_pull_request_opened(opened.clone()),
     );
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
@@ -2382,6 +2402,16 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["pullRequestId"], first["pullRequestId"]);
+    // Told once, as it was first recorded: a fix the run was asked from links it.
+    assert_eq!(
+        opened.told.lock().clone(),
+        [(
+            project_id.to_string(),
+            task_id.clone(),
+            "https://gitlab.example.com/acme/web/-/merge_requests/10".to_string(),
+            "Fix nil pointer".to_string(),
+        )]
+    );
     let row: Value = sqlx::query_scalar(
         r#"SELECT jsonb_build_object(
                   'pullRequestUrl', "pullRequestUrl",
