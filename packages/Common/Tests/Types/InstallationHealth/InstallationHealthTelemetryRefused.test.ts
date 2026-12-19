@@ -22,7 +22,10 @@ import TelemetryIngestRefusalsUtil, {
   TelemetryIngestRefusals,
   TelemetryIngestRefusalsSnapshot,
   TelemetryIngestRefusedProjectSnapshot,
+  TelemetryIngestWalRefusedProject,
 } from "../../../Types/Telemetry/TelemetryIngestRefusals";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 
 /*
  * THE TELEMETRY ONEUPTIME REFUSES NOW, AS FINDINGS (#12764): every
@@ -138,6 +141,13 @@ const refusals: (
       (
         project: TelemetryIngestRefusals["projects"][number],
       ): TelemetryIngestRefusals["projects"][number] => {
+        return { ...project, projectName: names[project.projectId] || null };
+      },
+    ),
+    walProjects: (merged.walProjects || []).map(
+      (
+        project: TelemetryIngestWalRefusedProject,
+      ): TelemetryIngestWalRefusedProject => {
         return { ...project, projectName: names[project.projectId] || null };
       },
     ),
@@ -541,6 +551,290 @@ describe("one project's telemetry refused", () => {
       InstallationHealthFindingId.TelemetryRefusedAll,
       `telemetry-refused-project-${ACME}-metrics`,
     ]);
+  });
+});
+
+/*
+ * WHAT THIS RELEASE REFUSES FOR REASONS OF ITS OWN (#15526): every
+ * project's while a process's telemetry buffer on disk is nearly full, a
+ * project holding most of a half-full buffer, and every project's while
+ * ClickHouse refuses inserts.
+ */
+
+// A process whose buffer on disk holds `walUsedBytes` of the 1000 it may.
+const bufferFull: (
+  process: string,
+  walUsedBytes: number,
+) => TelemetryIngestRefusalsSnapshot = (
+  process: string,
+  walUsedBytes: number,
+): TelemetryIngestRefusalsSnapshot => {
+  return snapshot({
+    process: process,
+    walHighWaterPercent: 85,
+    walReleasePercent: 68,
+    walProjectSharePercent: 50,
+    isRefusingAllForWal: true,
+    walUsedBytes: walUsedBytes,
+    walMaxBytes: 1_000,
+  });
+};
+
+// A process refusing these projects, each holding this share of its half-full buffer.
+const bufferHeldBy: (
+  process: string,
+  shares: Record<string, number>,
+) => TelemetryIngestRefusalsSnapshot = (
+  process: string,
+  shares: Record<string, number>,
+): TelemetryIngestRefusalsSnapshot => {
+  return snapshot({
+    process: process,
+    walHighWaterPercent: 85,
+    walReleasePercent: 68,
+    walProjectSharePercent: 50,
+    walUsedBytes: 600,
+    walMaxBytes: 1_000,
+    walProjects: Object.entries(shares).map(
+      ([projectId, sharePercent]: [string, number]): {
+        projectId: string;
+        sharePercent: number;
+      } => {
+        return { projectId: projectId, sharePercent: sharePercent };
+      },
+    ),
+  });
+};
+
+describe("every project's telemetry refused for a buffer on disk nearly full", () => {
+  test("the card is a fix naming the hosts, how full the buffer is and the lines it refuses by", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        facts({
+          valkeyHealth: valkeyAt(40),
+          telemetryIngestRefusals: refusals([bufferFull("app-0:7", 910)]),
+        }),
+      );
+
+    expect(ids(findings)).toEqual([
+      InstallationHealthFindingId.TelemetryRefusedBuffer,
+    ]);
+
+    const refused: InstallationHealthFinding = findings[0]!;
+
+    expect(refused.level).toBe(InstallationHealthLevel.Fix);
+    expect(refused.title).toBe("Telemetry refused");
+    expect(refused.values).toEqual({
+      hosts: "app-0",
+      percent: "91",
+      limit: "85",
+      release: "68",
+    });
+    expect(refused.sentence).toBe(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry on app-0: the buffer on disk there, where telemetry waits to be stored in ClickHouse, is 91% full, and OneUptime refuses telemetry from 85% until it is under 68% again. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    );
+    expect(refused.fixSentence).toContain(
+      "app.telemetryFanInMaxPendingBytes on Kubernetes",
+    );
+    expect(refused.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse);
+    expect(refused.guidePath).toBe(
+      ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    );
+    expect(refused.guidePath).toBe(
+      "/docs/self-hosted/oneuptime-health#telemetry-buffer-nearly-full",
+    );
+  });
+
+  test("the standalone quickstart reads its own fix", () => {
+    const refused: InstallationHealthFinding = find(
+      InstallationHealthUtil.telemetryRefusedFindings(
+        facts({
+          installKind: ServerInstallKind.DockerComposeQuickstart,
+          telemetryIngestRefusals: refusals([bufferFull("app-0:7", 910)]),
+        }),
+      ),
+      InstallationHealthFindingId.TelemetryRefusedBuffer,
+    );
+
+    expect(refused.fixSentence).toContain(
+      "TELEMETRY_FANIN_MAX_PENDING_BYTES in .env beside compose.quickstart.yml",
+    );
+    expect(refused.fixSentence).not.toContain("config.env");
+  });
+
+  test("a buffer under the line, still refusing until under the release share, says both", () => {
+    const refused: InstallationHealthFinding = find(
+      InstallationHealthUtil.telemetryRefusedFindings(
+        facts({
+          telemetryIngestRefusals: refusals([bufferFull("app-0:7", 700)]),
+        }),
+      ),
+      InstallationHealthFindingId.TelemetryRefusedBuffer,
+    );
+
+    expect(refused.sentence).toContain(
+      "is 70% full, and OneUptime refuses telemetry from 85% until it is under 68% again.",
+    );
+  });
+
+  test("five hosts are named and the rest counted; what it holds in memory too never says more than 100%", () => {
+    const refused: InstallationHealthFinding = find(
+      InstallationHealthUtil.telemetryRefusedFindings(
+        facts({
+          telemetryIngestRefusals: refusals(
+            [6, 1, 0, 3, 2, 5, 4].map(
+              (pod: number): TelemetryIngestRefusalsSnapshot => {
+                return bufferFull(`app-${pod}:1`, 1_200);
+              },
+            ),
+          ),
+        }),
+      ),
+      InstallationHealthFindingId.TelemetryRefusedBuffer,
+    );
+
+    expect(refused.values["hosts"]).toBe(
+      "app-0, app-1, app-2, app-3, app-4, +2",
+    );
+    expect(refused.values["percent"]).toBe("100");
+  });
+});
+
+describe("a project holding most of a buffer on disk", () => {
+  test("the card names the project and its share, and links its page", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.telemetryRefusedFindings(
+        facts({
+          telemetryIngestRefusals: refusals([
+            bufferHeldBy("app-0:7", { [ACME]: 74 }),
+            bufferHeldBy("app-1:7", { [ACME]: 81, [BETA]: 50 }),
+          ]),
+        }),
+      );
+
+    expect(ids(findings)).toEqual([
+      `telemetry-refused-buffer-project-${ACME}`,
+      `telemetry-refused-buffer-project-${BETA}`,
+    ]);
+
+    const refused: InstallationHealthFinding = findings[0]!;
+
+    expect(refused.level).toBe(InstallationHealthLevel.Warn);
+    expect(refused.title).toBe("A project's telemetry refused");
+    expect(refused.sentence).toBe(
+      "OneUptime is refusing telemetry from Acme: it holds 81% of the telemetry waiting in a buffer on disk to be stored in ClickHouse, and once that buffer is half full, OneUptime refuses a project that holds 50% of it or more. Its senders are told to retry later, and every other project is taken as before.",
+    );
+    expect(refused.fixSentence).toContain("Find out why Acme sends so much");
+    expect(refused.adminPath).toBe(getTelemetryRefusedProjectPath(ACME));
+    expect(refused.guidePath).toBe(
+      ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    );
+  });
+
+  test("past the projects named one by one, one more finding counts the rest", () => {
+    const shares: Record<string, number> = {};
+
+    for (let index: number = 0; index < 13; index++) {
+      shares[`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`] =
+        60 + index;
+    }
+
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.telemetryRefusedFindings(
+        facts({
+          telemetryIngestRefusals: refusals(
+            Object.entries(shares).map(
+              ([projectId, share]: [
+                string,
+                number,
+              ]): TelemetryIngestRefusalsSnapshot => {
+                return bufferHeldBy(`app-${projectId}:1`, {
+                  [projectId]: share,
+                });
+              },
+            ),
+            {},
+          ),
+        }),
+      );
+
+    expect(findings).toHaveLength(TELEMETRY_REFUSED_LISTED_PROJECTS + 1);
+    // Named by its id when its name could not be read, the largest share first.
+    expect(findings[0]!.sentence).toContain(
+      "from 00000000-0000-4000-8000-000000000012: it holds 72%",
+    );
+
+    const more: InstallationHealthFinding = findings[findings.length - 1]!;
+
+    expect(more.id).toBe(
+      InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects,
+    );
+    expect(more.level).toBe(InstallationHealthLevel.Warn);
+    expect(more.sentence).toBe(
+      "OneUptime is also refusing telemetry from 3 more projects, each because it holds most of the telemetry waiting in a buffer on disk to be stored in ClickHouse.",
+    );
+    expect(more.adminPath).toBe(TELEMETRY_REFUSED_PROJECTS_PATH);
+  });
+});
+
+describe("every project's telemetry refused while ClickHouse refuses inserts", () => {
+  test("the card is a fix, with ClickHouse's own guide", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.telemetryRefusedFindings(
+        facts({
+          telemetryIngestRefusals: refusals([
+            snapshot({ isRefusingAllForClickhouse: true }),
+          ]),
+        }),
+      );
+
+    expect(ids(findings)).toEqual([
+      InstallationHealthFindingId.TelemetryRefusedClickhouse,
+    ]);
+    expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
+    expect(findings[0]!.sentence).toBe(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry while ClickHouse refuses its inserts. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    );
+    expect(findings[0]!.adminPath).toBe(
+      INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+    );
+    expect(findings[0]!.guidePath).toBe(
+      ONEUPTIME_HEALTH_GUIDES.clickhouseInsertBackpressure,
+    );
+  });
+
+  test("with every other refusal, what to fix comes first, and none is said while unread", () => {
+    const all: TelemetryIngestRefusals = refusals([
+      snapshot({
+        ...bufferFull("app-0:7", 950),
+        isRefusingAll: true,
+        usedMemoryInBytes: 3.6 * GIGABYTE,
+        projects: [flood(BETA, TelemetryIngestRefusalSignal.Logs, 12_000)],
+      }),
+      bufferHeldBy("app-1:7", { [ACME]: 80 }),
+      snapshot({ process: "app-2:7", isRefusingAllForClickhouse: true }),
+    ]);
+
+    expect(
+      ids(
+        InstallationHealthUtil.telemetryRefusedFindings(
+          facts({ telemetryIngestRefusals: all }),
+        ),
+      ),
+    ).toEqual([
+      InstallationHealthFindingId.TelemetryRefusedAll,
+      InstallationHealthFindingId.TelemetryRefusedClickhouse,
+      InstallationHealthFindingId.TelemetryRefusedBuffer,
+      `telemetry-refused-project-${BETA}-logs`,
+      `telemetry-refused-buffer-project-${ACME}`,
+    ]);
+    expect(
+      ids(
+        InstallationHealthUtil.telemetryRefusedFindings(
+          facts({ telemetryIngestRefusals: { ...all, isRead: false } }),
+        ),
+      ),
+    ).toEqual([InstallationHealthFindingId.TelemetryRefusedUnchecked]);
   });
 });
 
