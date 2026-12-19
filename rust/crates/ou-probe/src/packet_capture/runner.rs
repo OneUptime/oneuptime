@@ -288,7 +288,7 @@ pub fn summarize_tool_output(stderr: &str) -> String {
         .filter(|line| !line.is_empty() && !is_routine_tool_line(line))
         .collect::<Vec<_>>()
         .join(" ");
-    said.chars().take(300).collect()
+    ou_config::js::substring(&said, 300)
 }
 
 /// Why a capture produced nothing, in words someone can act on (`describeCaptureToolFailure`).
@@ -397,13 +397,12 @@ impl CaptureState {
 
 /// Appends what tcpdump printed to `text`, keeping at most [`MAX_TOOL_OUTPUT_LENGTH`] of it.
 fn keep_tool_output(text: &mut String, chunk: &[u8]) {
-    let length = text.chars().count();
+    let length = ou_config::js::utf16_len(text);
     if length < MAX_TOOL_OUTPUT_LENGTH {
-        text.extend(
-            String::from_utf8_lossy(chunk)
-                .chars()
-                .take(MAX_TOOL_OUTPUT_LENGTH - length),
-        );
+        text.push_str(&ou_config::js::substring(
+            &String::from_utf8_lossy(chunk),
+            MAX_TOOL_OUTPUT_LENGTH - length,
+        ));
     }
 }
 
@@ -589,11 +588,7 @@ pub async fn detect_capture_tool(command: &CaptureCommand) -> CaptureToolInfo {
         .lines()
         .map(ou_config::js::trim)
         .find(|line| line.to_lowercase().contains("tcpdump version"))
-        .map(|line| {
-            line.chars()
-                .take(MAX_TOOL_VERSION_LENGTH)
-                .collect::<String>()
-        });
+        .map(|line| ou_config::js::substring(line, MAX_TOOL_VERSION_LENGTH));
     match version {
         Some(version) => CaptureToolInfo {
             is_available: true,

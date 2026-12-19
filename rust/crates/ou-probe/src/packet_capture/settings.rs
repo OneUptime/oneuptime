@@ -14,7 +14,6 @@
 //! hard maximum, and one below the minimum is raised to it - with a line in the probe's log
 //! either way.
 
-use super::js::{number_from_text, whole_number_text};
 use super::limits::{
     describe_duration, PacketCaptureLimits, PACKET_CAPTURE_MAX_DURATION_IN_SECONDS,
     PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB, PACKET_CAPTURE_MAX_PACKETS,
@@ -93,7 +92,7 @@ fn read_maximum(
     if ou_config::js::trim(raw).is_empty() {
         return max;
     }
-    let value = number_from_text(raw);
+    let value = ou_config::js::number(raw);
     if !value.is_finite() || value.fract() != 0.0 {
         warnings.push(format!(
             "{name}=\"{raw}\" is not a whole number, so the maximum of {max} is used."
@@ -103,14 +102,14 @@ fn read_maximum(
     if value > max as f64 {
         warnings.push(format!(
             "{name}={} is above the maximum every probe holds to, so {max} is used.",
-            whole_number_text(value)
+            ou_config::js::number_to_string(value)
         ));
         return max;
     }
     if value < min as f64 {
         warnings.push(format!(
             "{name}={} is below the minimum, so {min} is used.",
-            whole_number_text(value)
+            ou_config::js::number_to_string(value)
         ));
         return min;
     }

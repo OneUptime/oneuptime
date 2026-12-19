@@ -81,8 +81,7 @@ pub fn validate(expression: &str) -> Option<String> {
         return None;
     }
 
-    // JavaScript counts a string's length in UTF-16 code units.
-    if filter.encode_utf16().count() > PACKET_CAPTURE_MAX_FILTER_LENGTH {
+    if ou_config::js::utf16_len(&filter) > PACKET_CAPTURE_MAX_FILTER_LENGTH {
         return Some(format!(
             "The filter is longer than {PACKET_CAPTURE_MAX_FILTER_LENGTH} characters."
         ));
