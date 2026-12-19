@@ -22,7 +22,8 @@ pub(crate) const IS_ANSWER_SQL: &str =
 
 /// A conversation's calls, or one request's when it names no conversation
 /// (`CONVERSATION_KEY_SQL`, `LlmConversationKeyUtil`'s `c:` and `t:`).
-pub(crate) const CONVERSATION_KEY_SQL: &str = "if(llmConversationId != '', concat('c:', llmConversationId), concat('t:', lower(traceId)))";
+pub(crate) const CONVERSATION_KEY_SQL: &str =
+    "if(llmConversationId != '', concat('c:', llmConversationId), concat('t:', lower(traceId)))";
 
 /// The model a call asked for, else the one that answered.
 pub(crate) const MODEL_SQL: &str =
@@ -277,7 +278,10 @@ mod tests {
             normalize_fingerprint_part("  Claude Sonnet 4.5 (beta)!", "any"),
             "claude-sonnet-4.5-beta"
         );
-        assert_eq!(normalize_fingerprint_part("models/gemini:pro", "any"), "models/gemini:pro");
+        assert_eq!(
+            normalize_fingerprint_part("models/gemini:pro", "any"),
+            "models/gemini:pro"
+        );
         assert_eq!(normalize_fingerprint_part("", "any"), "any");
         assert_eq!(normalize_fingerprint_part("***", "default"), "default");
     }

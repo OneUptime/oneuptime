@@ -20,10 +20,9 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::llm_calls::{
-    compare_ascii, excluded_service_ids, is_valid_uuid, label_or_none,
-    normalize_fingerprint_part, push_service_filter, query_settings, read_service_names,
-    read_string_value, round_to, sanitize_label, to_non_negative_float, to_non_negative_int,
-    CONVERSATION_KEY_SQL, MODEL_SQL,
+    compare_ascii, excluded_service_ids, is_valid_uuid, label_or_none, normalize_fingerprint_part,
+    push_service_filter, query_settings, read_service_names, read_string_value, round_to,
+    sanitize_label, to_non_negative_float, to_non_negative_int, CONVERSATION_KEY_SQL, MODEL_SQL,
 };
 use super::{
     clickhouse_time, restricted_service_ids, to_fixed, DetectorContext, InsightCandidate,
@@ -372,16 +371,25 @@ pub fn evaluate_cost_regression(
     let cost_per_call_multiplier =
         multiple(recent_avg_cost_per_call_usd, baseline_avg_cost_per_call_usd);
     let recent_avg_tokens_per_call = per(recent.total_tokens as f64, recent.call_count, 2);
-    let baseline_avg_tokens_per_call =
-        per(call_baseline.total_tokens as f64, call_baseline.call_count, 2);
+    let baseline_avg_tokens_per_call = per(
+        call_baseline.total_tokens as f64,
+        call_baseline.call_count,
+        2,
+    );
     let tokens_per_call_multiplier =
         multiple(recent_avg_tokens_per_call, baseline_avg_tokens_per_call);
     let recent_avg_input_tokens_per_call = per(recent.input_tokens as f64, recent.call_count, 2);
     let recent_avg_output_tokens_per_call = per(recent.output_tokens as f64, recent.call_count, 2);
-    let baseline_avg_input_tokens_per_call =
-        per(call_baseline.input_tokens as f64, call_baseline.call_count, 2);
-    let baseline_avg_output_tokens_per_call =
-        per(call_baseline.output_tokens as f64, call_baseline.call_count, 2);
+    let baseline_avg_input_tokens_per_call = per(
+        call_baseline.input_tokens as f64,
+        call_baseline.call_count,
+        2,
+    );
+    let baseline_avg_output_tokens_per_call = per(
+        call_baseline.output_tokens as f64,
+        call_baseline.call_count,
+        2,
+    );
 
     let has_conversations =
         recent.conversation_count > 0 && conversation_baseline.conversation_count > 0;
@@ -512,9 +520,11 @@ pub fn evaluate_cost_regression(
     let mut estimated_daily_cost_increase_usd = None;
     if recent.total_cost_usd > 0.0 {
         let mut extra = 0.0;
-        if let (true, Some(baseline_avg)) = (is_per_conversation, baseline_avg_cost_per_conversation_usd)
+        if let (true, Some(baseline_avg)) =
+            (is_per_conversation, baseline_avg_cost_per_conversation_usd)
         {
-            extra = (recent.total_cost_usd - baseline_avg * recent.conversation_count as f64).max(0.0);
+            extra =
+                (recent.total_cost_usd - baseline_avg * recent.conversation_count as f64).max(0.0);
         } else if baseline_avg_cost_per_call_usd > 0.0 {
             extra = (recent.total_cost_usd
                 - baseline_avg_cost_per_call_usd * recent.call_count as f64)
@@ -778,18 +788,46 @@ pub fn recent_and_24h_statement(
     for (window, comparison) in [("recent", ">="), ("baseline", "<")] {
         for (aggregate, column, alias, counted, last) in [
             ("countIf(", "", "CallCount", true, false),
-            ("uniqIf(conversationKey, ", "", "ConversationCount", true, false),
+            (
+                "uniqIf(conversationKey, ",
+                "",
+                "ConversationCount",
+                true,
+                false,
+            ),
             ("sumIf(", "countedCost, ", "TotalCostUsd", false, false),
-            ("sumIf(", "countedTotalTokens, ", "TotalTokens", false, false),
-            ("sumIf(", "countedInputTokens, ", "InputTokens", false, false),
-            ("sumIf(", "countedOutputTokens, ", "OutputTokens", false, true),
+            (
+                "sumIf(",
+                "countedTotalTokens, ",
+                "TotalTokens",
+                false,
+                false,
+            ),
+            (
+                "sumIf(",
+                "countedInputTokens, ",
+                "InputTokens",
+                false,
+                false,
+            ),
+            (
+                "sumIf(",
+                "countedOutputTokens, ",
+                "OutputTokens",
+                false,
+                true,
+            ),
         ] {
             statement.push_sql(&format!("{aggregate}{column}startTime {comparison} "));
             push_time(&mut statement, recent_start);
             statement.push_sql(&format!(
                 "{}) AS {window}{alias}{}",
                 if counted { " AND isCountedCall" } else { "" },
-                if last && window == "baseline" { " " } else { ", " }
+                if last && window == "baseline" {
+                    " "
+                } else {
+                    ", "
+                }
             ));
         }
     }
@@ -863,7 +901,9 @@ fn iso(at: DateTime<Utc>) -> String {
 
 /// `selectLatestDeploysByService`: each service's latest change that OneUptime did not make
 /// itself, by the service's id in lower case.
-pub fn select_latest_deploys_by_service(changes: &[CostChange]) -> HashMap<String, CostDeployContext> {
+pub fn select_latest_deploys_by_service(
+    changes: &[CostChange],
+) -> HashMap<String, CostDeployContext> {
     let mut latest: HashMap<String, (DateTime<Utc>, CostDeployContext)> = HashMap::new();
     for change in changes {
         let Some(service_id) = change.service_id.as_deref().filter(|id| !id.is_empty()) else {
@@ -1083,10 +1123,16 @@ pub fn cost_regression_candidate(
             .map_or("cost_per_call", CostDriver::as_str)),
     );
     evidence.insert("baselineKind".to_string(), json!(baseline_kind));
-    evidence.insert("windowStartTime".to_string(), json!(iso(windows.window_start)));
+    evidence.insert(
+        "windowStartTime".to_string(),
+        json!(iso(windows.window_start)),
+    );
     evidence.insert("windowEndTime".to_string(), json!(iso(windows.window_end)));
     evidence.insert("baselineStartTime".to_string(), json!(iso(baseline_start)));
-    evidence.insert("baselineEndTime".to_string(), json!(iso(windows.window_start)));
+    evidence.insert(
+        "baselineEndTime".to_string(),
+        json!(iso(windows.window_start)),
+    );
     evidence.insert("recentCallCount".to_string(), json!(row.recent.call_count));
     evidence.insert(
         "baselineCallCount".to_string(),
@@ -1122,7 +1168,10 @@ pub fn cost_regression_candidate(
             decision.baseline_avg_cost_per_call_usd,
         ),
         ("costPerCallMultiplier", decision.cost_per_call_multiplier),
-        ("recentAvgTokensPerCall", decision.recent_avg_tokens_per_call),
+        (
+            "recentAvgTokensPerCall",
+            decision.recent_avg_tokens_per_call,
+        ),
         (
             "baselineAvgTokensPerCall",
             decision.baseline_avg_tokens_per_call,
@@ -1619,7 +1668,8 @@ mod tests {
             }],
         );
         assert_eq!(attached[0].baseline_7d, Some(week));
-        let finding = evaluate_cost_rows(&attached, &HashSet::new(), 1.0, &HashMap::new()).remove(0);
+        let finding =
+            evaluate_cost_rows(&attached, &HashSet::new(), 1.0, &HashMap::new()).remove(0);
         let candidate = cost_regression_candidate(&finding, Some("chat-api"), windows());
         let evidence = &candidate.evidence["llmCostRegression"];
         assert_eq!(evidence["baselineKind"], "prior_7d");
@@ -1631,17 +1681,18 @@ mod tests {
 
     #[test]
     fn the_latest_deploy_of_a_service_is_named_never_oneuptimes_own() {
-        let change = |id: &str, minutes: i64, source: Option<&str>, version: Option<&str>| CostChange {
-            id: id.to_string(),
-            time: at("2026-12-07T15:00:00Z") - ChronoDuration::minutes(minutes),
-            service_id: Some(SERVICE_A.to_uppercase()),
-            fields: ChangeFields {
-                source: source.map(str::to_string),
-                version: version.map(str::to_string),
-                commit_sha: Some("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".to_string()),
-                ..ChangeFields::default()
-            },
-        };
+        let change =
+            |id: &str, minutes: i64, source: Option<&str>, version: Option<&str>| CostChange {
+                id: id.to_string(),
+                time: at("2026-12-07T15:00:00Z") - ChronoDuration::minutes(minutes),
+                service_id: Some(SERVICE_A.to_uppercase()),
+                fields: ChangeFields {
+                    source: source.map(str::to_string),
+                    version: version.map(str::to_string),
+                    commit_sha: Some("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".to_string()),
+                    ..ChangeFields::default()
+                },
+            };
         let deploys = select_latest_deploys_by_service(&[
             change("fix", 5, Some("oneuptime-ai"), Some("v9")),
             change("latest", 20, Some("github"), Some("v2.4.1")),
@@ -1708,13 +1759,22 @@ mod tests {
         assert!(evidence.get("recentConversationCount").is_none());
         assert!(evidence.get("recentAvgCostPerConversationUsd").is_none());
         // A service no longer known is named by its id; no deploy, no suffix.
-        let plain = evaluate_cost_rows(&[finding.row.clone()], &HashSet::new(), 1.0, &HashMap::new()).remove(0);
+        let plain = evaluate_cost_rows(
+            &[finding.row.clone()],
+            &HashSet::new(),
+            1.0,
+            &HashMap::new(),
+        )
+        .remove(0);
         let unnamed = cost_regression_candidate(&plain, None, windows());
         assert_eq!(
             unnamed.title,
             format!("AI cost per call jumped 3.0x on gpt-4o chat in {SERVICE_A}")
         );
-        assert_eq!(unnamed.evidence["llmCostRegression"]["baselineKind"], "prior_24h");
+        assert_eq!(
+            unnamed.evidence["llmCostRegression"]["baselineKind"],
+            "prior_24h"
+        );
     }
 
     #[test]
@@ -1729,12 +1789,18 @@ mod tests {
         };
         let mut rows = vec![row(&RESTRICTED.to_uppercase(), "gpt-4o", 30.0)];
         for index in 0..8 {
-            rows.push(row(SERVICE_A, &format!("model-{index}"), 2.0 + f64::from(index)));
+            rows.push(row(
+                SERVICE_A,
+                &format!("model-{index}"),
+                2.0 + f64::from(index),
+            ));
         }
         let restricted: HashSet<String> = [RESTRICTED.to_string()].into_iter().collect();
         let findings = evaluate_cost_rows(&rows, &restricted, 1.0, &HashMap::new());
         assert_eq!(findings.len(), LLM_COST_MAX_INSIGHTS);
-        assert!(findings.iter().all(|finding| finding.row.service_id == SERVICE_A));
+        assert!(findings
+            .iter()
+            .all(|finding| finding.row.service_id == SERVICE_A));
         assert_eq!(findings[0].row.model, "model-7");
     }
 
