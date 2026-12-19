@@ -139,7 +139,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
             "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
     },

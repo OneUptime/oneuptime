@@ -108,7 +108,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14516: Data Observability and Data Security, which refuse (ou_app::not_ported).
     ("POST", "/api/data-observability/alerts/{}/explanation", "#14516"),
     ("POST", "/api/data-observability/checks/suggest", "#14516"),
-    ("POST", "/api/data-observability/watched-tables", "#14516"),
     ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14516"),
