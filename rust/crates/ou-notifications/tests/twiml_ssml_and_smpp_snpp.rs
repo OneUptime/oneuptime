@@ -823,9 +823,12 @@ async fn an_snpp_account_s_multi_line_and_timeout_settings_are_honoured() -> Tes
 /// false`, as Node's `SnppClient` reached it.
 #[tokio::test]
 async fn an_snpp_gateway_over_tls_is_trusted_by_the_account_s_own_ca() -> TestResult {
-    let ca = ou_http_kit::testing::TestCa::new("SNPP private CA")?;
+    let ca = ou_http_kit::testing::TestCa::new("SNPP private CA").map_err(|err| err.to_string())?;
     let (port, lines) = fake_snpp(
-        Some(Arc::new(ca.server_config(&["127.0.0.1"])?)),
+        Some(Arc::new(
+            ca.server_config(&["127.0.0.1"])
+                .map_err(|err| err.to_string())?,
+        )),
         354,
         Duration::ZERO,
     )
