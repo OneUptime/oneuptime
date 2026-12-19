@@ -4932,6 +4932,49 @@ impl ModelHooks for DatabaseServerEndpointDeleteHooks {
     }
 }
 
+/// `CloudConnectionService.refuseWhileEnforcingBlocklist`: a connection that enforces the project's
+/// blocklist in a cloud WAF keeps its WAF blocklist setting and stays until each WAF is removed under
+/// Cloud WAFs on the Blocklist page, which takes OneUptime's rule out of it; what a person tried
+/// (`doing`, "delete this connection") is refused while one does, in Node's words. `provider`, the
+/// connection's cloud, says what its WAFs are called: an AWS WAF web ACL when it names none.
+pub(crate) async fn refuse_while_enforcing_blocklist(
+    service: &ou_db_pg::PgService,
+    project_id: &str,
+    connection_id: &str,
+    provider: Option<&str>,
+    doing: &str,
+) -> Result<(), DbError> {
+    let count = count_table_rows_matching(
+        service,
+        "SecurityBlockCloudWaf",
+        project_id,
+        "cloudConnectionId",
+        connection_id,
+    )
+    .await?;
+    if count == 0 {
+        return Ok(());
+    }
+    let (one, many, rule) = match provider {
+        Some("azure") => ("a WAF policy", "WAF policies", "its rules"),
+        Some("gcp") => ("a security policy", "security policies", "its rules"),
+        _ => ("a web ACL", "web ACLs", "its rule"),
+    };
+    Err(DbError::BadData(if count > 1 {
+        format!(
+            "This connection enforces your blocklist in {count} {many}. Remove them under Cloud WAFs on the Blocklist page first, so OneUptime takes {rule} out of each, then {doing}."
+        )
+    } else if matches!(provider, Some("azure" | "gcp")) {
+        format!(
+            "This connection enforces your blocklist in {one}. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes {rule} out of it, then {doing}."
+        )
+    } else {
+        format!(
+            "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then {doing}."
+        )
+    }))
+}
+
 /// Refuses deleting a `CloudConnection` while it enforces the project's
 /// blocklist in any `SecurityBlockCloudWaf` (`CloudConnectionService.onBeforeDelete`).
 #[derive(Debug, Default)]
@@ -4961,37 +5004,14 @@ impl ModelHooks for CloudConnectionDeleteHooks {
             else {
                 continue;
             };
-            let count = count_table_rows_matching(
+            refuse_while_enforcing_blocklist(
                 ctx.service,
-                "SecurityBlockCloudWaf",
                 &project_id,
-                "cloudConnectionId",
                 &id,
+                conn.get("provider").and_then(Value::as_str),
+                "delete this connection",
             )
             .await?;
-            if count > 0 {
-                let provider = conn.get("provider").and_then(Value::as_str).unwrap_or("");
-                let (one, many, rule) = match provider {
-                    "Azure" => ("a WAF policy", "WAF policies", "its rules"),
-                    "GCP" => ("a security policy", "security policies", "its rules"),
-                    _ => ("a web ACL", "web ACLs", "its rule"),
-                };
-                let msg = if count == 1 {
-                    if matches!(provider, "Azure" | "GCP") {
-                        format!(
-                            "This connection enforces your blocklist in {one}. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes {rule} out of it, then delete this connection."
-                        )
-                    } else {
-                        "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then delete this connection."
-                            .to_string()
-                    }
-                } else {
-                    format!(
-                        "This connection enforces your blocklist in {count} {many}. Remove them under Cloud WAFs on the Blocklist page first, so OneUptime takes {rule} out of each, then delete this connection."
-                    )
-                };
-                return Err(DbError::BadData(msg));
-            }
         }
         Ok(OnDelete::new(delete_by))
     }

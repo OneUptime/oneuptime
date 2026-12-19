@@ -1760,7 +1760,7 @@ mod tests {
         assert!(evidence.get("recentAvgCostPerConversationUsd").is_none());
         // A service no longer known is named by its id; no deploy, no suffix.
         let plain = evaluate_cost_rows(
-            &[finding.row.clone()],
+            std::slice::from_ref(&finding.row),
             &HashSet::new(),
             1.0,
             &HashMap::new(),

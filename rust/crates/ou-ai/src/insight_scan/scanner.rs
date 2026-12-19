@@ -32,6 +32,8 @@ use super::looks::{claim_look, LookSchedule};
 use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
 use super::metrics::MetricLook;
 use super::profiles::ProfileHotspotDetector;
+use super::rum_frustration::RumFrustrationSpikeDetector;
+use super::rum_web_vitals::RumWebVitalsRegressionDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
 use super::traces::TraceLook;
@@ -149,6 +151,8 @@ impl ScannedProject {
             detectors.push(Box::new(LlmBadAnswerSpikeDetector));
             detectors.push(Box::new(LlmToolLoopDetector));
             detectors.push(Box::new(LlmCostRegressionDetector));
+            detectors.push(Box::new(RumFrustrationSpikeDetector));
+            detectors.push(Box::new(RumWebVitalsRegressionDetector));
             // Two weeks of every series: read once a day, not every scan.
             if is_due(METRIC_DRIFT_LOOK) {
                 detectors.push(Box::new(MetricDriftDetector));
@@ -774,6 +778,8 @@ mod tests {
                 "LlmBadAnswerSpike",
                 "LlmToolLoop",
                 "LlmCostRegression",
+                "RumFrustrationSpike",
+                "RumWebVitalsRegression",
                 "MetricDrift",
                 "DataDrift",
                 "FeatureFlagRegression",
@@ -791,6 +797,8 @@ mod tests {
                 "LlmBadAnswerSpike",
                 "LlmToolLoop",
                 "LlmCostRegression",
+                "RumFrustrationSpike",
+                "RumWebVitalsRegression",
                 "MetricDrift",
                 "DataDrift",
                 "FeatureFlagRegression"
@@ -818,6 +826,8 @@ mod tests {
                 "LlmBadAnswerSpike",
                 "LlmToolLoop",
                 "LlmCostRegression",
+                "RumFrustrationSpike",
+                "RumWebVitalsRegression",
                 "FeatureFlagRegression"
             ]
         );
