@@ -2424,6 +2424,88 @@ async fn an_otlp_batch_is_counted_decoded_kept_and_dropped_by_its_filter() -> Te
     Ok(())
 }
 
+/// Each record a project's drop filter discards is also added to the filter's own row, for the
+/// Drop Filters pages (`DropFilterDropRecorder`, #15346), logs and traces alike, and nothing is
+/// written while the records are taken in. The recorder is this process's, and nextest runs each
+/// test in a process of its own.
+#[tokio::test]
+async fn each_record_a_drop_filter_discards_is_added_to_the_filters_row() -> TestResult {
+    use ou_telemetry::drop_filter_drops::{
+        self, DropCountWriter, DropFilterDropRecorder, DropFilterSignal, PendingDrops,
+    };
+    use ou_telemetry::pipelines::{DropFilterAction, DropFilterRule};
+
+    #[derive(Default)]
+    struct Written(Mutex<Vec<PendingDrops>>);
+
+    #[async_trait::async_trait]
+    impl DropCountWriter for Written {
+        async fn add_dropped(&self, drops: &PendingDrops) -> Result<(), String> {
+            self.0.lock().push(drops.clone());
+            Ok(())
+        }
+    }
+
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let written = Arc::new(Written::default());
+    let recorder = DropFilterDropRecorder::with_flush_interval(
+        written.clone(),
+        std::time::Duration::from_secs(3600),
+    );
+    drop_filter_drops::install(Some(Arc::clone(&recorder)));
+    let log_filter = uuid::Uuid::new_v4();
+    let trace_filter = uuid::Uuid::new_v4();
+    let rule = |id: uuid::Uuid, filter_query: &str| DropFilterRule {
+        id: id.to_string(),
+        name: "drop".into(),
+        filter_query: filter_query.into(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order: 1,
+    };
+    h.pipeline_cfg.set_config(
+        "proj-1",
+        ProjectPipelineConfig {
+            log_drop_filters: vec![rule(log_filter, "severityText = 'Error'")],
+            trace_drop_filters: vec![rule(trace_filter, "name = 'POST /pay'")],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+    for (path, body) in [
+        ("/otlp/v1/logs", sample_logs_pb()),
+        ("/otlp/v1/logs", sample_logs_pb()),
+        ("/otlp/v1/traces", sample_traces_pb()),
+    ] {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(body))?;
+        assert_eq!(app.clone().oneshot(request).await?.status(), StatusCode::OK);
+    }
+
+    let mut pending = recorder.pending();
+    pending.sort_by_key(|drops| drops.count);
+    assert_eq!(
+        pending
+            .iter()
+            .map(|drops| (drops.signal, drops.filter_id, drops.count))
+            .collect::<Vec<_>>(),
+        vec![
+            (DropFilterSignal::Traces, trace_filter, 1),
+            (DropFilterSignal::Logs, log_filter, 2),
+        ]
+    );
+    assert!(written.0.lock().is_empty());
+    // Each filter's drops are written together.
+    assert_eq!(recorder.flush_all().await, 2);
+    assert_eq!(written.0.lock().len(), 2);
+    drop_filter_drops::install(None);
+    Ok(())
+}
+
 /// Each OTLP request refused is counted in `telemetry.ingest.rejected.count` as Node counted
 /// it: over HTTP, its key's refusal under every signal, a body over OTLP's size under its own,
 /// and a request answered while ingestion is switched off; over gRPC, also under the export's

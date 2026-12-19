@@ -1,10 +1,12 @@
 //! What the server says once at its start of the secrets an installation may
 //! still hold at a value the OneUptime repository ships, which is public: Node's
 //! `EncryptionSecretWarning` (said by `StartServer.init`) and the
-//! `ClusterKeyWarning`, `RegisterProbeKeyWarning` and `DatastorePasswordWarning`
-//! `App/Index.ts` said, in their words. Nothing refuses to start over them, so
-//! the log says what each leaves open, and what to set.
+//! `ClusterKeyWarning`, `RegisterProbeKeyWarning`, `DatastorePasswordWarning`
+//! and `InboundEmailWebhookSecretWarning` `App/Index.ts` said, in their words.
+//! Nothing refuses to start over them, so the log says what each leaves open,
+//! and what to set.
 
+use ou_config::setup::usable_inbound_email_webhook_secret;
 use ou_config::{is_shipped_secret_value, js, ConfigWarning, EnvSource};
 
 /// Where the Docker Compose guide shows how to change PostgreSQL's password
@@ -20,6 +22,21 @@ pub const CLUSTER_KEY_WARNING: &str = "ONEUPTIME_SECRET is unset or still a valu
 
 /// Node's `RegisterProbeKeyWarning`.
 pub const REGISTER_PROBE_KEY_WARNING: &str = "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository (\"secret\", or a \"please-change-this-to-random-value\" placeholder from config.example.env). OneUptime refuses that value, so no probe can register as a global probe until REGISTER_PROBE_KEY is a long random value, the same on the app and on every global probe. npm start and npm run update put one in config.env for Docker Compose; with Helm, leave registerProbeKey empty to have the chart generate one, or set it to one.";
+
+/// Node's `InboundEmailWebhookSecretWarning`, with its
+/// `InboundEmailSetupDocsUrl`: names the setting and what to set it to, never
+/// a value.
+pub const INBOUND_EMAIL_WEBHOOK_SECRET_WARNING: &str = "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder from the OneUptime repository or its docs, so nothing proves an email was delivered by SendGrid. OneUptime refuses every email delivered to the inbound domain until it is set (with 503, which SendGrid retries for up to three days), and none reaches an Incoming Email monitor or a workflow. If the Destination URL in SendGrid's Inbound Parse settings already ends with a long random value of your own, set INBOUND_EMAIL_WEBHOOK_SECRET to that value. Otherwise change that URL first, to end with a new long random value (https://<your OneUptime host>/incoming-email/sendgrid/<the new value>), and then set INBOUND_EMAIL_WEBHOOK_SECRET to the same value, so that SendGrid retries the emails sent in between instead of having them refused for a wrong secret. With Docker Compose, set it in config.env and run npm start; with Helm, set inboundEmail.webhookSecret and upgrade the release. See https://oneuptime.com/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime.";
+
+/// Whether incoming email is on (INBOUND_EMAIL_DOMAIN) with no webhook secret
+/// the server may use (Node's `InboundEmailWebhookSecretWarning` condition):
+/// unset, blank, a value the repository ships or a placeholder the guide
+/// prints. Every delivery is then refused, and the provider tells no one. A
+/// blank domain is none, as the webhook and OneUptime Health take it.
+fn is_inbound_email_webhook_secret_missing(env: &EnvSource) -> bool {
+    env.get_non_empty("INBOUND_EMAIL_DOMAIN").is_some()
+        && usable_inbound_email_webhook_secret(env.get("INBOUND_EMAIL_WEBHOOK_SECRET")).is_none()
+}
 
 /// Whether ENCRYPTION_SECRET is unset or a value the repository ships, by its
 /// own, older rule (Node's `IsEncryptionSecretInsecure`): blank, "secret", or
@@ -92,6 +109,12 @@ pub fn shipped_secret_warnings(env: &EnvSource) -> Vec<ConfigWarning> {
     let passwords = shipped_datastore_passwords(env);
     if let Some(message) = describe_shipped_datastore_passwords(&passwords) {
         warnings.push(warning(&passwords.join(","), &message));
+    }
+    if is_inbound_email_webhook_secret_missing(env) {
+        warnings.push(warning(
+            "INBOUND_EMAIL_WEBHOOK_SECRET",
+            INBOUND_EMAIL_WEBHOOK_SECRET_WARNING,
+        ));
     }
     warnings
 }
@@ -209,6 +232,77 @@ mod tests {
             ])),
             ["VALKEY_PASSWORD"]
         );
+    }
+
+    #[test]
+    fn incoming_email_without_a_secret_of_its_own_is_said_once_in_the_node_releases_words() {
+        // Unset, blank, shipped, or a placeholder the guide prints, whatever its case.
+        for secret in [
+            None,
+            Some(" "),
+            Some("secret"),
+            Some("please-change-this-to-random-value"),
+            Some("your_secret"),
+            Some(" Your-Secret "),
+            Some("REPLACE-WITH-A-STRONG-RANDOM-SECRET"),
+        ] {
+            let mut env = with(&[("INBOUND_EMAIL_DOMAIN", "inbound.example.com")]);
+            if let Some(secret) = secret {
+                env.push(("INBOUND_EMAIL_WEBHOOK_SECRET", secret));
+            }
+            let warnings = shipped_secret_warnings(&EnvSource::from_pairs(env));
+            let said: Vec<(&str, &str)> = warnings
+                .iter()
+                .map(|warning| (warning.key.as_str(), warning.message.as_str()))
+                .collect();
+            assert_eq!(
+                said,
+                [(
+                    "INBOUND_EMAIL_WEBHOOK_SECRET",
+                    INBOUND_EMAIL_WEBHOOK_SECRET_WARNING
+                )],
+                "{secret:?}"
+            );
+        }
+        assert!(INBOUND_EMAIL_WEBHOOK_SECRET_WARNING.starts_with(
+            "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder from the OneUptime repository or its docs"
+        ));
+        assert!(INBOUND_EMAIL_WEBHOOK_SECRET_WARNING.ends_with(
+            "See https://oneuptime.com/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime."
+        ));
+    }
+
+    #[test]
+    fn incoming_email_is_said_last_and_only_while_it_is_on_without_a_secret() {
+        // Said after the other secrets, as App/Index.ts said them.
+        let env = EnvSource::from_pairs([
+            ("INBOUND_EMAIL_DOMAIN", "inbound.example.com"),
+            ("INBOUND_EMAIL_WEBHOOK_SECRET", "your-secret"),
+        ]);
+        assert_eq!(
+            shipped_secret_warnings(&env)
+                .iter()
+                .map(|warning| warning.key.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "ENCRYPTION_SECRET",
+                "ONEUPTIME_SECRET",
+                "REGISTER_PROBE_KEY",
+                "INBOUND_EMAIL_WEBHOOK_SECRET"
+            ]
+        );
+        // A secret of its own, or incoming email off (unset or a blank domain):
+        // nothing to say, whatever the secret.
+        assert!(keys(&with(&[
+            ("INBOUND_EMAIL_DOMAIN", "inbound.example.com"),
+            (
+                "INBOUND_EMAIL_WEBHOOK_SECRET",
+                " a-long-random-value-of-our-own "
+            )
+        ]))
+        .is_empty());
+        assert!(keys(&with(&[("INBOUND_EMAIL_WEBHOOK_SECRET", "your-secret")])).is_empty());
+        assert!(keys(&with(&[("INBOUND_EMAIL_DOMAIN", "  ")])).is_empty());
     }
 
     #[test]

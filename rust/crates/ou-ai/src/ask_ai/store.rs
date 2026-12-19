@@ -899,10 +899,12 @@ impl AskAiStore {
         id: Uuid,
         citations: Value,
         tool_actions: Value,
+        widgets: Value,
         status: &str,
     ) -> Result<(), DbError> {
         let sql = format!(
-            r#"UPDATE "AIConversationMessage" SET "citations" = $2, "toolActions" = $3, "status" = $4, {}
+            r#"UPDATE "AIConversationMessage" SET "citations" = $2, "toolActions" = $3, "status" = $4,
+                   "widgets" = $5, {}
                WHERE "_id" = $1 AND "status" IN ('InProgress', 'WaitingForApproval')
                  AND "deletedAt" IS NULL"#,
             touched()
@@ -912,23 +914,26 @@ impl AskAiStore {
             .bind(citations)
             .bind(tool_actions)
             .bind(status)
+            .bind(widgets)
             .execute(&self.pool)
             .await
             .map_err(failed("AIConversationMessage"))?;
         Ok(())
     }
 
-    /// Completes an answer still being written, with its citations and the actions it took.
+    /// Completes an answer still being written, with its citations, the actions it took and the
+    /// cards they left.
     pub async fn complete_message(
         &self,
         id: Uuid,
         content: &str,
         citations: Value,
         tool_actions: Value,
+        widgets: Value,
     ) -> Result<u64, DbError> {
         let sql = format!(
             r#"UPDATE "AIConversationMessage" SET "contentInMarkdown" = $2, "citations" = $3,
-                   "widgets" = '[]'::jsonb, "toolActions" = $4, "status" = 'Completed', {}
+                   "widgets" = $5, "toolActions" = $4, "status" = 'Completed', {}
                WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
             touched()
         );
@@ -937,6 +942,7 @@ impl AskAiStore {
             .bind(content)
             .bind(citations)
             .bind(tool_actions)
+            .bind(widgets)
             .execute(&self.pool)
             .await
             .map_err(failed("AIConversationMessage"))?;

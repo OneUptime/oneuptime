@@ -19,6 +19,7 @@
 //! waits for the person's approval or runs at once, as Node's ordinary mutations did -
 //! `create_workflow` ([`workflow`]).
 
+pub mod cards;
 pub mod monitor;
 pub mod monitor_records;
 pub mod plan_limits;
@@ -73,6 +74,9 @@ pub struct SetupActionContext {
     pub public_origin: Option<String>,
     /// What the project's plan holds a setup to before its card is shown.
     pub plan_limits: plan_limits::PlanLimits,
+    /// Whether it runs outside Ask AI's chat (`isOutsideChat`): an MCP client's, which draws no
+    /// card, so what a card offers is said in words.
+    pub is_outside_chat: bool,
 }
 
 impl std::fmt::Debug for SetupActionContext {
@@ -172,6 +176,8 @@ pub struct ActionResult {
     pub citation: Sentence,
     /// The page the chip opens (`citationTarget`).
     pub citation_target: Option<Value>,
+    /// The card it leaves under the answer (`widget`, `WidgetBuilder.actionCard`).
+    pub card: Option<cards::ActionCard>,
 }
 
 /// Why an action failed when it ran.
