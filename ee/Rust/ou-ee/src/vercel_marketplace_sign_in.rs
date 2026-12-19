@@ -70,6 +70,12 @@ impl From<String> for Stopped {
     }
 }
 
+impl From<&str> for Stopped {
+    fn from(err: &str) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
 /// What the sign-in is done with: Vercel's integration and its resources, and the identity
 /// routes' accounts and sessions. None where this role has no identity routes.
 struct VercelSignIn {
@@ -119,7 +125,9 @@ async fn vercel_sso(
     let in_a_minute =
         "Something went wrong. Please open OneUptime from your Vercel dashboard again in a minute.";
     let Some(identity) = sign_in.identity.as_ref() else {
-        tracing::error!("Sign-in from Vercel needs the identity routes, which this server does not run.");
+        tracing::error!(
+            "Sign-in from Vercel needs the identity routes, which this server does not run."
+        );
         return page(NOT_SIGNED_IN_FROM_VERCEL, in_a_minute);
     };
     // While the whole server requires single sign-on, Vercel signs nobody in: its sign-in is not
@@ -129,11 +137,17 @@ async fn vercel_sso(
         Ok(false) => {}
         Ok(true) => return page("Sign in with SSO instead.", SSO_REQUIRED_SIGN_IN_MESSAGE),
         Err(err) => {
-            tracing::error!("Sign-in from Vercel: the server's sign-in rule could not be read: {err}");
+            tracing::error!(
+                "Sign-in from Vercel: the server's sign-in rule could not be read: {err}"
+            );
             return page(NOT_SIGNED_IN_FROM_VERCEL, in_a_minute);
         }
     }
-    let caller = match sign_in.provider.sign_in_caller(client, code, read("state")).await {
+    let caller = match sign_in
+        .provider
+        .sign_in_caller(client, code, read("state"))
+        .await
+    {
         Ok(caller) => caller,
         Err((is_unchecked, err)) => {
             tracing::error!("Sign-in from Vercel: {err}");
@@ -165,7 +179,15 @@ async fn vercel_sso(
         is_support: read("support") == Some("true"),
     };
     let signed_in = sign_in
-        .sign_in(identity, &caller, &person, &asked, &parts.headers, &parts.uri, peer)
+        .sign_in(
+            identity,
+            &caller,
+            &person,
+            &asked,
+            &parts.headers,
+            &parts.uri,
+            peer,
+        )
         .await;
     match signed_in {
         Ok(response) => response,
@@ -234,7 +256,7 @@ impl VercelSignIn {
         }
         let project_id = purchases
             .first()
-            .and_then(|purchase| purchase.project_id)
+            .map(|(project_id, _)| *project_id)
             .ok_or("no project to open")?;
         let to = redirect_url(self.provider.public_origin(), project_id, asked);
         // Never a Sign In Again: OneUptime cannot ask Vercel to have the person sign in
@@ -247,12 +269,13 @@ impl VercelSignIn {
     }
 
     /// The projects the person signs in to (`getPurchases`): the resource Vercel named, or every
-    /// resource of the installation, leaving out ended ones and ones not set up yet.
+    /// resource of the installation, leaving out ended ones and ones not set up yet. Each with
+    /// its project.
     async fn purchases(
         &self,
         caller: &VercelCaller,
         resource_id: Option<&str>,
-    ) -> Result<Vec<MarketplacePurchase>, Stopped> {
+    ) -> Result<Vec<(Uuid, MarketplacePurchase)>, Stopped> {
         let Some(installation_id) = caller.installation_id.as_deref() else {
             return Err(Stopped::Told("Vercel did not say which installation you came from. Open OneUptime from your Vercel dashboard again.".to_string()));
         };
@@ -269,11 +292,10 @@ impl VercelSignIn {
                 .collect(),
             None => billing.list_purchases(installation_id).await?,
         };
-        let open: Vec<MarketplacePurchase> = purchases
+        let open: Vec<(Uuid, MarketplacePurchase)> = purchases
             .into_iter()
-            .filter(|purchase| {
-                purchase.project_id.is_some() && purchase.status != Some(PurchaseStatus::Cancelled)
-            })
+            .filter(|purchase| purchase.status != Some(PurchaseStatus::Cancelled))
+            .filter_map(|purchase| purchase.project_id.map(|project| (project, purchase)))
             .collect();
         if open.is_empty() {
             return Err(Stopped::Told(if resource_id.is_some() {
@@ -313,7 +335,7 @@ impl VercelSignIn {
             )
             .await?;
         Ok(match account {
-            MarketplaceAccount::Found(user) => Ok(user),
+            MarketplaceAccount::Found(user) => Ok(*user),
             MarketplaceAccount::Refused { title, message } => Err(page(&title, &message)),
         })
     }
@@ -328,7 +350,7 @@ impl VercelSignIn {
         identity: &IdentityAppState,
         user_id: Uuid,
         is_admin: bool,
-        purchases: &[MarketplacePurchase],
+        purchases: &[(Uuid, MarketplacePurchase)],
     ) -> Result<(), Stopped> {
         let records = self
             .provider
@@ -336,10 +358,8 @@ impl VercelSignIn {
             .ok_or("this server has no records to add a person to a project with")?;
         let team_name = team_of_role(is_admin);
         let mut is_changed = false;
-        for purchase in purchases {
-            let Some(project_id) = purchase.project_id else {
-                continue;
-            };
+        for (project_id, purchase) in purchases {
+            let project_id = *project_id;
             let props = InteractionProps {
                 tenant_id: Some(project_id.to_string()),
                 ..InteractionProps::root()
@@ -357,7 +377,8 @@ impl VercelSignIn {
             let members = find_table("TeamMember").ok_or("this server has no team members")?;
             if let Some((member_id, accepted)) = existing {
                 if accepted != Some(true) {
-                    let accept = Map::from_iter([("hasAcceptedInvitation".to_string(), json!(true))]);
+                    let accept =
+                        Map::from_iter([("hasAcceptedInvitation".to_string(), json!(true))]);
                     records
                         .update_one_by_id(members, member_id, accept, None, &props)
                         .await
@@ -432,10 +453,22 @@ mod tests {
         };
         let home = format!("/dashboard/{project}");
         assert_eq!(land(None, None, true), "https://oneuptime.com/support");
-        assert_eq!(land(Some("support"), None, false), "https://oneuptime.com/support");
-        assert_eq!(land(None, Some("inv-1"), false), format!("{home}/settings/billing"));
-        assert_eq!(land(Some("billing"), None, false), format!("{home}/settings/billing"));
-        assert_eq!(land(Some("usage"), None, false), format!("{home}/settings/billing"));
+        assert_eq!(
+            land(Some("support"), None, false),
+            "https://oneuptime.com/support"
+        );
+        assert_eq!(
+            land(None, Some("inv-1"), false),
+            format!("{home}/settings/billing")
+        );
+        assert_eq!(
+            land(Some("billing"), None, false),
+            format!("{home}/settings/billing")
+        );
+        assert_eq!(
+            land(Some("usage"), None, false),
+            format!("{home}/settings/billing")
+        );
         assert_eq!(
             land(Some("secrets"), None, false),
             format!("{home}/settings/telemetry-ingestion-keys")

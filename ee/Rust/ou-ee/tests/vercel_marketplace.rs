@@ -21,6 +21,7 @@ use fake_marketplace::{FakeMarketplace, Seen};
 use http_body_util::BodyExt;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
+use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -2811,17 +2812,6 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
 // Sign-in from Vercel ("Open in OneUptime", `GET /identity/vercel/sso`)
 // ============================================================================
 
-/// The account emails the identity routes sent.
-#[derive(Debug, Default)]
-struct AccountMailbox(parking_lot::Mutex<Vec<(String, String)>>);
-
-#[async_trait::async_trait]
-impl ou_auth::account_mail::AccountMailer for AccountMailbox {
-    async fn send(&self, mail: ou_auth::account_mail::AccountMail) {
-        self.0.lock().push((mail.to, mail.subject));
-    }
-}
-
 /// Whose permissions were built again.
 #[derive(Debug, Default)]
 struct Rebuilt(parking_lot::Mutex<Vec<String>>);
@@ -2847,7 +2837,7 @@ impl ou_db_pg::PermissionRefresher for Rebuilt {
 /// The identity routes' state over `pool`, emailing through `mailbox`, on OneUptime Cloud.
 fn identity_on(
     pool: &PgPool,
-    mailbox: &Arc<AccountMailbox>,
+    mailbox: &Arc<InMemoryAccountMailer>,
 ) -> Fallible<Arc<ou_auth::router::IdentityAppState>> {
     let config = ou_auth::AuthConfig {
         is_billing_enabled: true,
@@ -2862,7 +2852,7 @@ fn identity_on(
             &EnvSource::new(),
         )),
     )?
-    .with_mailer(Arc::clone(mailbox) as Arc<dyn ou_auth::account_mail::AccountMailer>);
+    .with_mailer(Arc::clone(mailbox) as Arc<dyn AccountMailer>);
     Ok(Arc::new(state))
 }
 
@@ -2883,10 +2873,17 @@ struct Opened {
 impl Cloud {
     /// The person Vercel sent opens `query` (`/identity/vercel/sso?...`) on `sign_in`, with
     /// Vercel exchanging the code for a token of `claims`.
-    async fn open(&self, sign_in: &Router, query: &str, claims: Option<&Value>) -> Fallible<Opened> {
+    async fn open(
+        &self,
+        sign_in: &Router,
+        query: &str,
+        claims: Option<&Value>,
+    ) -> Fallible<Opened> {
         if let Some(claims) = claims {
-            self.vercel
-                .answer_json(200, json!({ "id_token": self.signer.sign(claims)?, "token_type": "Bearer" }));
+            self.vercel.answer_json(
+                200,
+                json!({ "id_token": self.signer.sign(claims)?, "token_type": "Bearer" }),
+            );
         }
         let response = sign_in
             .clone()
@@ -2910,8 +2907,8 @@ impl Cloud {
             .filter_map(|value| value.to_str().ok())
             .map(|cookie| cookie.split('=').next().unwrap_or_default().to_string())
             .collect();
-        let page = String::from_utf8_lossy(&response.into_body().collect().await?.to_bytes())
-            .into_owned();
+        let page =
+            String::from_utf8_lossy(&response.into_body().collect().await?.to_bytes()).into_owned();
         Ok(Opened {
             status,
             location,
@@ -2950,7 +2947,7 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
     let resource = cloud.add("Production", "key-sign-in").await?;
     let resource_id = resource["id"].as_str().ok_or("a resource ID")?.to_string();
     let project = cloud.purchase(&resource).await?["projectId"].clone();
-    let mailbox = Arc::new(AccountMailbox::default());
+    let mailbox = Arc::new(InMemoryAccountMailer::new());
     let identity = identity_on(&pool, &mailbox)?;
     let rebuilt = Arc::new(Rebuilt::default());
     assert!(identity
@@ -2982,7 +2979,11 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
         opened.location.as_deref(),
         Some(format!("/dashboard/{project_id}/home/").as_str())
     );
-    assert!(opened.cookies.iter().any(|name| name == "user-token"), "{:?}", opened.cookies);
+    assert!(
+        opened.cookies.iter().any(|name| name == "user-token"),
+        "{:?}",
+        opened.cookies
+    );
     let exchange = cloud.asked();
     assert_eq!(exchange.len(), 1);
     let sent = exchange.first().ok_or("the exchange")?;
@@ -3000,25 +3001,30 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
             "client_secret": CLIENT_SECRET,
         })
     );
-    let account = cloud
-        .row("User", "email = 'grace@acme.test'")
-        .await?;
+    let account = cloud.row("User", "email = 'grace@acme.test'").await?;
     assert_eq!(
         (&account["isEmailVerified"], &account["name"]),
         (&json!(true), &json!("Grace Hopper"))
     );
     assert_eq!(account["isPasswordGenerated"], json!(true));
     let session = cloud
-        .row("UserSession", &format!(r#""userId" = '{}'"#, account["_id"].as_str().unwrap_or_default()))
+        .row(
+            "UserSession",
+            &format!(
+                r#""userId" = '{}'"#,
+                account["_id"].as_str().unwrap_or_default()
+            ),
+        )
         .await?;
     assert_eq!(session["additionalInfo"]["signInMethod"], json!("Vercel"));
     // Her permissions are built again, now she is in the project.
     let graces_id = account["_id"].as_str().unwrap_or_default().to_string();
     assert_eq!(rebuilt.0.lock().clone(), vec![graces_id.clone()]);
-    assert!(cloud
-        .members_of(&project)
-        .await?
-        .contains(&("grace@acme.test".to_string(), "Members".to_string(), true)));
+    assert!(cloud.members_of(&project).await?.contains(&(
+        "grace@acme.test".to_string(),
+        "Members".to_string(),
+        true
+    )));
 
     // Lin, an admin, opens the team's resources for billing: the Admin team, the billing page.
     let lin = with(adas_id_token(), "user_email", json!("lin@acme.test"));
@@ -3029,12 +3035,15 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
         opened.location.as_deref(),
         Some(format!("/dashboard/{project_id}/settings/billing").as_str())
     );
-    assert!(cloud
-        .members_of(&project)
-        .await?
-        .contains(&("lin@acme.test".to_string(), "Admin".to_string(), true)));
+    assert!(cloud.members_of(&project).await?.contains(&(
+        "lin@acme.test".to_string(),
+        "Admin".to_string(),
+        true
+    )));
     // Ada, who added the resource, keeps the team she is in: its owners.
-    let opened = cloud.open(&sign_in, "mode=sso&code=c-ada", Some(&adas_id_token())).await?;
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c-ada", Some(&adas_id_token()))
+        .await?;
     assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
     let adas_teams: Vec<String> = cloud
         .members_of(&project)
@@ -3053,25 +3062,42 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
     let opened = cloud
         .open(&sign_in, "mode=sso&code=c-3&support=true", Some(&grace))
         .await?;
-    assert_eq!(opened.location.as_deref(), Some("https://oneuptime.com/support"));
-    assert!(cloud
-        .members_of(&project)
-        .await?
-        .contains(&("grace@acme.test".to_string(), "Members".to_string(), true)));
+    assert_eq!(
+        opened.location.as_deref(),
+        Some("https://oneuptime.com/support")
+    );
+    assert!(cloud.members_of(&project).await?.contains(&(
+        "grace@acme.test".to_string(),
+        "Members".to_string(),
+        true
+    )));
     for (path, lands) in [
         ("usage", "settings/billing"),
         ("secrets", "settings/telemetry-ingestion-keys"),
         ("support", "support"),
     ] {
         let opened = cloud
-            .open(&sign_in, &format!("mode=sso&code=c&path={path}&invoice_id="), Some(&grace))
+            .open(
+                &sign_in,
+                &format!("mode=sso&code=c&path={path}&invoice_id="),
+                Some(&grace),
+            )
             .await?;
-        assert!(opened.location.as_deref().is_some_and(|at| at.ends_with(lands)), "{path}");
+        assert!(
+            opened
+                .location
+                .as_deref()
+                .is_some_and(|at| at.ends_with(lands)),
+            "{path}"
+        );
     }
     let opened = cloud
         .open(&sign_in, "mode=sso&code=c&invoice_id=inv_1", Some(&grace))
         .await?;
-    assert!(opened.location.as_deref().is_some_and(|at| at.ends_with("settings/billing")));
+    assert!(opened
+        .location
+        .as_deref()
+        .is_some_and(|at| at.ends_with("settings/billing")));
     Ok(())
 }
 
@@ -3089,7 +3115,7 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
     cloud.install().await?;
     let resource = cloud.add("Production", "key-rules").await?;
     let project = cloud.purchase(&resource).await?["projectId"].clone();
-    let mailbox = Arc::new(AccountMailbox::default());
+    let mailbox = Arc::new(InMemoryAccountMailer::new());
     let sign_in = build_vercel_sign_in_router(
         Arc::clone(&cloud.provider),
         Some(identity_on(&pool, &mailbox)?),
@@ -3101,8 +3127,14 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
         assert!(opened.page.contains(words), "{}", opened.page);
     };
     for (email, sql) in [
-        ("two-factor@acme.test", r#"UPDATE "User" SET "enableTwoFactorAuth" = true WHERE email = 'two-factor@acme.test'"#),
-        ("admin@acme.test", r#"UPDATE "User" SET "isMasterAdmin" = true WHERE email = 'admin@acme.test'"#),
+        (
+            "two-factor@acme.test",
+            r#"UPDATE "User" SET "enableTwoFactorAuth" = true WHERE email = 'two-factor@acme.test'"#,
+        ),
+        (
+            "admin@acme.test",
+            r#"UPDATE "User" SET "isMasterAdmin" = true WHERE email = 'admin@acme.test'"#,
+        ),
     ] {
         sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified") VALUES ($1, 1, $2, $3, true)"#)
             .bind(Uuid::new_v4())
@@ -3111,7 +3143,9 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
             .execute(&pool)
             .await?;
         sqlx::query(sql).execute(&pool).await?;
-        let opened = cloud.open(&sign_in, "mode=sso&code=c", Some(&person(email))).await?;
+        let opened = cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&person(email)))
+            .await?;
         says(&opened, "Please sign in with your password.");
         assert!(cloud
             .members_of(&project)
@@ -3120,8 +3154,16 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
             .any(|(member, team, _)| member == email && team == "Admin"));
     }
     for (email, sql, words) in [
-        ("blocked@acme.test", r#"UPDATE "User" SET "isBlocked" = true WHERE email = 'blocked@acme.test'"#, "Account blocked."),
-        ("unverified@acme.test", r#"UPDATE "User" SET "isEmailVerified" = false WHERE email = 'unverified@acme.test'"#, "Then open OneUptime from Vercel again."),
+        (
+            "blocked@acme.test",
+            r#"UPDATE "User" SET "isBlocked" = true WHERE email = 'blocked@acme.test'"#,
+            "Account blocked.",
+        ),
+        (
+            "unverified@acme.test",
+            r#"UPDATE "User" SET "isEmailVerified" = false WHERE email = 'unverified@acme.test'"#,
+            "Then open OneUptime from Vercel again.",
+        ),
     ] {
         sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified") VALUES ($1, 1, $2, $3, true)"#)
             .bind(Uuid::new_v4())
@@ -3130,20 +3172,39 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
             .execute(&pool)
             .await?;
         sqlx::query(sql).execute(&pool).await?;
-        says(&cloud.open(&sign_in, "mode=sso&code=c", Some(&person(email))).await?, words);
+        says(
+            &cloud
+                .open(&sign_in, "mode=sso&code=c", Some(&person(email)))
+                .await?,
+            words,
+        );
     }
+    let sent: Vec<(String, String)> = mailbox
+        .sent()
+        .into_iter()
+        .map(|mail| (mail.to, mail.subject))
+        .collect();
     assert_eq!(
-        mailbox.0.lock().clone(),
-        vec![("unverified@acme.test".to_string(), "Please verify email.".to_string())]
+        sent,
+        vec![(
+            "unverified@acme.test".to_string(),
+            "Please verify email.".to_string()
+        )]
     );
     says(
         &cloud
-            .open(&sign_in, "mode=sso&code=c", Some(&with(adas_id_token(), "user_email_verified", json!(false))))
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(adas_id_token(), "user_email_verified", json!(false))),
+            )
             .await?,
         "Verify your email address on Vercel.",
     );
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&person("not an address"))).await?,
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&person("not an address")))
+            .await?,
         "is not one OneUptime can use",
     );
     // No new account at a domain the server refuses for one, as with every other sign-in.
@@ -3151,39 +3212,71 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
         .change(r#"UPDATE "GlobalConfig" SET "blockedEmailDomains" = 'junk-mail.test'"#)
         .await?;
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&person("someone@junk-mail.test"))).await?,
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&person("someone@junk-mail.test")),
+            )
+            .await?,
         "Use a different email address.",
     );
-    assert_eq!(cloud.row("User", "email = 'someone@junk-mail.test'").await?, Value::Null);
+    assert_eq!(
+        cloud
+            .row("User", "email = 'someone@junk-mail.test'")
+            .await?,
+        Value::Null
+    );
     cloud
         .change(r#"UPDATE "GlobalConfig" SET "disableSignup" = true"#)
         .await?;
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&person("new@acme.test"))).await?,
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&person("new@acme.test")))
+            .await?,
         "Sign up is disabled.",
     );
-    assert_eq!(cloud.row("User", "email = 'new@acme.test'").await?, Value::Null);
+    assert_eq!(
+        cloud.row("User", "email = 'new@acme.test'").await?,
+        Value::Null
+    );
     // Resources the person cannot open, and a team OneUptime is not installed on.
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c&resource_id=res_gone", Some(&adas_id_token())).await?,
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c&resource_id=res_gone",
+                Some(&adas_id_token()),
+            )
+            .await?,
         "This OneUptime resource was deleted, or is not finished being set up.",
     );
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&with(adas_id_token(), "installation_id", Value::Null))).await?,
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(adas_id_token(), "installation_id", Value::Null)),
+            )
+            .await?,
         "Vercel did not say which installation you came from.",
     );
     cloud
         .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
         .await?;
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&adas_id_token())).await?,
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&adas_id_token()))
+            .await?,
         "This Vercel team has no OneUptime resource yet.",
     );
     cloud
         .change(r#"UPDATE "VercelMarketplaceInstallation" SET status = 'Deleted'"#)
         .await?;
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&adas_id_token())).await?,
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&adas_id_token()))
+            .await?,
         "OneUptime is not installed on this Vercel team.",
     );
     Ok(())
@@ -3201,16 +3294,20 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
     let cloud = Cloud::with_records(&pool, &settings()).await?;
     cloud.install().await?;
     let resource = cloud.add("Production", "key-refusals").await?;
-    let mailbox = Arc::new(AccountMailbox::default());
+    let mailbox = Arc::new(InMemoryAccountMailer::new());
     let identity = identity_on(&pool, &mailbox)?;
-    let sign_in = build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(Arc::clone(&identity)));
+    let sign_in =
+        build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(Arc::clone(&identity)));
     let says = |opened: &Opened, words: &str| {
         assert_eq!(opened.status, StatusCode::OK, "{}", opened.page);
         assert!(opened.cookies.is_empty());
         assert!(opened.page.contains(words), "{}", opened.page);
     };
     cloud.asked();
-    says(&cloud.open(&sign_in, "mode=sso&state=s", None).await?, "Open OneUptime from Vercel.");
+    says(
+        &cloud.open(&sign_in, "mode=sso&state=s", None).await?,
+        "Open OneUptime from Vercel.",
+    );
     // The server's sign-in rule cannot be read: nobody is signed in, and Vercel is not asked.
     let unreadable = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
@@ -3228,28 +3325,49 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
         .change(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true"#)
         .await?;
     assert!(identity.is_sso_required().await?);
-    says(&cloud.open(&sign_in, "mode=sso&code=c", None).await?, "Sign in with SSO instead.");
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=c", None).await?,
+        "Sign in with SSO instead.",
+    );
     assert!(cloud.asked().is_empty(), "no code is spent");
     cloud
         .change(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = false"#)
         .await?;
     // Vercel refuses the code, or answers without a token.
-    cloud.vercel.answer_json(400, json!({ "error": { "code": "invalid_grant" } }));
-    says(&cloud.open(&sign_in, "mode=sso&code=used", None).await?, "We could not reach Vercel to sign you in.");
-    cloud.vercel.answer_json(200, json!({ "token_type": "Bearer" }));
-    says(&cloud.open(&sign_in, "mode=sso&code=c", None).await?, "We could not reach Vercel to sign you in.");
+    cloud
+        .vercel
+        .answer_json(400, json!({ "error": { "code": "invalid_grant" } }));
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=used", None).await?,
+        "We could not reach Vercel to sign you in.",
+    );
+    cloud
+        .vercel
+        .answer_json(200, json!({ "token_type": "Bearer" }));
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=c", None).await?,
+        "We could not reach Vercel to sign you in.",
+    );
     for claims in [
         with(adas_id_token(), "aud", json!("oac_someone_else")),
         adas(),
         with(adas_id_token(), "user_role", Value::Null),
     ] {
         says(
-            &cloud.open(&sign_in, "mode=sso&code=c", Some(&claims)).await?,
+            &cloud
+                .open(&sign_in, "mode=sso&code=c", Some(&claims))
+                .await?,
             "Vercel&#39;s sign-in could not be checked.",
         );
     }
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&with(vercels_own(), "type", json!("id_token")))).await?,
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(vercels_own(), "type", json!("id_token"))),
+            )
+            .await?,
         "Vercel did not say who you are.",
     );
     // The project cannot take another person.
@@ -3257,7 +3375,17 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
         .change(r#"ALTER TABLE "TeamMember" ADD CONSTRAINT "no_more_people" CHECK ("createdAt" < '2000-01-01') NOT VALID"#)
         .await?;
     says(
-        &cloud.open(&sign_in, "mode=sso&code=c", Some(&with(adas_id_token(), "user_email", json!("late@acme.test")))).await?,
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(
+                    adas_id_token(),
+                    "user_email",
+                    json!("late@acme.test"),
+                )),
+            )
+            .await?,
         "You could not be added to the OneUptime project of this resource",
     );
     cloud
@@ -3265,12 +3393,20 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
         .await?;
     // A project without the team the role joins: the person is in no project, and still lands.
     let project = cloud.purchase(&resource).await?["projectId"].clone();
-    sqlx::query(r#"UPDATE "Team" SET name = 'Viewers' WHERE "projectId" = $1::uuid AND name = 'Members'"#)
-        .bind(project.as_str().unwrap_or_default())
-        .execute(&pool)
+    sqlx::query(
+        r#"UPDATE "Team" SET name = 'Viewers' WHERE "projectId" = $1::uuid AND name = 'Members'"#,
+    )
+    .bind(project.as_str().unwrap_or_default())
+    .execute(&pool)
+    .await?;
+    let viewer = with(
+        with(adas_id_token(), "user_email", json!("viewer@acme.test")),
+        "user_role",
+        json!("USER"),
+    );
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c", Some(&viewer))
         .await?;
-    let viewer = with(with(adas_id_token(), "user_email", json!("viewer@acme.test")), "user_role", json!("USER"));
-    let opened = cloud.open(&sign_in, "mode=sso&code=c", Some(&viewer)).await?;
     assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
     assert!(!cloud
         .members_of(&project)
@@ -3281,19 +3417,30 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
     // No identity routes on this server; no records to add people with; no Vercel integration;
     // Vercel's keys out of reach.
     let no_identity = build_vercel_sign_in_router(Arc::clone(&cloud.provider), None);
-    says(&cloud.open(&no_identity, "mode=sso&code=c", None).await?, "We could not sign you in from Vercel.");
-    let bare = Cloud::new(&pool).await?;
-    let without_records = build_vercel_sign_in_router(Arc::clone(&bare.provider), Some(Arc::clone(&identity)));
     says(
-        &bare.open(&without_records, "mode=sso&code=c", Some(&adas_id_token())).await?,
+        &cloud.open(&no_identity, "mode=sso&code=c", None).await?,
+        "We could not sign you in from Vercel.",
+    );
+    let bare = Cloud::new(&pool).await?;
+    let without_records =
+        build_vercel_sign_in_router(Arc::clone(&bare.provider), Some(Arc::clone(&identity)));
+    says(
+        &bare
+            .open(&without_records, "mode=sso&code=c", Some(&adas_id_token()))
+            .await?,
         "Something went wrong. Please open OneUptime from your Vercel dashboard again.",
     );
     let mut off = settings();
     off.retain(|(name, _)| *name != "VERCEL_MARKETPLACE_CLIENT_ID");
     let not_selling = Cloud::with(&pool, &off).await?;
-    let not_selling_router = build_vercel_sign_in_router(Arc::clone(&not_selling.provider), Some(Arc::clone(&identity)));
+    let not_selling_router = build_vercel_sign_in_router(
+        Arc::clone(&not_selling.provider),
+        Some(Arc::clone(&identity)),
+    );
     says(
-        &not_selling.open(&not_selling_router, "mode=sso&code=c", None).await?,
+        &not_selling
+            .open(&not_selling_router, "mode=sso&code=c", None)
+            .await?,
         "This OneUptime server does not sell through Vercel Marketplace.",
     );
     let unreachable = VercelProvider::from_env(
@@ -3305,7 +3452,13 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
     .with_vercel_at("http://127.0.0.1:1/jwks", &cloud.vercel.serve().await?);
     let unreachable_router = build_vercel_sign_in_router(Arc::new(unreachable), Some(identity));
     says(
-        &cloud.open(&unreachable_router, "mode=sso&code=c", Some(&adas_id_token())).await?,
+        &cloud
+            .open(
+                &unreachable_router,
+                "mode=sso&code=c",
+                Some(&adas_id_token()),
+            )
+            .await?,
         "We could not reach Vercel to sign you in.",
     );
     Ok(())

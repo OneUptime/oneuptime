@@ -163,7 +163,9 @@ impl VercelMarketplaceApi {
             "/v9/projects/{}/domains?production=true&verified=true&redirects=false&order=ASC&limit=100",
             encode_uri_component(vercel_project_id)
         );
-        let answer = self.send(Some(&installation.access_token), Method::GET, &path, None).await?;
+        let answer = self
+            .send(Some(&installation.access_token), Method::GET, &path, None)
+            .await?;
         Ok(production_domain_of(&answer))
     }
 
@@ -180,7 +182,8 @@ impl VercelMarketplaceApi {
             "/v1/installations/{}{path}",
             encode_uri_component(&installation.installation_id)
         );
-        self.send(Some(&installation.access_token), method, &path, body).await
+        self.send(Some(&installation.access_token), method, &path, body)
+            .await
     }
 
     /// The ID token Vercel gives for the one-time `code` of a sign-in from Vercel
@@ -202,7 +205,12 @@ impl VercelMarketplaceApi {
             body["state"] = json!(state);
         }
         let answer = self
-            .send(None, Method::POST, "/v1/integrations/sso/token", Some(&body))
+            .send(
+                None,
+                Method::POST,
+                "/v1/integrations/sso/token",
+                Some(&body),
+            )
             .await?;
         answer
             .get("id_token")

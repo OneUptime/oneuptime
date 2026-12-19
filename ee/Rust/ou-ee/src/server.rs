@@ -81,8 +81,7 @@ use crate::pg_license::{
     PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore,
 };
 use crate::pg_marketplace::{
-    build_pg_cloud_marketplace_api_router,
-    PgCloudMarketplaceState, PgMarketplaceStore,
+    build_pg_cloud_marketplace_api_router, PgCloudMarketplaceState, PgMarketplaceStore,
 };
 use crate::pg_scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
@@ -781,15 +780,13 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     );
                     build_pg_billing_router(billing_state, auth.clone())
                 }
-                EnterpriseRouterKind::CloudMarketplaceApi => {
-                    build_pg_cloud_marketplace_api_router(
-                        Arc::clone(&marketplace_state),
-                        auth.clone(),
-                    )
-                    .merge(build_vercel_marketplace_router(Arc::new(vercel_provider(
-                        context,
-                    ))))
-                }
+                EnterpriseRouterKind::CloudMarketplaceApi => build_pg_cloud_marketplace_api_router(
+                    Arc::clone(&marketplace_state),
+                    auth.clone(),
+                )
+                .merge(build_vercel_marketplace_router(Arc::new(vercel_provider(
+                    context,
+                )))),
                 // Sign-in from Vercel finds or makes the account and the session as the
                 // identity routes do.
                 EnterpriseRouterKind::CloudMarketplaceIdentity => build_vercel_sign_in_router(

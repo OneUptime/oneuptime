@@ -41,12 +41,11 @@ use ou_ee::license::{
     TrustedLicenseKeyRing,
 };
 use ou_ee::marketplace::{
-    build_pg_cloud_marketplace_api_router,
-    marketplace_kind_str, parse_marketplace_kind, CloudMarketplaceKind, CompleteClaimError,
-    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PgCloudMarketplaceState,
-    PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageOutcome, SelfHostedUsageReport,
-    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER,
-    MARKETPLACE_CLAIM_COOKIE,
+    build_pg_cloud_marketplace_api_router, marketplace_kind_str, parse_marketplace_kind,
+    CloudMarketplaceKind, CompleteClaimError, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
+    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase,
+    SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore,
+    SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};

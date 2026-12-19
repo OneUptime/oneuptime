@@ -5230,7 +5230,7 @@ async fn finish_social_provider_sign_in(
 #[derive(Clone, Debug)]
 pub enum MarketplaceAccount {
     /// The account at the address the marketplace verified, or a new one there.
-    Found(UserRecord),
+    Found(Box<UserRecord>),
     /// No account to sign in: the page's title and words, which say why.
     Refused {
         /// The page's title.
@@ -5287,7 +5287,7 @@ impl IdentityAppState {
                     format!("Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam. {then}"),
                 ));
             }
-            return Ok(MarketplaceAccount::Found(existing));
+            return Ok(MarketplaceAccount::Found(Box::new(existing)));
         }
         let settings = self.store.get_global_settings().await?;
         if settings.disable_signup {
@@ -5306,9 +5306,9 @@ impl IdentityAppState {
                 refusal,
             ));
         }
-        Ok(MarketplaceAccount::Found(
+        Ok(MarketplaceAccount::Found(Box::new(
             create_sso_or_provider_user(self, email, name, None).await?,
-        ))
+        )))
     }
 
     /// Whether `user` signs in with its password - and its second factor where it has one -
@@ -5336,7 +5336,11 @@ impl IdentityAppState {
         let client_ip = self.attempt_limits.resolve_client_ip(headers, peer);
         let meta = RequestMeta {
             cookie_protocol: request_cookie_protocol(&self.config, headers, Some(uri), hops),
-            origin: RequestOrigin::from_headers(headers, client_ip.clone(), &self.trusted_geo_headers),
+            origin: RequestOrigin::from_headers(
+                headers,
+                client_ip.clone(),
+                &self.trusted_geo_headers,
+            ),
             client_ip,
         };
         let device = extract_device_info(headers, None);
