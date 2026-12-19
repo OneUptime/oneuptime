@@ -9,14 +9,53 @@
 //! each on the [`RealtimeBus`]. Every server on the bus, the one in this process too, hears it
 //! and tells it to the pages in its rooms that may read the records. The write is not held
 //! up: the events are published by a task of their own, as Node does not wait for them.
+//!
+//! WHO COULD READ THE RECORDS BEFORE A WRITE (Node's `Realtime.snapshotReadAccess`, #15590). An
+//! update may take a record away from someone who could read it a moment before - an incident
+//! made private, a label or an owner taken off - and once a record is deleted no read finds it.
+//! Their open pages are told too, so they drop what they may no longer read. Before such a
+//! write, the emitter asks every server ([`ClusterMessage::ReadersBefore`]); each works out who
+//! among its own pages may read the records then, keeps it for the write's events, and answers.
+//! The write waits for every server's answer - the cluster channel says how many it reached - or
+//! [`BEFORE_WRITE_DECISION_TIMEOUT`], as Node's did, and its events carry the question: each
+//! server tells those who could read the records before as well as those who may read them now.
+//! An update that writes no column any read of the table is narrowed by
+//! ([`ou_db_pg::read_narrowing`]) asks nobody. Node's server found the pages listening on the
+//! other servers and decided for them itself; here each server decides for its own pages, as it
+//! does when it tells them of a change.
 
 use crate::bus::{BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus};
 use crate::rooms::ModelEventType;
 use async_trait::async_trait;
-use ou_db_pg::{find_table, RealtimeEvent, RealtimeEventEmitter};
+use ou_db_pg::read_narrowing::write_may_change_anyones_read;
+use ou_db_pg::{
+    find_table, InteractionProps, PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
+};
+use ou_runtime::app_metrics::realtime::{
+    count_before_write_decisions_skipped, record_before_write_decision, BeforeWriteOutcome,
+};
+use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, OnceCell};
+use uuid::Uuid;
+
+/// The longest a write waits to learn who could read its records before it (Node's
+/// `BEFORE_WRITE_DECISION_TIMEOUT_IN_MS`): past it, the write goes ahead with the servers'
+/// answers that came, so a write never waits long on live updates.
+pub const BEFORE_WRITE_DECISION_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// What the servers were asked before a write, by project: the question each project's events
+/// carry ([`ClusterMessage::ReadersBefore`]). Only the projects where someone could read the
+/// records are here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadersBeforeWrite {
+    /// The question's id, by lowercased project id.
+    pub by_tenant: HashMap<String, String>,
+}
 
 /// Which writes of a model are told to the pages listening (`enableRealtimeEventsOn`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +152,10 @@ pub struct RealtimeModelEventEmitter {
     bus: RealtimeBus,
     batcher: Arc<ModelEventBatcher>,
     flushing: Arc<Mutex<HashSet<BatchKey>>>,
+    /// The writes waiting for the servers' answers, by question.
+    waiting: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<bool>>>>,
+    /// The servers' answers, heard from the first question on.
+    answers: OnceCell<()>,
 }
 
 impl RealtimeModelEventEmitter {
@@ -128,6 +171,150 @@ impl RealtimeModelEventEmitter {
             bus: bus.peer(),
             batcher: Arc::new(batcher),
             flushing: Arc::new(Mutex::new(HashSet::new())),
+            waiting: Arc::new(Mutex::new(HashMap::new())),
+            answers: OnceCell::new(),
+        }
+    }
+
+    /// Hears the servers' answers to this emitter's questions, from the first question on.
+    async fn hear_answers(&self) -> bool {
+        self.answers
+            .get_or_try_init(|| async {
+                let mut answers = self.bus.subscribe_readers_before_answers().await?;
+                let waiting = Arc::clone(&self.waiting);
+                tokio::spawn(async move {
+                    while let Some(answer) = answers.recv().await {
+                        // A question given up meanwhile is answered no more.
+                        if let Some(asker) = waiting.lock().get(&answer.request_id) {
+                            let _ = asker.send(answer.anyone);
+                        }
+                    }
+                });
+                Ok::<(), ou_cache::CacheError>(())
+            })
+            .await
+            .is_ok()
+    }
+
+    /// Asks every server who among its pages could read `model_ids` of `model_name` in
+    /// `tenant_id` now, before a write of `event_type` (Node's `snapshotReadAccess`): the
+    /// question's id when someone could, with how the decision ended. Waits for every server
+    /// the question reached, or [`BEFORE_WRITE_DECISION_TIMEOUT`]: a server that does not answer
+    /// in time is gone without a word, and the answers that came count.
+    async fn ask_servers(
+        &self,
+        (tenant_id, model_name): (&str, &str),
+        event_type: ModelEventType,
+        model_ids: Vec<String>,
+    ) -> (BeforeWriteOutcome, Option<String>) {
+        if !self.hear_answers().await {
+            return (BeforeWriteOutcome::Failed, None);
+        }
+        let request_id = Uuid::new_v4().to_string();
+        let (asker, mut answers) = mpsc::unbounded_channel();
+        self.waiting.lock().insert(request_id.clone(), asker);
+        let question = ClusterMessage::ReadersBefore {
+            origin: self.bus.node_id().to_string(),
+            request_id: request_id.clone(),
+            tenant_id: tenant_id.to_string(),
+            model_name: model_name.to_string(),
+            event_type,
+            model_ids,
+        };
+        let decided = match self.bus.publish_cluster_counted(&question).await {
+            Err(_) => (BeforeWriteOutcome::Failed, None),
+            Ok(servers) => {
+                let deadline = tokio::time::Instant::now() + BEFORE_WRITE_DECISION_TIMEOUT;
+                let mut answered: u64 = 0;
+                let mut anyone = false;
+                // A backend that cannot say how many servers it reached is waited on until
+                // the deadline.
+                while servers.is_none_or(|servers| answered < servers) {
+                    match tokio::time::timeout_at(deadline, answers.recv()).await {
+                        Ok(Some(could_read)) => {
+                            answered += 1;
+                            anyone |= could_read;
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+                let everyone_answered = servers.is_some_and(|servers| answered >= servers);
+                let outcome = if anyone {
+                    BeforeWriteOutcome::SomeoneCouldRead
+                } else if everyone_answered {
+                    BeforeWriteOutcome::NobodyCouldRead
+                } else {
+                    BeforeWriteOutcome::TimedOut
+                };
+                (outcome, anyone.then(|| request_id.clone()))
+            }
+        };
+        self.waiting.lock().remove(&request_id);
+        decided
+    }
+
+    /// Who could read the records of `ids_by_tenant` before a write of `event_type` to
+    /// `table`, every project at once, each decision recorded (`recordBeforeWriteDecision`).
+    async fn decide(
+        &self,
+        table: &PgTableDescriptor,
+        event_type: ModelEventType,
+        ids_by_tenant: Vec<(String, Vec<String>)>,
+    ) -> Option<RealtimeWriteDecision> {
+        let asked = ids_by_tenant
+            .into_iter()
+            .map(|(tenant_id, ids)| async move {
+                let started = Instant::now();
+                let (outcome, request_id) = self
+                    .ask_servers((&tenant_id, table.table_name), event_type, ids)
+                    .await;
+                record_before_write_decision(
+                    table.table_name,
+                    event_type.as_str(),
+                    outcome,
+                    started.elapsed(),
+                );
+                request_id.map(|request_id| (tenant_id, request_id))
+            });
+        let by_tenant: HashMap<String, String> = futures::future::join_all(asked)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        (!by_tenant.is_empty())
+            .then(|| Arc::new(ReadersBeforeWrite { by_tenant }) as RealtimeWriteDecision)
+    }
+
+    /// The question `decision` asked of `event`'s project, if someone could read its records.
+    fn question_of(
+        event: &RealtimeEvent,
+        decision: Option<&RealtimeWriteDecision>,
+    ) -> Option<String> {
+        let tenant_id = event.tenant_id.as_deref()?.trim().to_ascii_lowercase();
+        decision?
+            .downcast_ref::<ReadersBeforeWrite>()?
+            .by_tenant
+            .get(&tenant_id)
+            .cloned()
+    }
+
+    /// Tells `event`, with the question asked before its write, if any.
+    fn tell(&self, event: RealtimeEvent, readers_before: Option<String>) {
+        let Some(mut key) = Self::key_of(&event) else {
+            return;
+        };
+        key.readers_before = readers_before;
+        // More than are let wait: dropped, as Node drops them.
+        if !self.batcher.enqueue(key.clone(), event.record_id) {
+            return;
+        }
+        if self.flushing.lock().insert(key.clone()) {
+            tokio::spawn(Self::flush(
+                self.bus.clone(),
+                self.batcher.clone(),
+                self.flushing.clone(),
+                key,
+            ));
         }
     }
 
@@ -145,6 +332,7 @@ impl RealtimeModelEventEmitter {
                 tenant_id,
                 model_name: event.table_name.clone(),
                 event_type,
+                readers_before: None,
             }
         })
     }
@@ -176,6 +364,7 @@ impl RealtimeModelEventEmitter {
                 model_name: key.model_name.clone(),
                 event_type: key.event_type,
                 model_ids: batch,
+                readers_before: key.readers_before.clone(),
             };
             // A delivery the bus cannot take is lost, as Node's is: pages read again when
             // they next load.
@@ -187,20 +376,91 @@ impl RealtimeModelEventEmitter {
 #[async_trait]
 impl RealtimeEventEmitter for RealtimeModelEventEmitter {
     async fn emit_realtime(&self, event: RealtimeEvent) {
-        let Some(key) = Self::key_of(&event) else {
-            return;
-        };
-        // More than are let wait: dropped, as Node drops them.
-        if !self.batcher.enqueue(key.clone(), event.record_id) {
-            return;
+        self.tell(event, None);
+    }
+
+    /// Node's `getRealtimeAccessBeforeDelete`: every delete that tells its pages asks, as no
+    /// read finds a deleted record.
+    async fn decide_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        rows: &[PgRow],
+        props: &InteractionProps,
+    ) -> Option<RealtimeWriteDecision> {
+        if !sends_realtime_event(table.table_name, ModelEventType::Delete) {
+            return None;
         }
-        if self.flushing.lock().insert(key.clone()) {
-            tokio::spawn(Self::flush(
-                self.bus.clone(),
-                self.batcher.clone(),
-                self.flushing.clone(),
-                key,
-            ));
+        // Each row's project: the caller's, or the one the row names.
+        let mut ids_by_tenant: Vec<(String, Vec<String>)> = Vec::new();
+        for row in rows {
+            let tenant_id = props.normalized_tenant_id().or_else(|| {
+                table
+                    .tenant_column
+                    .and_then(|column| row.get(column))
+                    .and_then(Value::as_str)
+                    .map(|tenant| tenant.trim().to_ascii_lowercase())
+            });
+            let (Some(tenant_id), Some(id)) = (tenant_id, row.get("_id").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            match ids_by_tenant
+                .iter_mut()
+                .find(|(known, _)| *known == tenant_id)
+            {
+                Some((_, ids)) => ids.push(id.to_string()),
+                None => ids_by_tenant.push((tenant_id, vec![id.to_string()])),
+            }
         }
+        self.decide(table, ModelEventType::Delete, ids_by_tenant)
+            .await
+    }
+
+    async fn emit_realtime_delete(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        let readers_before = Self::question_of(&event, decision.as_ref());
+        self.tell(event, readers_before);
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: an update that tells its pages asks when it
+    /// writes a column some read of the table may be narrowed by; one that does not asks
+    /// nobody, and is counted (`recordBeforeWriteDecisionsSkipped`).
+    async fn decide_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        written: &[String],
+    ) -> Option<RealtimeWriteDecision> {
+        if ids_by_tenant.is_empty()
+            || !sends_realtime_event(table.table_name, ModelEventType::Update)
+        {
+            return None;
+        }
+        if !write_may_change_anyones_read(table, written) {
+            count_before_write_decisions_skipped(
+                table.table_name,
+                ModelEventType::Update.as_str(),
+                u64::try_from(ids_by_tenant.len()).unwrap_or(u64::MAX),
+            );
+            return None;
+        }
+        let ids_by_tenant = ids_by_tenant
+            .iter()
+            .map(|(tenant_id, ids)| (tenant_id.trim().to_ascii_lowercase(), ids.clone()))
+            .collect();
+        self.decide(table, ModelEventType::Update, ids_by_tenant)
+            .await
+    }
+
+    async fn emit_realtime_update(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        let readers_before = Self::question_of(&event, decision.as_ref());
+        self.tell(event, readers_before);
     }
 }

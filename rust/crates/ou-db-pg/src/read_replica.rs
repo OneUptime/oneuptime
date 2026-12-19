@@ -597,6 +597,26 @@ impl RealtimeEventEmitter for MarkingRealtimeEmitter {
         self.mark(&event).await;
         self.inner.emit_realtime_delete(event, decision).await;
     }
+
+    async fn decide_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        written: &[String],
+    ) -> Option<RealtimeDeleteDecision> {
+        self.inner
+            .decide_before_update(table, ids_by_tenant, written)
+            .await
+    }
+
+    async fn emit_realtime_update(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeDeleteDecision>,
+    ) {
+        self.mark(&event).await;
+        self.inner.emit_realtime_update(event, decision).await;
+    }
 }
 
 /// The read replica's pool, and which reads it serves: only those of a

@@ -38,6 +38,7 @@ pub mod query;
 pub mod rbac;
 pub mod read_audience;
 pub mod read_audience_reader;
+pub mod read_narrowing;
 pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
@@ -153,9 +154,9 @@ pub use service::{
     ModelEventEmitters, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo,
     PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
     PubSubRealtimeEmitter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
-    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
-    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
+    RealtimeWriteDecision, RecordingAuditEmitter, RecordingRealtimeEmitter,
+    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
