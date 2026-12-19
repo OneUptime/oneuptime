@@ -1130,7 +1130,9 @@ fn posture_xo(pools: serde_json::Value, privileges: serde_json::Value) -> FakeXo
             return ok(pools.clone());
         }
         if request.path == format!("/rest/v0/hosts/{HOST}") {
-            return ok(json!({"productBrand": "XCP-ng", "version": "8.3.0", "name_label": "xcp-01"}));
+            return ok(
+                json!({"productBrand": "XCP-ng", "version": "8.3.0", "name_label": "xcp-01"}),
+            );
         }
         ok(json!([]))
     })
@@ -1212,7 +1214,12 @@ async fn the_posture_says_why_the_agent_cannot_use_xen_orchestra_or_its_write_to
     let ca = ca_file()?;
     // Not set up: why, and nothing else.
     let unset = EnvSource::from_pairs([(XO_READ_TOKEN_ENV, READ_TOKEN)]);
-    let probe = probe_posture_with(&config_of(&unset), &unset, &fake_xo(|_| ok(json!([]))).runtime).await;
+    let probe = probe_posture_with(
+        &config_of(&unset),
+        &unset,
+        &fake_xo(|_| ok(json!([]))).runtime,
+    )
+    .await;
     assert!(!probe.reachable);
     assert_eq!(
         probe.reach_error,
@@ -1236,8 +1243,12 @@ async fn the_posture_says_why_the_agent_cannot_use_xen_orchestra_or_its_write_to
     });
     let probe = probe_posture_with(&config_of(&env), &env, &admin.runtime).await;
     assert!(!probe.reachable);
-    assert!(probe.reach_error.as_deref().is_some_and(|said| said
-        .starts_with("ONEUPTIME_AI_XO_READ_TOKEN belongs to a Xen Orchestra administrator (admin)")));
+    assert!(probe
+        .reach_error
+        .as_deref()
+        .is_some_and(|said| said.starts_with(
+            "ONEUPTIME_AI_XO_READ_TOKEN belongs to a Xen Orchestra administrator (admin)"
+        )));
     let details = details_of(&probe);
     assert_eq!(details.get("readTokenReadOnly"), Some(&json!(false)));
     assert_eq!(details.get("readTokenUser"), Some(&json!("admin")));
@@ -1250,17 +1261,25 @@ async fn the_posture_says_why_the_agent_cannot_use_xen_orchestra_or_its_write_to
     let details = details_of(&probe);
     assert_eq!(
         details.get("writeTokenRole"),
-        Some(&json!("read only, so Xen Orchestra refuses every change made with it"))
+        Some(&json!(
+            "read only, so Xen Orchestra refuses every change made with it"
+        ))
     );
     assert_eq!(details.get("writeCredentialWorks"), Some(&json!(false)));
     assert_eq!(details.get("writeCredentialProblem"), Some(&json!("ONEUPTIME_AI_XO_WRITE_TOKEN belongs to a user (oneuptime-writer) whose roles allow no change, so Xen Orchestra refuses every fix made with it. Give that user a role with the privileges fixes use (the XCP-ng Agent's README lists them), or set ONEUPTIME_AI_XO_WRITE_TOKEN to a token of a user who has one.")));
     // The read token in the write token's place.
-    let env = env_for("posture-one-token", &ca, &[(XO_WRITE_TOKEN_ENV, READ_TOKEN)]);
+    let env = env_for(
+        "posture-one-token",
+        &ca,
+        &[(XO_WRITE_TOKEN_ENV, READ_TOKEN)],
+    );
     let xo = posture_xo(json!([{"uuid": POOL}]), json!([]));
     let probe = probe_posture_with(&config_of(&env), &env, &xo.runtime).await;
     assert_eq!(
         details_of(&probe).get("writeTokenRole"),
-        Some(&json!("the read token, so Xen Orchestra refuses every change made with it"))
+        Some(&json!(
+            "the read token, so Xen Orchestra refuses every change made with it"
+        ))
     );
     assert!(!details_of(&probe).contains_key("writeCredentialWorks"));
     Ok(())

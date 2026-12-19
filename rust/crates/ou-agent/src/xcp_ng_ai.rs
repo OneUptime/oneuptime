@@ -39,6 +39,7 @@ mod transport_tests;
 
 use crate::cloud_ai::run::{system_now_ms, tokio_sleep, CloudSleep};
 use crate::cloud_ai::USER_AGENT_PREFIX;
+use crate::posture::RawProbe;
 use crate::resource_ai::{
     redact_output, refusal_prefix, GuardedCommand, ResourceAiConfig,
     ResourceCommandExecutionResult, XO_READ_TOKEN_ENV, XO_WRITE_TOKEN_ENV,
@@ -54,7 +55,6 @@ use ou_resource_policy::xcp_ng::{
     XenOrchestraPoolScope, XenOrchestraStateCheck, XenOrchestraStateValue, XO_CLI_PROGRAM,
     XO_REST_API_BASE_PATH,
 };
-use crate::posture::RawProbe;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -912,10 +912,7 @@ pub async fn probe_posture_with(
     {
         Ok(pools) => pools,
         Err(err) => {
-            return unreachable(
-                &describe_side_transport_failure(&connection, &err),
-                details,
-            )
+            return unreachable(&describe_side_transport_failure(&connection, &err), details)
         }
     };
     let entries: Vec<XoJson> = match (&pools.json, pools.response.status_code) {
@@ -937,7 +934,11 @@ pub async fn probe_posture_with(
     READ_TOKEN_CHECKS
         .lock()
         .insert(read_token_key(&connection), check.clone());
-    if let Some(user) = check.role.as_ref().and_then(|role| role.user_name.as_deref()) {
+    if let Some(user) = check
+        .role
+        .as_ref()
+        .and_then(|role| role.user_name.as_deref())
+    {
         details.push(detail("readTokenUser", user));
     }
     details.push(detail("readTokenReadOnly", check.problem.is_none()));
@@ -976,7 +977,8 @@ pub async fn probe_posture_with(
                     .as_ref()
                     .filter(|json| host.response.status_code == 200 && json.is_object())
                 {
-                    if let Some(version) = json.str_of("version").filter(|version| !version.is_empty())
+                    if let Some(version) =
+                        json.str_of("version").filter(|version| !version.is_empty())
                     {
                         let brand = json
                             .str_of("productBrand")

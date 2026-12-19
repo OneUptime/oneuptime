@@ -184,7 +184,10 @@ pub async fn probe_posture_with(
     let mut details: Vec<(String, Value)> = vec![
         detail("cloudProvider", provider.key()),
         detail("cloudAccountId", text_or_null(&account)),
-        detail("enabledOperations", join_within(&settings.enabled_operations)),
+        detail(
+            "enabledOperations",
+            join_within(&settings.enabled_operations),
+        ),
         detail(
             "requiredTag",
             settings
@@ -309,7 +312,10 @@ async fn probe_aws(
             (Some(identity.arn), outcome)
         }
     };
-    details.push(detail("awsPrincipalArn", option_or_null(principal.as_deref())));
+    details.push(detail(
+        "awsPrincipalArn",
+        option_or_null(principal.as_deref()),
+    ));
     details.push(detail("awsRegion", option_or_null(region.as_deref())));
     outcome
 }
@@ -453,8 +459,14 @@ async fn probe_azure(
             ),
         }
     };
-    details.push(detail("azureSubscriptionName", option_or_null(name.as_deref())));
-    details.push(detail("azureSubscriptionState", option_or_null(state.as_deref())));
+    details.push(detail(
+        "azureSubscriptionName",
+        option_or_null(name.as_deref()),
+    ));
+    details.push(detail(
+        "azureSubscriptionState",
+        option_or_null(state.as_deref()),
+    ));
     details.push(detail("azureIdentity", describe_identity(env)));
     details.push(detail("azureHost", option_or_null(azure_host(env))));
     // The Activity Log's caller of the agent's changes.
@@ -471,9 +483,12 @@ async fn probe_azure(
     // changes. The look never asks for one itself.
     if let Some(identity) = &settings.azure_write_identity {
         details.push(detail("azureWriteIdentity", identity.resource_id.as_str()));
-        let principal = write_principal_seen(identity)
-            .or_else(|| settings.azure_write_principal_id.clone());
-        details.push(detail("azureWritePrincipalId", option_or_null(principal.as_deref())));
+        let principal =
+            write_principal_seen(identity).or_else(|| settings.azure_write_principal_id.clone());
+        details.push(detail(
+            "azureWritePrincipalId",
+            option_or_null(principal.as_deref()),
+        ));
     }
     outcome
 }
@@ -577,8 +592,14 @@ async fn probe_gcp(
             (true, None)
         }
     };
-    details.push(detail("gcpProjectNumber", option_or_null(number.as_deref())));
-    details.push(detail("gcpServiceAccount", option_or_null(email.as_deref())));
+    details.push(detail(
+        "gcpProjectNumber",
+        option_or_null(number.as_deref()),
+    ));
+    details.push(detail(
+        "gcpServiceAccount",
+        option_or_null(email.as_deref()),
+    ));
     // The account its changes run as (the change attribution marks them).
     if let Some(account) = &settings.gcp_write_service_account {
         details.push(detail("gcpWriteServiceAccount", account.as_str()));

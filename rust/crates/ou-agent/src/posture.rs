@@ -143,8 +143,9 @@ pub async fn probe_within(
 pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
     match resource_type {
         Some(AiResourceType::DatabaseServer | AiResourceType::XcpNgPool) => true,
-        Some(resource_type) => ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type)
-            .is_some(),
+        Some(resource_type) => {
+            ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some()
+        }
         None => false,
     }
 }

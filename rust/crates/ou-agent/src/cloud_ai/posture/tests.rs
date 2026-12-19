@@ -27,10 +27,7 @@ impl FakeCloud {
     }
 
     fn urls(&self) -> Vec<String> {
-        self.sent()
-            .into_iter()
-            .map(|request| request.url)
-            .collect()
+        self.sent().into_iter().map(|request| request.url).collect()
     }
 }
 
@@ -135,7 +132,11 @@ fn fake_aws(task: serde_json::Value) -> FakeCloud {
 #[tokio::test]
 async fn an_aws_agents_look_asks_sts_who_it_is_and_finds_its_own_ecs_service_which_it_then_never_changes(
 ) -> TestResult {
-    let env = aws_env("posture-aws-own-service", &[]);
+    // Changes allowed, so what is refused is refused for its target alone.
+    let env = aws_env(
+        "posture-aws-own-service",
+        &[("ONEUPTIME_AI_ALLOW_WRITES", "true")],
+    );
     let cfg = config(AiResourceType::AwsAccount, "123456789012", &env);
     let cloud = fake_aws(json!({
         "Cluster": "arn:aws:ecs:eu-west-1:123456789012:cluster/agents",
@@ -263,7 +264,7 @@ async fn an_aws_agent_whose_credentials_are_of_another_account_says_it_can_chang
     )
     .await;
     assert!(!probe.reachable);
-    let said = probe.reach_error.unwrap_or_default();
+    let said = probe.reach_error.clone().unwrap_or_default();
     assert!(
         said.starts_with(&format!(
             "The AWS Cloud AI agent could not ask AWS who it is (STS GetCallerIdentity with {}): ",
@@ -271,7 +272,10 @@ async fn an_aws_agent_whose_credentials_are_of_another_account_says_it_can_chang
         )),
         "{said}"
     );
-    assert_eq!(details_of(&probe).get("awsPrincipalArn"), Some(&Value::Null));
+    assert_eq!(
+        details_of(&probe).get("awsPrincipalArn"),
+        Some(&Value::Null)
+    );
     Ok(())
 }
 
@@ -293,7 +297,7 @@ async fn an_azure_agents_look_reads_its_subscription_and_names_both_of_its_ident
             "ONEUPTIME_AI_AZURE_WRITE_PRINCIPAL_ID",
             "33333333-3333-3333-3333-333333333333",
         ),
-        ("AZURE_CLIENT_ID", "client-posture-azure"),
+        ("AZURE_CLIENT_ID", "0b0b0b0b-a201-4000-8000-00000000a201"),
         ("CONTAINER_APP_NAME", "ouai"),
     ]);
     let (own, write) = (
@@ -328,11 +332,17 @@ async fn an_azure_agents_look_reads_its_subscription_and_names_both_of_its_ident
         Some("Azure Resource Manager")
     );
     let details = details_of(&probe);
-    assert_eq!(details.get("azureSubscriptionName"), Some(&json!("Production")));
-    assert_eq!(details.get("azureSubscriptionState"), Some(&json!("Enabled")));
+    assert_eq!(
+        details.get("azureSubscriptionName"),
+        Some(&json!("Production"))
+    );
+    assert_eq!(
+        details.get("azureSubscriptionState"),
+        Some(&json!("Enabled"))
+    );
     assert_eq!(
         details.get("azureIdentity"),
-        Some(&json!("the managed identity of the machine it runs on (IMDS), user-assigned (client id client-posture-azure, AZURE_CLIENT_ID)"))
+        Some(&json!("the managed identity of the machine it runs on (IMDS), user-assigned (client id 0b0b0b0b-a201-4000-8000-00000000a201, AZURE_CLIENT_ID)"))
     );
     assert_eq!(details.get("azureHost"), Some(&json!("container-apps")));
     assert_eq!(
@@ -370,7 +380,10 @@ async fn an_azure_agents_look_reads_its_subscription_and_names_both_of_its_ident
     .await;
     assert!(!unknown.reachable);
     assert_eq!(unknown.reach_error.as_deref(), Some("The Azure Cloud AI agent does not know which subscription it serves: set AZURE_SUBSCRIPTION_ID."));
-    assert_eq!(details_of(&unknown).get("cloudAccountId"), Some(&Value::Null));
+    assert_eq!(
+        details_of(&unknown).get("cloudAccountId"),
+        Some(&Value::Null)
+    );
     Ok(())
 }
 
@@ -417,10 +430,15 @@ async fn a_google_cloud_agents_look_reads_the_metadata_server_and_finds_its_own_
     assert!(probe.reachable, "{probe:?}");
     assert_eq!(probe.tool_version.as_deref(), Some("Google Cloud"));
     let details = details_of(&probe);
-    assert_eq!(details.get("gcpProjectNumber"), Some(&json!("123456789012")));
+    assert_eq!(
+        details.get("gcpProjectNumber"),
+        Some(&json!("123456789012"))
+    );
     assert_eq!(
         details.get("gcpServiceAccount"),
-        Some(&json!("oneuptime-ai-agent@prod-project.iam.gserviceaccount.com"))
+        Some(&json!(
+            "oneuptime-ai-agent@prod-project.iam.gserviceaccount.com"
+        ))
     );
     assert_eq!(
         details.get("gcpWriteServiceAccount"),
@@ -433,7 +451,10 @@ async fn a_google_cloud_agents_look_reads_the_metadata_server_and_finds_its_own_
     let problem = parse_cloud_agent_settings(&env, CloudProvider::Gcp)
         .required_tag_problem
         .unwrap_or_default();
-    assert!(problem.contains("ONEUPTIME_AI_CLOUD_REQUIRED_TAG"), "{problem}");
+    assert!(
+        problem.contains("ONEUPTIME_AI_CLOUD_REQUIRED_TAG"),
+        "{problem}"
+    );
     assert_eq!(
         details.get("settingsProblem"),
         Some(&json!(ou_resource_policy::core::utf16_prefix(
@@ -467,7 +488,10 @@ async fn a_google_cloud_agents_look_reads_the_metadata_server_and_finds_its_own_
     assert!(!probe.reachable);
     assert_eq!(probe.reach_error.as_deref(), Some("The Google Cloud AI agent could not read its identity from the metadata server: the metadata server answered instance/service-accounts/default/email with HTTP 404: the agent has no service account attached"));
     let details = details_of(&probe);
-    assert_eq!(details.get("gcpProjectNumber"), Some(&json!("123456789012")));
+    assert_eq!(
+        details.get("gcpProjectNumber"),
+        Some(&json!("123456789012"))
+    );
     assert_eq!(details.get("gcpServiceAccount"), Some(&Value::Null));
     // No settings problem is said while the cloud does not answer.
     assert_eq!(details.get("settingsProblem"), None);
@@ -476,7 +500,9 @@ async fn a_google_cloud_agents_look_reads_the_metadata_server_and_finds_its_own_
 
 #[test]
 fn the_posture_names_operations_within_its_limit_and_cloud_run_services_as_cloud_run_does() {
-    let long: Vec<String> = (0..40).map(|index| format!("operation-{index:02}")).collect();
+    let long: Vec<String> = (0..40)
+        .map(|index| format!("operation-{index:02}"))
+        .collect();
     let names: Vec<&str> = long.iter().map(String::as_str).collect();
     let joined = join_within(&names);
     assert!(joined.len() <= MAX_POSTURE_STRING_LENGTH);
