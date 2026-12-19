@@ -1343,16 +1343,25 @@ async fn seed_destinations(pool: &PgPool, project: Uuid) -> TestResult<(Uuid, Uu
     .bind(project)
     .execute(pool)
     .await?;
-    let cloud = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'AWS prod', 'aws', '{}', NOW(), NOW())"#,
-    )
-    .bind(cloud)
-    .bind(project)
-    .execute(pool)
-    .await?;
-    for (connection, name) in [(cloud, "prod-alb"), (Uuid::new_v4(), "gone")] {
+    // A web ACL's row keeps its connection (the foreign key deletes it with a deleted connection),
+    // so a connection that is gone is one deleted softly: reads leave it out, as Node's did.
+    let (cloud, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    for (connection, name, deleted_at) in [
+        (cloud, "AWS prod", None),
+        (gone, "AWS old", Some(Utc::now())),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "createdAt", "updatedAt", "deletedAt")
+               VALUES ($1, 1, $2, $3, 'aws', '{}', NOW(), NOW(), $4)"#,
+        )
+        .bind(connection)
+        .bind(project)
+        .bind(name)
+        .bind(deleted_at)
+        .execute(pool)
+        .await?;
+    }
+    for (connection, name) in [(cloud, "prod-alb"), (gone, "gone")] {
         sqlx::query(
             r#"INSERT INTO "SecurityBlockCloudWaf" ("_id", "version", "projectId", "cloudConnectionId",
                    "cloudProvider", "wafId", "name", "createdAt", "updatedAt")
