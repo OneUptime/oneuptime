@@ -70250,10 +70250,10 @@
   "Sent Once Key": "کلید ارسال یک‌باره",
   "Sent To": "ارسال‌شده به",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است.",
-  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "این سرور تاکنون Claude Enterprise را می‌خواند؛ از Microsoft 365 Copilot هنوز هیچ گفتگویی نمی‌رسد.",
-  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "این سرور تاکنون حساب‌های OpenAI، Anthropic، Azure OpenAI، Google Vertex AI و Amazon Bedrock را می‌خواند؛ از حساب‌های دیگر هنوز هیچ مصرف یا هزینه‌ای نمی‌رسد.",
+  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "هر ۱۵ دقیقه خوانده می‌شود. هر پاسخ به‌صورت یک فراخوانی هوش مصنوعیِ فرد پرسشگر در گفتگوها می‌رسد.",
+  "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "هر ۱۵ دقیقه خوانده می‌شود، Cursor هر ساعت. مصرف و هزینه در مصرف، زیر حساب‌های ارائه‌دهنده می‌رسند و یک بودجه می‌تواند آن‌ها را بشمارد.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید.",
   "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy, not yet for other regressions or problems.": "فعلاً این سرور فقط به دنبال استثناهای تازه و رو به افزایش، جهش‌های لاگ خطا، کندی‌ها، انحراف‌ها و پسرفت‌های پس از استقرار می‌گردد و هنوز به دنبال پسرفت‌های دیگر یا مشکلات دیگر نمی‌گردد.",
   "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده",
-  "What each account used and what it cost, by day, model, project, key and person.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص."
+  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص. یک کلید و یک کلیک، بدون کد. مصرف در مصرف، زیر حساب‌های ارائه‌دهنده می‌رسد."
 }

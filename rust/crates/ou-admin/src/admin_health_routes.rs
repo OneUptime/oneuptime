@@ -1385,13 +1385,14 @@ async fn read_within<T, E: std::fmt::Display>(
     }
 }
 
-/// The page around what the Network check found (`readNetworkPage`): HOST's
+/// The page around what the Network check found (`readNetworkPage`): the
+/// address check this request ran (`address`), else the last one, HOST's
 /// certificate, the visitor addresses and the custom domains, each within its
-/// time; none runs a check. The address check is not kept by this release
-/// (#14868 lists it), so Your address reads as not checked.
+/// time; none runs a check.
 async fn read_network_page(
     state: &AdminState,
     network: Option<crate::network_check::NetworkCheckResult>,
+    address: Option<crate::address_check::AddressCheckResult>,
 ) -> crate::network_page::NetworkPageAnswer {
     use crate::network_page::{
         build, read_custom_domain_certificate_counts, read_custom_domain_counts, NetworkPageFacts,
@@ -1403,7 +1404,18 @@ async fn read_network_page(
     let pool = state.postgres_pool();
     let cache = state.cache_backend().map(|cache| cache.as_ref());
     let unread = || async { Err::<(), String>("PostgreSQL is not attached".to_string()) };
-    let (served, visitors, counts, certificates, issues) = tokio::join!(
+    let (address, served, visitors, counts, certificates, issues) = tokio::join!(
+        async {
+            match address {
+                Some(ran) => Some(ran),
+                None => read_within(
+                    async { Ok::<_, String>(state.address_check_store().read(now).await) },
+                    "the last address check",
+                )
+                .await
+                .flatten(),
+            }
+        },
         read_within(
             async {
                 Ok::<_, String>(
@@ -1483,7 +1495,7 @@ async fn read_network_page(
         NetworkPageFacts {
             install_kind: Some(settings.install_kind),
             public_address,
-            address: None,
+            address,
             served_certificate: served.flatten(),
             visitors: Some(visitors),
             custom_domain_counts: counts,
@@ -1496,12 +1508,14 @@ async fn read_network_page(
 }
 
 /// `{ result, page }`: what the Network check found, or null when none ran in
-/// the last day, and Network & domains built around it (`answerNetworkCheck`).
+/// the last day, and Network & domains built around it - with the address
+/// check this request ran, else the last one (`answerNetworkCheck`).
 async fn network_answer(
     state: &AdminState,
     result: Option<crate::network_check::NetworkCheckResult>,
+    address: Option<crate::address_check::AddressCheckResult>,
 ) -> Value {
-    let page = read_network_page(state, result.clone()).await;
+    let page = read_network_page(state, result.clone(), address).await;
     json!({
         "result": result,
         "page": page,
@@ -1513,16 +1527,39 @@ async fn network_answer(
 /// bundle only read.
 pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
     let result = state.network_check_store().read(Utc::now()).await;
-    json_ok(network_answer(&state, result).await)
+    json_ok(network_answer(&state, result, None).await)
+}
+
+/// An address check now, kept for a day; one under way in this process is
+/// joined (`runAddressCheck`). `None` when this process cannot make one.
+async fn run_address_check(state: &AdminState) -> Option<crate::address_check::AddressCheckResult> {
+    let options = Arc::clone(state.address_check_options()?);
+    Some(
+        state
+            .address_check_store()
+            .run(async move { crate::address_check::run(&options).await })
+            .await,
+    )
+}
+
+/// Whether a POST asks for the address check too: Network & domains' Run again
+/// (`asksForAddressCheck`).
+fn asks_for_address_check(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|body| body.get("address").and_then(Value::as_bool))
+        == Some(true)
 }
 
 /// `POST /api/admin/health/network`: a Network check now, of the hosts this
-/// server's settings use, kept for a day (`runNetworkCheck`). A body asking for
-/// the address check too (`{ address: true }`) is answered with none: this
-/// release does not run it yet (#14868).
+/// server's settings use, kept for a day (`runNetworkCheck`); with a body that
+/// asks for it (`{ address: true }`), the address check beside it. One that
+/// cannot run leaves the page reading the last one, so the Network check's
+/// answer still comes.
 pub(crate) async fn handle_post_network(
     State(state): State<AdminState>,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     let Some(source) = state.network_settings() else {
         return server_error(
@@ -1542,11 +1579,22 @@ pub(crate) async fn handle_post_network(
     };
     let targets = crate::network_targets::build(&settings);
     let options = Arc::clone(state.network_check_options());
-    let result = state
-        .network_check_store()
-        .run(async move { crate::network_check::run(targets, &options).await })
-        .await;
-    json_ok(network_answer(&state, Some(result)).await)
+    let (result, address) = tokio::join!(
+        state
+            .network_check_store()
+            .run(async move { crate::network_check::run(targets, &options).await }),
+        async {
+            if !asks_for_address_check(&body) {
+                return None;
+            }
+            let ran = run_address_check(&state).await;
+            if ran.is_none() {
+                tracing::error!("Network & domains could not run the address check: this process cannot make it.");
+            }
+            ran
+        }
+    );
+    json_ok(network_answer(&state, Some(result), address).await)
 }
 
 // ---------------------------------------------------------------------------
@@ -2218,38 +2266,37 @@ pub(crate) async fn handle_post_host_checks(
     }))
 }
 
+/// `{ result, findings }`: what the address check found, and what it found
+/// wrong, as OneUptime Health words it (`getAddressCheckAnswer`).
+fn address_check_answer(
+    state: &AdminState,
+    result: Option<&crate::address_check::AddressCheckResult>,
+) -> Value {
+    let findings = crate::address_check_findings::address_check_findings(
+        result,
+        state.health_settings().install_kind,
+    );
+    json!({
+        "result": result,
+        "findings": findings,
+    })
+}
+
+/// `POST /api/admin/health/address-check`, with the cluster key: `npm run
+/// doctor` and diagnose.sh ask the server to open `HTTP_PROTOCOL://HOST` as a
+/// visitor does - through the proxy, the load balancer or the CDN in front of
+/// it - and to say what did not get through, kept for a day. The answer
+/// carries what the check found, and its findings with the fix of the proxy it
+/// named: each caller prints them as they are, so all say the same thing in
+/// the same words (`answerAddressCheck`).
 pub(crate) async fn handle_post_address_check(
     State(state): State<AdminState>,
     headers: HeaderMap,
 ) -> Response {
-    let observed_host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let observed_proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let configured_host = state.ingress.host.to_string();
-    let hosts_match = observed_host
-        .as_deref()
-        .is_some_and(|h| h.eq_ignore_ascii_case(&configured_host));
-
-    json_ok(json!({
-        "result": {
-            "checkedAt": Utc::now().to_rfc3339(),
-            "configuredHost": configured_host,
-            "observedHost": observed_host,
-            "observedProto": observed_proto,
-            "hostsMatch": hosts_match,
-        },
-        "findings": [],
-    }))
+    let Some(result) = run_address_check(&state).await else {
+        return server_error(&headers, "The address check cannot run in this process.");
+    };
+    json_ok(address_check_answer(&state, Some(&result)))
 }
 
 // ---------------------------------------------------------------------------

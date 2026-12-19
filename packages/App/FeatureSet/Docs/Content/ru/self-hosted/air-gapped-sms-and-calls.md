@@ -40,7 +40,7 @@ flowchart TB
 
 ## Встроенный SMPP v3.4
 
-Подключайтесь напрямую к внутреннему корпоративному SMSC, частному ядру LTE/5G или операторскому MPLS-подключению с помощью встроенного в OneUptime клиента-трансивера SMPP v3.4 на чистом Node.js:
+Подключайтесь напрямую к внутреннему корпоративному SMSC, частному ядру LTE/5G или операторскому MPLS-подключению с помощью встроенного в OneUptime клиента-трансивера SMPP v3.4:
 
 - Поддерживает TCP (порт по умолчанию `2775`) и TLS (порт по умолчанию `2776`) с проверкой по пользовательскому внутреннему сертификату ЦС в формате PEM.
 - Автоматически согласует кодировки GSM-7 и UCS-2 Unicode и разбивает длинные оповещения на составные сегменты с UDH-склейкой.
@@ -57,7 +57,7 @@ flowchart TB
 
 ## Локальный SIP Voice Gateway
 
-Отдельный **SIP Voice Gateway** (`packages/SipVoiceGateway`) превращает любую локальную SIP-АТС (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) в полностью интерактивного голосового провайдера OneUptime без облачного TTS и обращений к CPaaS:
+Отдельный **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) превращает любую локальную SIP-АТС (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) в полностью интерактивного голосового провайдера OneUptime без облачного TTS и обращений к CPaaS:
 
 - **Сигнализация:** RFC 3261 SIP по UDP, TCP или TLS с дайджест-аутентификацией RFC 2617 MD5 и RFC 7616 SHA-256.
 - **Медиапоток:** потоковая передача RTP по RFC 3550 с кодеками 8 кГц G.711 PCMU (`PT 0`) и PCMA (`PT 8`).

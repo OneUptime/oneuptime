@@ -1,0 +1,107 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch image for OneUptime's SIP Voice Gateway (`oneuptime-sip-voice-gateway`,
+# rust/crates/ou-sip-gateway): on-call phone calls over your own SIP PBX, with
+# offline speech. docker-compose.yml runs it under the sip-voice-gateway profile,
+# and the Helm chart with sipVoiceGateway.enabled. It ships no Node.js.
+#
+# Three stages: the builder compiles the gateway, and piper-fetcher downloads and
+# verifies the pinned Piper binary; neither ships. The image holds the gateway's
+# binary, Piper's files and Debian's eSpeak-NG, so it speaks with no download at
+# run time.
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY rust/ ./rust/
+WORKDIR /src/rust
+RUN cargo build --release --bin oneuptime-sip-voice-gateway
+
+# The pinned multi-arch Piper ONNX neural speech binary, fetched and verified at
+# build time, so the image is ready offline with no download and no curl.
+FROM ${DEBIAN_IMAGE} AS piper-fetcher
+
+ARG TARGETARCH
+ARG PIPER_VERSION=2023.11.14-2
+ARG PIPER_SHA256_AMD64=a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992
+ARG PIPER_SHA256_ARM64=fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb
+
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends ca-certificates curl tar \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "${TARGETARCH:-amd64}" in \
+        amd64) PIPER_ARCH="x86_64"; PIPER_SHA256="${PIPER_SHA256_AMD64}" ;; \
+        arm64) PIPER_ARCH="aarch64"; PIPER_SHA256="${PIPER_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/piper.tar.gz \
+        "https://github.com/rhasspy/piper/releases/download/${PIPER_VERSION}/piper_linux_${PIPER_ARCH}.tar.gz" \
+    && echo "${PIPER_SHA256}  /tmp/piper.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/piper \
+    && tar -xzf /tmp/piper.tar.gz -C /opt/piper --strip-components=1 \
+    && chmod 0755 /opt/piper/piper \
+    && rm -f /tmp/piper.tar.gz
+
+FROM ${DEBIAN_IMAGE} AS runtime
+
+LABEL org.opencontainers.image.title="OneUptime SIP Voice Gateway"
+LABEL org.opencontainers.image.description="OneUptime SIP Voice Gateway — places on-call phone calls over your own SIP PBX, with offline speech synthesis."
+LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
+LABEL org.opencontainers.image.url="https://oneuptime.com"
+LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
+LABEL org.opencontainers.image.vendor="OneUptime"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+# eSpeak-NG beside the bundled Piper for offline speech in many languages. The
+# base image's own Debian packages are upgraded first, as the Probe's and the
+# Runner's are: the base image lags Debian's security fixes. The gateway runs as
+# uid and gid 1000, the user the chart runs it as (its voices volume is theirs).
+RUN apt-get update -qq \
+    && apt-get upgrade -y -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        ca-certificates \
+        espeak-ng \
+        libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 oneuptime \
+    && useradd --uid 1000 --gid 1000 --shell /usr/sbin/nologin --create-home oneuptime \
+    && mkdir -p /voices \
+    && chown 1000:1000 /voices
+
+COPY --from=piper-fetcher /opt/piper /usr/local/lib/piper
+RUN ln -s /usr/local/lib/piper/piper /usr/local/bin/piper
+
+COPY --from=builder /src/rust/target/release/oneuptime-sip-voice-gateway /usr/local/bin/oneuptime-sip-voice-gateway
+
+ENV PORT=3500 \
+    TTS_ENGINE=auto \
+    PIPER_VOICES_DIR=/voices \
+    RTP_PORT_MIN=10000 \
+    RTP_PORT_MAX=10200
+
+EXPOSE 3500/tcp
+EXPOSE 10000-10200/udp
+
+USER 1000:1000
+
+# The image has no curl: the binary asks its own /healthz (a gateway whose
+# registration has failed answers 503).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/oneuptime-sip-voice-gateway", "healthcheck"]
+
+# Per-build metadata last, so the layers above stay cacheable across commits and
+# across the community and enterprise passes. APP_VERSION and the version label
+# are how `npm run doctor` tells which release a container runs.
+ARG GIT_SHA=unknown
+ARG APP_VERSION=unknown
+ARG IS_ENTERPRISE_EDITION=false
+ENV GIT_SHA=${GIT_SHA} \
+    APP_VERSION=${APP_VERSION} \
+    IS_ENTERPRISE_EDITION=${IS_ENTERPRISE_EDITION}
+LABEL org.opencontainers.image.revision="${GIT_SHA}"
+LABEL org.opencontainers.image.version="${APP_VERSION}"
+
+ENTRYPOINT ["/usr/local/bin/oneuptime-sip-voice-gateway"]

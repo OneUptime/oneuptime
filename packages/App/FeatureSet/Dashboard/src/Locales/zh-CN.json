@@ -70250,10 +70250,10 @@
   "Sent Once Key": "防重复发送键",
   "Sent To": "发送至",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 许可证的客户收到的邮件，以及客户在许可证页面上的操作。",
-  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "此服务器目前读取 Claude Enterprise；Microsoft 365 Copilot 尚未传入任何对话。",
-  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "此服务器目前读取 OpenAI、Anthropic、Azure OpenAI、Google Vertex AI 和 Amazon Bedrock 账户；其他账户尚未传入用量或费用。",
+  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "每 15 分钟读取一次。每个回答都会作为提问人的 AI 调用出现在“对话”中。",
+  "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "每 15 分钟读取一次，Cursor 每小时读取一次。用量和费用会出现在“用量”的“提供商账户”下，预算可以统计它们。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "你的员工向公司付费的 AI 工具提出的问题，以按人员的对话形式呈现。除非你另行选择，否则只有项目所有者和项目管理员可以阅读。",
   "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy, not yet for other regressions or problems.": "目前此服务器只查找新出现和激增的异常、错误日志峰值、变慢、漂移以及部署后的回归，尚不查找其他回归或问题。",
   "Blocked Email Domains": "已屏蔽的邮箱域名",
-  "What each account used and what it cost, by day, model, project, key and person.": "每个账户的用量和费用，按日、模型、项目、密钥和人员统计。"
+  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "每个账户的用量和费用，按日、模型、项目、密钥和人员统计。只需一个密钥，点一下即可，无需代码。用量会出现在“用量”的“提供商账户”下。"
 }

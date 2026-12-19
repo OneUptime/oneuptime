@@ -4528,3 +4528,173 @@ fn yjs_edit(text: &str) -> String {
         .encode_state_as_update_v1(&yrs::StateVector::default());
     STANDARD.encode(update)
 }
+
+/// What live updates hold and do is counted as Node's `RealtimeMetrics` and `RealtimeTransports`
+/// counted it (the Monitor OneUptime page's live updates table): each connection by its
+/// transport, each request to follow records by its outcome, each change queued and told, and,
+/// each time the metrics are read, the pages connected, the scopes they follow and the changes
+/// waiting. The counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn live_updates_count_their_connections_requests_and_changes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_runtime::app_metrics::realtime as live_updates;
+
+    let clock = Arc::new(ManualRealtimeClock::new(1_700_000_000_000));
+    let provider = MockAuthProvider::new(clock.clone());
+    let server = RealtimeServer::with_components(
+        provider.clone(),
+        RealtimeBus::in_memory(),
+        Arc::new(RealtimeReaders::with_config(30_000, 100, clock.clone())),
+        Arc::new(RealtimeSessions::with_config(
+            60_000,
+            3_600_000,
+            100,
+            clock.clone(),
+        )),
+        Arc::new(InMemoryPostmortemDocumentStore::default()),
+    );
+    let _listeners = server.start_cluster_listeners().await?;
+    let (port, _handle) = spawn_server(server.clone()).await?;
+
+    let mut ws = connect_ws(
+        port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    handshake_socketio_ws(&mut ws).await?;
+    assert_eq!(
+        live_updates::CONNECTION_COUNT.sum_of(&[("oneuptime.realtime.transport", "websocket")]),
+        1.0
+    );
+
+    // A request to follow a table's creations, and one that names nothing to follow.
+    let listen = |ack: u64, args: serde_json::Value| SocketPacket::Event {
+        namespace: "/".to_string(),
+        ack_id: Some(ack),
+        event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
+        args: vec![args],
+    };
+    let follow = listen(
+        1,
+        json!({
+            "modelName": "Incident",
+            "modelType": "Postgres",
+            "eventType": "Create",
+            "tenantId": TENANT_1
+        }),
+    );
+    ws.send(ClientWsMessage::Text(follow.encode_engine_frame().into()))
+        .await?;
+    assert_eq!(recv_text(&mut ws).await?, r#"431[{"outcome":"Joined"}]"#);
+    ws.send(ClientWsMessage::Text(
+        listen(2, json!({})).encode_engine_frame().into(),
+    ))
+    .await?;
+    assert_eq!(
+        recv_text(&mut ws).await?,
+        r#"432[{"outcome":"InvalidRequest"}]"#
+    );
+    let joins =
+        |outcome: &str| live_updates::JOIN_COUNT.sum_of(&[("oneuptime.realtime.outcome", outcome)]);
+    assert_eq!(joins("Joined"), 1.0);
+    assert_eq!(joins("InvalidRequest"), 1.0);
+
+    // One page connected, following one scope, nothing waiting.
+    let now = |metric: &'static ou_runtime::app_metrics::Metric| {
+        metric
+            .read_now()
+            .first()
+            .map(|(value, _)| *value)
+            .unwrap_or(-1.0)
+    };
+    assert_eq!(now(&live_updates::CONNECTIONS_ACTIVE), 1.0);
+    assert_eq!(now(&live_updates::ROOMS_ACTIVE), 1.0);
+    assert_eq!(now(&live_updates::PENDING_EVENTS), 0.0);
+
+    // A creation queued, and told to the page following it.
+    server
+        .emit_model_event(TENANT_1, "Incident", ModelEventType::Create, INCIDENT_1)
+        .await;
+    assert!(recv_text(&mut ws).await?.contains(INCIDENT_1));
+    let events = |outcome: &str| {
+        live_updates::EVENT_COUNT.sum_of(&[
+            ("oneuptime.realtime.table", "Incident"),
+            ("oneuptime.realtime.event_type", "Create"),
+            ("oneuptime.realtime.outcome", outcome),
+        ])
+    };
+    assert_eq!(events("enqueued"), 1.0);
+    assert_eq!(events("delivered"), 1.0);
+    assert_eq!(events("dropped"), 0.0);
+    assert_eq!(now(&live_updates::PENDING_EVENTS), 0.0);
+    Ok(())
+}
+
+/// A batcher counts what it queues and what it drops past its limit, and what it holds is part of
+/// the changes waiting, until it is drained or dropped itself.
+#[test]
+fn a_batcher_counts_what_it_queues_drops_and_holds() {
+    use ou_runtime::app_metrics::realtime as live_updates;
+
+    let key = BatchKey {
+        tenant_id: TENANT_1.to_string(),
+        model_name: "Monitor".to_string(),
+        event_type: ModelEventType::Delete,
+    };
+    let batcher = ModelEventBatcher::with_limits(10, 2);
+    assert!(batcher.enqueue(key.clone(), INCIDENT_1.to_string()));
+    assert!(batcher.enqueue(key.clone(), INCIDENT_2.to_string()));
+    assert!(!batcher.enqueue(key.clone(), USER_1.to_string()));
+    let events = |outcome: &str| {
+        live_updates::EVENT_COUNT.sum_of(&[
+            ("oneuptime.realtime.table", "Monitor"),
+            ("oneuptime.realtime.event_type", "Delete"),
+            ("oneuptime.realtime.outcome", outcome),
+        ])
+    };
+    assert_eq!(events("enqueued"), 2.0);
+    assert_eq!(events("dropped"), 1.0);
+    assert_eq!(waiting_events(), 2);
+    assert_eq!(batcher.drain_next(&key).len(), 2);
+    assert_eq!(waiting_events(), 0);
+
+    assert!(batcher.enqueue(key, INCIDENT_1.to_string()));
+    assert_eq!(waiting_events(), 1);
+    drop(batcher);
+    assert_eq!(waiting_events(), 0);
+}
+
+/// The scopes followed are a project's tables, whatever records or kinds of change their rooms
+/// name; a project's usage is none.
+#[test]
+fn the_scopes_followed_are_a_projects_tables() {
+    let rooms = ActiveRoomRegistry::new();
+    rooms.join(
+        "s1",
+        &model_room_id(TENANT_1, "Incident", ModelEventType::Create),
+    );
+    rooms.join(
+        "s2",
+        &model_room_id(TENANT_1, "Incident", ModelEventType::Update),
+    );
+    rooms.join("s2", &record_room_id(TENANT_1, "Incident", INCIDENT_1));
+    rooms.join(
+        "s1",
+        &model_room_id(TENANT_1, "Monitor", ModelEventType::Create),
+    );
+    rooms.join(
+        "s1",
+        &model_room_id(TENANT_2, "Incident", ModelEventType::Create),
+    );
+    rooms.join("s1", &project_usage_room_id(TENANT_1));
+    assert_eq!(rooms.scope_count(), 3);
+    assert_eq!(room_scope(&project_usage_room_id(TENANT_1)), None);
+    assert_eq!(
+        room_scope(&record_room_id(TENANT_1, "Incident", INCIDENT_1)).as_deref(),
+        Some(format!("{TENANT_1}:Incident").as_str())
+    );
+    rooms.leave_all("s1");
+    assert_eq!(rooms.scope_count(), 1);
+}
