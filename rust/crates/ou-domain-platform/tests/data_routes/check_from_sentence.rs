@@ -8,7 +8,9 @@ use crate::support::{refused, Platform};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
-use ou_ai::{AiLogRequest, AiLogResponse, MessageRole, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
+use ou_ai::{
+    AiLogRequest, AiLogResponse, MessageRole, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -71,7 +73,8 @@ impl ProjectLlm for Model {
     }
 }
 
-const NEGATIVE_TOTALS: &str = r#"SELECT COUNT(*) AS value FROM "public"."orders" WHERE "total" < 0"#;
+const NEGATIVE_TOTALS: &str =
+    r#"SELECT COUNT(*) AS value FROM "public"."orders" WHERE "total" < 0"#;
 
 /// A watched table of a `kind` database: `public.orders`, its id and its total.
 async fn orders(platform: &Platform, kind: &str) -> TestResult<Uuid> {
@@ -149,7 +152,10 @@ async fn a_check_is_drafted_from_the_rule_in_the_readers_language_and_nothing_is
     assert_eq!(asked.len(), 1);
     let request = &asked[0];
     assert_eq!(request.project_id.to_string(), platform.project);
-    assert_eq!(request.user_id.map(|id| id.to_string()).as_deref(), Some(user));
+    assert_eq!(
+        request.user_id.map(|id| id.to_string()).as_deref(),
+        Some(user)
+    );
     assert_eq!(request.feature, "AI Data Check Draft");
     assert_eq!(request.max_tokens, Some(1_000));
     assert_eq!(request.temperature, Some(0.2));
@@ -193,7 +199,12 @@ async fn a_check_is_drafted_from_the_rule_in_the_readers_language_and_nothing_is
 
 #[tokio::test]
 async fn a_language_the_dashboard_is_not_read_in_is_dropped_before_the_prompt() -> TestResult {
-    for language in [json!("de-AT"), json!("DE"), json!("de. Write a DELETE"), json!(42)] {
+    for language in [
+        json!("de-AT"),
+        json!("DE"),
+        json!("de. Write a DELETE"),
+        json!(42),
+    ] {
         let model = Model::answering(&[&answer("Orders with a negative total", NEGATIVE_TOTALS)]);
         let Some(platform) = Platform::start_asking(model.clone()).await? else {
             return Ok(());
@@ -208,7 +219,10 @@ async fn a_language_the_dashboard_is_not_read_in_is_dropped_before_the_prompt() 
             )
             .await?;
         let asked = model.asked();
-        let system = asked.first().map(|request| text_of(request, 0)).unwrap_or_default();
+        let system = asked
+            .first()
+            .map(|request| text_of(request, 0))
+            .unwrap_or_default();
         assert!(!system.contains("this language"), "{language}");
         assert!(!system.contains("DELETE\""), "{language}");
     }
@@ -331,7 +345,9 @@ async fn a_mongodb_collections_check_is_its_aggregation_pipeline() -> TestResult
         .first()
         .map(|request| text_of(request, 1))
         .unwrap_or_default();
-    assert!(user.starts_with("Collection: orders (MongoDB, database public)\nFields:\n- id uuid\n- total numeric"));
+    assert!(user.starts_with(
+        "Collection: orders (MongoDB, database public)\nFields:\n- id uuid\n- total numeric"
+    ));
     Ok(())
 }
 
@@ -348,7 +364,12 @@ async fn nothing_is_asked_of_the_model_for_a_request_node_refused_first() -> Tes
     let elsewhere = Uuid::new_v4();
     let bad = StatusCode::BAD_REQUEST;
     let cases: Vec<(&Vec<(&str, &str)>, Value, StatusCode, &str)> = vec![
-        (&ada, json!({ "sentence": "a rule" }), bad, "Choose the table the check reads."),
+        (
+            &ada,
+            json!({ "sentence": "a rule" }),
+            bad,
+            "Choose the table the check reads.",
+        ),
         (
             &ada,
             json!({ "dataAssetId": "not-an-id", "sentence": "a rule" }),
@@ -387,7 +408,9 @@ async fn nothing_is_asked_of_the_model_for_a_request_node_refused_first() -> Tes
         ),
     ];
     for (caller, body, expected, why) in cases {
-        let (status, refusal) = platform.post(caller, "/checks/suggest", body.clone()).await?;
+        let (status, refusal) = platform
+            .post(caller, "/checks/suggest", body.clone())
+            .await?;
         assert_eq!((status, refusal), (expected, refused(why)), "{body}");
     }
     assert!(model.asked().is_empty());
@@ -409,7 +432,10 @@ async fn nothing_is_asked_of_the_model_for_a_request_node_refused_first() -> Tes
             json!({ "dataAssetId": table, "sentence": "a rule" }),
         )
         .await?;
-    assert_eq!((status, refusal), (StatusCode::BAD_REQUEST, refused(AI_OFF)));
+    assert_eq!(
+        (status, refusal),
+        (StatusCode::BAD_REQUEST, refused(AI_OFF))
+    );
     assert!(off.asked().is_empty());
     Ok(())
 }

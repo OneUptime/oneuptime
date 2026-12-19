@@ -401,9 +401,7 @@ fn names_its_value(sql: &str) -> bool {
         if after.len() == rest.len() {
             return false;
         }
-        let after = after
-            .strip_prefix(['"', '`', '['])
-            .unwrap_or(after);
+        let after = after.strip_prefix(['"', '`', '[']).unwrap_or(after);
         strip_prefix_ascii_case(after, "value").is_some()
     })
 }
@@ -476,7 +474,11 @@ pub fn read_check_suggestion(
         name,
         custom_sql,
         alert_condition,
-        alert_threshold: if threshold.is_finite() { threshold } else { 0.0 },
+        alert_threshold: if threshold.is_finite() {
+            threshold
+        } else {
+            0.0
+        },
         explanation: clamp_utf16(
             js_trim(text_field(&answer, "explanation").unwrap_or_default()),
             MAX_EXPLANATION_LENGTH,
@@ -546,7 +548,10 @@ pub async fn draft_check_from_sentence(
         &read_data_asset_columns(columns.as_ref()),
         request.language,
     )?;
-    let mut messages = vec![LLMMessage::system(prompt.system), LLMMessage::user(prompt.user)];
+    let mut messages = vec![
+        LLMMessage::system(prompt.system),
+        LLMMessage::user(prompt.user),
+    ];
     let mut last_error = String::new();
     for _attempt in 0..MAX_ATTEMPTS {
         let mut call = AiLogRequest::new(
@@ -630,7 +635,11 @@ async fn suggest(call: &Call, llm: &dyn ProjectLlm) -> Result<Value, DbError> {
             project_id: call.project_id,
             user_id,
             data_asset_id,
-            sentence: call.body.get("sentence").and_then(Value::as_str).unwrap_or_default(),
+            sentence: call
+                .body
+                .get("sentence")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
             language,
         },
     )

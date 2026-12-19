@@ -37,7 +37,8 @@ fn suggestion(text: &str, engine: Option<&str>) -> Result<DataCheckSuggestion, S
     read_check_suggestion(text, engine, None)
 }
 
-const NEGATIVE_TOTALS: &str = r#"SELECT COUNT(*) AS value FROM "public"."orders" WHERE "total" < 0"#;
+const NEGATIVE_TOTALS: &str =
+    r#"SELECT COUNT(*) AS value FROM "public"."orders" WHERE "total" < 0"#;
 
 #[test]
 fn the_model_is_given_the_table_as_a_query_writes_it_its_columns_and_the_rule(
@@ -258,8 +259,7 @@ fn a_mongodb_collections_check_is_an_aggregation_pipeline_held_to_a_custom_pipel
 }
 
 #[test]
-fn in_german_each_prompt_names_the_language_once_after_the_answers_shape(
-) -> Result<(), DbError> {
+fn in_german_each_prompt_names_the_language_once_after_the_answers_shape() -> Result<(), DbError> {
     for engine in ["postgresql", "mongodb"] {
         let sentence = "Bestellungen haben nie eine negative Summe";
         let english = prompt(sentence, engine, None)?;
@@ -349,8 +349,8 @@ fn a_language_the_dashboard_is_not_read_in_leaves_the_prompt_exactly_as_it_was(
 
 #[test]
 fn an_answer_that_names_no_check_is_named_by_the_rule_as_the_person_wrote_it() {
-    let unnamed = json!({"sql": NEGATIVE_TOTALS, "alertCondition": "Above", "alertThreshold": 0})
-        .to_string();
+    let unnamed =
+        json!({"sql": NEGATIVE_TOTALS, "alertCondition": "Above", "alertThreshold": 0}).to_string();
     let named = |sentence: Option<&str>| {
         read_check_suggestion(&unnamed, Some("postgresql"), sentence)
             .map(|found| found.name)
@@ -433,8 +433,12 @@ fn the_threshold_is_javascripts_number_of_what_the_model_wrote_and_0_where_that_
     assert_eq!(condition(r#""below""#), "Above");
     assert_eq!(condition(r#""Unusually Low""#), "Above");
     assert_eq!(
-        read_check_suggestion(r#"{"sql": "SELECT 1 AS value", "alertThreshold": 3}"#, None, None)
-            .map(|found| found.to_json()),
+        read_check_suggestion(
+            r#"{"sql": "SELECT 1 AS value", "alertThreshold": 3}"#,
+            None,
+            None
+        )
+        .map(|found| found.to_json()),
         Ok(json!({
             "name": "Rule from a sentence",
             "customSql": "SELECT 1 AS value",
