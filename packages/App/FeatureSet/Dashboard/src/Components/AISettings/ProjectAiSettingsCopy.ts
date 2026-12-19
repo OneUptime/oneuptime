@@ -753,7 +753,7 @@ export const AI_INSIGHTS_SWITCHES: Array<
      * feature flag, LLM, RUM and funnel regressions are not.
      */
     note: translationKey(
-      "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy, not yet for other regressions or problems.",
+      "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy.",
     ),
   },
   {
