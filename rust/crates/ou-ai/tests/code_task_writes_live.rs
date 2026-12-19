@@ -257,6 +257,71 @@ struct FakeGitHub {
     asked: Arc<parking_lot::Mutex<Vec<String>>>,
     /// Answers 404 for pull request #42 while set.
     hides_pull_request: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether acme/web can be written to: its default branch, its files' versions, branches,
+    /// blobs, trees, commits and pull requests.
+    serves_writes: bool,
+    /// What it was sent to write: the method, the path and the body.
+    sent: Arc<parking_lot::Mutex<Vec<(String, String, Value)>>>,
+}
+
+/// A file's answer of GitHub's contents API.
+fn github_file(content: &str, sha: &str) -> Value {
+    json!({
+        "type": "file",
+        "encoding": "base64",
+        "content": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content),
+        "sha": sha,
+    })
+}
+
+/// What acme/web answers when it can be written to, for the revert of #42's merge commit.
+fn github_write(method: &str, asked: &str) -> Option<Value> {
+    let merged = format!("/repos/acme/web/contents/src/cart.ts?ref={MERGED_FIX_SHA}");
+    let before = format!("/repos/acme/web/contents/src/cart.ts?ref={MERGED_FIX_SHA}~1");
+    Some(match (method, asked) {
+        ("GET", "/repos/acme/web") => {
+            json!({ "default_branch": "main", "private": true, "visibility": "private" })
+        }
+        ("GET", "/repos/acme/web/branches/main") => {
+            json!({ "name": "main", "commit": { "sha": "base-sha" }, "protected": false })
+        }
+        ("GET", path) if path == merged => {
+            github_file("const total = cart.sum() ?? 0;\n", "blob-merged")
+        }
+        ("GET", path) if path == before => {
+            github_file("const total = cart.sum();\n", "blob-before")
+        }
+        ("GET", "/repos/acme/web/contents/src/cart.ts?ref=main") => {
+            github_file("const total = cart.sum() ?? 0;\n", "blob-merged")
+        }
+        ("GET", path)
+            if path.starts_with("/repos/acme/web/contents/src/cart.ts?ref=oneuptime-revert-") =>
+        {
+            github_file("const total = cart.sum() ?? 0;\n", "blob-merged")
+        }
+        ("POST", "/repos/acme/web/git/refs") => json!({ "ref": "refs/heads/new" }),
+        ("GET", path) if path.starts_with("/repos/acme/web/git/ref/heads/oneuptime-revert-") => {
+            json!({ "object": { "sha": "base-sha" } })
+        }
+        ("GET", "/repos/acme/web/git/commits/base-sha") => {
+            json!({ "tree": { "sha": "base-tree" } })
+        }
+        ("GET", "/repos/acme/web/git/trees/base-tree?recursive=1") => json!({
+            "tree": [{ "path": "src/cart.ts", "mode": "100644", "type": "blob", "sha": "blob-merged" }],
+            "truncated": false,
+        }),
+        ("POST", "/repos/acme/web/git/blobs") => json!({ "sha": "blob-reverted" }),
+        ("POST", "/repos/acme/web/git/trees") => json!({ "sha": "tree-reverted" }),
+        ("POST", "/repos/acme/web/git/commits") => json!({ "sha": "commit-reverted" }),
+        ("PATCH", path) if path.starts_with("/repos/acme/web/git/refs/heads/oneuptime-revert-") => {
+            json!({ "object": { "sha": "commit-reverted" } })
+        }
+        ("POST", "/repos/acme/web/pulls") => json!({
+            "id": 9100, "number": 77, "html_url": "https://github.com/acme/web/pull/77",
+            "title": "Revert \"Fix the checkout crash\" (#42)",
+        }),
+        _ => return None,
+    })
 }
 
 impl FakeGitHub {
@@ -266,9 +331,20 @@ impl FakeGitHub {
             axum::extract::State(github): axum::extract::State<FakeGitHub>,
             method: Method,
             uri: axum::http::Uri,
+            body: axum::body::Bytes,
         ) -> (StatusCode, axum::Json<Value>) {
             let asked = uri.path_and_query().map_or("", |asked| asked.as_str());
             github.asked.lock().push(asked.to_string());
+            if github.serves_writes {
+                if let Some(answer) = github_write(method.as_str(), asked) {
+                    github.sent.lock().push((
+                        method.to_string(),
+                        asked.to_string(),
+                        serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    ));
+                    return (StatusCode::OK, axum::Json(answer));
+                }
+            }
             let hides_pull_request = github
                 .hides_pull_request
                 .load(std::sync::atomic::Ordering::SeqCst);
@@ -3313,5 +3389,150 @@ async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opte
         .await;
     assert!(!again.enqueued, "{again:?}");
     assert_eq!(again.outcome.as_str(), "round2-max-attempts-reached");
+    Ok(())
+}
+
+/// A regressed fix whose merge commit only modified a file nobody changed since is reverted
+/// through GitHub's API at once, with no Runner: the file written back as it was before the
+/// commit, in one commit on a branch of its own held to the file as it was read, the branch moved
+/// as a fast-forward only, and its pull request opened telling what production showed - the
+/// repository being private. A second click answers the same pull request.
+#[tokio::test]
+async fn a_small_regressed_fix_is_reverted_through_githubs_api_with_no_runner() -> TestResult {
+    const PULL_REQUEST: &str = "c0de1000-0000-4000-8000-0000000000f5";
+    const BRANCH: &str = "oneuptime-revert-pr-42-1a2b3c4";
+    let github = FakeGitHub {
+        serves_writes: true,
+        ..FakeGitHub::default()
+    };
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state
+            .with_github_app(Arc::clone(&app))
+            .with_dashboard_url("https://oneuptime.example/dashboard"))
+        .await?
+    );
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "baseRefName", "productionCheck", "productionStatus", "productionSummary",
+               "productionBaseline", "deployedVersion")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $4, 'main', 'Exception',
+               'Regressed', 'It happened 18 times since the deploy; token glpat-secret1234567890 leaked',
+               '{"exception": {"baselineOccurrences": 40}}', '3.1.0')"#,
+    )
+    .bind(PULL_REQUEST)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(MERGED_FIX_SHA)
+    .execute(&h.pool)
+    .await?;
+    let path = "/ai-agent-task-pull-request/revert-pull-request";
+    let asked = json!({ "pullRequestId": PULL_REQUEST });
+    let runs_before = h.count_runs().await?;
+
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "mode": "Opened",
+            "alreadyExisted": false,
+            "branchName": BRANCH,
+            "pullRequestUrl": "https://github.com/acme/web/pull/77",
+            "pullRequestNumber": 77,
+            "commitSha": "commit-reverted",
+        })
+    );
+    // No task was started: nothing for a Runner to do.
+    assert_eq!(h.count_runs().await?, runs_before);
+    let sent = github.sent.lock().clone();
+    let of = |method: &str, path: &str| {
+        sent.iter()
+            .filter(|(m, p, _)| m == method && p.as_str() == path)
+            .map(|(_, _, body)| body.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("POST", "/repos/acme/web/git/refs"),
+        [json!({ "ref": format!("refs/heads/{BRANCH}"), "sha": "base-sha" })]
+    );
+    // The file as it was before the commit, in one blob.
+    let blobs = of("POST", "/repos/acme/web/git/blobs");
+    assert_eq!(blobs.len(), 1, "{blobs:?}");
+    let written = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        blobs[0]["content"].as_str().unwrap_or_default(),
+    )?;
+    assert_eq!(String::from_utf8(written)?, "const total = cart.sum();\n");
+    assert_eq!(
+        of("POST", "/repos/acme/web/git/trees"),
+        [json!({
+            "base_tree": "base-tree",
+            "tree": [{ "path": "src/cart.ts", "mode": "100644", "type": "blob", "sha": "blob-reverted" }],
+        })]
+    );
+    assert_eq!(
+        of("POST", "/repos/acme/web/git/commits"),
+        [json!({
+            "message": format!("Revert \"Fix the checkout crash\" (#42)\n\nThis reverts commit {MERGED_FIX_SHA}."),
+            "tree": "tree-reverted",
+            "parents": ["base-sha"],
+        })]
+    );
+    assert_eq!(
+        of("PATCH", &format!("/repos/acme/web/git/refs/heads/{BRANCH}")),
+        [json!({ "sha": "commit-reverted", "force": false })]
+    );
+    let opened = of("POST", "/repos/acme/web/pulls");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["base"], json!("main"));
+    assert_eq!(opened[0]["head"], json!(BRANCH));
+    assert_eq!(
+        opened[0]["title"],
+        json!("Revert \"Fix the checkout crash\" (#42)")
+    );
+    let description = opened[0]["body"].as_str().unwrap_or_default();
+    assert!(
+        description.starts_with(&format!(
+            "### OneUptime: Revert regressed pull request #42\n\nReverts commit `{MERGED_FIX_SHA}` after production verification marked the merged fix as regressed.\n\nOriginal pull request: [#42](https://github.com/acme/web/pull/42)\n\n**Why this revert was opened**\n- **Deployed version:** `3.1.0`\n- **Production verdict:** It happened 18 times since the deploy"
+        )),
+        "{description}"
+    );
+    assert!(
+        !description.contains("glpat-secret1234567890"),
+        "{description}"
+    );
+    // A fix of no run links to no task, and a private repository's notice says nothing more.
+    assert!(!description.contains("<sub>"), "{description}");
+    // The fix keeps the pull request opened, beside what its checks measured.
+    let baseline: Value = sqlx::query_scalar(
+        r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PULL_REQUEST)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(baseline["exception"], json!({ "baselineOccurrences": 40 }));
+    assert_eq!(baseline["revert"]["mode"], json!("Opened"));
+    assert_eq!(baseline["revert"]["branchName"], json!(BRANCH));
+    assert_eq!(
+        baseline["revert"]["pullRequestUrl"],
+        json!("https://github.com/acme/web/pull/77")
+    );
+    assert_eq!(baseline["revert"]["pullRequestNumber"], json!(77));
+    assert_eq!(baseline["revert"]["commitSha"], json!("commit-reverted"));
+    assert_eq!(baseline["revert"]["triggeredByUserId"], json!(OWNER));
+
+    // Clicked again: the same pull request, and nothing written.
+    let writes_before = github.sent.lock().len();
+    let (status, body) = h.post(path, &h.owner, asked).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["alreadyExisted"], json!(true));
+    assert_eq!(
+        body["pullRequestUrl"],
+        json!("https://github.com/acme/web/pull/77")
+    );
+    assert_eq!(github.sent.lock().len(), writes_before);
     Ok(())
 }

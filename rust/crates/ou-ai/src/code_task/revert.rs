@@ -8,20 +8,25 @@
 //! as. A revert already opened, or a revert task that is queued, at work or done, is answered
 //! again rather than made twice; a short lock keeps two clicks at once from making two.
 //!
-//! The revert is a Code task in the fix's repository: its Runner reverts the merge commit with
+//! On GitHub a small merge commit - at most 15 files, each only modified or removed, none of them
+//! changed since - is reverted first through the host's API, with no clone
+//! (`tryDirectCodeHostRevert`, through `CodeHostWriter`): each file written back as it was before
+//! the commit, in one commit on a branch of its own held to the files as they were read, and its
+//! pull request opened, telling only what the repository may show. Otherwise the revert is a Code
+//! task in the fix's repository: its Runner reverts the merge commit with
 //! `git revert` on a branch of its own and opens the revert pull (or merge) request. The task
 //! carries what the fix carried - its incidents and alerts, its insight, its Data Security issue -
 //! so the same people may read it, and one that carries a private record is not told what
 //! production showed.
 //!
-//! Not ported (#14464): Node first opened the revert itself through the host's API when the merge
-//! commit only modified or removed at most 15 files that no later commit touched
-//! (`tryDirectCodeHostRevert`, through `CodeHostWriter`, which this server does not have). Every
-//! revert here is the Runner's, as Node's was whenever that did not apply.
+//! Not ported (#14464): Node wrote the same direct revert through GitLab's and Forgejo's APIs too;
+//! there, the Runner reverts every one here, as Node's did whenever the direct one did not apply.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_code_host::github::binding::is_installation_bound_to_project;
 use ou_code_host::hosts::types::is_commit_sha;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, InteractionProps};
@@ -528,7 +533,59 @@ pub(crate) async fn create_revert_pull_request(
             collect_carried_records(&fix, original_run.as_ref());
         let carries_private_records = !carried_incidents.is_empty() || !carried_alerts.is_empty();
 
-        // The Runner reverts it, while AI can work in the repository for the caller now.
+        // Tier 1: a small commit nobody changed since, reverted through the host's API.
+        let task_url = state.dashboard_url().and_then(|dashboard| {
+            original_run
+                .as_ref()
+                .and_then(|run| run.code_task_id)
+                .or(fix.ai_run_id)
+                .map(|task_id| {
+                    crate::code_fix::github_run_reply::build_run_url(dashboard, project_id, task_id)
+                })
+        });
+        match try_direct_revert(
+            state,
+            project_id,
+            &repository,
+            &fix,
+            &merge_commit_sha,
+            task_url.as_deref(),
+            carries_private_records,
+        )
+        .await
+        {
+            Ok(direct) => {
+                persist_revert_evidence(
+                    state,
+                    fix.id,
+                    json!({
+                        "mode": RevertMode::Opened.as_str(),
+                        "branchName": direct.branch_name,
+                        "pullRequestUrl": direct.pull_request_url,
+                        "pullRequestNumber": direct.pull_request_number,
+                        "commitSha": direct.commit_sha,
+                        "triggeredByUserId": user_id.to_string(),
+                        "createdAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                    }),
+                )
+                .await;
+                return Ok(RevertResult {
+                    mode: RevertMode::Opened,
+                    already_existed: false,
+                    branch_name: Some(direct.branch_name),
+                    pull_request_url: Some(direct.pull_request_url),
+                    pull_request_number: Some(direct.pull_request_number),
+                    commit_sha: Some(direct.commit_sha),
+                    ai_run_id: None,
+                });
+            }
+            Err(reason) => tracing::debug!(
+                "GitRevertPullRequest: falling back to Runner revert for PR {}: {reason}",
+                fix.id
+            ),
+        }
+
+        // Tier 2: the Runner reverts it, while AI can work in the repository for the caller now.
         assert_can_start(state, props, project_id, &repository).await?;
         let term = CodeRepositoryType::read(repository.repository_hosted_at.as_deref())
             .pull_request_term();
@@ -902,6 +959,649 @@ pub(super) async fn release_lock(state: &CodeTaskApiState, key: &str) {
     };
     if let Err(error) = cache.delete_if_value(key, "1").await {
         tracing::debug!("GitRevertPullRequest: could not release lock for {key}: {error}");
+    }
+}
+
+/// The most files a revert is written through the host's API for (`MAX_DIRECT_REVERT_FILES`).
+pub const MAX_DIRECT_REVERT_FILES: usize = 15;
+
+/// The most names a revert branch is tried under before giving up (`MAX_REVERT_BRANCH_ATTEMPTS`).
+pub const MAX_REVERT_BRANCH_ATTEMPTS: u32 = 3;
+
+/// One file of the reverted commit, as the host listed it (`CodeHostCommitFile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevertedFile {
+    pub path: String,
+    pub status: String,
+}
+
+/// Whether a commit's files can be reverted through the host's API with no clone
+/// (`evaluateDirectRevertEligibility`): 1 to 15 files, each modified or removed - an added or a
+/// renamed one needs a file deleted, which a whole-file commit does not do - and no path that
+/// climbs out, starts at the root or has a backslash.
+pub fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Result<(), String> {
+    if files.is_empty() {
+        return Err("The commit reported no changed files for direct revert.".to_string());
+    }
+    if files.len() > MAX_DIRECT_REVERT_FILES {
+        return Err(format!(
+            "The commit changed {} files (limit {MAX_DIRECT_REVERT_FILES} for direct API revert).",
+            files.len()
+        ));
+    }
+    for file in files {
+        let path = file.path.trim();
+        if path.is_empty() || path.starts_with('/') || path.contains("..") || path.contains('\\') {
+            return Err(format!(
+                "Unsafe or empty file path \"{path}\" requires Runner revert."
+            ));
+        }
+        let status = file.status.to_lowercase();
+        if status != "modified" && status != "removed" {
+            return Err(format!(
+                "File \"{path}\" has status \"{}\" (requires full git revert on Runner).",
+                file.status
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The revert pull request's title (`buildRevertPullRequestTitle`).
+pub fn build_revert_pull_request_title(
+    pull_request_number: Option<i64>,
+    original_title: Option<&str>,
+    merge_commit_sha: &str,
+    pull_request_term: &str,
+) -> String {
+    let mark = if pull_request_term == "merge request" {
+        "!"
+    } else {
+        "#"
+    };
+    let suffix = pull_request_number
+        .filter(|number| *number > 0)
+        .map(|number| format!(" ({mark}{number})"))
+        .unwrap_or_default();
+    let clean = untrusted_line(original_title.unwrap_or_default(), 80).replace('"', "'");
+    let clean = super::present::js_trim(&clean);
+    let title = if clean.is_empty() {
+        format!("Revert {}{suffix}", short_commit_sha(merge_commit_sha))
+    } else {
+        format!("Revert \"{clean}\"{suffix}")
+    };
+    utf16_prefix(&title, 120).to_string()
+}
+
+/// The revert commit's message (`buildRevertCommitMessage`).
+pub fn build_revert_commit_message(
+    pull_request_number: Option<i64>,
+    original_title: Option<&str>,
+    merge_commit_sha: &str,
+    pull_request_term: &str,
+) -> String {
+    format!(
+        "{}\n\nThis reverts commit {merge_commit_sha}.",
+        build_revert_pull_request_title(
+            pull_request_number,
+            original_title,
+            merge_commit_sha,
+            pull_request_term
+        )
+    )
+}
+
+/// What a revert pull request's description is made of (`BuildRevertPullRequestBodyInput`).
+#[derive(Debug, Clone, Copy)]
+pub struct RevertBody<'a> {
+    pub pull_request_number: Option<i64>,
+    pub pull_request_url: Option<&'a str>,
+    pub merge_commit_sha: &'a str,
+    pub production_summary: Option<&'a str>,
+    pub deployed_version: Option<&'a str>,
+    pub deployed_commit_sha: Option<&'a str>,
+    pub task_url: Option<&'a str>,
+    pub product_name: &'a str,
+    pub posting: crate::production_review::report::ProductionReviewPosting,
+    pub is_public_repository: Option<bool>,
+    pub pull_request_term: &'a str,
+    pub omit_telemetry_summary: bool,
+}
+
+/// The revert pull request's description (`buildRevertPullRequestBody`): why it was opened -
+/// only where the repository may show production, and the fix carries no private record.
+pub fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
+    use crate::production_review::composer::text::github_safe_text;
+    use crate::production_review::report::ProductionReviewPosting;
+    use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
+
+    let term = if input.pull_request_term.is_empty() {
+        "pull request"
+    } else {
+        input.pull_request_term
+    };
+    let mark = if term == "merge request" { "!" } else { "#" };
+    let product = github_safe_text(
+        Some(if input.product_name.is_empty() {
+            "OneUptime"
+        } else {
+            input.product_name
+        }),
+        80,
+    );
+    let short = short_commit_sha(input.merge_commit_sha);
+    let number = input.pull_request_number.filter(|number| *number > 0);
+    let heading = match number {
+        Some(number) => FeedMarkdown::template(
+            &["### ", ": Revert regressed ", " ", ""],
+            &[
+                MarkdownArg::Text(&product),
+                MarkdownArg::Text(term),
+                MarkdownArg::Text(&format!("{mark}{number}")),
+            ],
+        ),
+        None => {
+            let code = FeedMarkdown::code(&short);
+            FeedMarkdown::template(
+                &["### ", ": Revert regressed ", " commit ", ""],
+                &[
+                    MarkdownArg::Text(&product),
+                    MarkdownArg::Text(term),
+                    MarkdownArg::Markdown(&code),
+                ],
+            )
+        }
+    };
+    let link_label = format!("View in {product}");
+    let task_link = input
+        .task_url
+        .filter(|url| !url.is_empty())
+        .map(|url| FeedMarkdown::link(MarkdownArg::Text(&link_label), url));
+    let hides_telemetry =
+        input.posting == ProductionReviewPosting::Link || input.omit_telemetry_summary;
+    let sha_code = FeedMarkdown::code(&github_safe_text(Some(input.merge_commit_sha), 64));
+    let mut lines: Vec<String> = vec![
+        heading.into_string(),
+        FeedMarkdown::template(
+            &[
+                "Reverts commit ",
+                " after production verification marked the merged fix as regressed.",
+            ],
+            &[MarkdownArg::Markdown(&sha_code)],
+        )
+        .into_string(),
+    ];
+    if let (Some(url), Some(number)) =
+        (input.pull_request_url.filter(|url| !url.is_empty()), number)
+    {
+        let link = FeedMarkdown::link(MarkdownArg::Text(&format!("{mark}{number}")), url);
+        lines.push(
+            FeedMarkdown::template(
+                &["Original ", ": ", ""],
+                &[MarkdownArg::Text(term), MarkdownArg::Markdown(&link)],
+            )
+            .into_string(),
+        );
+    }
+    if !hides_telemetry {
+        let mut details: Vec<ou_markdown::escape::MarkdownText> = Vec::new();
+        if let Some(version) = input.deployed_version.filter(|version| !version.is_empty()) {
+            let code = FeedMarkdown::code(&github_safe_text(Some(version), 80));
+            details.push(FeedMarkdown::template(
+                &["**Deployed version:** ", ""],
+                &[MarkdownArg::Markdown(&code)],
+            ));
+        } else if let Some(sha) = input.deployed_commit_sha.filter(|sha| !sha.is_empty()) {
+            let code = FeedMarkdown::code(&github_safe_text(Some(&short_commit_sha(sha)), 40));
+            details.push(FeedMarkdown::template(
+                &["**Deployed commit:** ", ""],
+                &[MarkdownArg::Markdown(&code)],
+            ));
+        }
+        if let Some(summary) = input
+            .production_summary
+            .filter(|summary| !summary.is_empty())
+        {
+            let safe = github_safe_text(Some(&redact_ci_text(summary)), 400);
+            details.push(FeedMarkdown::template(
+                &["**Production verdict:** ", ""],
+                &[MarkdownArg::Text(&safe)],
+            ));
+        }
+        if !details.is_empty() {
+            let items: Vec<MarkdownArg<'_>> = details.iter().map(MarkdownArg::Markdown).collect();
+            let list = FeedMarkdown::bullet_list(&items, None);
+            lines.push(
+                FeedMarkdown::template(
+                    &["**Why this revert was opened**\n", ""],
+                    &[MarkdownArg::Markdown(&list)],
+                )
+                .into_string(),
+            );
+        }
+    }
+    let mut footer: Vec<String> = Vec::new();
+    if let Some(link) = &task_link {
+        footer.push(link.as_str().to_string());
+    }
+    if input.posting == ProductionReviewPosting::Link {
+        footer.push(if input.is_public_repository != Some(false) {
+            "Production telemetry is omitted on public repositories by default.".to_string()
+        } else {
+            "This repository is configured to post links only.".to_string()
+        });
+    }
+    if !footer.is_empty() {
+        lines.push(format!("<sub>{}</sub>", footer.join(" · ")));
+    }
+    lines.join("\n\n")
+}
+
+/// What a revert through the host's API did (`DirectRevertAttemptResult`): the pull request it
+/// opened, or why the Runner reverts instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectRevert {
+    pub branch_name: String,
+    pub pull_request_url: String,
+    pub pull_request_number: i64,
+    pub commit_sha: String,
+}
+
+/// The revert, through the host's API with no clone, of a small commit whose files nobody
+/// changed since (`tryDirectCodeHostRevert`): each file written back as it was before the
+/// commit, in one commit on a branch of its own, and its pull request opened. On GitHub, through
+/// the installation bound to the project. Why it could not is said, and the Runner reverts it.
+async fn try_direct_revert(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    repository: &super::access::Repository,
+    fix: &RevertedFix,
+    merge_commit_sha: &str,
+    task_url: Option<&str>,
+    omit_telemetry_summary: bool,
+) -> Result<DirectRevert, String> {
+    let provider = CodeRepositoryType::read(repository.repository_hosted_at.as_deref());
+    if provider != CodeRepositoryType::GitHub {
+        return Err(format!(
+            "Provider {} is reverted by the Runner here.",
+            provider.as_str()
+        ));
+    }
+    let Some(app) = state.readers().github_app() else {
+        return Err("Code host writer unavailable (the GitHub App is not set up).".to_string());
+    };
+    // What the repository is reached and posted on by, as the server reads it.
+    let row = sqlx::query(
+        r#"SELECT "gitHubAppInstallationId", "productionReviewPullRequestContent"
+           FROM "CodeRepository" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(repository.id)
+    .bind(project_id)
+    .fetch_optional(state.pool())
+    .await
+    .map_err(|error| error.to_string())?;
+    let installation_id: Option<String> = row
+        .as_ref()
+        .and_then(|row| {
+            row.try_get::<Option<String>, _>("gitHubAppInstallationId")
+                .ok()
+        })
+        .flatten();
+    let pull_request_content: Option<String> = row
+        .as_ref()
+        .and_then(|row| {
+            row.try_get::<Option<String>, _>("productionReviewPullRequestContent")
+                .ok()
+        })
+        .flatten();
+    let (Some(installation), Some(owner), Some(name)) = (
+        installation_id.as_deref().filter(|id| !id.is_empty()),
+        repository
+            .organization_name
+            .as_deref()
+            .filter(|owner| !owner.is_empty()),
+        repository
+            .repository_name
+            .as_deref()
+            .filter(|name| !name.is_empty()),
+    ) else {
+        return Err("Code host writer unavailable (no GitHub App installation).".to_string());
+    };
+    let bound = is_installation_bound_to_project(&state.db, project_id, installation)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !bound {
+        return Err("Code host commit reader unavailable or not bound.".to_string());
+    }
+    let conversation = ou_code_host::github::app::conversation::ConversationRepository {
+        installation_id: installation,
+        organization_name: owner,
+        repository_name: name,
+    };
+    let writer = app
+        .code_writer(conversation)
+        .await
+        .map_err(|error| error.to_string())?;
+    let history = ou_code_host::github::app::commits::CommitHistory::new(
+        Arc::clone(app),
+        installation,
+        owner,
+        name,
+    );
+    let (_, commit_files) = history
+        .commit(merge_commit_sha)
+        .await
+        .map_err(|error| error.to_string())?;
+    let files: Vec<RevertedFile> = commit_files
+        .iter()
+        .map(|file| RevertedFile {
+            path: file.path.clone(),
+            status: file.status.clone(),
+        })
+        .collect();
+    evaluate_direct_revert_eligibility(&files)?;
+    let default_branch = writer
+        .default_branch_name()
+        .await
+        .map_err(|error| error.to_string())?;
+    let base_branch = [
+        fix.base_ref_name.as_deref(),
+        Some(default_branch.as_str()),
+        repository.main_branch_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|branch| !branch.is_empty())
+    .map(str::to_string)
+    .ok_or_else(|| "Could not determine target base branch for revert.".to_string())?;
+    if writer
+        .branch(&base_branch)
+        .await
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        return Err(format!(
+            "Base branch \"{base_branch}\" does not exist on host."
+        ));
+    }
+    // Every file as the commit left it, and as it was before it.
+    let parent = format!("{merge_commit_sha}~1");
+    let mut writes: Vec<ou_code_host::github::app::code_writer::FileWrite> = Vec::new();
+    for file in &files {
+        let (on_base, at_merge, before_merge) = tokio::join!(
+            writer.file_content(&base_branch, &file.path),
+            writer.file_content(merge_commit_sha, &file.path),
+            writer.file_content(&parent, &file.path),
+        );
+        let on_base = on_base.map_err(|error| error.to_string())?;
+        let at_merge = at_merge.map_err(|error| error.to_string())?;
+        let Some(before_merge) = before_merge.map_err(|error| error.to_string())? else {
+            return Err(format!(
+                "Could not read pre-merge content of \"{}\" at {parent}.",
+                file.path
+            ));
+        };
+        match file.status.to_lowercase().as_str() {
+            "modified" => {
+                let (Some(on_base), Some(at_merge)) = (on_base, at_merge) else {
+                    return Err(format!(
+                        "File \"{}\" could not be verified on {base_branch} and {merge_commit_sha}.",
+                        file.path
+                    ));
+                };
+                if on_base.content != at_merge.content {
+                    return Err(format!(
+                        "File \"{}\" was modified after commit {}.",
+                        file.path,
+                        short_commit_sha(merge_commit_sha)
+                    ));
+                }
+                if let (Some(base_sha), Some(merge_sha)) = (&on_base.blob_sha, &at_merge.blob_sha) {
+                    if base_sha != merge_sha {
+                        return Err(format!(
+                            "File \"{}\" blob diverged after commit {}.",
+                            file.path,
+                            short_commit_sha(merge_commit_sha)
+                        ));
+                    }
+                }
+            }
+            "removed" => {
+                if on_base.is_some() {
+                    return Err(format!(
+                        "Removed file \"{}\" was re-created after commit {}.",
+                        file.path,
+                        short_commit_sha(merge_commit_sha)
+                    ));
+                }
+            }
+            _ => {}
+        }
+        writes.push(ou_code_host::github::app::code_writer::FileWrite {
+            file_path: file.path.clone(),
+            content: before_merge.content,
+        });
+    }
+    // What the pull request may show (unknown visibility is public).
+    let hosts = crate::production_review::host::ProductionReviewHosts::new(Arc::clone(&state.db))
+        .with_github_app(Arc::clone(app), None);
+    let is_public = match hosts.github(crate::production_review::host::GitHubReviewedRepository {
+        installation_id: installation.to_string(),
+        organization_name: owner.to_string(),
+        repository_name: name.to_string(),
+    }) {
+        Some(host) => {
+            crate::production_review::host::ProductionReviewHost::is_repository_public(&host).await
+        }
+        None => None,
+    };
+    let content = crate::production_review::report::ProductionReviewPullRequestContent::read(
+        pull_request_content.as_deref(),
+    );
+    let posting = crate::production_review::report::posting(content, is_public);
+    // A branch of its own: never one already there.
+    let mut revert_branch: Option<String> = None;
+    for attempt in 1..=MAX_REVERT_BRANCH_ATTEMPTS {
+        let candidate = build_revert_branch_name(
+            fix.pull_request_number,
+            merge_commit_sha,
+            (attempt > 1).then_some(attempt),
+        );
+        if candidate == base_branch || candidate == default_branch {
+            continue;
+        }
+        if writer
+            .create_branch(&candidate, &base_branch)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            revert_branch = Some(candidate);
+            break;
+        }
+    }
+    let Some(revert_branch) = revert_branch else {
+        return Err("Could not allocate a unique revert branch name on the host.".to_string());
+    };
+    let paths: Vec<String> = writes.iter().map(|write| write.file_path.clone()).collect();
+    let mut expected = Vec::with_capacity(paths.len());
+    for blob in writer.file_blob_shas(&revert_branch, &paths).await {
+        match blob {
+            ou_code_host::github::app::code_writer::FileBlob::Found {
+                file_path,
+                blob_sha,
+            } => {
+                expected.push(ou_code_host::github::app::code_writer::FileExpected {
+                    file_path,
+                    blob_sha,
+                });
+            }
+            ou_code_host::github::app::code_writer::FileBlob::Unreadable { file_path, failure } => {
+                return Err(format!(
+                    "Could not read expected blob for \"{file_path}\" on revert branch: {failure}"
+                ));
+            }
+        }
+    }
+    let term = provider.pull_request_term();
+    let commit_message = build_revert_commit_message(
+        fix.pull_request_number,
+        fix.title.as_deref(),
+        merge_commit_sha,
+        term,
+    );
+    let made = writer
+        .commit_files(&revert_branch, &commit_message, &writes, &expected)
+        .await
+        .map_err(|error| error.to_string())?;
+    let title = build_revert_pull_request_title(
+        fix.pull_request_number,
+        fix.title.as_deref(),
+        merge_commit_sha,
+        term,
+    );
+    let body = build_revert_pull_request_body(&RevertBody {
+        pull_request_number: fix.pull_request_number,
+        pull_request_url: fix.pull_request_url.as_deref(),
+        merge_commit_sha,
+        production_summary: fix.production_summary.as_deref(),
+        deployed_version: fix.deployed_version.as_deref(),
+        deployed_commit_sha: fix.deployed_commit_sha.as_deref(),
+        task_url,
+        product_name: "OneUptime",
+        posting,
+        is_public_repository: is_public,
+        pull_request_term: term,
+        omit_telemetry_summary,
+    });
+    let opened = app
+        .open_fix_pull_request(&ou_code_host::github::app::FixPullRequest {
+            installation_id: installation,
+            organization_name: owner,
+            repository_name: name,
+            base_branch_name: &base_branch,
+            head_branch_name: &revert_branch,
+            title: &title,
+            body: &body,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(DirectRevert {
+        branch_name: revert_branch,
+        pull_request_url: opened.html_url,
+        pull_request_number: opened.number,
+        commit_sha: made.commit_sha,
+    })
+}
+
+#[cfg(test)]
+mod direct_revert_tests {
+    use super::*;
+    use crate::production_review::report::ProductionReviewPosting;
+
+    fn file(path: &str, status: &str) -> RevertedFile {
+        RevertedFile {
+            path: path.to_string(),
+            status: status.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_small_commit_of_modified_or_removed_files_is_reverted_through_the_api() {
+        assert_eq!(
+            evaluate_direct_revert_eligibility(&[
+                file("src/cart.ts", "modified"),
+                file("old.ts", "removed")
+            ]),
+            Ok(())
+        );
+        assert_eq!(
+            evaluate_direct_revert_eligibility(&[]),
+            Err("The commit reported no changed files for direct revert.".to_string())
+        );
+        let many: Vec<RevertedFile> = (0..16)
+            .map(|i| file(&format!("f{i}.ts"), "modified"))
+            .collect();
+        assert_eq!(
+            evaluate_direct_revert_eligibility(&many),
+            Err("The commit changed 16 files (limit 15 for direct API revert).".to_string())
+        );
+        for path in ["/etc/passwd", "../up.ts", "a\\b.ts", " "] {
+            assert!(
+                evaluate_direct_revert_eligibility(&[file(path, "modified")])
+                    .is_err_and(|reason| reason.starts_with("Unsafe or empty file path")),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            evaluate_direct_revert_eligibility(&[file("new.ts", "added")]),
+            Err(
+                "File \"new.ts\" has status \"added\" (requires full git revert on Runner)."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_revert_is_titled_by_the_fix_and_its_number_or_its_commit() {
+        let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        assert_eq!(
+            build_revert_pull_request_title(
+                Some(42),
+                Some("Fix the \"checkout\" crash"),
+                sha,
+                "pull request"
+            ),
+            "Revert \"Fix the 'checkout' crash\" (#42)"
+        );
+        assert_eq!(
+            build_revert_pull_request_title(Some(7), None, sha, "merge request"),
+            "Revert 1a2b3c4 (!7)"
+        );
+        assert_eq!(
+            build_revert_commit_message(Some(42), Some("Fix it"), sha, "pull request"),
+            format!("Revert \"Fix it\" (#42)\n\nThis reverts commit {sha}.")
+        );
+    }
+
+    #[test]
+    fn a_public_repositorys_revert_tells_nothing_of_production() {
+        let body = |posting, is_public, omit| {
+            build_revert_pull_request_body(&RevertBody {
+                pull_request_number: Some(42),
+                pull_request_url: Some("https://github.com/acme/web/pull/42"),
+                merge_commit_sha: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+                production_summary: Some("Checkout failed 18 times"),
+                deployed_version: Some("3.1.0"),
+                deployed_commit_sha: None,
+                task_url: Some("https://oneuptime.example/dashboard/p/code/tasks/t"),
+                product_name: "OneUptime",
+                posting,
+                is_public_repository: is_public,
+                pull_request_term: "pull request",
+                omit_telemetry_summary: omit,
+            })
+        };
+        let private = body(ProductionReviewPosting::Review, Some(false), false);
+        assert!(
+            private.contains("**Production verdict:** Checkout failed 18 times"),
+            "{private}"
+        );
+        assert!(private.ends_with("<sub>[View in OneUptime](https://oneuptime.example/dashboard/p/code/tasks/t)</sub>"), "{private}");
+        let public = body(ProductionReviewPosting::Link, Some(true), false);
+        assert!(!public.contains("Checkout failed"), "{public}");
+        assert!(!public.contains("3.1.0"), "{public}");
+        assert!(
+            public.ends_with(
+                "Production telemetry is omitted on public repositories by default.</sub>"
+            ),
+            "{public}"
+        );
+        let private_record = body(ProductionReviewPosting::Review, Some(false), true);
+        assert!(
+            !private_record.contains("Why this revert was opened"),
+            "{private_record}"
+        );
     }
 }
 
