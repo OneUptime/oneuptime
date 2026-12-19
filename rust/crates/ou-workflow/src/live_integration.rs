@@ -332,14 +332,11 @@ impl LiveIntegrationBackend {
         self
     }
 
-    /// What a text or call costs its project, as `cost_cents` prices it, and whether it is paid
-    /// at all: the server bills, and it costs something.
+    /// What a text or call costs its project, as `cost_cents` prices it, and whether the server
+    /// bills the project's balance for it.
     fn price(&self, cost_cents: impl FnOnce(&ProjectSendChecks) -> i32) -> (i32, bool) {
         match &self.project_sends {
-            Some(checks) if checks.billing_enabled() => {
-                let cost = cost_cents(checks);
-                (cost, cost > 0)
-            }
+            Some(checks) if checks.billing_enabled() => (cost_cents(checks), true),
             _ => (0, false),
         }
     }

@@ -30,6 +30,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::voice_sms::TwimlStep;
 use ou_workers::catalog::find_job_spec;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -55,6 +56,7 @@ use ou_workers::{register_executors, WorkerRuntime};
 use parking_lot::Mutex;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -2532,4 +2534,143 @@ async fn an_smpp_message_learns_how_it_ended_from_the_smsc_s_delivery_receipt() 
 /// Unbinds every SMPP session this process keeps.
 async fn smpp_session_close_all() {
     ou_notifications::smpp_session::close_all().await;
+}
+
+/// Regression (#15935): where billing is enabled, a `ChannelDispatcher` SMS, call or WhatsApp
+/// message with no configured cost (0 cents) is held back as `Low Balance` when the project's
+/// balance is `0`, emailing the owners once and reaching no provider.
+#[tokio::test]
+async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_zero() -> TestResult
+{
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ensure_global_smtp_config(&pool).await?;
+
+    let (project_id, _owner_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "ZeroCost Proj",
+        "zero-cost-owner@acme.test",
+        "Zero Cost Owner",
+        None,
+        None,
+    )
+    .await?;
+
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSmsNotifications" = TRUE,
+               "enableCallNotifications" = TRUE,
+               "enableWhatsAppNotifications" = TRUE,
+               "smsOrCallCurrentBalanceInUSDCents" = 0,
+               "enableAutoRechargeSmsOrCallBalance" = FALSE,
+               "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let (mock_twilio_url, twilio_reqs) =
+        start_recording_http_server(StatusCode::CREATED, r#"{"sid":"SM_never_sent"}"#).await?;
+
+    // No SMS_DEFAULT_COST_IN_CENTS / CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE / WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS set: all 0.
+    let env = EnvSource::from_pairs([
+        ("HTTP_PROTOCOL", "https"),
+        ("HOST", "app.example.com"),
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "ACserverglobal"),
+        ("GLOBAL_TWILIO_AUTH_TOKEN", "server-auth-tok"),
+        ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15559998888"),
+    ]);
+
+    let transport = SwitchableMailTransport::new(false);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(SwitchableTransports(Arc::clone(&transport))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: true,
+            server_support_email: None,
+            year: None,
+        },
+        "https://app.example.com/admin".to_owned(),
+    ));
+
+    register_auto_recharge_handler(None);
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        Some(Arc::clone(&mail)),
+        &env,
+        true,
+        "https://app.example.com",
+    )
+    .with_twilio_base_url(mock_twilio_url);
+
+    let about = NotificationAbout {
+        project_id: Some(project_id),
+        ..NotificationAbout::default()
+    };
+
+    let sms_out = dispatcher
+        .send_sms("+14155550123", "Zero-cost SMS on empty balance", &about)
+        .await;
+    assert!(!sms_out.sent);
+    assert_eq!(sms_out.log_status, "Low Balance");
+
+    let call_out = dispatcher
+        .make_call(
+            "+14155550123",
+            "Zero-cost call on empty balance",
+            &[TwimlStep::Say {
+                message: "Zero-cost call".to_owned(),
+            }],
+            "en-US",
+            None,
+            &about,
+        )
+        .await;
+    assert!(!call_out.sent);
+    assert_eq!(call_out.log_status, "Low Balance");
+
+    let whatsapp_out = dispatcher
+        .send_whatsapp(
+            "+14155550123",
+            "oneuptime_alert",
+            "en_US",
+            "Alert",
+            &[],
+            &HashMap::new(),
+            "Alert",
+            &about,
+        )
+        .await;
+    assert!(!whatsapp_out.sent);
+    assert_eq!(whatsapp_out.log_status, "Low Balance");
+
+    assert!(twilio_reqs.lock().is_empty(), "nothing reached Twilio");
+
+    let owner_emails = transport.take_sent();
+    assert_eq!(owner_emails.len(), 1, "owners emailed once");
+    assert_eq!(owner_emails[0].to, "zero-cost-owner@acme.test");
+
+    let sms_status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "SmsLog" WHERE "projectId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sms_status, "Low Balance");
+
+    let flag_set: bool = sqlx::query_scalar(
+        r#"SELECT "lowCallAndSMSBalanceNotificationSentToOwners" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(flag_set);
+    Ok(())
 }
