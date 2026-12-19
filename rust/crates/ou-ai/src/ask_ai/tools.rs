@@ -70,7 +70,9 @@ const fn ch(name: &'static str, tables: &'static [&'static str]) -> AskAiTool {
 /// The tools Ask AI may offer on this server, in the toolbox's order.
 pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
     // The project's services, its metrics' names, or a signal's attribute keys - a security
-    // event's are not read (`lookup_context`).
+    // event's are not read (`lookup_context`). The keys of a metric OneUptime records itself
+    // (`MutableMetricItem`) are read as any metric's, held to who may read metrics, as Node
+    // held them (`TelemetryReadAccess.getModelForTelemetryType`).
     ch(
         "lookup_context",
         &[
@@ -78,7 +80,6 @@ pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
             "MetricType",
             "LogItemV3",
             "MetricItemV3",
-            "MutableMetricItem",
             "SpanItemV3",
             "ExceptionItemV3",
         ],
