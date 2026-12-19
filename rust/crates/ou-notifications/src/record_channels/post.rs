@@ -24,6 +24,7 @@ use super::reads::{Connection, Reads};
 use super::rule::is_channel_of_rule;
 use super::RecordChannels;
 use crate::workspace_bot_posts::{BotPost, PostBlock, PostButton, PostedThread};
+use crate::workspace_broken_state::{PayloadRule, PostOutcome};
 use crate::workspace_message_time;
 use crate::workspace_people::without_mentions;
 
@@ -80,6 +81,9 @@ fn named(place: &Place) -> (Vec<String>, Vec<String>, Vec<String>) {
 struct Told<'a> {
     connection: Connection,
     place: Destination,
+    /// The rules whose channel it is, as the first record's rules read: how the post goes is
+    /// written on them.
+    rules: Vec<PayloadRule>,
     messages: Vec<&'a WorkspaceMessageOfMany>,
 }
 
@@ -110,7 +114,8 @@ fn may_say_together(message: &WorkspaceMessage) -> bool {
 
 impl RecordChannels {
     /// Posts as the project's bot, and writes in Notification Logs where it was posted and where
-    /// it was refused: the messages posted.
+    /// it was refused: the messages posted. A message of its own: how its post went is written
+    /// down on its connection and its rules (#12939).
     pub(crate) async fn send(
         &self,
         record: &WorkspaceRecord,
@@ -118,12 +123,42 @@ impl RecordChannels {
         post: &BotPost<'_>,
         author_user_id: Option<&str>,
     ) -> Vec<PostedThread> {
+        let mut outcomes = Vec::new();
+        let sent = self
+            .send_part(record, connection, post, author_user_id, &mut outcomes)
+            .await;
+        self.record_posts(record, &outcomes).await;
+        sent
+    }
+
+    /// [`Self::send`], as one post of a message of several: how it went is added to `outcomes`,
+    /// for [`Self::record_posts`] once the message's every post is made.
+    pub(crate) async fn send_part(
+        &self,
+        record: &WorkspaceRecord,
+        connection: &Connection,
+        post: &BotPost<'_>,
+        author_user_id: Option<&str>,
+        outcomes: &mut Vec<PostOutcome>,
+    ) -> Vec<PostedThread> {
         let Ok(project_id) = Uuid::try_parse(&record.project_id) else {
             return Vec::new();
         };
-        let sent = self.posts.post_as(project_id, &connection.auth, post).await;
+        let sent = self
+            .posts
+            .post_in_message(project_id, &connection.auth, post)
+            .await;
         self.log_posts(record, post, author_user_id, &sent).await;
+        outcomes.extend(sent.outcome.iter().cloned());
         sent.threads
+    }
+
+    /// Writes how the posts of one message about `record` went (`WorkspaceBrokenState
+    /// .recordPosts`).
+    pub(crate) async fn record_posts(&self, record: &WorkspaceRecord, outcomes: &[PostOutcome]) {
+        if let Ok(project_id) = Uuid::try_parse(&record.project_id) {
+            self.posts.record_posts(project_id, outcomes).await;
+        }
     }
 
     async fn log_posts(
@@ -256,6 +291,8 @@ impl RecordChannels {
                 .flatten()
         });
         let mut posted = Vec::new();
+        // How each post went, written down once the message's every post is made (#12939).
+        let mut outcomes: Vec<PostOutcome> = Vec::new();
         for connection in &reads.connections {
             let workspace = connection.workspace_type;
             let here: Vec<&Destination> = destinations
@@ -317,6 +354,7 @@ impl RecordChannels {
             for place in here {
                 let (channel_names, channel_ids, chat_ids) = named(&place.place);
                 let team_id = connection.team_to_post_in(place.team_id.as_deref());
+                let rules = reads.payload_rules(place);
                 let post = BotPost {
                     channel_names: &channel_names,
                     channel_ids: &channel_ids,
@@ -327,10 +365,17 @@ impl RecordChannels {
                     threads: place.in_thread.then_some(&threads),
                     is_broadcast: place.broadcasts,
                     except_channel_ids: &except,
+                    rules: &rules,
                     ..BotPost::new(workspace, &blocks)
                 };
                 let sent = self
-                    .send(record, connection, &post, message.author_user_id.as_deref())
+                    .send_part(
+                        record,
+                        connection,
+                        &post,
+                        message.author_user_id.as_deref(),
+                        &mut outcomes,
+                    )
                     .await;
                 if place.in_thread {
                     self.keep_thread_roots(record, workspace, &threads, &sent)
@@ -364,6 +409,7 @@ impl RecordChannels {
                 }));
             }
         }
+        self.record_posts(record, &outcomes).await;
         posted
     }
 
@@ -396,6 +442,8 @@ impl RecordChannels {
             } else {
                 None
             };
+            // Each place is a message of its own (`postAndKeep`).
+            let rules = reads.payload_rules(&place);
             let post = BotPost {
                 channel_names: &channel_names,
                 channel_ids: &channel_ids,
@@ -404,6 +452,7 @@ impl RecordChannels {
                 text: text.as_deref(),
                 threads: threads.as_ref(),
                 is_broadcast: place.broadcasts,
+                rules: &rules,
                 ..BotPost::new(place.workspace_type, blocks)
             };
             let sent = self.send(record, connection, &post, None).await;
@@ -468,6 +517,7 @@ impl RecordChannels {
                         key,
                         Told {
                             connection: connection.clone(),
+                            rules: reads.payload_rules(&place),
                             place,
                             messages: vec![one],
                         },
@@ -475,8 +525,24 @@ impl RecordChannels {
                 }
             }
         }
+        // One message, whose posts are written down once every channel was told (#12939).
+        let mut outcomes: Vec<(Uuid, PostOutcome)> = Vec::new();
         for (_, channel) in channels_told {
-            self.tell_of_many(&channel).await;
+            self.tell_of_many(&channel, &mut outcomes).await;
+        }
+        let mut projects: Vec<Uuid> = Vec::new();
+        for (project_id, _) in &outcomes {
+            if !projects.contains(project_id) {
+                projects.push(*project_id);
+            }
+        }
+        for project_id in projects {
+            let of_project: Vec<PostOutcome> = outcomes
+                .iter()
+                .filter(|(of, _)| *of == project_id)
+                .map(|(_, outcome)| outcome.clone())
+                .collect();
+            self.posts.record_posts(project_id, &of_project).await;
         }
     }
 
@@ -498,11 +564,13 @@ impl RecordChannels {
             .collect()
     }
 
-    /// Tells one channel what happened to the records it hears of.
-    async fn tell_of_many(&self, told: &Told<'_>) {
+    /// Tells one channel what happened to the records it hears of; how the post went is added to
+    /// `outcomes`, with its project.
+    async fn tell_of_many(&self, told: &Told<'_>, outcomes: &mut Vec<(Uuid, PostOutcome)>) {
         let Told {
             connection,
             place,
+            rules,
             messages,
         } = told;
         let Some(first) = messages.first() else {
@@ -543,12 +611,19 @@ impl RecordChannels {
             team_id: team_id.as_deref(),
             text: text.as_deref(),
             threads: threads.as_ref(),
+            rules,
             ..BotPost::new(place.workspace_type, &blocks)
         };
         let sent = self
             .posts
-            .post_as(project_id, &connection.auth, &post)
+            .post_in_message(project_id, &connection.auth, &post)
             .await;
+        outcomes.extend(
+            sent.outcome
+                .iter()
+                .cloned()
+                .map(|outcome| (project_id, outcome)),
+        );
         for one in messages {
             let message = &one.message;
             self.log_posts(
@@ -579,6 +654,8 @@ impl RecordChannels {
             .flatten()
             .unwrap_or_default()
             .shown(false);
+        // One message in every channel, written down once each was posted in (#12939).
+        let mut outcomes: Vec<PostOutcome> = Vec::new();
         for channel in channels {
             let Some(connection) = reads.connection(channel.workspace_type) else {
                 continue;
@@ -599,8 +676,10 @@ impl RecordChannels {
                 text: text.as_deref(),
                 ..BotPost::new(channel.workspace_type, &blocks)
             };
-            self.send(record, connection, &post, None).await;
+            self.send_part(record, connection, &post, None, &mut outcomes)
+                .await;
         }
+        self.record_posts(record, &outcomes).await;
     }
 
     /// Posts a record's last message in its channels that a rule archives once it is over, and
@@ -638,7 +717,10 @@ impl RecordChannels {
                     text: text.as_deref(),
                     ..BotPost::new(channel.workspace_type, &blocks)
                 };
-                self.send(record, connection, &post, None).await;
+                // Said as the channel is archived (`archiveChannels`): how it went is written
+                // down nowhere.
+                self.send_part(record, connection, &post, None, &mut Vec::new())
+                    .await;
             }
             let archived = self
                 .posts

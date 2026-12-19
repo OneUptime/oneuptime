@@ -500,6 +500,8 @@ mod tests {
         Connection {
             workspace_type,
             auth: ProjectAuth {
+                id: None,
+                is_broken: false,
                 workspace_project_id: "T0".to_string(),
                 auth_token: "xoxb".to_string(),
                 auth_token_expires_at: None,
@@ -515,6 +517,7 @@ mod tests {
             workspace_type,
             event_type: WorkspaceEventType::Incident,
             json,
+            is_broken: false,
         }
     }
 

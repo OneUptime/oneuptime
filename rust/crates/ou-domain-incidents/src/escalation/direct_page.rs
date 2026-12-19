@@ -20,12 +20,37 @@ use super::{
 use crate::paging_feed::text::ALREADY_PAGED_TIMELINE_MESSAGE;
 use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
 use crate::state::DomainError;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use std::collections::HashSet;
 use uuid::Uuid;
 
 /// The most people, teams and on-call schedules a page names (`MAX_ON_CALL_DIRECT_PAGE_TARGETS`).
 pub const MAX_DIRECT_PAGE_TARGETS: usize = 100;
+
+/// How long a direct page waits for somebody to acknowledge before its run ends as "nobody
+/// acknowledged", as long as a new escalation rule waits before the next level is paged
+/// (`ON_CALL_DIRECT_PAGE_ACKNOWLEDGE_WAIT_IN_MINUTES`). A page is over once each person's rules
+/// have sent everything they had to send - for somebody whose one rule sends an SMS at once, a
+/// minute in - and ending the run then would say nobody acknowledged before anybody could have.
+pub const DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES: i64 = 30;
+
+/// Whether a direct page whose paging started at `paging_started_at` has waited
+/// [`DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES`] for somebody to acknowledge by `at`
+/// (`hasOnCallDirectPageWaitedForAcknowledgement`).
+pub fn has_direct_page_waited_for_acknowledgement(
+    paging_started_at: DateTime<Utc>,
+    at: DateTime<Utc>,
+) -> bool {
+    at - paging_started_at >= Duration::minutes(DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES)
+}
+
+/// The statuses of a person's page that keep a direct page open, as they are stored
+/// (`ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT`): its notifications are still going out, or it is
+/// merged into the person's open page from another run and waits on it - it takes the page over
+/// should that one end without their answer. The statuses of a page still sending
+/// ([`super::UserNotificationExecutionStatus::is_sending`]).
+pub const DIRECT_PAGE_STATUSES_STILL_OUT: [&str; 4] =
+    ["Scheduled", "Started", "Executing", "Already Paged"];
 
 /// A direct page's run as its paging starts (`ON_CALL_RUN_PAGING_STARTED_MESSAGE`).
 pub const DIRECT_PAGE_PAGING_STARTED_MESSAGE: &str = "Paging started...";
@@ -382,8 +407,9 @@ impl EscalationEngine {
             }
         };
 
-        // Somebody was paged: the run stays open while their pages are out, until the record
-        // is acknowledged. Nobody was: it is over, and says so.
+        // Somebody was paged: the run stays open until the record is acknowledged, or until
+        // their pages are over and it has waited for an answer (the worker's
+        // `end_direct_page_if_its_pages_are_over`). Nobody was: it is over, and says so.
         if outcome.paged.is_empty() {
             run.status = OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
             run.status_message = DIRECT_PAGE_NOBODY_PAGED_MESSAGE.to_string();
@@ -759,12 +785,55 @@ impl EscalationEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::escalation::UserNotificationExecutionStatus as Status;
     use chrono::TimeZone;
 
     #[test]
     fn the_run_says_how_many_people_were_paged() {
         assert_eq!(direct_page_paging_message(1), "1 person was paged.");
         assert_eq!(direct_page_paging_message(3), "3 people were paged.");
+    }
+
+    #[test]
+    fn a_direct_page_waits_half_an_hour_for_an_answer() -> Result<(), Box<dyn std::error::Error>> {
+        let started = Utc
+            .with_ymd_and_hms(2026, 12, 19, 9, 0, 0)
+            .single()
+            .ok_or("no such moment")?;
+        assert!(!has_direct_page_waited_for_acknowledgement(
+            started,
+            started + Duration::minutes(30) - Duration::milliseconds(1)
+        ));
+        assert!(has_direct_page_waited_for_acknowledgement(
+            started,
+            started + Duration::minutes(30)
+        ));
+        assert!(has_direct_page_waited_for_acknowledgement(
+            started,
+            started + Duration::hours(2)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_pages_that_keep_a_direct_page_open_are_the_ones_still_sending(
+    ) -> Result<(), serde_json::Error> {
+        for status in [
+            Status::Scheduled,
+            Status::Started,
+            Status::Executing,
+            Status::Completed,
+            Status::Error,
+            Status::PassedOn,
+            Status::AlreadyPaged,
+        ] {
+            let stored = serde_json::to_value(status)?;
+            let keeps_it_open = stored
+                .as_str()
+                .is_some_and(|stored| DIRECT_PAGE_STATUSES_STILL_OUT.contains(&stored));
+            assert_eq!(keeps_it_open, status.is_sending(), "{stored}");
+        }
+        Ok(())
     }
 
     #[test]

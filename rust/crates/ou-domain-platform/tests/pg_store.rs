@@ -2374,6 +2374,7 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_shifts() -> TestResult {
             is_enabled: true,
             plan_enabled: true,
             owner_is_project_member: true,
+            include_covering_shifts: true,
             encrypted_token: already_encrypted.clone(),
             token_hash: format!("hash-{hash_prefix}-v1"),
             token_hint: "v1hi".to_string(),
