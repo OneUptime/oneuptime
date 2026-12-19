@@ -192,6 +192,10 @@ import {
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
 import {
+  GLOBAL_PROBE_RELEASE_FIXES,
+  GLOBAL_PROBE_RELEASE_WORDS,
+} from "../../../Types/InstallationHealth/ComponentVersions";
+import {
   INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
   INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
   INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
@@ -624,6 +628,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
         },
+        // A global probe on another release than the server's, or whose replicas differ, and how to update it (global_probe_release.rs).
+        globalProbeRelease: GLOBAL_PROBE_RELEASE_WORDS,
+        globalProbeReleaseFix: GLOBAL_PROBE_RELEASE_FIXES,
         // A datastore's version past its end of life, and the move off one older than OneUptime runs on (datastore_versions.rs).
         datastoreVersion: {
           endOfLifeAfter: DATASTORE_VERSION_WORDS.endOfLife.wordsAfter,

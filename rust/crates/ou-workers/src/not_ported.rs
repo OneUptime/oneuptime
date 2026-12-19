@@ -276,12 +276,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind or on another release, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
     ),
     partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
+        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry, and Claude Enterprise organizations' conversations as AI calls; a Cursor or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled Cursor's usage and cost and Microsoft 365 Copilot's conversations.",
     ),
     partial(
         "OpenStack:RefreshUsage",
