@@ -26,7 +26,6 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
-use crate::security_entity_risk::score::entity_risk_key;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
