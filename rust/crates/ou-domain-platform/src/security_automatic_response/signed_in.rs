@@ -625,7 +625,7 @@ impl CannotTellReason {
 
 /// What reads the records a check asks of: the project's scrub rules in PostgreSQL and its
 /// requests and sign-ins in ClickHouse.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct SignedInReader<'a> {
     /// Where the scrub rules are.
     pub pool: &'a PgPool,

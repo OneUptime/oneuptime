@@ -385,6 +385,12 @@ pub struct DecideDeps<'a> {
     pub starter: &'a dyn OneStepBlockStarter,
 }
 
+impl std::fmt::Debug for DecideDeps<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecideDeps").finish_non_exhaustive()
+    }
+}
+
 /// A decision: under the project's lock, every guardrail in order, then what the policy does.
 /// `None` when there was nothing to decide - the policy is off now, the address is blocked
 /// already or was decided about lately, or the detection is not the policy's after all
@@ -707,6 +713,7 @@ pub fn automatic_response_step(
 /// What a project's check of a value finds, as the blocklist's one way in finds it for
 /// OneUptime's own block (`SecurityBlockService.check`): the value as a block keeps it, or why
 /// it cannot be one; the active block that covers it; what protects it.
+#[derive(Debug, Clone)]
 pub struct BlockCheck {
     /// The value as a block keeps it.
     pub value: Option<IndicatorValue>,

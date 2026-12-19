@@ -20,6 +20,7 @@ pub const NO_DECISION_MESSAGE: &str =
 
 /// Starts a policy's block as a one-step run of Block the address, through the engine as a
 /// person's block from a case is (`SecurityPlaybookRunService.startOneStepRun`).
+#[derive(Debug, Clone, Copy)]
 pub struct EngineBlockStarter<'a> {
     /// The records' service, the run's hooks and all.
     pub service: &'a PgService,

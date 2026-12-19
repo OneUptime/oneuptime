@@ -107,6 +107,7 @@ pub fn describe_signed_in_user_names(users: &[String]) -> String {
 
 /// The case's line once a policy's block takes hold: where, for how long, by which policy, and
 /// how long after the address's first request (`automaticResponseBlockedMarkdown`).
+#[derive(Debug, Clone, Copy)]
 pub struct BlockedLine<'a> {
     /// `Block` or `Challenge`.
     pub action: &'a str,
