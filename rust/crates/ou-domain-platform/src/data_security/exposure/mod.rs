@@ -11,14 +11,23 @@
 //! said, and OneUptime AI's write-up ([`stored`]). The Close a Data Exposure playbook's checklist is
 //! answered from the assessment ([`checklist`]). The assessment is told to OneUptime AI as
 //! facts, in English ([`english`], `ai::exposure_facts`).
+//!
+//! It is read from what Data Security keeps ([`reader`], the cloud's change log matched to the
+//! store by [`changes`]), read and started by a person ([`assessment`], [`routes`]) or by Data
+//! Security on its own for a Critical exposure ([`run`]).
 
+pub mod assessment;
 pub mod breach_law_table;
 pub mod breach_laws;
+pub mod changes;
 pub mod checklist;
 pub mod english;
 pub mod log_reads;
 pub mod obligations;
+pub mod reader;
 pub mod reads;
+pub(crate) mod routes;
+pub mod run;
 pub mod stored;
 pub mod view;
 pub mod whose;
