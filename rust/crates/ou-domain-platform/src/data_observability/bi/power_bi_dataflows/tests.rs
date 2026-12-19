@@ -680,10 +680,15 @@ fn read_back_strictly_one_that_does_not_fit_is_left_out_and_read_again() {
         refused.map(|definition| (definition.entities, definition.error)),
         Some((None, Some("Power BI answered 403: Forbidden".to_string())))
     );
-    // What is kept reads back as it was written.
+    // What is kept reads back as it was written: the same entities, in the order the kept
+    // object lists them.
     let again = definition(Some(&sales_staging_export()));
+    let read_back = read_dataflow_definitions(&json!({ "a": again.to_json() }));
     assert_eq!(
-        read_dataflow_definitions(&json!({ "a": again.to_json() })),
-        [("a".to_string(), again)]
+        read_back
+            .iter()
+            .map(|(id, definition)| (id.as_str(), definition.to_json()))
+            .collect::<Vec<_>>(),
+        [("a", again.to_json())]
     );
 }
