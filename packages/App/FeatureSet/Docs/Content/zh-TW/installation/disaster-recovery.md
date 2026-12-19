@@ -26,6 +26,7 @@ Docker Compose 把每個資料存放區保存在以專案命名的 Docker 磁碟
 | `oneuptime_valkey` | 什麼都沒有，除非設定了 `VALKEY_APPEND_ONLY=yes`：此時是 OneUptime 的快取。 | 沒有必須保留的內容：等待執行的工作存放在 PostgreSQL 中。 | 無需還原。OneUptime 會重新填滿快取。 | 不會。Valkey 沒有回應期間：**Valkey**（`valkey`）。它無法寫入磁碟區時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的惡意軟體特徵碼，在 `COMPOSE_PROFILES=clamav` 執行它時。 | 重新下載特徵碼。在 ClamAV 回應之前，上傳會被拒絕。 | 沒有需要還原的東西：ClamAV 啟動時會下載它們。 | 不會。 |
 | `oneuptime_sip-voice-gateway-voices` | 為 SIP 語音閘道放入其中的 Piper 語音，在 `COMPOSE_PROFILES=sip-voice-gateway` 執行它時。 | 這些語音。在重新放入之前，閘道會用其映像檔內建的 eSpeak-NG 播報通話。 | 重新放入 Piper 的 `.onnx` 檔案及對應的 `.onnx.json` 檔案（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不會。 |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 `oneuptime` 資料夾中有兩樣東西同樣重要：
 

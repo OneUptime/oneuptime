@@ -1,6 +1,7 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
+use crate::calendar_feed_cache::CalendarFeedCache;
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
@@ -46,7 +47,7 @@ use ou_workers::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSec
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -2116,6 +2117,9 @@ pub struct CalendarFeedRecord {
     pub plan_enabled: bool,
     /// Whether the personal feed owner is still an active project member (`false` -> 200 empty VCALENDAR).
     pub owner_is_project_member: bool,
+    /// Whether a personal feed shows the shifts its owner covers for others through an override
+    /// (`includeCoveringShifts`, on unless turned off); `true` for every other feed.
+    pub include_covering_shifts: bool,
     /// Encrypted plaintext token (read ONLY by `/current`, never by public `.ics` routes).
     pub encrypted_token: String,
     /// Unkeyed SHA-256 hex digest of the active 43-char base64url token.
@@ -2150,17 +2154,13 @@ pub struct CalendarFeedRecord {
     pub simulate_render_delay_ms: u64,
 }
 
-/// Cached rendered `.ics` body for stale-while-error fallback and ETag matching.
-#[derive(Debug, Clone)]
-pub struct CachedCalendarBody {
-    /// Serialized RFC 5545 body.
-    pub body: String,
-    /// Strong quoted ETag (`"..."`).
-    pub etag: String,
-    /// Last-Modified instant.
-    pub last_modified: DateTime<Utc>,
-    /// When cached.
-    pub cached_at: DateTime<Utc>,
+/// One schedule an on-call feed is rendered from (`ScheduleInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarFeedSchedule {
+    /// Schedule UUID.
+    pub id: String,
+    /// Its `shiftConfigVersion`, which moves on with every change to who is on call in it.
+    pub shift_config_version: i64,
 }
 
 /// Stored ShortLink record.
@@ -2695,6 +2695,11 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<CalendarFeedRecord>>;
     /// Upserts a calendar feed.
     async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()>;
+    /// Records a served fetch of `fetched` (`recordFetch`): its fetch count, when and by what
+    /// it was last fetched and whether that fetch was served a shortened body, and nothing
+    /// else, so a fetch that began before its link was rotated or turned off writes none of
+    /// that back.
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()>;
     /// Returns materialized on-call shift events for a feed scope.
     async fn list_calendar_shifts(
         &self,
@@ -2702,6 +2707,20 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         user_id: Option<&str>,
         schedule_id: Option<&str>,
     ) -> StoreResult<Vec<CalendarShiftEvent>>;
+    /// The schedules an on-call feed is rendered from, read on every fetch
+    /// (`OnCallCalendarFeedRenderer.resolveContext`): a personal feed's owner's
+    /// (`getCandidateScheduleIdsForUser`: those whose layers have them and, unless the
+    /// feed leaves them out, those of the people they cover for through an override
+    /// overlapping `window_start` to `window_end`), narrowed to `schedule_filter`; a
+    /// schedule feed's schedule; a project feed's every schedule. Each is a schedule of
+    /// the feed's project that is not deleted. A maintenance feed has none.
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>>;
 
     // -- ShortLinks ---------------------------------------------------------
     /// Looks up a short link by its 8-char `short_id`.
@@ -3988,6 +4007,16 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(())
     }
 
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        if let Some(kept) = self.calendar_feeds.write().get_mut(&fetched.id) {
+            kept.fetch_count = fetched.fetch_count;
+            kept.last_fetched_at = fetched.last_fetched_at;
+            kept.last_fetched_client = fetched.last_fetched_client.clone();
+            kept.last_render_truncated = fetched.last_render_truncated;
+        }
+        Ok(())
+    }
+
     async fn list_calendar_shifts(
         &self,
         project_id: &str,
@@ -4004,6 +4033,42 @@ impl PlatformStore for InMemoryPlatformStore {
             .filter(|s| {
                 user_id.is_none_or(|u| s.user_id == u)
                     && schedule_id.is_none_or(|sc| s.schedule_id == sc)
+            })
+            .collect())
+    }
+
+    /// In memory a schedule is known by its shifts: a personal feed's are those of its
+    /// owner's shifts, a project feed's those of every shift, each at version 0.
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+        let ids: BTreeSet<String> = match feed.kind {
+            CalendarFeedKind::ScheduledMaintenanceProject => BTreeSet::new(),
+            CalendarFeedKind::OnCallSchedule => feed.schedule_id.iter().cloned().collect(),
+            CalendarFeedKind::OnCallUser | CalendarFeedKind::OnCallProject => {
+                let owner = (feed.kind == CalendarFeedKind::OnCallUser)
+                    .then(|| feed.user_id.as_deref().unwrap_or_default());
+                self.calendar_shifts
+                    .read()
+                    .get(&feed.project_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| owner.is_none_or(|u| s.user_id == u))
+                    .filter(|s| schedule_filter.is_none_or(|sc| s.schedule_id == sc))
+                    .filter(|s| !s.schedule_id.is_empty())
+                    .map(|s| s.schedule_id.clone())
+                    .collect()
+            }
+        };
+        Ok(ids
+            .into_iter()
+            .map(|id| CalendarFeedSchedule {
+                id,
+                shift_config_version: 0,
             })
             .collect())
     }
@@ -4381,8 +4446,10 @@ pub struct PlatformDomainState {
     pub mail_service: Option<Arc<MailService>>,
     /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
     pub calendar_render_semaphore: Arc<Semaphore>,
-    /// Stale-while-error & body cache for `.ics` feeds keyed by feed ID.
-    pub calendar_body_cache: RwLock<HashMap<String, CachedCalendarBody>>,
+    /// The calendar feeds' bodies, kept 300 s, and their last good bodies, kept a day
+    /// (`OnCallCalendarFeedCache`): in the cache every process reads where the server has
+    /// Valkey ([`Self::for_server`]), else in this process.
+    pub calendar_feed_cache: CalendarFeedCache,
     /// 5s TTL + single-flight coordinator for `StatusAPI`.
     pub health_coordinator: Mutex<HealthCheckCoordinator>,
     /// Products switched off in memory (unit tests or `for_server` without PG).
@@ -4528,7 +4595,7 @@ impl PlatformDomainState {
             rate_limit_store: rl_store,
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
-            calendar_body_cache: RwLock::new(HashMap::new()),
+            calendar_feed_cache: CalendarFeedCache::in_process(),
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
             server_disabled_products: RwLock::new(BTreeMap::new()),
             server_products: RwLock::new(None),
@@ -4624,6 +4691,12 @@ impl PlatformDomainState {
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
+        // Where the server has Valkey, every process keeps the feeds' bodies there, as Node
+        // kept them in Redis; without it, this process is the whole cluster.
+        if state.oauth_states_in_valkey {
+            state.calendar_feed_cache =
+                CalendarFeedCache::shared(Arc::clone(&oauth_states) as Arc<dyn CacheBackend>);
+        }
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
             audit,
@@ -4667,6 +4740,10 @@ impl PlatformDomainState {
     pub fn wiring(&self) -> Vec<(&'static str, bool)> {
         vec![
             ("oauth_states_in_valkey", self.oauth_states_in_valkey),
+            (
+                "calendar_feeds_cached_in_valkey",
+                self.calendar_feed_cache.is_shared(),
+            ),
             ("has_audit_emitter", self.audit_emitter.is_some()),
             ("has_workflow_emitter", self.workflow_emitter.is_some()),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
@@ -4710,6 +4787,13 @@ impl PlatformDomainState {
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Keeps the calendar feeds' bodies in `cache` (a test's, shared by the states it
+    /// makes as a cluster's processes share Valkey).
+    pub fn with_calendar_feed_cache(mut self, cache: CalendarFeedCache) -> Self {
+        self.calendar_feed_cache = cache;
         self
     }
 

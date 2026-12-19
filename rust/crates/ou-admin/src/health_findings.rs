@@ -1630,6 +1630,9 @@ impl PgInstallationHealthFindings {
                 .iter()
                 .filter_map(|(check, reason)| unchecked_finding(check, reason)),
         );
+        // Every finding, worst first, as Node's `evaluate` answered: what to fix, then what is
+        // worth a look, each level in the order its checks found them.
+        findings.sort_by_key(|finding| finding.level.rank());
         let mut checked = Vec::new();
         let mut unchecked_checks = Vec::new();
         for entry in &catalogue().checks {
