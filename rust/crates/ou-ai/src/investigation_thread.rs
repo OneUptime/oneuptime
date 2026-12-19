@@ -209,7 +209,7 @@ pub async fn investigation_conversation_send_message(
         .await?;
     store.touch_conversation(conversation.id).await?;
 
-    let deps = turn_deps(&state, store, llm, &viewer.props);
+    let deps = turn_deps(&state, store, llm, (&viewer.props, viewer.tenant));
     let permission_mode = match body.get("permissionMode").and_then(Value::as_str) {
         Some(mode @ ("AskForApproval" | "AutoRun" | "ReadOnly")) => {
             PermissionMode::parse(Some(mode))
@@ -315,7 +315,7 @@ pub async fn investigation_conversation_respond_to_approval(
     let llm = state
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
-    let deps = turn_deps(&state, store, llm, &viewer.props);
+    let deps = turn_deps(&state, store, llm, (&viewer.props, viewer.tenant));
     let turn = TurnRequest {
         project_id: viewer.tenant,
         user_id: viewer.user_id,

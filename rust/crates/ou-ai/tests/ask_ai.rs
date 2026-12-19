@@ -3352,7 +3352,10 @@ const CHAT_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 fn reading_traces() -> Vec<Reply> {
     vec![
         Reply::Call("query_traces", "{}"),
-        Reply::Call("get_trace", r#"{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}"#),
+        Reply::Call(
+            "get_trace",
+            r#"{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}"#,
+        ),
         Reply::Answer("The checkout is fine [C1]."),
     ]
 }
@@ -3373,7 +3376,7 @@ async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestRes
     script.extend(reading_traces());
     let f = fixture_reading(pool, ScriptedProjectLlm::new(script), telemetry).await?;
     let mut services = Vec::new();
-    for name in ["checkout", "assistant"] {
+    for name in ["checkout", "assistant", "copilot"] {
         let service: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "Service" (version, "projectId", name, slug) VALUES (1, $1, $2, $3) RETURNING "_id""#,
         )
@@ -3384,23 +3387,51 @@ async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestRes
         .await?;
         services.push(service);
     }
-    let (checkout, assistant) = (services[0], services[1]);
-    // The company's Claude Enterprise: its people's chats are kept as its service's spans, which
-    // only the project's owners and admins read.
-    sqlx::query(
-        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets,
-               "serviceId", "conversationReaders")
-           VALUES (1, $1, 'Claude', 'claude-enterprise', '{}', $2, 'admins')"#,
-    )
-    .bind(f.project)
-    .bind(assistant)
-    .execute(&f.pool)
-    .await?;
+    let (checkout, assistant, copilot) = (services[0], services[1], services[2]);
+    // The company's Claude Enterprise and Microsoft 365 Copilot: their people's chats are kept
+    // as each connection's service's spans, which only the project's owners and admins read.
+    for (name, provider, service) in [
+        ("Claude", "claude-enterprise", assistant),
+        ("Copilot", "microsoft-365-copilot", copilot),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider,
+                   secrets, "serviceId", "conversationReaders")
+               VALUES (1, $1, $2, $3, '{}', $4, 'admins')"#,
+        )
+        .bind(f.project)
+        .bind(name)
+        .bind(provider)
+        .bind(service)
+        .execute(&f.pool)
+        .await?;
+    }
     let spans = [
-        span_of(f.project, checkout, "0af7651916cd43dd8448eb211c80319c", "GET /checkout"),
-        span_of(f.project, assistant, CHAT_TRACE, "chat: what is the refund policy"),
+        span_of(
+            f.project,
+            checkout,
+            "0af7651916cd43dd8448eb211c80319c",
+            "GET /checkout",
+        ),
+        span_of(
+            f.project,
+            assistant,
+            CHAT_TRACE,
+            "chat: what is the refund policy",
+        ),
+        span_of(
+            f.project,
+            copilot,
+            "5c1d6e0a9f3b4e7d8a2c6b1e0f9d8c7b",
+            "chat: summarise the board pack",
+        ),
     ];
-    let rows = spans.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+    let rows = spans
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     clickhouse
         .insert_json_each_row_bytes("SpanItemV3", rows.as_bytes())
         .await?;
@@ -3419,8 +3450,12 @@ async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestRes
     assert_eq!(f.finished(run).await?, "Completed");
     let traces = told_for(&f.llm, "call-query_traces");
     assert!(traces.contains("GET /checkout"), "{traces}");
-    assert!(!traces.contains("refund"), "{traces}");
-    assert!(!traces.contains(&assistant.to_string()), "{traces}");
+    for left_out in ["refund", "board pack"] {
+        assert!(!traces.contains(left_out), "{left_out}: {traces}");
+    }
+    for service in [assistant, copilot] {
+        assert!(!traces.contains(&service.to_string()), "{traces}");
+    }
     let chat = told_for(&f.llm, "call-get_trace");
     assert!(!chat.contains("refund"), "{chat}");
     assert!(!chat.contains(&assistant.to_string()), "{chat}");
@@ -3430,7 +3465,9 @@ async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestRes
     let asked = f.ask(the_question("Is the checkout slow?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
     let traces = told_for(&f.llm, "call-query_traces");
-    assert!(traces.contains("refund"), "{traces}");
+    for read in ["GET /checkout", "refund", "board pack"] {
+        assert!(traces.contains(read), "{read}: {traces}");
+    }
     let chat = told_for(&f.llm, "call-get_trace");
     assert!(chat.contains("refund"), "{chat}");
     Ok(())

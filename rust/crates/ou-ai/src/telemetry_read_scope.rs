@@ -8,6 +8,7 @@
 
 use async_trait::async_trait;
 use ou_db_pg::{InteractionProps, RbacEngine};
+use uuid::Uuid;
 
 /// A resource id no row carries, for "reads nothing" (`TelemetryReadScopeUtil.NO_RESOURCE_ID`):
 /// an empty list would read as no filter.
@@ -80,17 +81,17 @@ impl TelemetryScope {
 /// (`LLM_CONVERSATION_ADMIN_PERMISSIONS`).
 pub const COMPANY_AI_CHAT_READERS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
 
-/// Whether `props` may read the company AI tools' chats (`LlmConversationPrivacy`): OneUptime
-/// itself, a server admin, or someone a project's owner or admin role is granted to and not
-/// taken from by a team's block.
-pub fn reads_company_ai_chats(props: &InteractionProps) -> bool {
+/// Whether `props` may read the company AI tools' chats in `project_id`
+/// (`LlmConversationPrivacy.mayReadRestricted`): OneUptime itself, a server admin, or someone
+/// who holds the project's owner or admin role, with no block without labels on either.
+pub fn reads_company_ai_chats(props: &InteractionProps, project_id: Uuid) -> bool {
     if props.is_root || props.is_master_admin {
         return true;
     }
-    let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-    COMPANY_AI_CHAT_READERS
-        .iter()
-        .any(|role| held.allowed.contains(*role) && !held.blocked.contains(*role))
+    let held = RbacEngine::held_permissions_for(props, Some(&project_id.to_string()));
+    held.find_table_wide_block(&COMPANY_AI_CHAT_READERS)
+        .is_none()
+        && held.is_granted_any(&COMPANY_AI_CHAT_READERS, None)
 }
 
 /// Works out whose telemetry someone may read, table by table: `ou-analytics-api`'s read scopes
@@ -114,6 +115,9 @@ mod tests {
     #[test]
     fn only_owners_and_admins_read_the_company_ai_tools_chats() {
         const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
+        const OTHER_PROJECT: &str = "b2222222-2222-4222-8222-222222222222";
+        let project = Uuid::parse_str(PROJECT).unwrap_or_default();
+        let other_project = Uuid::parse_str(OTHER_PROJECT).unwrap_or_default();
         let with = |permissions: Vec<UserPermission>| {
             let mut props = InteractionProps::for_user("user", Some(PROJECT.to_owned()));
             props.user_tenant_access_permission.insert(
@@ -125,27 +129,47 @@ mod tests {
             );
             props
         };
-        assert!(reads_company_ai_chats(&with(vec![UserPermission::allow(
-            "ProjectOwner"
-        )])));
-        assert!(reads_company_ai_chats(&with(vec![UserPermission::allow(
-            "ProjectAdmin"
-        )])));
-        for permission in ["ProjectMember", "Viewer", "TelemetryAdmin", "ReadTelemetryServiceTraces"] {
+        let block = |permission: &str| UserPermission {
+            is_block_permission: true,
+            ..UserPermission::allow(permission)
+        };
+        for role in COMPANY_AI_CHAT_READERS {
             assert!(
-                !reads_company_ai_chats(&with(vec![UserPermission::allow(permission)])),
+                reads_company_ai_chats(&with(vec![UserPermission::allow(role)]), project),
+                "{role}"
+            );
+            // Held in this project, not in another.
+            assert!(
+                !reads_company_ai_chats(&with(vec![UserPermission::allow(role)]), other_project),
+                "{role}"
+            );
+        }
+        for permission in [
+            "ProjectMember",
+            "Viewer",
+            "TelemetryAdmin",
+            "ReadTelemetryServiceTraces",
+        ] {
+            assert!(
+                !reads_company_ai_chats(&with(vec![UserPermission::allow(permission)]), project),
                 "{permission}"
             );
         }
-        let blocked = UserPermission {
-            is_block_permission: true,
-            ..UserPermission::allow("ProjectAdmin")
-        };
-        assert!(!reads_company_ai_chats(&with(vec![
-            UserPermission::allow("ProjectAdmin"),
-            blocked
-        ])));
-        assert!(reads_company_ai_chats(&InteractionProps::root()));
+        // A team's block on either role takes the chats away, as Node's `holdsAnyOf` does.
+        for blocked in COMPANY_AI_CHAT_READERS {
+            assert!(
+                !reads_company_ai_chats(
+                    &with(vec![
+                        UserPermission::allow("ProjectOwner"),
+                        UserPermission::allow("ProjectAdmin"),
+                        block(blocked),
+                    ]),
+                    project
+                ),
+                "{blocked}"
+            );
+        }
+        assert!(reads_company_ai_chats(&InteractionProps::root(), project));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! OneUptime AI's telemetry tools on a ClickHouse holding the baseline schema (#15103): each
-//! reads the columns its table has, and a read of spans leaves out the company AI tools' chats
-//! - the spans of a Claude Enterprise or Microsoft 365 Copilot connection's service - unless the
+//! reads the columns its table has, and a read of spans leaves out the company AI tools' chats,
+//! the spans of a Claude Enterprise or Microsoft 365 Copilot connection's service, unless the
 //! tools run for someone who may read them (`LlmConversationPrivacy`).
 
 use chrono::{DateTime, Duration, Utc};
@@ -184,7 +184,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             "SpanItemV3",
             ndjson(&[
                 span(project, checkout, CHECKOUT_TRACE, "GET /checkout", at),
-                span(project, assistant, CHAT_TRACE, "chat: what is the refund policy", at),
+                span(
+                    project,
+                    assistant,
+                    CHAT_TRACE,
+                    "chat: what is the refund policy",
+                    at,
+                ),
             ])
             .as_bytes(),
         )
@@ -294,7 +300,10 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         indicator.remove("primaryEntityId");
     }
     clickhouse
-        .insert_json_each_row_bytes("ThreatIntelIndicatorItemV1", ndjson(&[indicator]).as_bytes())
+        .insert_json_each_row_bytes(
+            "ThreatIntelIndicatorItemV1",
+            ndjson(&[indicator]).as_bytes(),
+        )
         .await?;
 
     let server = ch_db.server();
@@ -304,11 +313,8 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         server.password.clone(),
         ch_db.database(),
     )?);
-    let tools = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        Some(Arc::clone(&reads)),
-        caller(project),
-    );
+    let tools =
+        PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)), caller(project));
 
     // Every telemetry tool runs on the baseline's columns, and finds what was written.
     let checkout_id = checkout.to_string();
@@ -323,7 +329,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     )
     .await?;
     assert_eq!(logs["count"], json!(1), "{logs}");
-    let buckets = answer(&tools, project, "log_histogram", json!({ "serviceId": checkout_id })).await?;
+    let buckets = answer(
+        &tools,
+        project,
+        "log_histogram",
+        json!({ "serviceId": checkout_id }),
+    )
+    .await?;
     assert_eq!(buckets["count"], json!(1), "{buckets}");
     for (tool, arguments, key) in [
         (
@@ -353,7 +365,10 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         assert!(read[key].is_array(), "{tool}: {read}");
     }
     let changes = answer(&tools, project, "recent_changes", json!({})).await?;
-    assert_eq!(changes["changeEvents"][0]["changeId"], json!(change.to_string()));
+    assert_eq!(
+        changes["changeEvents"][0]["changeId"],
+        json!(change.to_string())
+    );
     assert_eq!(changes["changeEvents"][0]["title"], json!("checkout 2.4.1"));
     let details = answer(
         &tools,
@@ -385,7 +400,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .await?;
     assert_eq!(trace["count"], json!(1), "{trace}");
     assert_eq!(trace["spans"][0]["serviceId"], json!(checkout_id));
-    let chat = answer(&tools, project, "get_trace", json!({ "traceId": CHAT_TRACE })).await?;
+    let chat = answer(
+        &tools,
+        project,
+        "get_trace",
+        json!({ "traceId": CHAT_TRACE }),
+    )
+    .await?;
     assert_eq!(chat["count"], json!(0), "{chat}");
     assert_eq!(chat["spans"], json!([]));
     for (tool, arguments, key) in [
@@ -403,7 +424,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     let shared = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)));
     let traces = answer(&shared, project, "query_traces", json!({})).await?;
     assert_eq!(names(&traces, "traces"), vec!["GET /checkout"], "{traces}");
-    let chat = answer(&shared, project, "get_trace", json!({ "traceId": CHAT_TRACE })).await?;
+    let chat = answer(
+        &shared,
+        project,
+        "get_trace",
+        json!({ "traceId": CHAT_TRACE }),
+    )
+    .await?;
     assert_eq!(chat["count"], json!(0), "{chat}");
 
     // ... and is read for someone who may read it, a project's owners and admins.
@@ -433,7 +460,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .bind(project)
     .execute(&pool)
     .await?;
-    let chat = answer(&tools, project, "get_trace", json!({ "traceId": CHAT_TRACE })).await?;
+    let chat = answer(
+        &tools,
+        project,
+        "get_trace",
+        json!({ "traceId": CHAT_TRACE }),
+    )
+    .await?;
     assert_eq!(chat["count"], json!(1), "{chat}");
     Ok(())
 }

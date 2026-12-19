@@ -1763,7 +1763,10 @@ impl PgClickHouseToolExecutor {
         left_out.sort();
         Ok(sql.replacen(
             project.as_str(),
-            &format!("{project} AND primaryEntityId NOT IN ({})", left_out.join(", ")),
+            &format!(
+                "{project} AND primaryEntityId NOT IN ({})",
+                left_out.join(", ")
+            ),
             1,
         ))
     }
