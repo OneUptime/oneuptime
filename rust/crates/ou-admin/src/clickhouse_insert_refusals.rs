@@ -193,7 +193,7 @@ pub async fn read_insert_refusals(
         .filter_map(|(table, raw)| parse(table, raw))
         .filter(|refusal| (now - refusal.at).num_milliseconds() <= window_ms)
         .collect();
-    refusals.sort_by(|left, right| right.at.cmp(&left.at));
+    refusals.sort_by_key(|refusal| std::cmp::Reverse(refusal.at));
     Ok(refusals)
 }
 
