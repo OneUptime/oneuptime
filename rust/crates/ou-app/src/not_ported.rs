@@ -350,13 +350,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 15042,
     },
     NotPortedRoute {
-        answer: "Testing {title} connections is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/llm-observability-connection/test",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
@@ -465,6 +458,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14511,
         missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
+    },
+    NotPortedHook {
+        table: "SecurityBlockCloudWaf",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14524,
+        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

@@ -195,6 +195,22 @@ jobs:
           rustup toolchain install stable --component llvm-tools-preview
           rustup default stable
 
+      # Asterisk, the PBX the SIP voice gateway's calls go through
+      # (rust/crates/ou-sip-gateway/tests/asterisk.rs): outbound with each
+      # keypad answer, inbound to an Incoming Call Policy, over UDP and TLS,
+      # with and without SRTP. Each test starts an Asterisk of its own, on
+      # loopback ports and with a configuration of its own, so the package's
+      # service is never started (policy-rc.d). With OU_TEST_REQUIRE_SERVICES
+      # those tests fail rather than skip without it.
+      - name: Install Asterisk for the SIP voice gateway's tests
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get install -y -qq --no-install-recommends asterisk
+          sudo rm -f /usr/sbin/policy-rc.d
+          /usr/sbin/asterisk -V
+          echo "OU_TEST_ASTERISK=/usr/sbin/asterisk" >> "$GITHUB_ENV"
+
       - name: Cache Cargo registry, git, and target
         uses: actions/cache@v4
         with:
@@ -258,11 +274,21 @@ jobs:
       # with it (run 50349318935 ended so, with nothing to say what filled
       # it). So the free space is watched: under 3 GB the tests are stopped,
       # and the step says so and what holds the disk, while there is room to.
+      #
+      # The tests run without the runner's own GITHUB_* variables, as on a
+      # developer's machine. The Runner's code agent hides from what it writes
+      # every value of its process's environment that may be a credential, as
+      # Node's SecretRedactor did, and GITHUB_REPOSITORY_OWNER is "OneUptime":
+      # its tests that read the agent's words came out as
+      # "[redacted:GITHUB_REPOSITORY_OWNER]" (run 50398707619).
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
         env:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
         run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do
+            unset "$name"
+          done
           (
             while sleep 20; do
               free_kb="$(df --output=avail -k / | tail -n 1 | tr -d '[:space:]')"

@@ -1,13 +1,27 @@
 //! Runs OneUptime AI's Data Security jobs (Node's `Workers/Jobs/DataSecurity/DataSecurityJobs.ts`
-//! at `9d77202ce4e`): OneUptime AI's work on one issue that opened, or opened again
-//! (`DataSecurity:AiEvaluateIssue`). The owners' email it holds is sent by
-//! [`crate::data_security::executor`].
+//! at `9d77202ce4e`):
+//!
+//! - OneUptime AI's work on one issue that opened, or opened again (`DataSecurity:AiEvaluateIssue`).
+//!   The owners' email it holds is sent by [`crate::data_security::executor`].
+//! - Every day, OneUptime AI's owners for the stores that have none, in each project with
+//!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
+//!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
+//!   are proposed, the owner rules they share (`DataSecurity:ProposeOwnerRules`).
+//!
+//! While Data Security is switched off on the server, its schedule queues nothing.
 
 use super::engine::evaluate_issue;
+use super::jobs::{
+    automatic_ai_projects, queue_store_owner_proposals, PROPOSE_OWNER_RULES_JOB,
+    PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE,
+};
+use super::owners::rules::propose_owner_rules;
+use super::owners::run::run as propose_store_owners;
 use crate::data_security::jobs::AI_EVALUATE_ISSUE_JOB;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ProjectLlm;
+use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
@@ -16,19 +30,39 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The jobs [`DataSecurityAiExecutor`] runs.
-pub const JOBS: [&str; 1] = [AI_EVALUATE_ISSUE_JOB];
+pub const JOBS: [&str; 4] = [
+    AI_EVALUATE_ISSUE_JOB,
+    PROPOSE_OWNER_RULES_JOB,
+    PROPOSE_STORE_OWNERS_JOB,
+    PROPOSE_STORE_OWNERS_SCHEDULE,
+];
 
 /// Runs [`JOBS`], asking the project's AI through `llm`.
 #[derive(Debug)]
 pub struct DataSecurityAiExecutor {
     deps: ExecutorDeps,
     llm: Arc<dyn ProjectLlm>,
+    products: ServerProductsSource,
 }
 
 impl DataSecurityAiExecutor {
     /// Runs them with `deps`, asking OneUptime AI through `llm`.
     pub fn new(deps: ExecutorDeps, llm: Arc<dyn ProjectLlm>) -> Self {
-        Self { deps, llm }
+        // The server says at its start what it refuses in its environment.
+        let products = ServerProductsSource::from_env(&deps.env, &mut Vec::new());
+        Self {
+            deps,
+            llm,
+            products,
+        }
+    }
+
+    /// Whether Data Security is switched off on the server: its schedule then has nothing to do.
+    async fn is_data_security_off(&self) -> bool {
+        self.products
+            .off_through(&self.deps.service)
+            .await
+            .contains_key(&ProductKey::DataSecurity)
     }
 }
 
@@ -49,6 +83,10 @@ pub fn register_executors(
 fn id_in(payload: &Value, key: &str) -> Option<Uuid> {
     let data = payload.get("data").unwrap_or(payload);
     Uuid::parse_str(data.get(key)?.as_str()?.trim()).ok()
+}
+
+fn count(records: usize) -> u64 {
+    u64::try_from(records).unwrap_or(u64::MAX)
 }
 
 fn done(records: u64, summary: String) -> JobExecutionResult {
@@ -105,6 +143,60 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                         done(u64::from(evaluation.did_act), summary)
                     }
                 })
+            }
+            PROPOSE_STORE_OWNERS_SCHEDULE => {
+                if self.is_data_security_off().await {
+                    return Ok(done(0, "Data Security is off".into()));
+                }
+                let projects = automatic_ai_projects(&self.deps.pool)
+                    .await
+                    .map_err(|error| HandlerError::Failed(error.to_string()))?;
+                let mut queued = 0usize;
+                for project_id in projects {
+                    if ctx.deadline.has_passed() {
+                        break;
+                    }
+                    queued += usize::from(
+                        queue_store_owner_proposals(&self.deps.pool, project_id, None).await,
+                    );
+                }
+                Ok(done(
+                    count(queued),
+                    format!("Queued OneUptime AI's owners for the stores of {queued} projects"),
+                ))
+            }
+            PROPOSE_STORE_OWNERS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = propose_store_owners(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    id_in(&ctx.payload, "cloudConnectionId"),
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.issues_queued + outcome.stores_proposed),
+                    match outcome.skipped {
+                        Some(why) => format!("Project {project_id}: {why}"),
+                        None => format!(
+                            "Project {project_id}: {} issues handed to OneUptime AI, owners proposed for {} stores",
+                            outcome.issues_queued, outcome.stores_proposed
+                        ),
+                    },
+                ))
+            }
+            PROPOSE_OWNER_RULES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let proposed = propose_owner_rules(&self.deps, project_id, Utc::now()).await;
+                Ok(done(
+                    count(proposed),
+                    format!("Project {project_id}: {proposed} owner rules proposed"),
+                ))
             }
             other => Err(HandlerError::Failed(format!(
                 "{other} is no job of Data Security's OneUptime AI"

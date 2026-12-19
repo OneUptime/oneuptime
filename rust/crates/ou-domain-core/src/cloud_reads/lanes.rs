@@ -7,10 +7,12 @@
 //! A lane's failure is a warning on the read, never its failure - except a credential that is
 //! refused, which fails the read the way the metrics would.
 //!
-//! Inventories read here: an Azure connection's subscriptions ([`super::azure_inventory`]) and a
-//! Google Cloud connection's projects ([`super::gcp_inventory`]). Not yet: an AWS account's
-//! (Cloud Control), which the jobs' register says (#14927).
+//! Inventories read here: an AWS account's from Cloud Control ([`super::aws_inventory`]), an
+//! Azure connection's subscriptions ([`super::azure_inventory`]) and a Google Cloud
+//! connection's projects ([`super::gcp_inventory`]). Not yet: the AWS types their services list
+//! themselves, which the jobs' register says (#14927).
 
+use super::aws_inventory;
 use super::azure_inventory;
 use super::gcp_inventory;
 use super::inventory::{accounts_listed_in_full, InventoryAccount, InventoryResult};
@@ -127,6 +129,9 @@ async fn read_inventory(
         }
         "gcp" => Some(
             gcp_inventory::read_inventory(ask.clouds, ask.settings, state, ask.now, budget).await,
+        ),
+        "aws" => Some(
+            aws_inventory::read_inventory(ask.clouds, ask.settings, state, ask.now, budget).await,
         ),
         _ => None,
     }
