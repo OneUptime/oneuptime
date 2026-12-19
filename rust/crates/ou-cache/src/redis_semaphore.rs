@@ -24,6 +24,9 @@ use crate::ValkeyCacheBackend;
 use fred::clients::Client;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::{ClusterHash, CustomCommand, Expiration, SetOptions};
+use ou_runtime::app_metrics::cache::{
+    count_semaphore_lock_lost, record_semaphore_acquire, SemaphoreKind, SemaphoreOutcome,
+};
 use parking_lot::Mutex as SyncMutex;
 use rand::Rng;
 use std::collections::HashMap;
@@ -396,6 +399,7 @@ impl Semaphore {
         let held = Held::new(
             self.store.clone(),
             LockKind::Mutex,
+            &request.namespace,
             format!("mutex:{}-{}", request.namespace, request.key),
             0,
             lock_timeout,
@@ -418,7 +422,12 @@ impl Semaphore {
         if !lock.is_acquired() {
             return Ok(false);
         }
-        lock.holding.held.refresh().await
+        let kept = lock.holding.held.refresh().await?;
+        // Found gone: lost before it was given back (`keepLock`'s `recordSemaphoreLockLost`).
+        if !kept {
+            lock.holding.held.count_lost();
+        }
+        Ok(kept)
     }
 
     /// Gives `lock` back (`Semaphore.release`): it stops being refreshed and, when it is
@@ -463,6 +472,7 @@ impl Semaphore {
         let held = Held::new(
             self.store.clone(),
             LockKind::Semaphore,
+            &request.namespace,
             format!("semaphore:{}-{}", request.namespace, request.key),
             request.limit,
             lock_timeout,
@@ -547,6 +557,8 @@ struct Tries {
 struct Held {
     store: Store,
     kind: LockKind,
+    /// The namespace it is counted under (`semaphore.namespace`).
+    namespace: String,
     key: String,
     identifier: String,
     /// A pool's size; unused for a lock.
@@ -561,6 +573,7 @@ impl Held {
     fn new(
         store: Store,
         kind: LockKind,
+        namespace: &str,
         key: String,
         limit: u32,
         lock_timeout: u64,
@@ -569,6 +582,7 @@ impl Held {
         Self {
             store,
             kind,
+            namespace: namespace.to_string(),
             key,
             identifier: Uuid::new_v4().to_string(),
             limit,
@@ -576,6 +590,19 @@ impl Held {
             acquired: AtomicBool::new(false),
             on_lock_lost,
         }
+    }
+
+    /// What it is counted as (`semaphore.kind`).
+    fn counted_kind(&self) -> SemaphoreKind {
+        match self.kind {
+            LockKind::Mutex => SemaphoreKind::Lock,
+            LockKind::Semaphore => SemaphoreKind::Permit,
+        }
+    }
+
+    /// Counts it lost before it was given back (`recordSemaphoreLockLost`).
+    fn count_lost(&self) {
+        count_semaphore_lock_lost(self.counted_kind(), &self.namespace);
     }
 
     /// One try (`_acquire`'s): whether it was free, and is now this holder's.
@@ -677,9 +704,25 @@ impl Drop for Holding {
     }
 }
 
+/// [`take_uncounted`], each attempt counted with how long it took, `acquired`, `timeout` or
+/// `error` (`recordSemaphoreAcquire`).
+async fn take(held: Held, tries: Tries) -> Result<Holding, SemaphoreError> {
+    let (kind, namespace) = (held.counted_kind(), held.namespace.clone());
+    let started = Instant::now();
+    let taken = take_uncounted(held, tries).await;
+    let outcome = match &taken {
+        Ok(_) => SemaphoreOutcome::Acquired,
+        Err(SemaphoreError::Timeout { .. }) => SemaphoreOutcome::Timeout,
+        Err(_) => SemaphoreOutcome::Error,
+    };
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+    record_semaphore_acquire(kind, &namespace, outcome, duration_ms);
+    taken
+}
+
 /// Tries for `held` as redis-semaphore's `acquire` does: a try, then the retry interval,
 /// for as long as time and tries are left; once taken, refreshed on a timer.
-async fn take(held: Held, tries: Tries) -> Result<Holding, SemaphoreError> {
+async fn take_uncounted(held: Held, tries: Tries) -> Result<Holding, SemaphoreError> {
     let end = Instant::now() + Duration::from_millis(tries.acquire_timeout);
     let mut attempt: u32 = 0;
     let mut taken = false;
@@ -722,6 +765,7 @@ fn refresh_every(held: Arc<Held>, interval: Duration) -> JoinHandle<()> {
                 Ok(false) => {
                     // One given back on purpose meanwhile is not lost.
                     if held.acquired.swap(false, Ordering::SeqCst) {
+                        held.count_lost();
                         let lost = LostLockError {
                             kind: held.kind,
                             key: held.key.clone(),

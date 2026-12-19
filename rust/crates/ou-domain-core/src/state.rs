@@ -94,6 +94,45 @@ pub struct CoreDomainConfig {
     /// How the server was installed (`getServerInstallKind`): the setup
     /// checklist's Backups step opens the steps it can run.
     pub install_kind: ou_config::setup::InstallKind,
+    /// What `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` hold: the setup
+    /// checklist's browser push row says whether browsers can be pushed to.
+    pub browser_push_keys: BrowserPushKeys,
+    /// `HOST`, `HTTP_PROTOCOL` and the certificates the server serves and
+    /// trusts: the setup checklist's HTTPS row reads the certificate people
+    /// get at `HOST` (#12970).
+    pub tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings,
+    /// What is wrong with `GLOBAL_TWILIO_CALL_VOICE` (#11064) and
+    /// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (#11462), by the
+    /// variable's name: the setup checklist says each beside SMS and calls.
+    pub call_voice_problems: Vec<String>,
+}
+
+/// What `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` hold (Node's
+/// `VapidKeys.readEnvironment`, #12843): both, and the server pushes to
+/// browsers with that pair; neither, and it pushes with the installation's
+/// own pair, kept in `InstanceVapidKey`; or one without the other, and
+/// browser push stays off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BrowserPushKeys {
+    /// Both keys are set.
+    Both,
+    /// Neither is set.
+    #[default]
+    Neither,
+    /// One is set without the other.
+    One,
+}
+
+impl BrowserPushKeys {
+    /// The keys `env` sets, without the whitespace around them.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let is_set = |name: &str| env.get(name).is_some_and(|value| !value.trim().is_empty());
+        match (is_set("VAPID_PUBLIC_KEY"), is_set("VAPID_PRIVATE_KEY")) {
+            (true, true) => Self::Both,
+            (false, false) => Self::Neither,
+            _ => Self::One,
+        }
+    }
 }
 
 impl CoreDomainConfig {
@@ -149,6 +188,9 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("slack_app", &self.slack_app)
             .field("microsoft_teams_app", &self.microsoft_teams_app)
             .field("install_kind", &self.install_kind)
+            .field("browser_push_keys", &self.browser_push_keys)
+            .field("tls_certificates", &self.tls_certificates)
+            .field("call_voice_problems", &self.call_voice_problems)
             .finish()
     }
 }
@@ -177,6 +219,9 @@ impl Default for CoreDomainConfig {
             microsoft_teams_app:
                 ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::default(),
             install_kind: ou_config::setup::InstallKind::Unknown,
+            browser_push_keys: BrowserPushKeys::Neither,
+            tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::default(),
+            call_voice_problems: Vec::new(),
         }
     }
 }
