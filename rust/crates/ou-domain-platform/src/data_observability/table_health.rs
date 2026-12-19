@@ -725,6 +725,30 @@ async fn failing_rows_of(
         .map(|rows| mask_read_rows(&rows, &sample.masked_columns))
 }
 
+/// `readCheckValues`: what `checks` read, in one read-only session of the store - each check on
+/// its own, its failure the database's words with every secret of the connection string taken
+/// out. A database that cannot be reached is the error, sanitized the same way.
+pub async fn read_check_values(
+    engine: &str,
+    connection_string: &str,
+    checks: &[PlannedDataCheck],
+) -> Result<Vec<DataCheckRunResult>, String> {
+    if checks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let secrets = connection_secrets(connection_string);
+    let sanitize = |message: &str| sanitize_error_message(message, &secrets);
+    let mut session = open_session(engine, connection_string)
+        .await
+        .map_err(|e| sanitize(&e.0))?;
+    let mut results = Vec::with_capacity(checks.len());
+    for check in checks {
+        results.push(run_check(&mut session, check, &sanitize).await);
+    }
+    session.close().await;
+    Ok(results)
+}
+
 /// One check's aggregate, read-only; its failure the database's words, sanitized.
 async fn run_check(
     session: &mut ReadOnlySession,

@@ -600,6 +600,16 @@ impl Fixture {
         Ok((operational, offline, severity))
     }
 
+    /// The cards an answer's actions left, as the Dashboard draws them.
+    async fn widgets_of(&self, message: Uuid) -> Result<Value, Failure> {
+        let widgets: Option<Value> =
+            sqlx::query_scalar(r#"SELECT "widgets" FROM "AIConversationMessage" WHERE "_id" = $1"#)
+                .bind(message)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(widgets.unwrap_or(Value::Null))
+    }
+
     /// The project's monitors, by name.
     async fn monitors(&self) -> Result<Vec<String>, Failure> {
         Ok(sqlx::query_scalar(
@@ -1648,6 +1658,31 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         citations[0]["target"]["params"]["monitorId"],
         json!(monitor_id.to_string())
     );
+    // The card the monitor left under the answer, its test page offered once it exists.
+    let widgets = f.widgets_of(asked.assistant_message).await?;
+    let card = &widgets[0];
+    assert_eq!(card["id"], "W1");
+    assert_eq!(card["type"], "ResourceCard");
+    assert_eq!(card["citationId"], citations[0]["id"]);
+    assert_eq!(card["title"], "Monitor set up");
+    assert_eq!(card["data"]["resourceType"], "Monitor");
+    assert_eq!(card["data"]["heading"], "example.com");
+    assert_eq!(card["data"]["subheading"], "Checked every 5 minutes");
+    assert_eq!(
+        card["data"]["fields"],
+        json!([{ "label": "Address", "value": "https://example.com" }])
+    );
+    assert_eq!(
+        card["data"]["words"]["line"],
+        json!([{ "template": "Checked every {{count}} minutes", "count": 5 }])
+    );
+    assert_eq!(card["data"]["origin"], "Write");
+    assert_eq!(card["data"]["testPage"], json!({ "kind": "self" }));
+    assert_eq!(
+        card["data"]["link"]["params"]["monitorId"],
+        json!(monitor_id.to_string())
+    );
+    assert_eq!(actions[0]["widgetId"], "W1");
     assert_eq!(
         f.text(
             r#"SELECT "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
@@ -1673,6 +1708,11 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         .unwrap_or_default();
     assert!(
         told.contains("Created the Website monitor \"example.com\""),
+        "{told}"
+    );
+    // The card offers the test page: the model is told to offer it, never that one was sent.
+    assert!(
+        told.contains("Under your answer the person can send themselves a test page; offer it in one sentence and never say one was sent."),
         "{told}"
     );
     Ok(())
@@ -3117,6 +3157,26 @@ async fn auto_run_builds_a_workflow_at_once_from_the_draft_it_checked() -> TestR
         ]
     );
     assert_eq!(citations[2]["target"]["type"], "WorkflowBuilder");
+    // Its card: turned off, its steps, and the setting still to fill in.
+    let widgets = f.widgets_of(asked.assistant_message).await?;
+    let card = &widgets[0];
+    assert_eq!(card["title"], "Workflow created");
+    assert_eq!(card["citationId"], citations[2]["id"]);
+    assert_eq!(card["data"]["resourceType"], "Workflow");
+    assert_eq!(card["data"]["heading"], "Tell Slack");
+    assert_eq!(
+        card["data"]["subheading"],
+        "Turned off until someone turns it on"
+    );
+    assert_eq!(
+        card["data"]["fields"],
+        json!([
+            { "label": "Workflow steps", "value": "Manual, Send Message to Slack" },
+            { "label": "Still to fill in", "value": "\"Slack Incoming Webhook URL\" is required but empty." }
+        ])
+    );
+    assert_eq!(card["data"]["link"], citations[2]["target"]);
+    assert_eq!(action["widgetId"], "W1");
     let created = told_for(&f.llm, "call-create_workflow");
     assert!(
         created.contains("Created workflow \"Tell Slack\". Its id is "),
