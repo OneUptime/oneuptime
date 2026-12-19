@@ -1,6 +1,6 @@
 //! The connections the Database AI agent talks through (Node's `Executors/Database/
 //! DatabaseDrivers.ts`): PostgreSQL and MySQL/MariaDB through sqlx, Redis over its own protocol
-//! ([`super::resp`]) - behind the few
+//! ([`super::resp`]), MongoDB over its wire protocol ([`super::mongo_wire`]) - behind the few
 //! calls the diagnostics make, so the executor and its diagnostics never touch a driver directly
 //! and the tests can replace any of them.
 //!
@@ -549,12 +549,13 @@ impl DatabaseDrivers for NativeDrivers {
 
     async fn connect_mongo(
         &self,
-        _options: &DatabaseConnectOptions,
+        options: &DatabaseConnectOptions,
     ) -> Result<Box<dyn MongoConnection>, DbError> {
-        // The executor refuses MongoDB before it connects, until the agent speaks its protocol.
-        Err(DbError::message(
-            "this agent does not speak MongoDB's protocol yet",
-        ))
+        let connection = within_connect_timeout(options, async {
+            super::mongo_wire::MongoWireConnection::connect(options).await
+        })
+        .await?;
+        Ok(Box::new(connection))
     }
 }
 

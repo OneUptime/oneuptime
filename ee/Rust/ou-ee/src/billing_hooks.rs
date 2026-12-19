@@ -24,8 +24,11 @@ use crate::billing::{
 use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
 use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::marketplace::CloudMarketplaceKind;
-use crate::pg_billing::{PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE};
+use crate::pg_billing::{
+    BillingMailer, PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE,
+};
 use crate::pg_marketplace::PgMarketplaceStore;
+use crate::plan_change_notices::PlanChangeNotices;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::VercelBilling;
 use async_trait::async_trait;
@@ -39,8 +42,11 @@ use ou_db_pg::{
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
     PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
-use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
+use ou_domain_core::billing_projects::{
+    PlanChanged, ProjectBillingHooks as CoreProjectBillingHooks,
+};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_notifications::slack::SlackClient;
 use ou_workers::queues::QueueName;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -157,6 +163,34 @@ impl Default for BillingHookRuntime {
     }
 }
 
+/// What a plan change's notices are sent with on this server ([`PlanChangeNotices`]).
+#[derive(Clone, Default)]
+pub struct PlanChangeNoticeSettings {
+    /// Where the owners' emails go out.
+    pub mailer: Option<Arc<dyn BillingMailer>>,
+    /// The Dashboard's address (`DashboardClientUrl`), the emails link to.
+    pub dashboard_url: String,
+    /// The operator's Slack channel for subscription changes
+    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`).
+    pub operator_slack_webhook: Option<String>,
+    /// What posts to it.
+    pub slack: SlackClient,
+}
+
+/// Never prints the webhook: its address is the channel's credential.
+impl fmt::Debug for PlanChangeNoticeSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlanChangeNoticeSettings")
+            .field("has_mailer", &self.mailer.is_some())
+            .field("dashboard_url", &self.dashboard_url)
+            .field(
+                "has_operator_slack_webhook",
+                &self.operator_slack_webhook.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 /// Thread-safe cell allowing `OneUptimeEnterprise::register_model_hooks` (called before
 /// `init`/`routers`) to bind hooks that receive live runtime config as soon as boot runs.
 #[derive(Debug, Default)]
@@ -164,6 +198,8 @@ pub struct BillingHookRuntimeCell {
     inner: RwLock<BillingHookRuntime>,
     /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
     free_plan: RwLock<FreePlanLimits>,
+    /// What a plan change's notices are sent with.
+    plan_change_notices: RwLock<PlanChangeNoticeSettings>,
 }
 
 impl BillingHookRuntimeCell {
@@ -172,6 +208,7 @@ impl BillingHookRuntimeCell {
         Self {
             inner: RwLock::new(runtime),
             free_plan: RwLock::new(FreePlanLimits::default()),
+            plan_change_notices: RwLock::new(PlanChangeNoticeSettings::default()),
         }
     }
 
@@ -193,6 +230,16 @@ impl BillingHookRuntimeCell {
     /// What a project on the Free plan may have now.
     pub fn free_plan_limits(&self) -> FreePlanLimits {
         *self.free_plan.read()
+    }
+
+    /// Replaces what a plan change's notices are sent with.
+    pub fn set_plan_change_notices(&self, settings: PlanChangeNoticeSettings) {
+        *self.plan_change_notices.write() = settings;
+    }
+
+    /// What a plan change's notices are sent with now.
+    pub fn plan_change_notices(&self) -> PlanChangeNoticeSettings {
+        self.plan_change_notices.read().clone()
     }
 }
 
@@ -1197,8 +1244,9 @@ async fn delete_vercel_resource(
     }
 }
 
-/// What a marketplace-billed project's plan change in OneUptime does here
-/// (`ProjectBillingHooks.afterMarketplacePlanChange`): on Vercel the plan is the resource's
+/// What a project's plan change in OneUptime does here: what every plan change tells people
+/// ([`PlanChangeNotices`]), and for a marketplace-billed project
+/// (`ProjectBillingHooks.afterMarketplacePlanChange`) on Vercel the plan is the resource's
 /// billing plan, which the team sees in its Vercel dashboard, and it follows. The other
 /// marketplaces bill the new plan's per-user price from the next hourly usage report on, and
 /// need telling nothing. Asked only with billing on, as Node's `ProjectService` asked.
@@ -1216,6 +1264,25 @@ impl MarketplacePlanChanges {
 
 #[async_trait]
 impl CoreProjectBillingHooks for MarketplacePlanChanges {
+    async fn after_plan_change(&self, change: &PlanChanged) {
+        let runtime = self.runtime.get();
+        let (true, Some(pool)) = (runtime.is_billing_enabled, runtime.pool.as_ref()) else {
+            return;
+        };
+        let settings = self.runtime.plan_change_notices();
+        PlanChangeNotices {
+            pool,
+            plans: &runtime.plans,
+            mailer: settings.mailer.as_deref(),
+            dashboard_url: &settings.dashboard_url,
+            cache: runtime.cache.clone(),
+            operator_slack_webhook: settings.operator_slack_webhook.as_deref(),
+            slack: &settings.slack,
+        }
+        .after_plan_change(change)
+        .await;
+    }
+
     async fn after_marketplace_plan_change(
         &self,
         project_id: Uuid,

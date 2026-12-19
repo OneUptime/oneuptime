@@ -837,6 +837,103 @@ async fn a_span_s_exception_says_span_even_when_its_span_says_log() -> TestResul
     Ok(())
 }
 
+/// #15594: an exception's release and environment are its resource's, as Node read them for an
+/// exception found in a span and one found in a log (`readDeploymentEnvironment`): the
+/// environment trimmed, a blank new key falling through to the old one, and a version or an
+/// environment the span or the record sets on itself neither. The Issues list reads the same.
+#[tokio::test]
+async fn an_exception_s_release_and_environment_are_its_resource_s() -> TestResult {
+    let Some(harness) = harness().await? else {
+        return Ok(());
+    };
+    let (_ch_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3", "LogItemV3"])
+            .await?
+    );
+    let shop = || {
+        vec![
+            string("service.name", "checkout"),
+            string("service.version", "2.0.1"),
+            string("deployment.environment.name", "  "),
+            string("deployment.environment", " staging "),
+        ]
+    };
+    let own = || {
+        vec![
+            string("service.version", "9.9.9"),
+            string("deployment.environment.name", "its-own"),
+        ]
+    };
+    harness
+        .ingest_traces(&traces(vec![
+            (
+                shop(),
+                vec![span(
+                    "3000000000000001",
+                    own(),
+                    vec![exception_event("Upstream timed out", vec![])],
+                )],
+            ),
+            (
+                vec![string("service.name", "billing")],
+                vec![span(
+                    "3000000000000002",
+                    own(),
+                    vec![exception_event("Card declined", vec![])],
+                )],
+            ),
+        ]))
+        .await?;
+    let mut record = vec![
+        string("exception.type", "Error"),
+        string("exception.message", "Something broke"),
+        string("exception.stacktrace", STACK),
+    ];
+    record.extend(own());
+    harness
+        .ingest_logs(&logs(
+            shop(),
+            json!({"timeUnixNano": now_nano(), "severityNumber": 17, "attributes": record}),
+        ))
+        .await?;
+
+    let rows = harness
+        .stored(
+            &ch,
+            "message, release, environment",
+            TABLE_EXCEPTION_V3,
+            "message",
+        )
+        .await?;
+    assert_eq!(
+        rows,
+        [
+            json!({"message": "Card declined", "release": null, "environment": null}),
+            json!({"message": "Something broke", "release": "2.0.1", "environment": "staging"}),
+            json!({"message": "Upstream timed out", "release": "2.0.1", "environment": "staging"}),
+        ]
+    );
+    let issues: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT COALESCE("message", ''), "firstSeenInRelease", "environment"
+           FROM "TelemetryException"
+           WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL ORDER BY "message""#,
+    )
+    .bind(&harness.auth.policy.project_id)
+    .fetch_all(&harness.pool)
+    .await?;
+    let staging = || Some("staging".to_string());
+    let release = || Some("2.0.1".to_string());
+    assert_eq!(
+        issues,
+        [
+            ("Card declined".to_string(), None, None),
+            ("Something broke".to_string(), release(), staging()),
+            ("Upstream timed out".to_string(), release(), staging()),
+        ]
+    );
+    Ok(())
+}
+
 fn attributes(entries: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
     entries
         .iter()
