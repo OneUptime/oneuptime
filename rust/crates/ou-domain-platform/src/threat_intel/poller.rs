@@ -19,6 +19,9 @@
 //! holds gets a revoked version of its own.
 
 use super::enricher::invalidate_project_cache;
+use super::google_secops_source::{
+    describe_google_secops_poll, poll_google_secops, GoogleSecOpsFeed,
+};
 use super::indicator_range::is_indicator_range;
 use super::indicator_rows::{
     insert_indicator_rows, latest_versions_by_stix_ids, IndicatorRow, StoredVersion,
@@ -71,7 +74,7 @@ pub mod feed_types {
     pub const CROWDSEC: &str = "crowdsec";
 }
 
-/// What a Google SecOps or CrowdSec feed says on its page: this server does not read them yet.
+/// What a CrowdSec feed says on its page: this server does not read it yet.
 pub const SOURCE_NOT_READ: &str =
     "Reading this kind of feed is not done by this OneUptime server yet, so it holds no indicators.";
 
@@ -125,6 +128,10 @@ impl Feed {
 
     fn text(&self, column: &str) -> Option<&str> {
         text_of(&self.row, column).filter(|text| !text.is_empty())
+    }
+
+    fn uuid(&self, column: &str) -> Option<Uuid> {
+        id_of(&self.row, column).and_then(|id| Uuid::parse_str(&id).ok())
     }
 
     fn number(&self, column: &str) -> Option<i64> {
@@ -776,6 +783,38 @@ impl ThreatIntelPolls {
                 self.update_feed(feed.id, data).await?;
                 if result.indicators > 0 || result.let_go > 0 {
                     // What the stamps at ingest match changed; the next batch sees it.
+                    invalidate_project_cache(feed.project_id);
+                }
+                Ok(())
+            }
+            feed_types::GOOGLE_SECOPS => {
+                let ch = self.clickhouse()?;
+                let result = poll_google_secops(
+                    &self.deps.service,
+                    &self.transport,
+                    ch,
+                    &GoogleSecOpsFeed {
+                        id: feed.id,
+                        project_id: feed.project_id,
+                        name: feed.text("name").unwrap_or_default(),
+                        security_event_connection_id: feed.uuid("securityEventConnectionId"),
+                        minimum_confidence: feed.number("minimumConfidence").unwrap_or(0),
+                        cursor: feed.text("cursor"),
+                    },
+                    js_now(),
+                )
+                .await?;
+                let data = Map::from_iter([
+                    ("lastPolledAt".to_string(), json!(date_text(js_now()))),
+                    ("cursor".to_string(), json!(result.cursor)),
+                    ("lastError".to_string(), Value::Null),
+                    (
+                        "lastPollSummary".to_string(),
+                        json!(describe_google_secops_poll(&result)),
+                    ),
+                ]);
+                self.update_feed(feed.id, data).await?;
+                if result.indicators > 0 || result.muted > 0 {
                     invalidate_project_cache(feed.project_id);
                 }
                 Ok(())

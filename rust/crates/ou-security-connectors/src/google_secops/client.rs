@@ -24,7 +24,7 @@ use ou_security::log_parsers::helpers::{read_string, value_as_number};
 use ou_security::log_parsers::js::{js_number_to_string, js_string_to_number, js_trim};
 use ou_security::log_parsers::json::{self, js_to_string, JsObject, JsValue};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -32,7 +32,8 @@ use std::time::{Duration, Instant};
 
 /// Who a refused sign-in is said of (`GOOGLE_SECOPS_PROVIDER_TITLE`).
 const PROVIDER_TITLE: &str = "Google SecOps";
-const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+/// OAuth2 scope for Google SecOps / Chronicle API requests.
+pub const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 /// A token is not used in the last minute Google gives it.
 const TOKEN_SLACK: Duration = Duration::from_secs(60);
 /// What a token lasts when Google does not say (`TOKEN_LIFETIME_IN_SECONDS`).
@@ -263,6 +264,44 @@ fn lifetime_of(expires_in: Option<&JsValue>) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
+/// What `legacySearchEnterpriseWideIoCs` answered (`GoogleSecOpsIocMatchesResult`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GoogleSecOpsIocMatches {
+    /// Each `IoCDiscoveryInfo` object in `matches`.
+    pub matches: Vec<Map<String, Value>>,
+    /// Whether Google SecOps had more matches in the window than `max_matches`.
+    pub more_data_available: bool,
+}
+
+/// The base Chronicle API URL for an instance in `region` (`getApiBaseUrl`).
+pub fn chronicle_api_base_url(region: &str, instance: &str) -> String {
+    let encoded_instance = instance
+        .split('/')
+        .map(encode_uri_component)
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("https://{region}-chronicle.googleapis.com/v1alpha/{encoded_instance}")
+}
+
+/// Extracts Google's `google.rpc.ErrorInfo` reason from an error response body, if present
+/// (`errorInfoReason(findErrorObject(bodyText))`).
+pub fn extract_error_reason(body_text: &str) -> String {
+    let text = js_trim(body_text);
+    if text.is_empty() {
+        return String::new();
+    }
+    let Some(root) = json::parse(text) else {
+        return String::new();
+    };
+    let error = match &root {
+        JsValue::Array(chunks) => chunks.iter().find_map(error_in),
+        body => error_in(body),
+    };
+    reason_of(error)
+        .map(|(reason, _)| reason)
+        .unwrap_or_default()
+}
+
 impl SecOpsClient {
     /// A client of the instance named `instance` in `region`.
     pub fn new(
@@ -272,14 +311,9 @@ impl SecOpsClient {
         transport: Arc<dyn ConnectorTransport>,
         timeout: Duration,
     ) -> Self {
-        let instance = instance
-            .split('/')
-            .map(encode_uri_component)
-            .collect::<Vec<_>>()
-            .join("/");
         Self {
             account,
-            base_url: format!("https://{region}-chronicle.googleapis.com/v1alpha/{instance}"),
+            base_url: chronicle_api_base_url(region, instance),
             transport,
             timeout,
             token: Mutex::new(None),
@@ -902,6 +936,57 @@ impl SecOpsClient {
             },
         })
     }
+
+    /// Searches enterprise-wide IOC matches in `window` (`searchEnterpriseIocMatches`).
+    ///
+    /// # Errors
+    ///
+    /// When Google refuses it, returns non-JSON, or cannot be asked.
+    pub(super) async fn search_enterprise_ioc_matches(
+        &self,
+        window: FetchWindow,
+        max_matches: usize,
+    ) -> Result<GoogleSecOpsIocMatches, ConnectorError> {
+        let step = "IOC matches search";
+        let (start, end) = (iso(window.start), iso(window.end));
+        let max_text = max_matches.max(1).to_string();
+        let query = [
+            ("timestampRange.startTime", start.as_str()),
+            ("timestampRange.endTime", end.as_str()),
+            ("maxMatchesToReturn", max_text.as_str()),
+            ("addMandiantAttributes", "true"),
+        ];
+        let response = self
+            .ask(step, || {
+                self.get("legacy:legacySearchEnterpriseWideIoCs", &query)
+            })
+            .await?;
+        let text = if response.body_text.is_empty() {
+            "{}"
+        } else {
+            response.body_text.as_str()
+        };
+        let parsed: Value = serde_json::from_str(text).map_err(|_| {
+            error(
+                step,
+                &format!("returned a non-JSON body: {}", safe_body(&response, &[])),
+            )
+        })?;
+        let root = parsed.as_object();
+        let matches = root
+            .and_then(|obj| obj.get("matches"))
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_object).cloned().collect())
+            .unwrap_or_default();
+        let more_data_available = root
+            .and_then(|obj| obj.get("moreDataAvailable"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(GoogleSecOpsIocMatches {
+            matches,
+            more_data_available,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -940,8 +1025,6 @@ mod tests {
             assert_eq!(at(unusable.clone()), None, "{unusable}");
         }
     }
-
-    use serde_json::Value;
 
     fn json_of(value: &Value) -> JsValue {
         json::parse(&value.to_string()).unwrap_or(JsValue::Null)

@@ -1,9 +1,7 @@
-//! The SIEMs events are sent to (`Destinations/Splunk/SplunkHecSender.ts`,
-//! `ElasticSecurity/ElasticSecuritySender.ts`, `MicrosoftSentinel/MicrosoftSentinelSender.ts`),
-//! each with its own sign-in, its own limits and its own words for what went wrong.
-//!
-//! Not here yet: Google SecOps (`GoogleSecOps/GoogleSecOpsSender.ts`). A destination of it says
-//! so and sends nothing.
+//! The SIEMs events are sent to (`Destinations/GoogleSecOps/GoogleSecOpsSender.ts`,
+//! `Splunk/SplunkHecSender.ts`, `ElasticSecurity/ElasticSecuritySender.ts`,
+//! `MicrosoftSentinel/MicrosoftSentinelSender.ts`), each with its own sign-in, its own limits and
+//! its own words for what went wrong.
 
 use super::send::{
     describe_text, send_in_batches, BatchOutcome, BatchPoster, DestinationAnswer,
@@ -11,23 +9,34 @@ use super::send::{
 };
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_log_redaction::redact_error_body;
+use ou_security::google_secops_udm::{to_udm_event, UdmEventType};
+use ou_security::log_parsers::js::{js_string_to_number, js_trim};
 use ou_security::siem_events::{
     to_ecs_document, to_sentinel_record, to_splunk_hec_event, SecurityEventRecord,
 };
+use ou_security_connectors::google::{describe_sign_in_failure, ServiceAccount};
+use ou_security_connectors::google_secops::{
+    chronicle_api_base_url, extract_error_reason, CHRONICLE_SCOPE,
+};
+use ou_security_connectors::redaction::{redact_text, scrub};
 use serde_json::{json, Map, Value};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use url::form_urlencoded;
 use uuid::Uuid;
 
+const GOOGLE_SECOPS_MAX_EVENTS_PER_REQUEST: usize = 100;
+const GOOGLE_SECOPS_MAX_BYTES_PER_REQUEST: usize = 900 * 1024;
+const GOOGLE_SECOPS_SEND_ATTEMPTS: usize = 3;
+const GOOGLE_SECOPS_TOKEN_SLACK: Duration = Duration::from_secs(60);
+const GOOGLE_SECOPS_DEFAULT_TOKEN_LIFETIME_SECS: f64 = 3600.0;
 const SPLUNK_DEFAULT_SOURCE_TYPE: &str = "oneuptime:security";
 const SENTINEL_DEFAULT_STREAM_NAME: &str = "Custom-OneUptimeSecurityEvents_CL";
 const SENTINEL_API_VERSION: &str = "2023-01-01";
 const ELASTIC_DEFAULT_DATA_STREAM: &str = "logs-oneuptime.security-default";
 
-/// What a destination to Google SecOps says until it can be sent to.
-pub const GOOGLE_SECOPS_NOT_SENT_MESSAGE: &str =
-    "Security events are not sent to Google SecOps by this OneUptime server yet.";
 /// What a provider no SIEM has says (`SecurityEventDestinationRegistry.getSender`).
 pub const UNKNOWN_PROVIDER_MESSAGE: &str =
     "Provider must be one of the SIEMs OneUptime can send security events to.";
@@ -198,22 +207,18 @@ fn azure_cloud(settings: &DestinationSettings) -> AzureCloud {
     }
 }
 
-/// Checks a destination's settings before anything is sent with them: a SIEM this server sends
-/// nothing to yet says so, and the others' settings are held to their own rules.
+/// Checks a destination's settings before anything is sent with them, holding every SIEM to its
+/// own rules.
 ///
 /// # Errors
 ///
 /// What is wrong, in the words the form shows.
 pub fn validate_settings(settings: &DestinationSettings) -> Result<(), String> {
-    if settings.siem == Siem::GoogleSecOps {
-        return Err(GOOGLE_SECOPS_NOT_SENT_MESSAGE.to_string());
-    }
     validate_siem_rules(settings)
 }
 
 /// The SIEM's own rules for a destination's settings, which a save holds them to (each sender's
-/// `validateSettings`): Google SecOps's included, whose destinations are saved as Node saved
-/// them though nothing is sent to it yet.
+/// `validateSettings`).
 ///
 /// # Errors
 ///
@@ -718,6 +723,351 @@ impl BatchPoster for Sentinel<'_> {
 }
 
 // ---------------------------------------------------------------------------
+// Google SecOps
+// ---------------------------------------------------------------------------
+
+struct GoogleSecOpsImportAnswer {
+    ok: bool,
+    status: u16,
+    error_text: String,
+    error_reason: String,
+}
+
+/// What a person must fix when Google SecOps refuses what this destination sends
+/// (`describeGoogleSecOpsSendFailure`).
+pub fn describe_google_secops_send_failure(
+    status: u16,
+    error_reason: &str,
+    error_text: &str,
+) -> String {
+    let detail = if error_text.is_empty() {
+        String::new()
+    } else {
+        format!(" {error_text}")
+    };
+    if status == 401 {
+        return format!(
+            "Google SecOps refused the service account's token (HTTP 401). The key may be revoked, or this server's clock may be wrong.{detail}"
+        );
+    }
+    if status == 403 || error_reason == "IAM_PERMISSION_DENIED" {
+        return format!(
+            "The service account cannot import events into this Google SecOps instance (HTTP {status}). Grant it chronicle.events.import, for example with the Chronicle API Editor role, and check the instance resource name.{detail}"
+        );
+    }
+    if status == 404 {
+        return format!(
+            "Google SecOps did not find the instance (HTTP 404). Check the region and the instance resource name.{detail}"
+        );
+    }
+    if status == 429 {
+        return format!(
+            "Google SecOps is rate limiting this service account (HTTP 429). OneUptime tries again on the next run.{detail}"
+        );
+    }
+    format!("Google SecOps did not accept the events (HTTP {status}).{detail}")
+}
+
+fn google_token_lifetime_secs(expires_in: Option<&Value>) -> Option<f64> {
+    let seconds = match expires_in {
+        None | Some(Value::Null) => GOOGLE_SECOPS_DEFAULT_TOKEN_LIFETIME_SECS,
+        Some(Value::String(text)) if text.is_empty() => GOOGLE_SECOPS_DEFAULT_TOKEN_LIFETIME_SECS,
+        Some(Value::String(text)) => js_string_to_number(text),
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(f64::NAN),
+        Some(_) => f64::NAN,
+    };
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
+fn google_delay(delays: &[Duration], attempt: usize) -> Duration {
+    delays
+        .get(attempt)
+        .or(delays.last())
+        .copied()
+        .unwrap_or_default()
+}
+
+fn google_is_retryable(status: u16) -> bool {
+    status == 429 || status == 408 || status >= 500
+}
+
+struct GoogleSecOps<'a> {
+    account: ServiceAccount,
+    import_url: String,
+    transport: &'a dyn DestinationTransport,
+    token: Mutex<Option<(String, Instant)>>,
+}
+
+impl<'a> GoogleSecOps<'a> {
+    fn new(
+        settings: &DestinationSettings,
+        transport: &'a dyn DestinationTransport,
+    ) -> Result<Self, String> {
+        let account = ServiceAccount::read(settings.secret("serviceAccountJson"))
+            .map_err(|error| error.message().to_string())?;
+        let base_url = chronicle_api_base_url(
+            settings.config("region"),
+            settings.config("instanceResourceName"),
+        );
+        Ok(Self {
+            account,
+            import_url: format!("{base_url}/events:import"),
+            transport,
+            token: Mutex::new(None),
+        })
+    }
+
+    async fn access_token(&self) -> Result<String, String> {
+        {
+            let guard = self.token.lock().await;
+            if let Some((token, until)) = guard.as_ref() {
+                if Instant::now() < *until {
+                    return Ok(token.clone());
+                }
+            }
+        }
+        let asked = Instant::now();
+        let assertion = self
+            .account
+            .sign_assertion(CHRONICLE_SCOPE, None, Utc::now())
+            .map_err(|error| error.message().to_string())?;
+        let body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+            .append_pair("assertion", &assertion)
+            .finish();
+        let secrets = [assertion.as_str(), self.account.private_key.as_str()];
+        let answer = self
+            .transport
+            .post(DestinationRequest {
+                url: self.account.token_uri.clone(),
+                headers: vec![
+                    ("accept", "application/json".to_string()),
+                    (
+                        "content-type",
+                        "application/x-www-form-urlencoded".to_string(),
+                    ),
+                ],
+                body,
+            })
+            .await
+            .map_err(|error| {
+                let why = scrub(&redact_text(&error), &secrets);
+                format!("Google SecOps token exchange did not complete: {why}")
+            })?;
+        if !answer.is_ok() {
+            let is_google = answer
+                .json()
+                .and_then(|value| value.get("error").cloned())
+                .is_some_and(|error| match error {
+                    Value::String(code) => !js_trim(&code).is_empty(),
+                    Value::Object(_) => true,
+                    _ => false,
+                });
+            let why = if is_google {
+                let said = describe_sign_in_failure(
+                    "Google SecOps",
+                    &self.account.email,
+                    answer.status,
+                    &answer.body,
+                    &secrets,
+                );
+                scrub(&redact_text(&said), &secrets)
+            } else {
+                scrub(&redact_error_body(&answer.body), &secrets)
+            };
+            return Err(format!(
+                "Google token exchange failed (HTTP {}): {why}",
+                answer.status
+            ));
+        }
+        let Some(parsed) = answer.json() else {
+            return Err("Google token exchange returned a non-JSON body.".to_string());
+        };
+        let Some(object) = parsed.as_object() else {
+            return Err(
+                "Google token exchange returned a body that is not a JSON object.".to_string(),
+            );
+        };
+        let token = match object.get("access_token") {
+            Some(Value::String(token)) if !token.is_empty() => token.clone(),
+            _ => return Err("Google token exchange returned no access_token.".to_string()),
+        };
+        let expires = google_token_lifetime_secs(object.get("expires_in")).map(|seconds| {
+            let lasts = Duration::from_secs_f64(seconds.min(1e9));
+            (
+                token.clone(),
+                asked + lasts.saturating_sub(GOOGLE_SECOPS_TOKEN_SLACK),
+            )
+        });
+        *self.token.lock().await = expires;
+        Ok(token)
+    }
+
+    async fn post_import(&self, token: &str, body: &str) -> Result<DestinationAnswer, String> {
+        self.transport
+            .post(DestinationRequest {
+                url: self.import_url.clone(),
+                headers: vec![
+                    ("authorization", format!("Bearer {token}")),
+                    ("content-type", "application/json".to_string()),
+                    ("accept", "application/json".to_string()),
+                ],
+                body: body.to_string(),
+            })
+            .await
+            .map_err(|error| scrub(&redact_text(&error), &[token]))
+    }
+
+    async fn import_udm_events(
+        &self,
+        events: &[Value],
+    ) -> Result<GoogleSecOpsImportAnswer, String> {
+        let body = json!({
+            "inlineSource": {
+                "events": events.iter().map(|udm| json!({ "udm": udm })).collect::<Vec<_>>(),
+            }
+        })
+        .to_string();
+        let mut token = self.access_token().await?;
+        let mut answer = self.post_import(&token, &body).await?;
+        if answer.status == 401 {
+            *self.token.lock().await = None;
+            token = self.access_token().await?;
+            answer = self.post_import(&token, &body).await?;
+        }
+        let ok = answer.is_ok();
+        Ok(GoogleSecOpsImportAnswer {
+            ok,
+            status: answer.status,
+            error_text: if ok {
+                String::new()
+            } else {
+                scrub(&redact_error_body(&answer.body), &[token.as_str()])
+            },
+            error_reason: if ok {
+                String::new()
+            } else {
+                extract_error_reason(&answer.body)
+            },
+        })
+    }
+
+    async fn import_with_retries(
+        &self,
+        events: &[Value],
+        delays: &[Duration],
+    ) -> Result<GoogleSecOpsImportAnswer, String> {
+        let mut last_answer: Option<GoogleSecOpsImportAnswer> = None;
+        let mut last_error: Option<String> = None;
+        for attempt in 1..=GOOGLE_SECOPS_SEND_ATTEMPTS {
+            match self.import_udm_events(events).await {
+                Ok(answer) if answer.ok || !google_is_retryable(answer.status) => {
+                    return Ok(answer);
+                }
+                Ok(answer) => {
+                    last_answer = Some(answer);
+                    last_error = None;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    last_answer = None;
+                }
+            }
+            if attempt < GOOGLE_SECOPS_SEND_ATTEMPTS {
+                tokio::time::sleep(google_delay(delays, attempt - 1)).await;
+            }
+        }
+        if let Some(answer) = last_answer {
+            return Err(describe_google_secops_send_failure(
+                answer.status,
+                &answer.error_reason,
+                &answer.error_text,
+            ));
+        }
+        Err(format!(
+            "Could not reach Google SecOps: {}",
+            last_error.unwrap_or_default()
+        ))
+    }
+
+    /// Groups records into batches of at most 100 events and 900 KiB of UDM JSON
+    /// (`GoogleSecOpsSender.toBatches`), then sends each batch, splitting 400/413 refusals down
+    /// to one event and retrying a single refused event once as a `GENERIC_EVENT`.
+    async fn send_records(
+        &self,
+        records: &[SecurityEventRecord],
+        delays: &[Duration],
+    ) -> SendResult {
+        let mut result = SendResult::default();
+        let mut queue: VecDeque<(&[SecurityEventRecord], bool)> = VecDeque::new();
+        let mut start = 0;
+        let mut bytes = 0;
+        for (index, record) in records.iter().enumerate() {
+            let size = to_udm_event(record, None).to_string().len();
+            if index > start
+                && (index - start >= GOOGLE_SECOPS_MAX_EVENTS_PER_REQUEST
+                    || bytes + size > GOOGLE_SECOPS_MAX_BYTES_PER_REQUEST)
+            {
+                queue.push_back((&records[start..index], false));
+                start = index;
+                bytes = 0;
+            }
+            bytes += size;
+        }
+        if start < records.len() {
+            queue.push_back((&records[start..], false));
+        }
+        while let Some((batch, as_generic)) = queue.pop_front() {
+            let udm_events: Vec<Value> = batch
+                .iter()
+                .map(|record| {
+                    to_udm_event(record, as_generic.then_some(UdmEventType::GenericEvent))
+                })
+                .collect();
+            let answer = match self.import_with_retries(&udm_events, delays).await {
+                Ok(answer) => answer,
+                Err(failure) => {
+                    result.failure = failure;
+                    return result;
+                }
+            };
+            if answer.ok {
+                result.sent += batch.len() as u64;
+                result.processed += batch.len();
+                continue;
+            }
+            let is_splittable = matches!(answer.status, 400 | 413);
+            if !is_splittable {
+                result.failure = describe_google_secops_send_failure(
+                    answer.status,
+                    &answer.error_reason,
+                    &answer.error_text,
+                );
+                return result;
+            }
+            if batch.len() > 1 {
+                let (first, second) = batch.split_at(batch.len().div_ceil(2));
+                queue.push_front((second, as_generic));
+                queue.push_front((first, as_generic));
+            } else if !as_generic {
+                queue.push_front((batch, true));
+            } else {
+                result.rejected += 1;
+                result.processed += 1;
+                if result.rejection_reason.is_empty() {
+                    result.rejection_reason = describe_google_secops_send_failure(
+                        answer.status,
+                        &answer.error_reason,
+                        &answer.error_text,
+                    );
+                }
+            }
+        }
+        result
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Sending
 // ---------------------------------------------------------------------------
 
@@ -737,7 +1087,10 @@ pub async fn send(
         return Ok(SendResult::default());
     }
     Ok(match settings.siem {
-        Siem::GoogleSecOps => return Err(GOOGLE_SECOPS_NOT_SENT_MESSAGE.to_string()),
+        Siem::GoogleSecOps => {
+            let google = GoogleSecOps::new(settings, transport)?;
+            google.send_records(records, delays).await
+        }
         Siem::Splunk => {
             let splunk = Splunk {
                 settings,
@@ -822,6 +1175,20 @@ pub async fn send_test_event(
     product_name: &str,
 ) -> Result<(), String> {
     let record = test_record(settings.siem, product_name);
+    if settings.siem == Siem::GoogleSecOps {
+        validate_settings(settings)?;
+        let google = GoogleSecOps::new(settings, transport)?;
+        let test_event = to_udm_event(&record, Some(UdmEventType::GenericEvent));
+        let answer = google.import_udm_events(&[test_event]).await?;
+        if !answer.ok {
+            return Err(describe_google_secops_send_failure(
+                answer.status,
+                &answer.error_reason,
+                &answer.error_text,
+            ));
+        }
+        return Ok(());
+    }
     let result = send(transport, settings, std::slice::from_ref(&record), &[]).await?;
     if !result.failure.is_empty() {
         return Err(result.failure);
@@ -839,6 +1206,11 @@ pub async fn send_test_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::encoding::{AsDer as _, Pkcs8V1Der};
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::RsaKeyPair;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
     use parking_lot::Mutex as SyncMutex;
 
     /// Answers requests in order, the last one again and again, and keeps them.
@@ -1108,8 +1480,12 @@ mod tests {
                 "API key is required",
             ),
             (
-                settings(Siem::GoogleSecOps, json!({}), json!({})),
-                "Security events are not sent to Google SecOps",
+                settings(
+                    Siem::GoogleSecOps,
+                    json!({ "region": "mars", "instanceResourceName": "projects/p/locations/mars/instances/i" }),
+                    json!({ "serviceAccountJson": "{}" }),
+                ),
+                "Region must be a Google SecOps regional prefix",
             ),
         ] {
             let refused = validate_settings(&changed);
@@ -1130,5 +1506,291 @@ mod tests {
         }
         // What is written of a destination never holds how to sign in to it.
         assert!(!format!("{:?}", sentinel()).contains("hush"));
+    }
+
+    fn google_service_account_json() -> String {
+        let pair = RsaKeyPair::generate(KeySize::Rsa2048);
+        let pem = pair
+            .ok()
+            .and_then(|p| {
+                p.as_der().ok().map(|der: Pkcs8V1Der<'_>| {
+                    format!(
+                        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                        STANDARD.encode(der.as_ref())
+                    )
+                })
+            })
+            .unwrap_or_default();
+        json!({
+            "type": "service_account",
+            "client_email": "exporter@example.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token",
+        })
+        .to_string()
+    }
+
+    fn google_secops(key: &str) -> DestinationSettings {
+        settings(
+            Siem::GoogleSecOps,
+            json!({
+                "region": "us",
+                "instanceResourceName": "projects/acme/locations/us/instances/inst-1",
+            }),
+            json!({ "serviceAccountJson": key }),
+        )
+    }
+
+    struct DynamicSecOps<F> {
+        handler: F,
+        asked: SyncMutex<Vec<DestinationRequest>>,
+    }
+
+    impl<F> std::fmt::Debug for DynamicSecOps<F> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("DynamicSecOps").finish_non_exhaustive()
+        }
+    }
+
+    #[async_trait]
+    impl<F> DestinationTransport for DynamicSecOps<F>
+    where
+        F: Fn(&DestinationRequest, usize) -> Result<DestinationAnswer, String> + Send + Sync,
+    {
+        async fn post(&self, request: DestinationRequest) -> Result<DestinationAnswer, String> {
+            let index = {
+                let mut asked = self.asked.lock();
+                let idx = asked.len();
+                asked.push(request.clone());
+                idx
+            };
+            (self.handler)(&request, index)
+        }
+    }
+
+    fn secops_transport<F>(handler: F) -> DynamicSecOps<F>
+    where
+        F: Fn(&DestinationRequest, usize) -> Result<DestinationAnswer, String> + Send + Sync,
+    {
+        DynamicSecOps {
+            handler,
+            asked: SyncMutex::new(Vec::new()),
+        }
+    }
+
+    fn google_error_body(status: u16, message: &str, reason: Option<&str>) -> String {
+        let details = reason
+            .map(|r| {
+                vec![json!({ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": r })]
+            })
+            .unwrap_or_default();
+        json!({
+            "error": {
+                "code": status,
+                "message": message,
+                "details": details,
+            }
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn google_secops_exchanges_token_batches_by_100_and_reuses_token() {
+        let key = google_service_account_json();
+        let token_calls = SyncMutex::new(0usize);
+        let import_sizes = SyncMutex::new(Vec::<usize>::new());
+        let transport = secops_transport(|req, _| {
+            if req.url == "https://oauth2.googleapis.com/token" {
+                let mut count = token_calls.lock();
+                *count += 1;
+                assert!(req
+                    .body
+                    .contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer"));
+                return Ok(DestinationAnswer {
+                    status: 200,
+                    body:
+                        json!({ "access_token": format!("token-{}", *count), "expires_in": 3600 })
+                            .to_string(),
+                });
+            }
+            assert_eq!(
+                req.url,
+                "https://us-chronicle.googleapis.com/v1alpha/projects/acme/locations/us/instances/inst-1/events:import"
+            );
+            assert_eq!(header(req, "authorization"), "Bearer token-1");
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or_default();
+            let len = parsed["inlineSource"]["events"]
+                .as_array()
+                .map_or(0, Vec::len);
+            import_sizes.lock().push(len);
+            Ok(DestinationAnswer {
+                status: 200,
+                body: "{}".to_string(),
+            })
+        });
+        let result = send(&transport, &google_secops(&key), &records(250), &[]).await;
+        assert_eq!(
+            result,
+            Ok(SendResult {
+                processed: 250,
+                sent: 250,
+                rejected: 0,
+                rejection_reason: String::new(),
+                failure: String::new(),
+            })
+        );
+        assert_eq!(*token_calls.lock(), 1);
+        assert_eq!(*import_sizes.lock(), vec![100, 100, 50]);
+    }
+
+    #[tokio::test]
+    async fn google_secops_refreshes_expired_token_on_401_and_splits_with_generic_fallback() {
+        let key = google_service_account_json();
+        let token_calls = SyncMutex::new(0usize);
+        let import_calls = SyncMutex::new(0usize);
+        let transport = secops_transport(|req, _| {
+            if req.url == "https://oauth2.googleapis.com/token" {
+                let mut count = token_calls.lock();
+                *count += 1;
+                return Ok(DestinationAnswer {
+                    status: 200,
+                    body: json!({ "access_token": format!("tok-{}", *count), "expires_in": 3600 })
+                        .to_string(),
+                });
+            }
+            let mut imports = import_calls.lock();
+            *imports += 1;
+            if *imports == 1 {
+                return Ok(DestinationAnswer {
+                    status: 401,
+                    body: String::new(),
+                });
+            }
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or_default();
+            let events = parsed["inlineSource"]["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            // Reject USER_LOGIN events so the sender splits and falls back to GENERIC_EVENT.
+            let has_login = events
+                .iter()
+                .any(|e| e["udm"]["metadata"]["eventType"] == json!("USER_LOGIN"));
+            // Permanently reject "bad-1" even as GENERIC_EVENT.
+            let has_bad = events
+                .iter()
+                .any(|e| e["udm"]["metadata"]["productLogId"] == json!("bad-1"));
+            if has_login || has_bad {
+                return Ok(DestinationAnswer {
+                    status: 400,
+                    body: google_error_body(400, "Invalid UDM event", None),
+                });
+            }
+            Ok(DestinationAnswer {
+                status: 200,
+                body: "{}".to_string(),
+            })
+        });
+        let login = SecurityEventRecord {
+            id: "e-login".to_string(),
+            event_uid: "login-1".to_string(),
+            class_uid: 3002,
+            principal_user: "admin".to_string(),
+            principal_ip: "203.0.113.7".to_string(),
+            ..SecurityEventRecord::default()
+        };
+        let bad = SecurityEventRecord {
+            id: "e-bad".to_string(),
+            event_uid: "bad-1".to_string(),
+            ..SecurityEventRecord::default()
+        };
+        let good = SecurityEventRecord {
+            id: "e-good".to_string(),
+            event_uid: "good-1".to_string(),
+            ..SecurityEventRecord::default()
+        };
+        let result = send(&transport, &google_secops(&key), &[login, bad, good], &[]).await;
+        let result = result.unwrap_or_default();
+        assert_eq!((result.processed, result.sent, result.rejected), (3, 2, 1));
+        assert!(result.failure.is_empty());
+        assert!(result.rejection_reason.contains("HTTP 400"));
+        assert_eq!(*token_calls.lock(), 2);
+    }
+
+    #[tokio::test]
+    async fn google_secops_stops_immediately_on_403_and_retries_503_and_tests_connection() {
+        let key = google_service_account_json();
+        let import_calls = SyncMutex::new(0usize);
+        let denied = secops_transport(|req, _| {
+            if req.url == "https://oauth2.googleapis.com/token" {
+                return Ok(DestinationAnswer {
+                    status: 200,
+                    body: json!({ "access_token": "tok-1", "expires_in": 3600 }).to_string(),
+                });
+            }
+            *import_calls.lock() += 1;
+            Ok(DestinationAnswer {
+                status: 403,
+                body: google_error_body(403, "Permission denied", Some("IAM_PERMISSION_DENIED")),
+            })
+        });
+        let res = send(&denied, &google_secops(&key), &records(3), &[]).await;
+        let res = res.unwrap_or_default();
+        assert_eq!(res.processed, 0);
+        assert!(
+            res.failure.contains("chronicle.events.import"),
+            "{}",
+            res.failure
+        );
+        assert_eq!(*import_calls.lock(), 1);
+
+        // Retryable 503 recovers on attempt 3.
+        let attempts = SyncMutex::new(0usize);
+        let flaky = secops_transport(|req, _| {
+            if req.url == "https://oauth2.googleapis.com/token" {
+                return Ok(DestinationAnswer {
+                    status: 200,
+                    body: json!({ "access_token": "tok-1", "expires_in": 3600 }).to_string(),
+                });
+            }
+            let mut n = attempts.lock();
+            *n += 1;
+            Ok(DestinationAnswer {
+                status: if *n < 3 { 503 } else { 200 },
+                body: "{}".to_string(),
+            })
+        });
+        let res = send(&flaky, &google_secops(&key), &records(2), &[]).await;
+        assert_eq!(res.map(|r| (r.sent, r.failure)), Ok((2, String::new())));
+        assert_eq!(*attempts.lock(), 3);
+
+        // Test event sends one GENERIC_EVENT and succeeds.
+        let ok_test = secops_transport(|req, _| {
+            if req.url == "https://oauth2.googleapis.com/token" {
+                return Ok(DestinationAnswer {
+                    status: 200,
+                    body: json!({ "access_token": "tok-test", "expires_in": 3600 }).to_string(),
+                });
+            }
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or_default();
+            assert_eq!(
+                parsed["inlineSource"]["events"][0]["udm"]["metadata"]["eventType"],
+                json!("GENERIC_EVENT")
+            );
+            assert!(parsed["inlineSource"]["events"][0]["udm"]["metadata"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Acme connection test: this destination can send security events to Google SecOps."));
+            Ok(DestinationAnswer {
+                status: 200,
+                body: "{}".to_string(),
+            })
+        });
+        assert_eq!(
+            send_test_event(&ok_test, &google_secops(&key), "Acme").await,
+            Ok(())
+        );
+        assert!(send_test_event(&denied, &google_secops(&key), "Acme")
+            .await
+            .is_err_and(|e| e.contains("chronicle.events.import")));
     }
 }
