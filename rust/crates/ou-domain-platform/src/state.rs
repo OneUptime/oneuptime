@@ -2551,6 +2551,13 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<Vec<crate::security_protected_addresses::ProtectedAddressGroup>>> {
         Ok(None)
     }
+    /// What reads what a project protects (`SecurityProtectedAddresses`); `None` from a store
+    /// that reads none of it.
+    fn protected_addresses(
+        &self,
+    ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
+        None
+    }
     /// `feed` held to everything its project protects as it is served
     /// (`SecurityBlocklistFeedProtection.check`), read only once a fetch is let in: its protected
     /// addresses, and whether what would protect an entry could not be read. A store that reads
