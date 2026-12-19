@@ -187,6 +187,21 @@ import {
   ProxyFixWords,
 } from "../../../Types/InstallationHealth/ProxyFixes";
 import {
+  DatastoreEndOfLife,
+  DatastoreSupport,
+  END_OF_LIFE_WARNING_MONTHS,
+  SUPPORTED_DATASTORE_VERSIONS,
+} from "../../../Types/Datastore/SupportedVersions";
+import {
+  DATASTORE_VERSION_WORDS,
+  DATASTORE_VERSIONS_GUIDE,
+} from "../../../Types/InstallationHealth/DatastoreVersionHealth";
+import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import {
+  GLOBAL_PROBE_RELEASE_FIXES,
+  GLOBAL_PROBE_RELEASE_WORDS,
+} from "../../../Types/InstallationHealth/ComponentVersions";
+import {
   INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
   INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
   INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
@@ -496,6 +511,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
     ),
     guides: sortedObject([
       ...Object.entries(INSTALLATION_HEALTH_GUIDES),
+      // The upgrade guide's versions OneUptime runs on, which the datastore version findings link to (datastore_versions.rs).
+      ["datastoreSupportedVersions", DATASTORE_VERSIONS_GUIDE],
       // Each Slack and Microsoft Teams app's guide to what to do when it does not work (workspace_apps.rs).
       ...Object.values(WorkspaceApp).map(
         (app: WorkspaceApp): [string, string] => {
@@ -653,6 +670,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           unknownSessionFix:
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
+        },
+        // A global probe on another release than the server's, or whose replicas differ, and how to update it (global_probe_release.rs).
+        globalProbeRelease: GLOBAL_PROBE_RELEASE_WORDS,
+        globalProbeReleaseFix: GLOBAL_PROBE_RELEASE_FIXES,
+        // A datastore's version past its end of life, and the move off one older than OneUptime runs on (datastore_versions.rs).
+        datastoreVersion: {
+          endOfLifeAfter: DATASTORE_VERSION_WORDS.endOfLife.wordsAfter,
+          unsupportedFix: DATASTORE_VERSION_WORDS.unsupported.fix,
         },
         // An upgrade to a newer release that has not finished (upgrade_health.rs): its words and fixes by how it goes.
         upgradeInProgress: INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
@@ -920,6 +945,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         ),
         // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
         liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+        // The audit log entries ClickHouse did not store, a failed job each at least (health_findings.rs).
+        auditLogEntries: INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
         telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
         telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
@@ -932,7 +959,26 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
+    datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
+      (support: DatastoreSupport): Record<string, unknown> => {
+        return {
+          datastore: support.datastore,
+          precision: support.precision,
+          minimum: support.minimum,
+          newestTested: support.newestTested,
+          recommended: support.recommended,
+          endOfLife: support.endOfLife.map(
+            (entry: DatastoreEndOfLife): { version: string; date: string } => {
+              return { version: entry.version, date: entry.date };
+            },
+          ),
+        };
+      },
+    ),
     limits: {
+      // From this many months before a datastore version's end of life, it is worth moving off.
+      endOfLifeWarningMonths: END_OF_LIFE_WARNING_MONTHS,
       queueBacklog: QUEUE_BACKLOG_LIMIT,
       clickhouseDiskWarnFreePercent: CLICKHOUSE_DISK_WARN_FREE_PERCENT,
       clickhouseDiskFixFreePercent: CLICKHOUSE_DISK_FIX_FREE_PERCENT,

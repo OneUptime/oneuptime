@@ -3,6 +3,8 @@
 
 mod custom_domain_allowed;
 mod datastore_health;
+mod datastore_versions;
+mod global_probe_release;
 mod ingress_certificates;
 mod live_updates_behind_the_named_proxy;
 mod migrations_health;

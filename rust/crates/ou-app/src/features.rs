@@ -2579,7 +2579,13 @@ fn analytics_state(
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
             .with_previous_encryption_secret(context.env.previous_encryption_secret())
-            .with_compatible_query_limit(Arc::new(query_limit)),
+            .with_compatible_query_limit(Arc::new(query_limit))
+            // Where a merge of exceptions is recorded for the person who asked (Node's
+            // `TelemetryExceptionMerge.recordInAuditLog`).
+            .with_audit_log(crate::enterprise::audit_log_recorder(
+                context.edition.module(),
+                context.datastores,
+            )),
     )
 }
 
