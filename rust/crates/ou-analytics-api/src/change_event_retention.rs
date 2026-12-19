@@ -136,7 +136,7 @@ pub async fn change_event_retention_date(
 }
 
 /// A UUID as Node's `ObjectID.isValidUUID` takes one: hyphenated, any case.
-fn parse_node_uuid(text: &str) -> Option<Uuid> {
+pub(crate) fn parse_node_uuid(text: &str) -> Option<Uuid> {
     let well_formed = text.len() == 36
         && text.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -146,7 +146,7 @@ fn parse_node_uuid(text: &str) -> Option<Uuid> {
 }
 
 /// The project's retention (`loadProjectRetentionContext`), its defaults when it is gone.
-async fn read_project_retention(
+pub(crate) async fn read_project_retention(
     pool: &PgPool,
     project: Uuid,
 ) -> Result<ProjectRetention, AnalyticsApiError> {
@@ -175,7 +175,7 @@ async fn read_project_retention(
 /// The retention `primaryEntityType`'s resource `entity` keeps in `project`
 /// (`findResourceRetentionInProject`): none for one of another project, or of a kind that keeps
 /// none.
-async fn read_resource_retention(
+pub(crate) async fn read_resource_retention(
     pool: &PgPool,
     project: Uuid,
     entity: Uuid,
@@ -216,7 +216,7 @@ async fn read_resource_retention(
 
 /// The server's maximum (`TelemetryRetentionLimits.getServerLimits`): a whole number of days, 1
 /// or more; none when it is unset or cannot be read, which Node logs and holds no cap for.
-async fn read_server_max_days(pool: &PgPool) -> Option<i64> {
+pub(crate) async fn read_server_max_days(pool: &PgPool) -> Option<i64> {
     let read: Result<Option<Option<i32>>, sqlx::Error> = sqlx::query_scalar(
         r#"SELECT "maxTelemetryRetentionInDays" FROM "GlobalConfig"
            WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
@@ -294,7 +294,7 @@ fn metrics_default(config: Option<&Value>) -> Option<f64> {
 
 /// `written_at` and `days` more (`addRemoveDurationInDays`), to the millisecond; none past the
 /// last moment a date can name.
-fn add_days(written_at: DateTime<Utc>, days: f64) -> Option<DateTime<Utc>> {
+pub(crate) fn add_days(written_at: DateTime<Utc>, days: f64) -> Option<DateTime<Utc>> {
     let ms = (days * MS_PER_DAY).trunc();
     if !ms.is_finite() || ms.abs() > 8.64e15 {
         return None;
