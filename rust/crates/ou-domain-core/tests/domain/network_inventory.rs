@@ -6,7 +6,8 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_db_pg::UserPermission;
 use ou_domain_core::network_inventory::{
-    OPENSTACK_CLOUD_ACTIONS, OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
+    ADDED_METRIC_READERS_NOT_SERVED_MESSAGE, OPENSTACK_CLOUD_ACTIONS,
+    OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
 };
 use ou_domain_core::not_served::{
     AI_ACCESS_TEST_NOT_SERVED_MESSAGE, CLOUD_READ_NOT_SERVED_MESSAGE,
@@ -4310,19 +4311,59 @@ async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_are_refu
         StatusCode::BAD_REQUEST,
         "Say which added metric to look up what reads.",
     );
-    // This store keeps no connection of the resource: Node's next refusal.
     let reply = fx
         .post(&uri("readers"))
         .by_owner()
         .json(json!({ "key": "resource|aws::ec2::instance|x|aws/ec2|cpuutilization" }))
         .send()
         .await?;
-    assert_refused(
-        &reply,
-        "readers of a resource no connection reads",
-        StatusCode::BAD_REQUEST,
-        "No cloud connection reads this resource, so it has no added metrics.",
-    );
+    if crate::ON_POSTGRES {
+        // On PostgreSQL the resource is read by its project's AWS connection
+        // (`ensure_cloud_resource_and_connection` in `twin_network.rs`), which reads no metric
+        // of it yet: Node's next refusal. Once one is added, what reads it is not served.
+        assert_refused(
+            &reply,
+            "readers of a metric not added",
+            StatusCode::BAD_REQUEST,
+            "This metric is not added to what this resource's cloud connection reads.",
+        );
+        let added = fx
+            .post(&uri("add"))
+            .by_owner()
+            .json(json!({ "name": "CPUUtilization", "scope": "resource", "namespace": "AWS/EC2" }))
+            .send()
+            .await?;
+        added.assert_ok();
+        let key = added.json["added"]["key"]
+            .as_str()
+            .ok_or("no key")?
+            .to_string();
+        assert_eq!(
+            key,
+            format!("resource|aws::ec2::instance|{VM}|aws/ec2|cpuutilization")
+        );
+        let reply = fx
+            .post(&uri("readers"))
+            .by_owner()
+            .json(json!({ "key": key }))
+            .send()
+            .await?;
+        assert_refused(
+            &reply,
+            "readers of an added metric",
+            StatusCode::BAD_REQUEST,
+            ADDED_METRIC_READERS_NOT_SERVED_MESSAGE,
+        );
+    } else {
+        // The in-memory store keeps no connection of a resource: Node's refusal for one no
+        // connection reads.
+        assert_refused(
+            &reply,
+            "readers of a resource no connection reads",
+            StatusCode::BAD_REQUEST,
+            "No cloud connection reads this resource, so it has no added metrics.",
+        );
+    }
     let reply = fx
         .post(&uri("unreported"))
         .by_member()
