@@ -23,6 +23,7 @@ use crate::cloud_reads::lanes::{
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
+use crate::cloud_reads::streamed::{streamed_metric_keys, without_streamed_metrics};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use crate::cloud_streams::event_hubs::TlsKafkaConnector;
@@ -55,7 +56,7 @@ use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -382,7 +383,7 @@ pub async fn read_single_cloud_connection(
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
                   "secrets"::text AS "secretsText", "pullState", "lastPullResult",
-                  "addedMetrics"
+                  "addedMetrics", "streamKeyCreatedAt", "streamSummary"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -734,7 +735,7 @@ async fn run_aws_read(
             .as_ref(),
     );
     let provider = normalize_cloud_provider(connection.provider);
-    let read = if provider == Some("gcp") {
+    let mut read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
             clouds,
             settings,
@@ -792,9 +793,37 @@ async fn run_aws_read(
     )
     .await
     .map_err(|error| store_failure("The connection's resources could not be kept", error))?;
+    // What a stream delivered lately is the stream's to write (`CloudStreamedMetrics`): the
+    // read leaves out the datapoints an Azure connection's event hubs write in its place, and
+    // keeps them for the resources' readings below. Only while the connection streams.
+    let streams = connection
+        .row
+        .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+        .ok()
+        .flatten()
+        .is_some();
+    let streamed_keys = if streams {
+        streamed_metric_keys(
+            connection
+                .row
+                .try_get::<Option<Value>, _>("streamSummary")
+                .ok()
+                .flatten()
+                .as_ref(),
+            now,
+        )
+    } else {
+        HashSet::new()
+    };
+    let mut points_left_to_streams: usize = 0;
     for payload in &read.payloads {
+        let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys);
+        points_left_to_streams += left_out;
+        let Some(to_write) = to_write else {
+            continue;
+        };
         importer
-            .import_metrics(connection.project_id, &connection_key, payload)
+            .import_metrics(connection.project_id, &connection_key, &to_write)
             .await
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
@@ -808,6 +837,7 @@ async fn run_aws_read(
         now,
     )
     .await;
+    read.points_written = read.points_written.saturating_sub(points_left_to_streams);
     Ok(AwsRead { read, synced })
 }
 

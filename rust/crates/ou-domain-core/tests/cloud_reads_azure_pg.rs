@@ -1320,3 +1320,70 @@ async fn a_split_addition_is_read_in_a_call_of_its_own_a_series_per_value_stored
     );
     Ok(())
 }
+
+/// The connection streams, and its event hubs last delivered the subscription's machines'
+/// metrics at `last_at`.
+async fn streams_machines(w: &World, last_at: DateTime<Utc>) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "CloudConnection" SET "streamKeyCreatedAt" = $2, "streamSummary" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .bind(last_at - Duration::days(1))
+    .bind(json!({ "metricSources": [{
+        "accountId": SUBSCRIPTION,
+        "region": "westeurope",
+        "namespaces": ["Microsoft.Compute/virtualMachines"],
+        "lastAt": iso(last_at),
+    }]}))
+    .execute(&w.pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_the_subscription_s_event_hubs_delivered_lately_is_left_to_the_stream() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool.clone(), now).await?;
+    streams_machines(&w, now - Duration::minutes(1)).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = w.ingest.imported.lock().clone();
+    // The CPU a diagnostic setting exports is the stream's to write; the network totals it
+    // cannot export are still the read's.
+    assert_eq!(points_of(&imported, "azure_percentage_cpu_average"), vec![]);
+    assert_eq!(
+        points_of(&imported, "azure_network_in_total_total"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 2, "{}", pulled.summary);
+    // The machine's readings are still read from what the read read.
+    let readings: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "cloudReadings" FROM "CloudResource" WHERE "projectId" = $1 AND "providerResourceId" = $2"#,
+    )
+    .bind(w.project_id)
+    .bind(VM)
+    .fetch_one(&w.pool)
+    .await?;
+    let readings = readings.unwrap_or(Value::Null);
+    assert!(
+        readings.as_object().is_some_and(|readings| readings
+            .keys()
+            .any(|key| key.contains("percentage cpu") || key.contains("percentage_cpu"))),
+        "{readings}"
+    );
+
+    // A stream quiet for a quarter of an hour writes nothing: the read writes everything again.
+    let quiet = world(pool, now).await?;
+    streams_machines(&quiet, now - Duration::minutes(16)).await?;
+    let pulled = quiet.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = quiet.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 4, "{}", pulled.summary);
+    Ok(())
+}
