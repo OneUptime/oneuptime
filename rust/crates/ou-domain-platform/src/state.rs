@@ -4389,7 +4389,8 @@ pub struct PlatformDomainState {
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
     /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
-    /// a sentence); `None` on a server without OneUptime AI, where they refuse as not served.
+    /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
+    /// where they refuse as not served.
     pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its

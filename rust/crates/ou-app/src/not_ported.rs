@@ -172,8 +172,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/impact-assessment/edit",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/security-case/:caseId/exposure-assessment/draft",
-            "POST /api/security-case/:caseId/exposure-assessment/edit",
             "POST /api/security-case/:caseId/exposure-assessment/read-logs",
         ],
         issue: 14516,
