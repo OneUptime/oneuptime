@@ -128,11 +128,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14507,
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
-    not_run(
-        "Cloud:MoveOffRetiredCloudMetrics",
-        14927,
-        "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
-    ),
     partial(
         "CloudConnection:Read",
         14927,
