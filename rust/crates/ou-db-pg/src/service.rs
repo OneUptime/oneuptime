@@ -43,8 +43,9 @@ use crate::rule_emptied_limits;
 use crate::session_audit::SessionAuditEvent;
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
-    normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
-    unique_when_required_spec, UniqueColumnBySpec,
+    is_numbers_taken_name, normalize_unique_name_key, numbered_name, unique_column_by_specs,
+    unique_columns_together_specs, unique_when_required_spec, UniqueColumnBySpec,
+    FREE_NAME_ATTEMPTS,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -4682,8 +4683,14 @@ impl PgService {
         }
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
-        // (#14405 Finding 1).
+        // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
+        // it is taken (`RequiredUniqueNames`, `numbersTakenName`).
         if !on_create.create_by.props.ignore_hooks {
+            if is_numbers_taken_name(&on_create.create_by.misc_data_props) {
+                let props = on_create.create_by.props.clone();
+                let data = &mut on_create.create_by.data;
+                boxed(|| self.number_taken_name(table, data, &props, None)).await?;
+            }
             boxed(|| {
                 self.check_unique_constraints_for_row(
                     table,
@@ -5952,6 +5959,16 @@ impl PgService {
         }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
+        // A record OneUptime renames for the person takes the next free numbered name when its
+        // own is taken (`RequiredUniqueNames.holdNameOnUpdate`, `numbersTakenName`).
+        if let Some(row_id) = single_pk_lookup_id(&branches)
+            .filter(|_| is_numbers_taken_name(&on_update.update_by.misc_data_props))
+            .filter(|_| !on_update.update_by.props.ignore_hooks)
+        {
+            let props = on_update.update_by.props.clone();
+            let data = &mut on_update.update_by.data;
+            boxed(|| self.number_taken_name(table, data, &props, Some(row_id))).await?;
+        }
         let updated_ids =
             boxed(|| self.write_update(table, &branches, &on_update.update_by, statement)).await?;
 
@@ -7655,6 +7672,62 @@ impl PgService {
             .and_then(|r| r.get("requireUniqueNames"))
             .and_then(Value::as_bool)
             .unwrap_or(false))
+    }
+
+    /// Numbers a name OneUptime picked for the person when another record of its kind in a
+    /// project that requires unique names has it (`RequiredUniqueNames.holdAndRefuseIfTaken`
+    /// with `numbersTakenName`): the name, then "name 2" and on, the first that is free written
+    /// into `data` - up to [`FREE_NAME_ATTEMPTS`] of them. When none is free the name stays, and
+    /// the check that follows refuses it as any taken name is refused. OneUptime's own writes
+    /// are trusted, as the check trusts them.
+    async fn number_taken_name(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: &mut PgRow,
+        props: &InteractionProps,
+        exclude_id: Option<Uuid>,
+    ) -> Result<(), DbError> {
+        let Some(spec) = unique_when_required_spec(table.table_name).filter(|_| !props.is_root)
+        else {
+            return Ok(());
+        };
+        let Some(name) = data.get(spec.column).and_then(unique_scalar_to_string) else {
+            return Ok(());
+        };
+        let project_id =
+            read_unique_scope_value(data, "projectId").or_else(|| props.normalized_tenant_id());
+        let Some(project_id) = project_id.filter(|_| !normalize_unique_name_key(&name).is_empty())
+        else {
+            return Ok(());
+        };
+        if !self.project_requires_unique_names(&project_id).await? {
+            return Ok(());
+        }
+        let max_length = find_column(table, spec.column)
+            .and_then(|column| column.length)
+            .and_then(|length| length.parse::<usize>().ok());
+        let has_archived = find_column(table, "isArchived").is_some();
+        for number in 1..=FREE_NAME_ATTEMPTS {
+            let candidate = numbered_name(&name, number, max_length);
+            let key = normalize_unique_name_key(&candidate);
+            let conflict = self
+                .find_required_unique_name_conflict(
+                    table,
+                    spec.column,
+                    &project_id,
+                    &key,
+                    exclude_id,
+                    has_archived,
+                )
+                .await?;
+            if conflict.is_none() {
+                if number > 1 {
+                    data.insert(spec.column.to_string(), Value::String(candidate));
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     async fn find_required_unique_name_conflict(

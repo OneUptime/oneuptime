@@ -442,20 +442,33 @@ pub async fn start_with_auth(
                     &composition.database.service(),
                 )),
             )
+            // A merged one is followed to the deploy that shipped it, which goes on its case's
+            // timeline.
+            .with_deploys(Arc::new(crate::database::linked_fix_deploys(
+                env,
+                &composition.database.service(),
+                &composition.datastores,
+            )))
+            .with_service(composition.database.service())
             .with_realtime(composition.database.emitters().realtime),
         ),
     );
+    let transcripts_of_calls = crate::call_transcripts::call_transcripts(
+        &pool,
+        &composition.database.service(),
+        env,
+        Arc::clone(&ai_service),
+        Arc::new(composition.database.workspace_messaging()),
+    );
+    // A call a job deletes takes back through it what was posted of its transcript.
+    composition
+        .database
+        .set_call_transcripts(transcripts_of_calls.clone());
     register_wave4_executors(
         &mut executors,
         pool.clone(),
         env.clone(),
-        crate::call_transcripts::call_transcripts(
-            &pool,
-            &composition.database.service(),
-            env,
-            Arc::clone(&ai_service),
-            Arc::new(composition.database.workspace_messaging()),
-        ),
+        transcripts_of_calls,
     );
     // The projects' MCP servers, as OneUptime AI's runs and fixes reach them.
     let external_mcp =

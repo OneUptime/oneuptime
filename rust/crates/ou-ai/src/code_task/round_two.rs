@@ -897,13 +897,13 @@ pub(crate) async fn trigger_manual_round_two_fix(
                     alert_id: run.and_then(|run| run.triggered_by_alert_id),
                     data_security_issue_id: run
                         .and_then(|run| run.triggered_by_data_security_issue_id),
-                    llm_provider_id: None,
                     carried_incident_ids: payload.carried_incident_ids,
                     carried_alert_ids: payload.carried_alert_ids,
                     task_context: Map::from_iter([(
                         "regressionFollowUp".to_string(),
                         payload.regression_follow_up,
                     )]),
+                    ..TurnLinks::default()
                 },
             },
         )
@@ -1827,13 +1827,13 @@ async fn automatic_round_two(
                     alert_id: run.and_then(|run| run.triggered_by_alert_id),
                     data_security_issue_id: run
                         .and_then(|run| run.triggered_by_data_security_issue_id),
-                    llm_provider_id: None,
                     carried_incident_ids: payload.carried_incident_ids,
                     carried_alert_ids: payload.carried_alert_ids,
                     task_context: Map::from_iter([(
                         "regressionFollowUp".to_string(),
                         payload.regression_follow_up,
                     )]),
+                    ..TurnLinks::default()
                 },
             },
         )

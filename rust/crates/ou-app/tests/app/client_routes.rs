@@ -121,7 +121,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-security/audit-evidence/draft", "#14516"),
     ("POST", "/api/data-security/audit-evidence/edit", "#14516"),
     ("POST", "/api/data-security/compliance", "#14516"),
-    ("POST", "/api/data-security/issue-groups", "#14516"),
     ("POST", "/api/data-security/resource-compliance", "#14516"),
     ("POST", "/api/data-security/resource-scope", "#14516"),
     ("POST", "/api/data-store-finding/{}/drop-metric", "#14516"),
