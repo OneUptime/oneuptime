@@ -2,6 +2,7 @@
 //! catalog job of Node's name, reading and writing through the worker's stores
 //! ([`ExecutorDeps`]). The server puts them on its executors with [`register_executors`].
 
+use crate::escalation::EscalationEngine;
 use crate::live_notifications::{parse_calendar_read_error, LiveNotificationDispatcher};
 use crate::paging_feed::PagingFeed;
 use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
@@ -31,7 +32,7 @@ use crate::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use crate::readiness::digest::{run_weekly_readiness_digest, DigestDeps, WEEKLY_READINESS_DIGEST};
-use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore};
+use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore, SystemClock};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -228,6 +229,16 @@ fn build_worker_paging_runtime(
         Arc::new(dispatcher),
         run_message_config_of(deps),
     )
+}
+
+/// The escalation engine paging as the worker's jobs page - through the worker's on-call store
+/// and the live dispatcher, which reaches each person through their notification rules - on the
+/// clock of the server. What a direct page outside the run jobs starts on
+/// ([`EscalationEngine::start_direct_page`]): a workflow's Page step, the automatic security
+/// response's page of a project's security owners.
+pub fn paging_engine(deps: &ExecutorDeps) -> EscalationEngine {
+    let (oncall_store, dispatcher, _) = build_worker_paging_runtime(deps);
+    EscalationEngine::new(oncall_store, dispatcher, Arc::new(SystemClock))
 }
 
 /// What moves a run on from a level whose every page was reported undelivered, paging as the
@@ -445,7 +456,6 @@ impl DomainJobExecutor for ReviewAiFirstResponderHolds {
         let deps = ReviewAiHoldsDeps {
             pool: &self.deps.pool,
             service: &self.deps.service,
-            cache: self.deps.cache.as_ref(),
             oncall_store,
             dispatcher,
             run_message_config: &run_message_config,

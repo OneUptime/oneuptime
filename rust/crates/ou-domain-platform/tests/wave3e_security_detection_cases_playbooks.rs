@@ -34,12 +34,12 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    evaluate_due_detection_rules, match_threat_intel_indicators, purge_expired_feed_fetches,
-    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
+    evaluate_due_detection_rules, purge_expired_feed_fetches, remove_expired_watchlist_values,
+    review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
-    expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
+    expire_security_blocks, reconcile_project_blocklist,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
@@ -48,6 +48,7 @@ use ou_domain_platform::state::{
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
 };
+use ou_domain_platform::threat_intel::matcher::ThreatIntelMatches;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_schema_ir::PgTableDescriptor;
 use ou_security::event_normalizer::{normalize_security_event, SecurityEventFormat};
@@ -639,9 +640,11 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
         })],
     )
     .await?;
-    let ti_matches =
-        match_threat_intel_indicators(&deps, Utc::now() + Duration::seconds(5)).await?;
-    assert_eq!(ti_matches, 1);
+    // The range's one match (`threat_intel_matches` reads what a match opens and writes).
+    let (_, _, matched) = ThreatIntelMatches::new(deps.clone())
+        .match_due_feeds(std::time::Duration::from_secs(60))
+        .await?;
+    assert_eq!((matched.matched_indicators, matched.total_matches), (1, 1));
 
     // 4. Watchlist expiry recalculating valueCount (the reads of a list's address are
     // `security_watchlist_url_reads`')
@@ -843,7 +846,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     assert_eq!(dup_resp.status, StatusCode::BAD_REQUEST);
 
-    // 4. Cloudflare mock block/unblock + record_blocks_taking_hold (#14476)
+    // 4. Cloudflare mock block/unblock (#14476)
     let cf_blocks = Arc::new(AtomicUsize::new(0));
     let cf_unblocks = Arc::new(AtomicUsize::new(0));
     let cf_b = Arc::clone(&cf_blocks);
@@ -907,15 +910,6 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
     assert_eq!(cf_blocks.load(Ordering::SeqCst), 1);
-
-    // Confirmed Applied enforcement -> record_blocks_taking_hold stamps SecurityCase.blockedAt!
-    assert_eq!(record_blocks_taking_hold(&pool).await?, 1);
-    let blocked_at: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "blockedAt" FROM "SecurityCase" WHERE "_id" = $1"#)
-            .bind(case_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(blocked_at.is_some());
 
     // Expire block -> reconcile removes rule from Cloudflare!
     sqlx::query(

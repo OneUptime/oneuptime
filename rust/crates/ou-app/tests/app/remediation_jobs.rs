@@ -1,10 +1,18 @@
 //! The jobs over OneUptime AI's fixes as the server runs them, through the records' own hooks:
 //! a fix that brought the service back resolves its incident as any other state change does.
 
+use std::sync::Arc;
+
 use chrono::{Duration, Utc};
 use ou_ai::approve_and_execute_suggestion_pg;
 use ou_ai::auto_remediation::approval::Approver;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::usage::AiUsage;
 use ou_app::{remediation_jobs, workers};
+use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::server_products::ServerProducts;
 use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry};
@@ -14,6 +22,30 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::support::{composition, logged, Services, TestResult};
+
+/// Code as the jobs ask in it, over the composition's database.
+fn code_tasks(composition: &ou_app::features::Composition) -> Arc<CodeTaskApiState> {
+    let pool = composition.datastores.postgres.clone();
+    let db = composition.database.service();
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    Arc::new(CodeTaskApiState::new(
+        Arc::new(InMemoryAuthResolver::default()),
+        db,
+        pool,
+        store.clone(),
+        store,
+        usage,
+        billing,
+    ))
+}
 
 #[tokio::test]
 async fn a_fix_that_helped_resolves_its_incident_as_any_state_change_does() -> TestResult {
@@ -36,7 +68,14 @@ async fn a_fix_that_helped_resolves_its_incident_as_any_state_change_does() -> T
         &composition.datastores,
         &composition.database,
     );
-    remediation_jobs::register_executors(&mut executors, &deps, products, dashboard, external_mcp);
+    remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        products,
+        dashboard,
+        external_mcp,
+        code_tasks(&composition),
+    );
 
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Shop', $1) RETURNING "_id""#,
@@ -173,7 +212,14 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
         &composition.datastores,
         &composition.database,
     );
-    remediation_jobs::register_executors(&mut executors, &deps, products, dashboard, external_mcp);
+    remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        products,
+        dashboard,
+        external_mcp,
+        code_tasks(&composition),
+    );
 
     // A fix of one command, on a cluster whose fixes are turned off once it was proposed: its
     // run says so at once, and hands the cluster's agent nothing.

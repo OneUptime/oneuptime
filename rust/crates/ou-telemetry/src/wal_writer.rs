@@ -285,6 +285,20 @@ pub struct WalBatchWriter {
     drain_failures_total: AtomicU64,
     backpressure_rejections_total: AtomicU64,
     loss_sink: RwLock<Option<Arc<dyn IngestLossSink>>>,
+    handoff: RwLock<Option<Arc<dyn WalHandoff>>>,
+    handoff_id: String,
+}
+
+/// Where a writer hands what its log still holds as its process stops and ClickHouse did not
+/// take it (#14872): another replica, which keeps it in its own log. On Kubernetes the app's
+/// pods are a Deployment's, whose disk goes with the pod; Node kept these rows in Valkey, where
+/// another replica finished the work.
+#[async_trait::async_trait]
+pub trait WalHandoff: Send + Sync {
+    /// Hands `record` to another replica, naming the writer it comes from (`from`, its
+    /// [`WalBatchWriter::handoff_id`]), so a replica refuses rows it would hand itself: `Ok`
+    /// once that replica holds it on its disk.
+    async fn hand_off(&self, record: &WalRecord, from: &str) -> Result<(), ClickHouseError>;
 }
 
 /// Where telemetry the write-ahead log took, and then could not hand on, is recorded as lost
@@ -379,7 +393,16 @@ impl WalBatchWriter {
             drain_failures_total: AtomicU64::new(0),
             backpressure_rejections_total: AtomicU64::new(0),
             loss_sink: RwLock::new(None),
+            handoff: RwLock::new(None),
+            handoff_id: uuid::Uuid::new_v4().to_string(),
         })
+    }
+
+    /// This writer, as a handoff names its sender: a replica refuses rows its own writer
+    /// would hand it as it stops, for they would stay on the disk that goes. A new one each
+    /// time a writer opens.
+    pub fn handoff_id(&self) -> &str {
+        &self.handoff_id
     }
 
     /// Attaches a Valkey [`TelemetryInsertBackpressure`] recorder so ClickHouse
@@ -438,6 +461,36 @@ impl WalBatchWriter {
     /// Records the telemetry ClickHouse refuses for good as lost in `sink` from now on.
     pub fn set_loss_sink(&self, sink: Arc<dyn IngestLossSink>) {
         *self.loss_sink.write() = Some(sink);
+    }
+
+    /// Hands what the log still holds to `handoff` as the process stops, when ClickHouse did
+    /// not take it (#14872).
+    pub fn set_handoff(&self, handoff: Arc<dyn WalHandoff>) {
+        *self.handoff.write() = Some(handoff);
+    }
+
+    /// Hands every record of the log to the replica [`Self::set_handoff`] names, in order, each
+    /// taken out of the log once that replica holds it; stops at the first it does not take,
+    /// which stays in the log with those after it. The number handed over; `0` with no handoff.
+    pub async fn hand_off_wal(&self) -> Result<usize, WalWriterError> {
+        let Some(handoff) = self.handoff.read().clone() else {
+            return Ok(0);
+        };
+        let mut handed = 0usize;
+        for (segment, records) in self.wal.read_sealed_segments_sync()? {
+            for (at, record) in records.iter().enumerate() {
+                if let Err(error) = handoff.hand_off(record, &self.handoff_id).await {
+                    let kept = records.get(at..).unwrap_or_default();
+                    self.wal.rewrite_sealed_segment(segment, kept)?;
+                    self.reconcile_project_pending_bytes();
+                    return Err(error.into());
+                }
+                handed += 1;
+            }
+            self.wal.compact_sealed_segment(segment)?;
+        }
+        self.reconcile_project_pending_bytes();
+        Ok(handed)
     }
 
     /// Reads the gauges of the Monitor OneUptime page's telemetry ingestion table, as Node's
@@ -1161,6 +1214,20 @@ impl WalBatchWriter {
                                     wal_disk_bytes = writer.wal().buffered_bytes(),
                                     "Shutdown ClickHouse WAL drain failed; un-drained segments remain on disk for next boot"
                                 );
+                                // What ClickHouse did not take goes to another replica, whose
+                                // log keeps it, where this process's disk may go with it.
+                                match writer.hand_off_wal().await {
+                                    Ok(0) => {}
+                                    Ok(records) => tracing::info!(
+                                        records,
+                                        "Shutdown handed the telemetry WAL ClickHouse did not take to another replica, which writes it to ClickHouse"
+                                    ),
+                                    Err(err) => tracing::error!(
+                                        error = %err,
+                                        wal_disk_bytes = writer.wal().buffered_bytes(),
+                                        "Shutdown could not hand the telemetry WAL to another replica; what is left stays on this disk"
+                                    ),
+                                }
                             }
                             break;
                         }

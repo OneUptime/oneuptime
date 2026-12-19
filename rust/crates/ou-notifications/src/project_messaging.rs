@@ -3,7 +3,10 @@
 //! `TelegramService` and `MessagingBalance`): nothing for a project a master admin blocked,
 //! nothing on a channel the project turned off, nothing its balance cannot pay for where
 //! OneUptime bills (its owners told once each time), and a message that went out on the
-//! server's account paid from the balance in one statement.
+//! server's account paid from the balance in one statement. Where the project turned Auto
+//! Recharge on, a balance below the balance it recharges at is recharged first
+//! (`NotificationService.rechargeIfBalanceIsLow`), by the [`AutoRechargeHandler`] the server
+//! registered as it started ([`register_auto_recharge_handler`]).
 //!
 //! `ChannelDispatcher` (`ou-workers`) holds every message the server sends itself to
 //! [`check_project_channel_gate_with_notice`] and pays with
@@ -12,7 +15,7 @@
 //! and a workflow's texts and calls.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use serde_json::{Map, Value};
@@ -24,6 +27,7 @@ use crate::email_log::EmailAbout;
 use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
 use crate::notification_records::NotificationRecords;
+use crate::sms_or_call_auto_recharge::AutoRechargeSettings;
 use crate::telephony_config::{count_sms_segments, is_high_risk_phone_number};
 
 /// Per-channel messaging costs in integer US cents, as the server is configured with them.
@@ -169,48 +173,46 @@ pub enum ChannelGateOutcome {
     },
 }
 
-/// Optional hook invoked when a project's messaging balance falls below its
-/// auto-recharge threshold (`Project.enableAutoRechargeSmsOrCallBalance = TRUE`).
-/// Returns the updated balance in cents after attempting recharge.
+/// Auto Recharge of a project's SMS and call balance (`NotificationService.rechargeIfBalanceIsLow`),
+/// which every SMS, call, WhatsApp and Telegram message paid from the balance asks first.
 #[async_trait]
 pub trait AutoRechargeHandler: Send + Sync + fmt::Debug {
-    async fn attempt_auto_recharge(
-        &self,
-        project_id: Uuid,
-        current_balance_cents: i32,
-        recharge_amount_usd: i32,
-    ) -> Result<i32, String>;
+    /// Recharges the project's balance when Auto Recharge is set up and the balance is below the
+    /// balance it recharges at - once, however many messages ask at once - and answers the
+    /// balance afterwards, which the message is paid from. An error is a recharge that failed:
+    /// the message goes on with the balance there is.
+    async fn recharge_if_balance_is_low(&self, project_id: Uuid) -> Result<i32, String>;
 }
 
-/// Checks whether a project allows sending on `channel` and has sufficient
-/// messaging balance when `should_charge && cost_cents > 0`.
-pub async fn check_project_channel_gate(
-    pool: &PgPool,
-    project_id: Uuid,
-    channel: PaidMessagingChannel,
-    cost_cents: i32,
-    should_charge: bool,
-) -> Result<ChannelGateOutcome, sqlx::Error> {
-    check_project_channel_gate_with_notice(
-        pool,
-        project_id,
-        channel,
-        cost_cents,
-        should_charge,
-        None,
-        "",
-        None,
-    )
-    .await
+/// The Auto Recharge every message's gate asks, once the server registered one.
+static AUTO_RECHARGE: RwLock<Option<Arc<dyn AutoRechargeHandler>>> = RwLock::new(None);
+
+/// Points every message's gate at `handler`, or at none: the server registers its Auto Recharge
+/// as it starts, where it bills its projects and has a payment provider to charge. Until then,
+/// and on a server that does not, a balance too low for a message is not recharged.
+pub fn register_auto_recharge_handler(handler: Option<Arc<dyn AutoRechargeHandler>>) {
+    *AUTO_RECHARGE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = handler;
 }
 
-/// Full parity project channel gate (`#14454` Finding 5):
-/// - Attempts auto-recharge when `enableAutoRechargeSmsOrCallBalance = TRUE` and balance
-///   is below threshold/cost.
-/// - Emails project owners BEFORE keeping `notEnabledSmsOrCallNotificationSentToOwners` or
-///   `lowCallAndSMSBalanceNotificationSentToOwners` set to `TRUE` (resetting the flag to
-///   `FALSE` if emailing fails so owners aren't silenced on transient SMTP failure).
-#[allow(clippy::too_many_arguments)]
+/// The Auto Recharge registered, when one is.
+fn registered_auto_recharge_handler() -> Option<Arc<dyn AutoRechargeHandler>> {
+    AUTO_RECHARGE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Whether a message on `channel` costing `cost_cents` may go out for `project_id`: not for a
+/// project a master admin blocked, nor on a channel the project turned off, nor - when
+/// `should_charge` - for more than its balance holds. Where the project turned Auto Recharge on,
+/// a balance below the balance it recharges at is recharged first, as Node's senders asked
+/// `NotificationService.rechargeIfBalanceIsLow` (a recharge that fails is logged, and the message
+/// goes on with the balance there is). The owners are told once a channel off or a balance used
+/// up holds a message back: emailed BEFORE `notEnabledSmsOrCallNotificationSentToOwners` or
+/// `lowCallAndSMSBalanceNotificationSentToOwners` stays `TRUE` (reset to `FALSE` when no email
+/// went, so a transient mail failure does not silence them).
 pub async fn check_project_channel_gate_with_notice(
     pool: &PgPool,
     project_id: Uuid,
@@ -219,7 +221,6 @@ pub async fn check_project_channel_gate_with_notice(
     should_charge: bool,
     mail_service: Option<&Arc<MailService>>,
     public_base_url: &str,
-    auto_recharge: Option<&Arc<dyn AutoRechargeHandler>>,
 ) -> Result<ChannelGateOutcome, sqlx::Error> {
     let col = channel.project_flag_column();
     let sql = format!(
@@ -302,39 +303,30 @@ pub async fn check_project_channel_gate_with_notice(
         )));
     }
 
-    if should_charge && cost_cents > 0 {
+    if should_charge {
         let mut balance: i32 = row.try_get("balance").unwrap_or(0);
-        let auto_recharge_enabled: bool = row.try_get("autoRecharge").unwrap_or(false);
-        let recharge_amount_usd: i32 = row.try_get("rechargeAmountUsd").unwrap_or(0);
-        let recharge_threshold_cents: i32 = row
-            .try_get::<i32, _>("rechargeThresholdUsd")
-            .unwrap_or(0)
-            .saturating_mul(100);
-
-        if auto_recharge_enabled
-            && recharge_amount_usd > 0
-            && (balance < cost_cents || balance <= recharge_threshold_cents)
-        {
-            if let Some(handler) = auto_recharge {
-                match handler
-                    .attempt_auto_recharge(project_id, balance, recharge_amount_usd)
-                    .await
-                {
-                    Ok(new_balance) => {
-                        balance = new_balance;
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            project_id = %project_id,
-                            error = %err,
-                            "Auto-recharge of SMS/Call balance failed"
-                        );
-                    }
+        let auto_recharge = AutoRechargeSettings {
+            is_enabled: row.try_get("autoRecharge").unwrap_or(false),
+            recharge_by_in_usd: row.try_get("rechargeAmountUsd").unwrap_or(0),
+            when_balance_falls_to_in_usd: row.try_get("rechargeThresholdUsd").unwrap_or(0),
+        };
+        // The row just read is Auto Recharge's first look: most messages end here, with no
+        // charge. One that finds the balance low asks the recharge, which looks again under its
+        // lock.
+        if auto_recharge.needs_recharge(balance) {
+            if let Some(handler) = registered_auto_recharge_handler() {
+                match handler.recharge_if_balance_is_low(project_id).await {
+                    Ok(recharged) => balance = recharged,
+                    Err(error) => tracing::error!(
+                        %project_id,
+                        %error,
+                        "SMS and call balance: Auto Recharge did not add to the balance of project {project_id}; the message goes on with the balance there is."
+                    ),
                 }
             }
         }
 
-        if balance < cost_cents {
+        if cost_cents > 0 && balance < cost_cents {
             let claimed: Option<Uuid> = sqlx::query_scalar(
                 r#"UPDATE "Project"
                    SET "lowCallAndSMSBalanceNotificationSentToOwners" = TRUE,
@@ -528,7 +520,6 @@ pub struct ProjectSendChecks {
     costs: MessagingCostConfig,
     mail_service: Option<Arc<MailService>>,
     public_base_url: String,
-    auto_recharge: Option<Arc<dyn AutoRechargeHandler>>,
 }
 
 impl fmt::Debug for ProjectSendChecks {
@@ -537,7 +528,6 @@ impl fmt::Debug for ProjectSendChecks {
             .field("billing_enabled", &self.billing_enabled)
             .field("costs", &self.costs)
             .field("has_mail_service", &self.mail_service.is_some())
-            .field("has_auto_recharge", &self.auto_recharge.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -559,7 +549,6 @@ impl ProjectSendChecks {
             costs,
             mail_service: None,
             public_base_url: String::new(),
-            auto_recharge: None,
         }
     }
 
@@ -573,14 +562,6 @@ impl ProjectSendChecks {
     ) -> Self {
         self.mail_service = Some(mail_service);
         self.public_base_url = public_base_url.into();
-        self
-    }
-
-    /// A balance too low for a message recharged by `handler` first, where the project turned
-    /// Auto Recharge on.
-    #[must_use]
-    pub fn with_auto_recharge_handler(mut self, handler: Arc<dyn AutoRechargeHandler>) -> Self {
-        self.auto_recharge = Some(handler);
         self
     }
 
@@ -639,7 +620,6 @@ impl ProjectSendChecks {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge.as_ref(),
             )
             .await
             {

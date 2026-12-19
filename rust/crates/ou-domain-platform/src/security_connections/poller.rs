@@ -712,7 +712,8 @@ pub(super) async fn store_new_events(
     }
     let service =
         telemetry_service_from_name(&runs.deps.pool, project_id, definition.product_name).await?;
-    seams::stamp_threat_intel(project_id, &mut fresh).await;
+    crate::threat_intel::enricher::enrich_normalized_events(clickhouse, project_id, &mut fresh)
+        .await;
     let stored_at = now();
     let rows: Vec<Value> = fresh
         .iter_mut()
@@ -794,15 +795,4 @@ fn left_of(options: FetchOptions, requests: u64, records: u64, took: Duration) -
             ..options
         },
     }
-}
-
-/// What Node does on the way to the store that this server does not yet (#14511), where Node
-/// calls it: filled in here, every connected product gets it.
-mod seams {
-    use ou_security::normalized_event::NormalizedEvent;
-    use uuid::Uuid;
-
-    /// `ThreatIntelEnricher.enrichNormalizedEvents`: marks each event whose address, domain or
-    /// file a threat intel feed names, before it is stored.
-    pub(super) async fn stamp_threat_intel(_project_id: Uuid, _events: &mut [NormalizedEvent]) {}
 }

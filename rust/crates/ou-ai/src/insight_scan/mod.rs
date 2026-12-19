@@ -21,12 +21,15 @@
 //! noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's high-cardinality
 //! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
 //! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
-//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`). A
-//! finding's fix pull request opens on its own as the product's AI rules or AI Insights' fix switch
-//! say ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]); what
-//! Node did besides with a new finding after filing it does not: a deploy regression's revert, the
-//! priority ranking before the cap, the correlation of findings into one episode and the detector
-//! tuning learnt from verdicts.
+//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`).
+//! Each detector runs as people's verdicts on what it filed tuned it
+//! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
+//! findings, not at all while they dismiss nearly all, and never again for a finding they dismissed
+//! again and again. A finding's fix pull request opens on its own as the product's AI rules or AI
+//! Insights' fix switch say ([`crate::code_fix::telemetry_ai_routing`],
+//! [`crate::code_fix::insight_fix_routing`]); what Node did besides with a new finding after filing
+//! it does not: a deploy regression's revert, the priority ranking before the cap and the
+//! correlation of findings into one episode.
 
 pub mod data_drift;
 pub mod deploys;
@@ -206,6 +209,13 @@ pub struct DetectorContext<'a> {
     /// The scan's cache, for what a detector keeps between scans (a change already checked);
     /// without one, a detector reads it all again.
     pub cache: Option<&'a (dyn ou_cache::AtomicCacheBackend + 'static)>,
+    /// What the detector's thresholds are multiplied by (`sensitivityMultiplier`): raised for a
+    /// detector whose findings people keep dismissing ([`crate::adaptive_autonomy::detectors`]),
+    /// 1 for one nobody judged.
+    pub sensitivity_multiplier: f64,
+    /// The findings people's verdicts silenced for the detector (`suppressedFingerprints`): the
+    /// scan files none of them.
+    pub suppressed_fingerprints: &'a [String],
 }
 
 /// The reads are a service, not data: only what the scan is about is printed.
@@ -215,6 +225,11 @@ impl std::fmt::Debug for DetectorContext<'_> {
             .field("project_id", &self.project_id)
             .field("now", &self.now)
             .field("reads_profiles", &self.telemetry.is_some())
+            .field("sensitivity_multiplier", &self.sensitivity_multiplier)
+            .field(
+                "suppressed_fingerprints",
+                &self.suppressed_fingerprints.len(),
+            )
             .finish_non_exhaustive()
     }
 }

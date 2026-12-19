@@ -24,7 +24,10 @@ use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
+use ou_db_pg::session_audit::{
+    SessionAuditAction, SessionAuditEvent, SessionOwner, SignInFailureAuditEvent,
+    SignInFailureReason,
+};
 use ou_db_pg::{find_table, AuditEmitter, AuditEvent, AuditUpdate, SignInSettingsClearedAudit};
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
@@ -2122,6 +2125,152 @@ async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects()
     // A database that cannot be read costs the clear nothing: it is logged.
     pool.close().await;
     emitter.record_sign_in_settings_cleared(&events).await;
+    Ok(())
+}
+
+/// Failed sign-ins to an existing account (Node's `recordSignInFailures`, #6788): a Sign-In
+/// Attempt entry in every project its person is a member of that records audit logs, by the
+/// attempt's id, its actor the account - and in no other project.
+#[tokio::test]
+async fn failed_sign_ins_are_recorded_in_each_of_the_persons_projects() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let mut projects = Vec::new();
+    for (name, records) in [("alpha", true), ("beta", true), ("quiet", false)] {
+        let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug, "enableAuditLogs", "auditLogsRetentionInDays")
+               VALUES ($1, 1, $2, $2, $3, 30)"#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(records)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, 'Members', $3)"#,
+        )
+        .bind(team)
+        .bind(project)
+        .bind(format!("team-{name}"))
+        .execute(&pool)
+        .await?;
+        projects.push((project, team));
+    }
+    let (olive, outsider) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, name, email) in [
+        (olive, "Olive Operator", "olive@acme.test"),
+        (outsider, "Otto", "otto@acme.test"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" (_id, version, name, email, slug) VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(email)
+        .execute(&pool)
+        .await?;
+    }
+    for (project, team) in &projects {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(olive)
+        .execute(&pool)
+        .await?;
+    }
+    let (alpha, beta) = (projects[0].0, projects[1].0);
+    let attempt = Uuid::new_v4();
+    let first_failed_at = Utc::now() - ChronoDuration::minutes(5);
+    let failed = |user_id: Uuid| SignInFailureAuditEvent {
+        user_id,
+        attempt_id: attempt,
+        reason: SignInFailureReason::SingleSignOnRefused,
+        sign_in_method: Some("SAML single sign-on".to_string()),
+        sso_provider: Some("Okta".to_string()),
+        sso_project_id: Some(alpha),
+        device: None,
+        ip_address: Some("203.0.113.9".to_string()),
+        location: None,
+        failed_attempts: 3,
+        first_failed_at: Some(first_failed_at),
+    };
+
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, false);
+    let emitter: &dyn AuditEmitter = &recorder;
+    emitter
+        .record_sign_in_failures(vec![failed(olive), failed(outsider)])
+        .await;
+
+    let rows: Vec<Value> = ch
+        .query_json_rows(
+            "SELECT toString(projectId) AS projectId, resourceType, toString(resourceId) AS resourceId, \
+             resourceName, rootResourceType, toString(rootResourceId) AS rootResourceId, action, \
+             toString(userId) AS userId, userName, userEmail, userType, changes \
+             FROM AuditLogV2 ORDER BY projectId",
+        )
+        .await?;
+    let mut expected = vec![alpha.to_string(), beta.to_string()];
+    expected.sort();
+    let recorded: Vec<String> = rows
+        .iter()
+        .map(|row| row["projectId"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(recorded, expected);
+    for row in &rows {
+        assert_eq!(row["resourceType"], "Sign-In Attempt");
+        assert_eq!(row["resourceId"], attempt.to_string());
+        assert_eq!(row["resourceName"], "Unknown device");
+        assert_eq!(row["rootResourceType"], "User");
+        assert_eq!(row["rootResourceId"], olive.to_string());
+        assert_eq!(row["action"], "SignInFailed");
+        assert_eq!(row["userId"], olive.to_string());
+        assert_eq!(row["userName"], "Olive Operator");
+        assert_eq!(row["userEmail"], "olive@acme.test");
+        assert_eq!(row["userType"], "User");
+        let changes: Value = match &row["changes"] {
+            Value::String(text) => serde_json::from_str(text)?,
+            other => other.clone(),
+        };
+        let fields: Vec<&str> = changes
+            .as_array()
+            .map(|changes| {
+                changes
+                    .iter()
+                    .filter_map(|change| change["field"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The project's own provider is named in its own entry alone.
+        let named = row["projectId"] == alpha.to_string();
+        let mut want = vec!["reason", "failedAttempts", "signInMethod"];
+        if named {
+            want.push("ssoProvider");
+        }
+        want.extend(["ipAddress", "firstFailedAt"]);
+        assert_eq!(fields, want);
+    }
+
+    // Somebody in no project that records audit logs: no entry.
+    assert_eq!(
+        recorder
+            .record_people_s_sign_in_failures(&[failed(outsider)], Utc::now())
+            .await?,
+        0
+    );
+    // A database that cannot be read costs the sign-in nothing: it is logged.
+    pool.close().await;
+    emitter.record_sign_in_failures(vec![failed(olive)]).await;
     Ok(())
 }
 

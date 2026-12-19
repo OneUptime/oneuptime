@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -539,6 +539,77 @@ impl PgJobQueue {
         Ok(id)
     }
 
+    /// Inserts `jobs` in one statement, as BullMQ's `addBulk` added them in one round trip, and
+    /// wakes the workers of each queue that took one (`NOTIFY ou_jobs_available`). A job whose
+    /// `idempotency_key` an active job of its queue already holds is left out, as [`Self::enqueue`]
+    /// leaves it. Answers how many were inserted; each is counted in `queue.enqueue.count` by
+    /// how it went.
+    pub async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<u64, JobError> {
+        if jobs.is_empty() {
+            return Ok(0);
+        }
+        let queues: Vec<String> = jobs.iter().map(|job| job.queue.clone()).collect();
+        let payloads: Vec<Value> = jobs.iter().map(|job| job.payload.clone()).collect();
+        let priorities: Vec<i32> = jobs.iter().map(|job| job.priority).collect();
+        let max_attempts: Vec<i32> = jobs.iter().map(|job| job.max_attempts.max(1)).collect();
+        let keys: Vec<Option<String>> =
+            jobs.iter().map(|job| job.idempotency_key.clone()).collect();
+        let delays: Vec<f64> = jobs.iter().map(|job| job.delay.as_secs_f64()).collect();
+        let inserted = sqlx::query_scalar::<_, String>(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
+               SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key",
+                      NOW() + make_interval(secs => "delay")
+               FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::float8[])
+                 WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "delay", "at")
+               ORDER BY "at"
+               ON CONFLICT DO NOTHING
+               RETURNING "queue""#,
+        )
+        .bind(&queues)
+        .bind(&payloads)
+        .bind(&priorities)
+        .bind(&max_attempts)
+        .bind(&keys)
+        .bind(&delays)
+        .fetch_all(&self.pool)
+        .await;
+        let inserted = match inserted {
+            Ok(inserted) => inserted,
+            Err(error) => {
+                for job in jobs {
+                    count_enqueue(&job.queue, Enqueued::Error);
+                }
+                return Err(error.into());
+            }
+        };
+        // How many each queue took, and so how many of its jobs were left out.
+        let mut taken: BTreeMap<String, u64> = BTreeMap::new();
+        for queue in &inserted {
+            *taken.entry(queue.clone()).or_default() += 1;
+        }
+        let mut sent: BTreeMap<&str, u64> = BTreeMap::new();
+        for job in jobs {
+            *sent.entry(job.queue.as_str()).or_default() += 1;
+        }
+        for (queue, count) in sent {
+            let took = taken.get(queue).copied().unwrap_or(0).min(count);
+            for _ in 0..took {
+                count_enqueue(queue, Enqueued::Enqueued);
+            }
+            for _ in took..count {
+                count_enqueue(queue, Enqueued::Deduplicated);
+            }
+        }
+        for queue in taken.keys() {
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(JOBS_NOTIFY_CHANNEL)
+                .bind(queue)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(u64::try_from(inserted.len()).unwrap_or(u64::MAX))
+    }
+
     /// Atomically claims the highest-priority ready job on `queue` using `FOR UPDATE SKIP LOCKED`.
     pub async fn claim_next(
         &self,
@@ -1025,6 +1096,75 @@ mod tests {
             .await?;
         assert!(queue.enqueue(&job).await.is_err());
         assert_eq!(counted("error"), 1.0);
+        Ok(())
+    }
+
+    /// Jobs added together are added in one statement, as BullMQ's `addBulk` added them in one
+    /// round trip: each queue's workers are woken, a job whose key an active job holds - or one
+    /// of the same batch - is left out, and each is counted by how it went.
+    #[tokio::test]
+    async fn jobs_added_together_are_added_in_one_statement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use ou_runtime::app_metrics::worker::ENQUEUE_COUNT;
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let keyed = |queue: &str, key: &str| EnqueueJob {
+            idempotency_key: Some(key.to_string()),
+            ..EnqueueJob::new(queue, json!({ "jobName": key }))
+        };
+        assert!(queue
+            .enqueue(&keyed("Bulk:Worker", "held"))
+            .await?
+            .is_some());
+        let mut listener = queue.listen().await?;
+        let taken = queue
+            .enqueue_many(&[
+                keyed("Bulk:Worker", "first"),
+                keyed("Bulk:Worker", "held"),
+                keyed("Bulk:Worker", "second"),
+                keyed("Bulk:Worker", "second"),
+                EnqueueJob {
+                    delay: Duration::from_secs(60),
+                    ..EnqueueJob::new("Bulk:Other", json!({ "jobName": "later" }))
+                },
+            ])
+            .await?;
+        assert_eq!(taken, 3);
+        let names: Vec<String> =
+            sqlx::query_scalar(r#"SELECT "payload"->>'jobName' FROM "ou_jobs" ORDER BY "id""#)
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(names, ["held", "first", "second", "later"]);
+        // The delayed one waits its minute.
+        let waits: bool = sqlx::query_scalar(
+            r#"SELECT "available_at" > NOW() + INTERVAL '50 seconds' FROM "ou_jobs" WHERE "queue" = 'Bulk:Other'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(waits);
+        // Each queue that took one is woken.
+        let mut woken = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+            woken.insert(notice.payload().to_string());
+        }
+        assert_eq!(
+            woken.into_iter().collect::<Vec<_>>(),
+            ["Bulk:Other", "Bulk:Worker"]
+        );
+        let counted = |queue: &str, outcome: &str| {
+            ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", queue),
+                ("outcome", outcome),
+            ])
+        };
+        assert_eq!(counted("Bulk:Worker", "enqueued"), 3.0);
+        assert_eq!(counted("Bulk:Worker", "deduplicated"), 2.0);
+        assert_eq!(counted("Bulk:Other", "enqueued"), 1.0);
+        assert_eq!(queue.enqueue_many(&[]).await?, 0);
         Ok(())
     }
 

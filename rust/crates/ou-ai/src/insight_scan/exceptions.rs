@@ -403,7 +403,7 @@ impl InsightDetector for NewExceptionDetector {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExceptionSpikeDecision {
     /// Recent at least [`EXCEPTION_SPIKE_MIN_RECENT_COUNT`] and at least
-    /// [`EXCEPTION_SPIKE_MIN_MULTIPLIER`] times usual.
+    /// [`EXCEPTION_SPIKE_MIN_MULTIPLIER`] times usual, that times the detector's tuning.
     pub is_spike: bool,
     /// Recent against `max(usual, 1)` an hour.
     pub multiplier: f64,
@@ -415,17 +415,24 @@ pub struct ExceptionSpikeDecision {
     pub is_dormant_awakening: bool,
 }
 
-/// Node's `ExceptionSpikeDetector.evaluateSpike`, at the baseline thresholds.
+/// Node's `ExceptionSpikeDetector.evaluateSpike`: the multiplier to reach is raised by
+/// `sensitivity_multiplier` (the detector's tuning), when that is above 1.
 pub fn evaluate_exception_spike(
     recent_count: u64,
     prior_window_count: u64,
+    sensitivity_multiplier: f64,
 ) -> ExceptionSpikeDecision {
+    let sensitivity = if sensitivity_multiplier.is_finite() && sensitivity_multiplier > 1.0 {
+        sensitivity_multiplier
+    } else {
+        1.0
+    };
     let baseline_hourly_average =
         prior_window_count as f64 / EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS as f64;
     let multiplier = recent_count as f64 / baseline_hourly_average.max(1.0);
     ExceptionSpikeDecision {
         is_spike: recent_count >= EXCEPTION_SPIKE_MIN_RECENT_COUNT
-            && multiplier >= EXCEPTION_SPIKE_MIN_MULTIPLIER,
+            && multiplier >= EXCEPTION_SPIKE_MIN_MULTIPLIER * sensitivity,
         multiplier,
         severity: if multiplier >= EXCEPTION_SPIKE_HIGH_SEVERITY_MULTIPLIER {
             SEVERITY_HIGH
@@ -640,7 +647,7 @@ impl InsightDetector for ExceptionSpikeDetector {
                     prior += prior_count;
                 }
             }
-            let decision = evaluate_exception_spike(recent, prior);
+            let decision = evaluate_exception_spike(recent, prior, ctx.sensitivity_multiplier);
             if decision.is_spike {
                 spikes.push((exception, recent, prior, decision));
             }
@@ -772,15 +779,24 @@ mod tests {
     #[test]
     fn a_spike_is_ten_occurrences_five_times_the_usual_rate() {
         // 24 a day is 1 an hour: 9 recent is too few, 10 is a 10x spike.
-        assert!(!evaluate_exception_spike(9, 24).is_spike);
-        let spike = evaluate_exception_spike(10, 24);
+        assert!(!evaluate_exception_spike(9, 24, 1.0).is_spike);
+        let spike = evaluate_exception_spike(10, 24, 1.0);
         assert!(spike.is_spike);
         assert_eq!(spike.severity, SEVERITY_HIGH);
         // 48 a day is 2 an hour: 10 recent is 5x, Medium.
-        let medium = evaluate_exception_spike(10, 48);
+        let medium = evaluate_exception_spike(10, 48, 1.0);
         assert!(medium.is_spike);
         assert_eq!(medium.severity, SEVERITY_MEDIUM);
-        assert!(!evaluate_exception_spike(10, 49).is_spike);
-        assert!(evaluate_exception_spike(12, 0).is_dormant_awakening);
+        assert!(!evaluate_exception_spike(10, 49, 1.0).is_spike);
+        assert!(evaluate_exception_spike(12, 0, 1.0).is_dormant_awakening);
+    }
+
+    #[test]
+    fn a_detector_held_to_a_higher_bar_needs_a_bigger_spike() {
+        // 10 against 1 an hour is 10x: a spike up to twice the baseline bar of 5x, not past it.
+        assert!(evaluate_exception_spike(10, 24, 2.0).is_spike);
+        assert!(!evaluate_exception_spike(10, 24, 2.5).is_spike);
+        // A bar that is no number is the baseline's.
+        assert!(evaluate_exception_spike(10, 24, f64::INFINITY).is_spike);
     }
 }

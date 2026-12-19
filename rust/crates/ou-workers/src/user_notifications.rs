@@ -15,7 +15,7 @@ use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
-use ou_config::EnvSource;
+use ou_config::{js, EnvSource};
 use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
@@ -40,14 +40,15 @@ use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEma
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPlatform,
-    ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient, WhatsAppClient,
+    is_retryable_webhook_status, send_signed_webhook, telegram_failure_reason,
+    whatsapp_failure_reason, ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
+    SignedWebhookDelivery, TelegramClient, WhatsAppClient,
 };
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 pub use ou_notifications::project_messaging::{
-    check_project_channel_gate, check_project_channel_gate_with_notice,
-    deduct_project_messaging_balance, AutoRechargeHandler, ChannelGateOutcome, MessagingCostConfig,
+    check_project_channel_gate_with_notice, deduct_project_messaging_balance,
+    register_auto_recharge_handler, AutoRechargeHandler, ChannelGateOutcome, MessagingCostConfig,
     PaidMessagingChannel,
 };
 use ou_notifications::push_support::{
@@ -98,6 +99,36 @@ const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
 /// Maximum `statusMessage` length on channel log and timeline tables (`varchar(500)`).
 const MAX_STATUS_MSG_LEN: usize = 500;
+/// The most of a webhook's body its log keeps (`MAX_LOGGED_BODY_LENGTH`).
+const MAX_LOGGED_WEBHOOK_BODY_LENGTH: usize = 2_000;
+
+/// `text` as a webhook's log keeps it (`WebhookService`'s `truncate`): whole when it has at most
+/// `max` characters (UTF-16 code units, as Node counts them), else its first `max` and a mark
+/// that the rest was left out.
+pub fn truncated_for_webhook_log(text: &str, max: usize) -> String {
+    if js::utf16_len(text) <= max {
+        return text.to_string();
+    }
+    format!("{}…[truncated]", js::substring(text, max))
+}
+
+/// What a webhook's log says of the endpoint's answer, in Node's words
+/// (`WebhookService.postWebhook`): delivered, the status it kept answering after every attempt
+/// (a status worth sending again for), or the status it answered. `None` when it gave no answer:
+/// the log says why instead.
+pub fn webhook_answer_message(delivery: &SignedWebhookDelivery) -> Option<String> {
+    let code = delivery.status_code?;
+    Some(if delivery.delivered {
+        format!("Webhook delivered successfully (HTTP {code}).")
+    } else if is_retryable_webhook_status(code) {
+        format!(
+            "Webhook endpoint returned status {code} after {} attempts.",
+            delivery.attempts.max(1)
+        )
+    } else {
+        format!("Webhook endpoint returned status {code}.")
+    })
+}
 
 /// Default Expo Push send endpoint.
 pub const DEFAULT_EXPO_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -498,7 +529,6 @@ pub struct ChannelDispatcher {
     /// resolver), so the address checked is the address the message is sent to.
     host_resolver: Arc<dyn HostResolver>,
     public_base_url: String,
-    auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
     send_results: Option<Arc<dyn SendResultObserver>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
@@ -611,7 +641,6 @@ impl ChannelDispatcher {
             webhook_ssrf_policy,
             host_resolver: Arc::new(SystemResolver),
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
-            auto_recharge_handler: None,
             send_results: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
         }
@@ -754,13 +783,6 @@ impl ChannelDispatcher {
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.cache = Some(cache);
-        self
-    }
-
-    /// Attaches an auto-recharge handler invoked when project messaging balance is low.
-    #[must_use]
-    pub fn with_auto_recharge_handler(mut self, handler: Arc<dyn AutoRechargeHandler>) -> Self {
-        self.auto_recharge_handler = Some(handler);
         self
     }
 
@@ -1291,7 +1313,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -1883,7 +1904,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -2669,7 +2689,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -3054,7 +3073,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -3454,32 +3472,26 @@ impl ChannelDispatcher {
         let (sent, log_status, status_code, resp_body, attempts, status_message) = match res {
             Ok(delivery) => {
                 let attempts_i32 = i32::try_from(delivery.attempts.max(1)).unwrap_or(1);
-                if delivery.delivered {
-                    let msg = match delivery.status_code {
-                        Some(code) => format!("Webhook delivered (HTTP {code})."),
-                        None => "Webhook delivered.".to_string(),
-                    };
-                    (
-                        true,
-                        "Success",
-                        delivery.status_code.map(i32::from),
-                        None::<String>,
-                        attempts_i32,
-                        msg,
+                let message = webhook_answer_message(&delivery).unwrap_or_else(|| {
+                    logged_error(
+                        delivery
+                            .error
+                            .as_deref()
+                            .unwrap_or("Webhook delivery failed."),
                     )
-                } else {
-                    let err_msg = delivery
-                        .error
-                        .unwrap_or_else(|| "Webhook delivery failed.".to_string());
-                    (
-                        false,
-                        "Error",
-                        delivery.status_code.map(i32::from),
-                        None::<String>,
-                        attempts_i32,
-                        logged_error(&err_msg),
-                    )
-                }
+                });
+                (
+                    delivery.delivered,
+                    if delivery.delivered {
+                        "Success"
+                    } else {
+                        "Error"
+                    },
+                    delivery.status_code.map(i32::from),
+                    None::<String>,
+                    attempts_i32,
+                    message,
+                )
             }
             Err(err) => (false, "Error", None, None, 1, logged_error(&err)),
         };
@@ -3506,7 +3518,10 @@ impl ChannelDispatcher {
             .bind(Uuid::new_v4())
             .bind(project_id)
             .bind(clip_text(&logged_url, 500))
-            .bind(&req_body)
+            .bind(truncated_for_webhook_log(
+                &req_body,
+                MAX_LOGGED_WEBHOOK_BODY_LENGTH,
+            ))
             .bind(status_code)
             .bind(resp_body.as_deref())
             .bind(log_status)

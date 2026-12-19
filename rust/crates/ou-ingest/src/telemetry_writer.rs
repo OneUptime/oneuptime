@@ -30,7 +30,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
-use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError, WalRecord, ROWS_REFUSED};
+use ou_db_ch::{
+    is_permanent_clickhouse_insert_error, ClickHouseError, WalRecord, ROWS_REFUSED,
+    TELEMETRY_WAL_HANDOFF_FROM_HEADER,
+};
 use ou_runtime::app_metrics::telemetry_ingest;
 use serde_json::{json, Value};
 use std::sync::{Arc, Once};
@@ -252,6 +255,83 @@ async fn take_writer_insert(
     Ok((
         StatusCode::OK,
         Json(json!({ "tableName": batch.table, "insertedRows": rows })),
+    )
+        .into_response())
+}
+
+/// `POST /telemetry-writer/handoff`, once the cluster key is checked (#14872): the rows another
+/// replica's write-ahead log still held as it stopped, which ClickHouse did not take then. They
+/// go into this server's own log, as an exporter's accepted rows do, and its flusher writes them
+/// to ClickHouse once it can; 200 is the word that they are on this server's disk. The insert
+/// route above takes nothing while ClickHouse is away, which is when a stopping replica has rows
+/// left: Node kept them in Valkey, where another replica finished the work.
+///
+/// - 503: this server keeps no log (it runs no Telemetry), its log is full, or the rows are its
+///   own (the post names this process): the sender posts them again, to another replica.
+/// - 400s, as the insert route's: a post this server cannot read.
+pub(crate) async fn telemetry_wal_handoff(
+    State(state): State<TelemetryState>,
+    request: Request,
+) -> Result<Response, Response> {
+    let Some(otlp) = state.otlp_service.clone() else {
+        return Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This server keeps no telemetry log to take rows into; hand them to another.",
+        ));
+    };
+    let (parts, body) = request.into_parts();
+    let from = header_str(&parts.headers, TELEMETRY_WAL_HANDOFF_FROM_HEADER);
+    if from == Some(otlp.wal_writer.handoff_id()) {
+        return Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "These rows are this server's own; hand them to another replica.",
+        ));
+    }
+    let body = to_bytes(body, LARGE_BODY_LIMIT).await.map_err(|_| {
+        json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This server takes no handoff this large.",
+        )
+    })?;
+    let body = decode_body_http(
+        &parts.headers,
+        &body,
+        LARGE_BODY_LIMIT,
+        LARGE_BODY_LIMIT,
+        false,
+    )?;
+    let is_ndjson = header_str(&parts.headers, "content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .contains("ndjson");
+    let mut table = None;
+    let (batch, rows) = if is_ndjson {
+        read_ndjson(body, &mut table)?
+    } else {
+        read_envelope(&body, &mut table)?
+    };
+    known_writer_table(&batch.table)?;
+    if rows > 0 {
+        otlp.wal_writer
+            .commit_request_batches(vec![(batch.table.clone(), batch.payload, rows)])
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    table = batch.table.as_str(),
+                    rows,
+                    %error,
+                    "This server's telemetry log did not take rows another replica handed it; they are handed to another"
+                );
+                json_error_with_retry_after(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "This server's telemetry log did not take the rows; hand them to another replica.",
+                    5,
+                )
+            })?;
+    }
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "tableName": batch.table, "keptRows": rows })),
     )
         .into_response())
 }
