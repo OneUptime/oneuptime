@@ -86,9 +86,12 @@ use ou_mcp::{
     McpRateLimiter, McpState, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend,
     PgMcpOAuthStore, PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
+use ou_notifications::email_service::MailService;
+use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
+use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::router::admin_email::PgUserEmails;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
@@ -1576,6 +1579,13 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
                 context.edition.is_enterprise(),
             ),
         ));
+    // What a global probe behind on its network devices needs to keep up, as its page reads it.
+    let state = state.with_device_poll_capacity_source(Arc::new(
+        ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+            context.datastores.postgres.clone(),
+            Some(context.datastores.cache_backend()),
+        ),
+    ));
     // The address check: HTTP_PROTOCOL://HOST opened as a visitor opens it, through whatever
     // stands in front of OneUptime, with the readiness proof only this installation answers
     // (#15383).
@@ -1624,11 +1634,32 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions, TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache) and ProjectSendChecks (the internal send routes' messages held to their project's block, switches and balance, and paid for)";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
+
+/// What a message the server sends for a project outside `ChannelDispatcher` - one posted to an
+/// internal send route, a workflow's text or call - is held to, and paid with (#15518): a
+/// master admin's block, the project's switch for a paid channel, its balance where the server
+/// bills, at the costs it is configured with; the owners told by `mail` once a channel off or a
+/// balance used up holds a message back.
+pub(crate) fn project_send_checks(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    env: &EnvSource,
+    mail: Arc<MailService>,
+    public_base_url: String,
+) -> ProjectSendChecks {
+    ProjectSendChecks::new(
+        datastores.postgres.clone(),
+        Arc::new(PgEmailStore::new(database.service())),
+        crate::billing_enabled(env),
+        MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
+    )
+    .with_mail_service(mail, public_base_url)
+}
 
 fn notification(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Notification);
@@ -1692,6 +1723,15 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.datastores.cache_backend(),
         context.datastores.atomic_cache(),
     );
+    // Every internal send route holds a message to its project, and pays for one on the
+    // server's account (#15518).
+    let project_sends = project_send_checks(
+        context.datastores,
+        context.database,
+        env,
+        Arc::clone(&mail),
+        context.config.base_url(),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
@@ -1751,6 +1791,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.database.service(),
         Some(context.datastores.cache_backend()),
     )
+    .with_project_send_checks(project_sends)
     .with_shared_rate_limit_store(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key().to_string(),
@@ -2474,6 +2515,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         workflow_engine: crate::workflow::engine_with_env(
             context.datastores,
             context.database,
+            context.config,
             context.env,
         ),
         products,
