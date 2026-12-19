@@ -13,6 +13,7 @@ use chrono::{Duration, Utc};
 use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::declared_code_change::lasting_git_ops_change;
 use ou_ai::auto_remediation::git_ops::{CommandGitOps, RevertWatch};
+use ou_ai::auto_remediation::pull_request_notes::{FixPullRequestNotes, PullRequestOpened};
 use ou_ai::auto_remediation::verifier::verify_remediations;
 use ou_ai::auto_remediation::RemediationServices;
 use ou_ai::billing::{AiBilling, RechargeGuard};
@@ -22,6 +23,7 @@ use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
 use ou_ai::GitHubApp;
 use ou_base_api::InMemoryAuthResolver;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -356,6 +358,52 @@ async fn a_change_argo_cd_puts_back_is_proposed_as_it_runs_and_asked_of_code_onc
     verify_remediations(&services, Utc::now() + Duration::minutes(30), &|| true).await?;
     assert_eq!(tasks_of(&world, fix_id).await?.len(), 1);
     assert_eq!(lasting_notes(&world).await?.len(), 2);
+
+    // The task opened its pull request: the incident's feed and channels link it. A run asked
+    // from no fix opens one nobody is told of here.
+    let messaging: Arc<dyn WorkspaceMessaging> = world.channels.clone();
+    let notes = FixPullRequestNotes::new(
+        world.pool.clone(),
+        Arc::clone(&world.services.db),
+        messaging,
+        None,
+    );
+    let url = "https://github.com/acme/shop-deploy/pull/7";
+    notes
+        .opened(
+            &world.project_id.to_string(),
+            &task_id.to_string(),
+            url,
+            "Keep checkout at 4 replicas",
+        )
+        .await;
+    notes
+        .opened(
+            &world.project_id.to_string(),
+            &Uuid::new_v4().to_string(),
+            url,
+            "Another pull request",
+        )
+        .await;
+    let opened = format!(
+        "OneUptime AI opened a pull request to the {OWNER} manifests that declare deployment/checkout, so the next sync keeps the fix: [Keep checkout at 4 replicas]({url})"
+    );
+    let said = world.incident_feed().await?;
+    assert_eq!(
+        said.last().map(|entry| entry.markdown.as_str()),
+        Some(opened.as_str())
+    );
+    assert_eq!(
+        said.iter()
+            .filter(|entry| entry.markdown.contains("opened a pull request"))
+            .count(),
+        1
+    );
+    let told = world.channels.posted();
+    assert_eq!(
+        told.last().map(|message| message.markdown.as_str()),
+        Some(opened.as_str())
+    );
     Ok(())
 }
 

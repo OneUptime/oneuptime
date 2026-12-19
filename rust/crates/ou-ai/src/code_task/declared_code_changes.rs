@@ -1,5 +1,6 @@
-//! A step of OneUptime AI's fix that a GitOps controller would put back, asked for in the code
-//! that declares its workload (Node's `DeclaredCodeChanges`, which `AutoRemediationAPI` serves):
+//! A step of OneUptime AI's fix that its code would undo - a kubectl change a GitOps controller
+//! puts back, or a change of a value of a cloud resource declared as code - asked for in that
+//! code (Node's `DeclaredCodeChanges`, which `AutoRemediationAPI` serves):
 //!
 //! - `POST /auto-remediation/declared-code-owner` `{ suggestionId, sequence }`: the repositories
 //!   connected to Code that may hold the step's code, ranked, each the reader may read, with
@@ -20,8 +21,9 @@
 //! nothing of the record: its pull request is read by everyone with access to the repository. A
 //! fix that was rolled back has no change to keep.
 //!
-//! A step that changes a cloud resource declared as code is refused, saying so: this server does
-//! not read which values of a cloud resource its code declares yet (`getLastingCloudChange`).
+//! A step that sets a value of a cloud resource its code declares - a scale, a concurrency, a roll
+//! back to a version - is asked for in that code too (Terraform, CloudFormation, Bicep, Pulumi),
+//! found by the resource's tags and the repositories' files.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,7 +35,7 @@ use axum::response::Response;
 use chrono::Utc;
 use ou_code_host::declared_code::{
     best, read_declared_code, repository_full_name, DeclaredCode, DeclaredCodeOwnerCandidate,
-    DeclaredCodeOwnerReason,
+    DeclaredCodeOwnerReason, DeclaredResource,
 };
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -44,13 +46,14 @@ use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::js;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
+use ou_resource_policy::cloud_catalog::{get_cloud_operation, read_cloud_replaced_value};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::{select_of, table, Repository};
 use super::context::{ContextBuilder, ContextInput};
-use super::declared_code_owner::{find_git_ops_candidates, git_ops_declared_code};
+use super::declared_code_owner::{find_candidates, find_git_ops_candidates, git_ops_declared_code};
 use super::present::state_of;
 use super::reads::CODE_FIX;
 use super::writes::{assert_can_start, read_message, start_task, StartedTask, TurnLinks};
@@ -61,9 +64,10 @@ use crate::auto_remediation::command_plan::{
     CommandPlan, CommandRunStatus, CommandStepType, PlanCommand,
 };
 use crate::auto_remediation::declared_code_change::{
-    git_ops_declared_code_change_request, is_step_number, lasting_git_ops_change,
-    read_declared_code_change_task_context, DeclaredCodeChangeTaskContext, LastingGitOpsChange,
-    RequestReason,
+    declared_code_change_request, declared_code_target, git_ops_declared_code_change_request,
+    is_step_number, lasting_cloud_change, lasting_git_ops_change,
+    read_declared_code_change_task_context, DeclaredCodeChangeTaskContext, DeclaredCodeTarget,
+    DeclaredResourceFacts, LastingCloudChange, LastingGitOpsChange, RequestReason,
 };
 use crate::auto_remediation::feed::INDIGO_500;
 use crate::auto_remediation::git_ops::{CommandGitOps, LastingFixReason, RevertWatch};
@@ -90,10 +94,6 @@ pub const DECLARED_CODE_SEQUENCE_MESSAGE: &str = "sequence must be a step of the
 /// A pull request asked for in no repository (`DeclaredCodeChanges.start`).
 pub const DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE: &str =
     "Choose the repository the pull request goes to.";
-
-/// A step of a cloud resource declared as code: its change is not read on this server yet.
-pub const DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE: &str =
-    "A pull request for a cloud resource declared as code is not asked for on this server yet.";
 
 /// What a refused pull request of a private record's fix says it was
 /// (`OPEN_FIX_PULL_REQUEST_ACTION`).
@@ -326,17 +326,53 @@ impl Subject {
     }
 }
 
-/// The step a person asked about, of its GitOps kind (`DeclaredStep`): a kubectl step a GitOps
-/// controller would put back, with the fix's plan it is a step of.
+/// What a step changes that its code declares (`DeclaredStep`'s two kinds).
+#[derive(Debug, Clone)]
+enum StepChange {
+    /// A kubectl step a GitOps controller would put back.
+    GitOps(LastingGitOpsChange),
+    /// A step that sets a value of a cloud resource declared as code, and the resource as the
+    /// account's inventory has it.
+    Cloud {
+        change: LastingCloudChange,
+        resource: DeclaredResourceFacts,
+    },
+}
+
+/// The step a person asked about (`DeclaredStep`), with the fix's plan it is a step of.
 #[derive(Debug, Clone)]
 struct DeclaredStep {
     fix: Fix,
     plan: CommandPlan,
     command: PlanCommand,
-    change: LastingGitOpsChange,
+    change: StepChange,
     declared: DeclaredCode,
-    /// Who declares its workload, as the dialog names them.
+    /// What declares it, as the dialog names it: who declares a workload, or what the
+    /// resource's tags say manages it.
     managed_as_code: String,
+}
+
+impl DeclaredStep {
+    /// The change, in words.
+    fn sentence(&self) -> &str {
+        match &self.change {
+            StepChange::GitOps(change) => &change.sentence,
+            StepChange::Cloud { change, .. } => &change.sentence,
+        }
+    }
+
+    /// Where the change goes in its code, when that is known.
+    fn target(&self) -> Option<DeclaredCodeTarget> {
+        match &self.change {
+            StepChange::GitOps(change) => change.target.clone(),
+            StepChange::Cloud { change, .. } => declared_code_target(change, self.declared.kind),
+        }
+    }
+
+    /// Whether it is a GitOps step: a fix has one pull request for those.
+    const fn is_git_ops(&self) -> bool {
+        matches!(self.change, StepChange::GitOps(_))
+    }
 }
 
 /// What a statement failed with, as a server error.
@@ -417,24 +453,144 @@ async fn read_step(
             fix,
             plan,
             command,
-            change,
+            change: StepChange::GitOps(change),
             declared,
             managed_as_code,
         });
     }
-    let is_cloud_resource = command.step_type == CommandStepType::ResourceCommand
-        && command.resource_type.is_some_and(|kind| kind.is_cloud())
-        && command.resource_id.as_deref().is_some_and(is_uuid);
-    if !is_cloud_resource || read_declared_code(command.managed_as_code.as_deref()).is_none() {
+    let declared = read_declared_code(command.managed_as_code.as_deref());
+    let resource_type = command
+        .resource_type
+        .filter(|kind| command.step_type == CommandStepType::ResourceCommand && kind.is_cloud());
+    let account_id = command
+        .resource_id
+        .as_deref()
+        .filter(|id| is_uuid(id))
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let (Some(declared), Some(resource_type), Some(account_id)) =
+        (declared, resource_type, account_id)
+    else {
         return Err(DbError::BadData(
             DECLARED_CODE_NOT_DECLARED_MESSAGE.to_string(),
         ));
+    };
+    let change = lasting_cloud_change(resource_type.as_str(), &command.command)
+        .ok_or_else(|| DbError::BadData(DECLARED_CODE_NOT_LASTING_MESSAGE.to_string()))?;
+    // The resource as the account's inventory has it: its name and tags.
+    let target = find_change_target(state, project_id, account_id, &change).await?;
+    let resource = DeclaredResourceFacts {
+        provider_resource_id: target
+            .as_ref()
+            .map(|target| target.provider_resource_id.clone())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| change.resource_id.clone()),
+        name: target
+            .as_ref()
+            .map(|target| target.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| change.resource_name.clone()),
+        tags: target.map(|target| target.tags).unwrap_or_default(),
+    };
+    let managed_as_code = command
+        .managed_as_code
+        .clone()
+        .filter(|managed| !managed.is_empty())
+        .unwrap_or_else(|| declared.name.clone());
+    Ok(DeclaredStep {
+        fix,
+        plan,
+        command,
+        change: StepChange::Cloud { change, resource },
+        declared,
+        managed_as_code,
+    })
+}
+
+/// A cloud resource as the account's inventory lists it (`CloudChangeTarget`).
+#[derive(Debug, Clone)]
+struct ChangeTarget {
+    provider_resource_id: String,
+    name: String,
+    /// Its tags whose values are text.
+    tags: Vec<(String, String)>,
+}
+
+/// `CloudAiTargets.findChangeTarget`: the inventory row a change names in the account the step's
+/// agent serves - live and not archived - or none when the inventory does not list it. Azure ids
+/// are compared without case, the others exactly.
+async fn find_change_target(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    cloud_account_id: Uuid,
+    change: &LastingCloudChange,
+) -> Result<Option<ChangeTarget>, DbError> {
+    if change.resource_id.is_empty() {
+        return Ok(None);
     }
-    // Which values of a cloud resource its code declares is not read here yet: said so, rather
-    // than asked for as something it is not.
-    Err(DbError::BadData(
-        DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE.to_string(),
-    ))
+    let provider = change.provider.key();
+    let account: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "accountId" FROM "CloudAccount"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "provider" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(cloud_account_id)
+    .bind(project_id)
+    .bind(provider)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(failed)?;
+    let Some(account) = account.flatten().filter(|account| !account.is_empty()) else {
+        return Ok(None);
+    };
+    let same_id = if provider == "azure" {
+        r#"lower(r."providerResourceId") = lower($4)"#
+    } else {
+        r#"r."providerResourceId" = $4"#
+    };
+    // Its tags whose values are text, in the order the inventory keeps them (`Object.keys`).
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT r."name", r."providerResourceId",
+                  (SELECT jsonb_agg(jsonb_build_array(t.key, t.value))
+                     FROM jsonb_each(CASE WHEN jsonb_typeof(r."cloudTags") = 'object'
+                                          THEN r."cloudTags" ELSE '{{}}'::jsonb END) AS t
+                    WHERE jsonb_typeof(t.value) = 'string') AS "tagPairs"
+           FROM "CloudResource" r
+           WHERE r."projectId" = $1 AND r."cloudProvider" = $2
+             AND lower(r."cloudAccountId") = lower($3) AND {same_id}
+             AND r."isArchived" = FALSE AND r."deletedAt" IS NULL
+           LIMIT 1"#
+    )))
+    .bind(project_id)
+    .bind(provider)
+    .bind(&account)
+    .bind(&change.resource_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(failed)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let tags: Option<Value> = row.try_get("tagPairs").map_err(failed)?;
+    Ok(Some(ChangeTarget {
+        provider_resource_id: row
+            .try_get::<Option<String>, _>("providerResourceId")
+            .map_err(failed)?
+            .unwrap_or_default(),
+        name: row
+            .try_get::<Option<String>, _>("name")
+            .map_err(failed)?
+            .unwrap_or_default(),
+        tags: match tags {
+            Some(Value::Array(pairs)) => pairs
+                .iter()
+                .filter_map(|pair| {
+                    let key = pair.get(0)?.as_str()?;
+                    let value = pair.get(1)?.as_str()?;
+                    Some((key.to_string(), value.to_string()))
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+    }))
 }
 
 /// `getPrivateRecord`: the kind of private record the fix is for, when it is for one - its
@@ -471,14 +627,36 @@ async fn get_owner(
     body: &Map<String, Value>,
 ) -> Result<Value, DbError> {
     let step = read_step(state, props, project_id, body).await?;
-    let ranked = find_git_ops_candidates(
-        state,
-        project_id,
-        step.command.git_ops.as_ref(),
-        step.command.revert_watch.as_ref(),
-        None,
-    )
-    .await?;
+    let ranked = match &step.change {
+        StepChange::GitOps(_) => {
+            find_git_ops_candidates(
+                state,
+                project_id,
+                step.command.git_ops.as_ref(),
+                step.command.revert_watch.as_ref(),
+                None,
+            )
+            .await?
+        }
+        StepChange::Cloud { resource, .. } => {
+            let tags: Map<String, Value> = resource
+                .tags
+                .iter()
+                .map(|(key, value)| (key.clone(), json!(value)))
+                .collect();
+            find_candidates(
+                state,
+                project_id,
+                &step.declared,
+                DeclaredResource {
+                    name: &resource.name,
+                    tags: &tags,
+                    additional_names: &[],
+                },
+            )
+            .await?
+        }
+    };
     let id_of = |candidate: &DeclaredCodeOwnerCandidate| Uuid::parse_str(&candidate.repository.id);
     // Only the repositories the reader may read are named to them, read by their ids.
     let ranked_ids: Vec<Uuid> = ranked
@@ -531,8 +709,8 @@ async fn get_owner(
     owner.insert("sequence".to_string(), json!(step.command.sequence));
     owner.insert("managedAsCode".to_string(), json!(step.managed_as_code));
     owner.insert("codeKind".to_string(), json!(step.declared.kind.as_str()));
-    owner.insert("sentence".to_string(), json!(step.change.sentence));
-    owner.insert("target".to_string(), json!(step.change.target));
+    owner.insert("sentence".to_string(), json!(step.sentence()));
+    owner.insert("target".to_string(), json!(step.target()));
     owner.insert("candidates".to_string(), Value::Array(listed));
     // Any connected repository the reader reads, to search for.
     owner.insert(
@@ -669,7 +847,8 @@ async fn ask_for_change(
         ) {
             return false;
         }
-        context.sequence == step.command.sequence || context.resource_type == KUBERNETES_CLUSTER
+        context.sequence == step.command.sequence
+            || (step.is_git_ops() && context.resource_type == KUBERNETES_CLUSTER)
     });
     if let Some(current) = current {
         return Ok(json!({ "taskId": current.id.to_string(), "wasAlreadyAsked": true }));
@@ -681,30 +860,42 @@ async fn ask_for_change(
         .await?;
     assert_can_start(state, props, project_id, &repository).await?;
     let private_record = private_record_of(state, &step.fix).await?;
-    let message = git_ops_declared_code_change_request(
-        &step.change,
-        step.command.git_ops.as_ref(),
-        step.command.revert_watch.as_ref(),
-        if step
-            .command
-            .revert_watch
-            .as_ref()
-            .is_some_and(|watch| watch.put_back_at.is_some())
-        {
-            RequestReason::Triggered(LastingFixReason::ControllerPutBack)
-        } else {
-            RequestReason::Manual
-        },
-        step.command
-            .execution
-            .as_ref()
-            .is_some_and(|run| run.status == CommandRunStatus::Succeeded),
-        step.command
-            .git_ops_lasting_fix
-            .as_ref()
-            .map_or(&[][..], |fix| fix.matched_paths.as_slice()),
-        private_record.is_some(),
-    );
+    let has_live_change_run = step
+        .command
+        .execution
+        .as_ref()
+        .is_some_and(|run| run.status == CommandRunStatus::Succeeded);
+    let message = match &step.change {
+        StepChange::GitOps(change) => git_ops_declared_code_change_request(
+            change,
+            step.command.git_ops.as_ref(),
+            step.command.revert_watch.as_ref(),
+            if step
+                .command
+                .revert_watch
+                .as_ref()
+                .is_some_and(|watch| watch.put_back_at.is_some())
+            {
+                RequestReason::Triggered(LastingFixReason::ControllerPutBack)
+            } else {
+                RequestReason::Manual
+            },
+            has_live_change_run,
+            step.command
+                .git_ops_lasting_fix
+                .as_ref()
+                .map_or(&[][..], |fix| fix.matched_paths.as_slice()),
+            private_record.is_some(),
+        ),
+        StepChange::Cloud { change, resource } => declared_code_change_request(
+            change,
+            &step.declared,
+            resource,
+            &step.command.command,
+            replaced_value(&step.command, change).as_deref(),
+            has_live_change_run,
+        ),
+    };
     // The incident or alert, as the person may read it, is the task's context - unless it is
     // private: its pull request is read by everyone with access to the repository.
     let inputs: Vec<ContextInput> = match (private_record, step.fix.subject()) {
@@ -739,12 +930,22 @@ async fn ask_for_change(
     let declared_code_change = DeclaredCodeChangeTaskContext {
         suggestion_id: step.fix.id,
         sequence: step.command.sequence,
-        resource_type: KUBERNETES_CLUSTER.to_string(),
-        resource_id: step
-            .command
-            .kubernetes_cluster_id
-            .clone()
-            .unwrap_or_default(),
+        resource_type: if step.is_git_ops() {
+            KUBERNETES_CLUSTER.to_string()
+        } else {
+            step.command
+                .resource_type
+                .map(|kind| kind.as_str().to_string())
+                .unwrap_or_default()
+        },
+        resource_id: if step.is_git_ops() {
+            step.command
+                .kubernetes_cluster_id
+                .clone()
+                .unwrap_or_default()
+        } else {
+            step.command.resource_id.clone().unwrap_or_default()
+        },
         command: step.command.command.clone(),
         managed_as_code: step.managed_as_code.clone(),
     };
@@ -781,6 +982,16 @@ async fn ask_for_change(
     )
     .await;
     Ok(json!({ "taskId": task_id.to_string(), "wasAlreadyAsked": false }))
+}
+
+/// `readReplacedValue`: the value the live change replaced, when it ran and its output said.
+fn replaced_value(command: &PlanCommand, change: &LastingCloudChange) -> Option<String> {
+    let run = command
+        .execution
+        .as_ref()
+        .filter(|run| run.status == CommandRunStatus::Succeeded)?;
+    let key = get_cloud_operation(&change.operation)?.undo?.value_key?;
+    read_cloud_replaced_value(run.output.as_deref().unwrap_or_default()).remove(key)
 }
 
 /// The Dashboard's page of a Code task (`getCodeTaskPageUrl`).
@@ -843,7 +1054,7 @@ async fn say_it_was_asked(
             MarkdownArg::Text(&product),
             MarkdownArg::Text(&step.declared.name),
             MarkdownArg::Text(&full_name),
-            MarkdownArg::Text(&step.change.sentence),
+            MarkdownArg::Text(step.sentence()),
             MarkdownArg::Text(&page),
         ],
     );

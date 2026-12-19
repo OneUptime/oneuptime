@@ -2454,6 +2454,21 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // The pull request a task asked from a step of an AI fix opens is linked on the fix's
+    // incident's or alert's feed and channels, in the name the installation goes by.
+    let product_name: Option<Arc<dyn ou_ai::code_webhooks::ProductNameSource>> =
+        context.edition.module().map(|module| {
+            Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(module)))
+                as Arc<dyn ou_ai::code_webhooks::ProductNameSource>
+        });
+    state_builder = state_builder.with_pull_request_opened(Arc::new(
+        ou_ai::auto_remediation::pull_request_notes::FixPullRequestNotes::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            Arc::new(context.database.workspace_messaging()),
+            product_name,
+        ),
+    ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",

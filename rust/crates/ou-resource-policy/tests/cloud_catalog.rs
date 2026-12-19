@@ -8,10 +8,10 @@
 
 use ou_resource_policy::cloud_catalog::{
     format_cloud_dry_run_verdict, format_cloud_replaced_value, format_cloud_write_path,
-    get_cloud_undo_command, parse_cloud_command, CloudDryRunVerdict, CloudOperationRunsOn,
-    CloudOperationSpec, CloudParamKind, CloudProvider, CloudUndoResult, CloudWritePath,
-    CloudWritePathProblem, CloudWritePathState, CLOUD_DRY_RUN_OPERATION, CLOUD_OPERATIONS,
-    CLOUD_RESOURCE_KINDS,
+    get_cloud_undo_command, parse_cloud_command, read_cloud_replaced_value, CloudDryRunVerdict,
+    CloudOperationRunsOn, CloudOperationSpec, CloudParamKind, CloudProvider, CloudUndoResult,
+    CloudWritePath, CloudWritePathProblem, CloudWritePathState, CLOUD_DRY_RUN_OPERATION,
+    CLOUD_OPERATIONS, CLOUD_RESOURCE_KINDS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -177,10 +177,13 @@ fn an_agents_first_lines_read_as_nodes() -> TestResult {
         .unwrap_or_default()
     {
         let values: BTreeMap<String, String> = serde_json::from_value(case["values"].clone())?;
+        let line = case["line"].as_str().unwrap_or_default();
+        assert_eq!(format_cloud_replaced_value(&values), line, "{values:?}");
+        // The server reads back what the agent wrote: the values with their pattern.
         assert_eq!(
-            format_cloud_replaced_value(&values),
-            case["line"].as_str().unwrap_or_default(),
-            "{values:?}"
+            format_cloud_replaced_value(&read_cloud_replaced_value(line)),
+            line,
+            "{line}"
         );
     }
     for case in fixture["writePathLines"]
@@ -220,4 +223,27 @@ fn an_agents_first_lines_read_as_nodes() -> TestResult {
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_changes_replaced_value_is_read_from_its_first_line_only() {
+    let read = |output: &str| read_cloud_replaced_value(output);
+    assert_eq!(
+        read("oneuptime-replaced-value: {\"count\":\"2\",\"other\":\"x\",\"version\":\"bad value!\"}\nscaled"),
+        BTreeMap::from([("count".to_string(), "2".to_string())])
+    );
+    for unread in [
+        "scaled\noneuptime-replaced-value: {\"count\":\"2\"}",
+        "oneuptime-replaced-value: not json",
+        "oneuptime-replaced-value: [\"count\"]",
+        "oneuptime-replaced-value: {\"count\":2}",
+        "",
+    ] {
+        assert!(read(unread).is_empty(), "{unread}");
+    }
+    let long = format!(
+        "oneuptime-replaced-value: {{\"version\":\"{}\"}}",
+        "v".repeat(2100)
+    );
+    assert!(read(&long).is_empty());
 }

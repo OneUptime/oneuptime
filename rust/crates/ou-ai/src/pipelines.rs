@@ -14,6 +14,7 @@ use crate::api::{
 use crate::ask_ai;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
 use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::pull_request_notes::PullRequestOpened;
 use crate::auto_remediation::suggestion::Subject;
 use crate::billing::AiBilling;
 use crate::code_fix::agent_completion::{
@@ -640,6 +641,10 @@ pub struct AiState {
     /// What the fix pull request of an investigation is read and queued with: Code's gate,
     /// repositories and runs. Without it, the card's fix routes say they are not wired here.
     suggested_fixes: Option<SuggestedFixes>,
+    /// What is told when a run's pull request is first recorded: the fix a task was asked from
+    /// links it on its record's feed (`DeclaredCodeChanges.onPullRequestOpened`). Nothing is
+    /// told without it.
+    pull_request_opened: Option<Arc<dyn PullRequestOpened>>,
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`): testing a
     /// provider the project added. Nothing where no server composed it.
     trial_gate: Arc<dyn TrialFeatureGate>,
@@ -794,6 +799,7 @@ impl AiState {
             llm_connector_transport: None,
             external_mcp_settings: ExternalMcpSettings::default(),
             suggested_fixes: None,
+            pull_request_opened: None,
             trial_gate: Arc::new(NothingHeldBack),
             wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
             agent_client_ip: ClientIpResolver::default(),
@@ -1106,6 +1112,17 @@ impl AiState {
     pub fn with_suggested_fixes(mut self, fixes: SuggestedFixes) -> Self {
         self.suggested_fixes = Some(fixes);
         self
+    }
+
+    /// Tells `opened` of each pull request a run opened, once it is first recorded.
+    pub fn with_pull_request_opened(mut self, opened: Arc<dyn PullRequestOpened>) -> Self {
+        self.pull_request_opened = Some(opened);
+        self
+    }
+
+    /// What is told of a pull request a run opened, once it is first recorded.
+    pub(crate) fn pull_request_opened(&self) -> Option<&dyn PullRequestOpened> {
+        self.pull_request_opened.as_deref()
     }
 
     /// What the fix pull request of an investigation is read and queued with.
@@ -4452,6 +4469,7 @@ async fn code_fix_update_status(
             &run,
             ai_agent_id.as_deref(),
             reported,
+            state.pull_request_opened(),
         )
         .await;
     }
@@ -6005,6 +6023,10 @@ async fn code_fix_open_pr(
                 user_id: None,
             })
             .await?;
+        if let Some(told) = state.pull_request_opened() {
+            told.opened(&run.project_id, &run.id, &opened.html_url, &opened.title)
+                .await;
+        }
     }
     tracing::info!(
         run_id = %run.id,
@@ -6059,12 +6081,17 @@ async fn code_fix_record_pr(
         Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
         None => opt_str(&body, "aiAgentId").map(ToString::to_string),
     };
-    let (recorded, created) =
-        pull_request_record::record(state.pipeline_store.as_ref(), &run, ai_agent_id, &fields)
-            .await?
-            .ok_or_else(|| {
-                AiError::BadData(pull_request_record::REPOSITORY_NOT_FOUND_MESSAGE.to_string())
-            })?;
+    let (recorded, created) = pull_request_record::record(
+        state.pipeline_store.as_ref(),
+        &run,
+        ai_agent_id,
+        &fields,
+        state.pull_request_opened(),
+    )
+    .await?
+    .ok_or_else(|| {
+        AiError::BadData(pull_request_record::REPOSITORY_NOT_FOUND_MESSAGE.to_string())
+    })?;
     tracing::debug!(
         run_id = %run.id,
         pull_request = %fields.pull_request_url,

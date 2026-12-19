@@ -1831,6 +1831,36 @@ pub fn format_cloud_replaced_value(values: &BTreeMap<String, String>) -> String 
     format!("{CLOUD_REPLACED_VALUE_PREFIX}{{{}}}", clean.join(","))
 }
 
+/// The longest replaced-value line that is read (`MAX_REPLACED_VALUE_LINE_LENGTH`), in UTF-16
+/// units.
+const MAX_REPLACED_VALUE_LINE_LENGTH: usize = 2048;
+
+/// The replaced value a change's output reports (`readCloudReplacedValue`): its first line, when
+/// that is a replaced-value line, keeping only the known keys whose values have their pattern.
+/// Empty when there is none, or it cannot be read.
+pub fn read_cloud_replaced_value(output: &str) -> BTreeMap<String, String> {
+    let Some(rest) = output.strip_prefix(CLOUD_REPLACED_VALUE_PREFIX) else {
+        return BTreeMap::new();
+    };
+    let line = rest.split('\n').next().unwrap_or_default().trim_end();
+    if line.encode_utf16().count() > MAX_REPLACED_VALUE_LINE_LENGTH {
+        return BTreeMap::new();
+    }
+    let Ok(serde_json::Value::Object(parsed)) = serde_json::from_str::<serde_json::Value>(line)
+    else {
+        return BTreeMap::new();
+    };
+    parsed
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            serde_json::Value::String(value) if is_replaced_value(&key, &value) => {
+                Some((key, value))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The line a dry run's output starts with: its verdict (`CLOUD_DRY_RUN_PREFIX`).
 pub const CLOUD_DRY_RUN_PREFIX: &str = "oneuptime-dry-run: ";
 
