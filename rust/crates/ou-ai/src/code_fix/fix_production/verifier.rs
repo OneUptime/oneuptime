@@ -14,8 +14,9 @@
 //!    in the deploy's version when the service's telemetry names it, else after the rollout
 //!    grace; a failing operation's failure rate; the share of a service's exceptions that carry
 //!    a stack trace; a slow operation's p99 ([`performance`]); the incidents or alerts the
-//!    monitors of an investigated incident or alert raise ([`recurrence`]). A fix whose target
-//!    passed while the service got worse is regressed ([`super::side_effect_guard`]).
+//!    monitors of an investigated incident or alert raise ([`recurrence`]); a slow function's
+//!    own-code share of its service's profiles ([`profile`]). A fix whose target passed while the
+//!    service got worse is regressed ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
 //!    resolved or put back in front of people. A regressed fix teaches its repository not to
@@ -25,7 +26,7 @@
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 //!
 //! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (a telemetry improvement, a profile, a log pattern, a metric, a frontend's UX, a cost
+//! recipes (a telemetry improvement, a log pattern, a metric, a frontend's UX, a cost
 //! right-sizing, an AI app's LLM quality, a telemetry leak and a store's configuration) - a fix
 //! Node watched with one of them is left as it is, never decided here; the pull requests people
 //! link to Data Security issues as their fixes; and what follows a decided fix in Node - the
@@ -71,6 +72,7 @@ use super::verdict::{
 use crate::change_impact::MIN_AFTER_WINDOW_MINUTES;
 use crate::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use crate::code_fix::pull_request_opener::CodeHosts;
+use crate::code_task::telemetry::TelemetryReads;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::pipelines::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
 use crate::recent_changes::{
@@ -79,9 +81,11 @@ use crate::recent_changes::{
 use crate::AiError;
 
 mod performance;
+mod profile;
 mod recurrence;
 
 pub use performance::PerformanceFixBaseline;
+pub use profile::ProfileFixBaseline;
 pub use recurrence::RecurrenceFixBaseline;
 
 /// The job's name, as Node's `RunCron` knows it.
@@ -350,6 +354,12 @@ pub struct ExternalWatch {
     #[serde(default)]
     pub target_subject_kind: Option<String>,
     #[serde(default)]
+    pub target_function_name: Option<String>,
+    #[serde(default)]
+    pub target_file_name: Option<String>,
+    #[serde(default)]
+    pub target_profile_type: Option<String>,
+    #[serde(default)]
     pub guardrail_watch_hours: Option<f64>,
 }
 
@@ -531,6 +541,8 @@ pub struct FixProductionVerifier {
     /// What keeps the lesson a regressed fix teaches its repository; none keeps none.
     lessons: Option<LessonCapture>,
     known_compares: Arc<Mutex<KnownCompares>>,
+    /// What a profile fix's function is measured with: the Profiler's reads, as OneUptime.
+    profiles: Option<Arc<dyn TelemetryReads>>,
 }
 
 impl std::fmt::Debug for FixProductionVerifier {
@@ -658,7 +670,16 @@ impl FixProductionVerifier {
             publisher: None,
             lessons: None,
             known_compares: Arc::new(Mutex::new(KnownCompares::default())),
+            profiles: None,
         }
+    }
+
+    /// A profile fix's function is measured with `profiles` - the Profiler's reads, as
+    /// OneUptime; without them, its profiles cannot be read, which the check says once it is
+    /// over.
+    pub fn with_profiles(mut self, profiles: Arc<dyn TelemetryReads>) -> Self {
+        self.profiles = Some(profiles);
+        self
     }
 
     /// GitHub's compares are asked as the OneUptime GitHub App.
@@ -769,6 +790,10 @@ impl FixProductionVerifier {
             }
             Some(FixProductionCheck::Recurrence) => {
                 self.verify_recurrence_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::Profile) => {
+                self.verify_profile_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
             Some(check) => {

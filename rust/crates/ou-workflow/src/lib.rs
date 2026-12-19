@@ -7,6 +7,7 @@ mod api_step;
 mod approval;
 pub mod approval_storage;
 mod base_model;
+pub mod builder;
 mod child_workflow;
 pub mod components;
 mod condition;

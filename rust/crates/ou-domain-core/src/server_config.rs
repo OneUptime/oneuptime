@@ -113,7 +113,14 @@ impl CoreDomainConfig {
     ///   `ENCRYPTION_SECRET`, which their health entries are marked with;
     /// - how the server was installed (`INSTALLED_WITH`, `POD_NAME`,
     ///   `KUBERNETES_SERVICE_HOST`), whose backup steps the setup
-    ///   checklist's Backups step opens.
+    ///   checklist's Backups step opens;
+    /// - which of `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set, and
+    ///   what the TLS certificate check reads (`HOST`, `HTTP_PROTOCOL`,
+    ///   `PROVISION_SSL`, `SSL_CERTIFICATE_FILE`, `NODE_EXTRA_CA_CERTS`),
+    ///   for the setup checklist's browser push and HTTPS rows, and what is
+    ///   wrong with `GLOBAL_TWILIO_CALL_VOICE` and
+    ///   `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` ([`call_voice_problems`]),
+    ///   which it says beside SMS and calls.
     ///
     /// Whether master admins must sign in with two-factor authentication is
     /// no setting: it is read from `GlobalConfig` whenever it is asked, as
@@ -132,6 +139,7 @@ impl CoreDomainConfig {
         let previous_encryption_secret = env
             .previous_encryption_secret()
             .filter(|previous| *previous != server.encryption_secret);
+        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
         Self {
             encryption_secret: server.encryption_secret,
             previous_encryption_secret,
@@ -145,7 +153,7 @@ impl CoreDomainConfig {
             verification_max_attempts: limits.verification_max_attempts,
             verification_resend_cooldown_seconds: limits.verification_resend_cooldown_seconds,
             free_plan_active_monitor_limit: limits.free_plan_active_monitor_limit,
-            billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, warnings),
+            billing_enabled,
             server_version: set(env.get("APP_VERSION"))
                 .unwrap_or(UNKNOWN_VERSION)
                 .to_string(),
@@ -170,8 +178,52 @@ impl CoreDomainConfig {
                     |name| env.get(name).map(str::to_string),
                 ),
             install_kind: ou_config::setup::InstallKind::from_env(env),
+            browser_push_keys: crate::state::BrowserPushKeys::from_env(env),
+            tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::from_env(env),
+            call_voice_problems: call_voice_problems(env, billing_enabled),
         }
     }
+}
+
+/// `GLOBAL_TWILIO_CALL_VOICE`, which sets the voice of the server's calls.
+const CALL_VOICE_SETTING: &str = "GLOBAL_TWILIO_CALL_VOICE";
+/// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE`, which lets projects choose theirs.
+const LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING: &str = "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE";
+
+/// What is wrong with the settings of the server's call voice, by the
+/// variable's name (Node's `readCallVoice` and `readLetProjectsChooseCallVoice`,
+/// #11064, #11462): a voice OneUptime does not offer, and a switch that is
+/// neither true nor false - or set on a server that bills its projects for
+/// calls, which ignores it. Calls still go out, so the setup checklist says
+/// each beside SMS and calls, whatever they stand at.
+pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    let voice = js::trim(env.get(CALL_VOICE_SETTING).unwrap_or_default());
+    if !voice.is_empty() && !crate::project_defaults::CALL_VOICE_VALUES.contains(&voice) {
+        problems.push(format!(
+            "{CALL_VOICE_SETTING}: \"{}\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of {}, or leave it empty to choose the voice in the Admin Dashboard.",
+            ou_notifications::node_url::refused_value(voice),
+            crate::project_defaults::CALL_VOICE_VALUES.join(", "),
+        ));
+    }
+    let choose = js::trim(
+        env.get(LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING)
+            .unwrap_or_default(),
+    );
+    if choose.is_empty() {
+        return problems;
+    }
+    if is_billing_enabled {
+        problems.push(format!(
+            "{LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING} is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it."
+        ));
+    } else if !matches!(choose.to_lowercase().as_str(), "true" | "false") {
+        problems.push(format!(
+            "{LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING}: \"{}\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.",
+            ou_notifications::node_url::refused_value(choose),
+        ));
+    }
+    problems
 }
 
 /// A value JavaScript's `value || fallback` keeps: one that is set and not

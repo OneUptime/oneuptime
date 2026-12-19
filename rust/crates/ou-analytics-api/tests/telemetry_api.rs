@@ -956,6 +956,211 @@ async fn exception_reads_count_one_crash_once_as_node_does(
     Ok(())
 }
 
+/// #15491: a mobile app's Overview (`MobileRumSignalData.ts`, `countInstalls: true`) counts the
+/// installs its spans and its crashes happened on as Node's `STORED_APP_INSTALL_SQL` reads them:
+/// the resource's `app.installation.id` (OpenTelemetry Android), else its `device.id`
+/// (opentelemetry-swift 2.x), both kept `resource.`-prefixed. A `device.id` the span or the
+/// exception sets itself names no install.
+#[tokio::test]
+async fn session_counts_read_the_installs_ingest_keeps_on_spans_and_exceptions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    );
+
+    let app = "33333333-3333-4000-8000-0000000015a1";
+    let now = Utc::now();
+    let at = |seconds_ago: i64| now - ChronoDuration::seconds(seconds_ago);
+    let ch64 = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let ch = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S").to_string();
+    let nanos = |dt: chrono::DateTime<Utc>| dt.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
+    let window = json!({
+        "startTime": (now - ChronoDuration::minutes(30)).to_rfc3339_opts(SecondsFormat::Secs, true),
+        "endTime": (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Secs, true),
+    });
+
+    // An Android install's two sessions, an iOS 2.x device, an iOS 3.0 app naming both as one,
+    // a span that sets `device.id` itself, and a span of no session and no install.
+    let span = |id: &str, seconds_ago: i64, session: &str, attributes: Value| {
+        let start = at(seconds_ago);
+        json!({
+            "_id": id,
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": app,
+            "primaryEntityType": "RealUserMonitor",
+            "startTime": ch64(start),
+            "endTime": ch64(start),
+            "startTimeUnixNano": nanos(start),
+            "endTimeUnixNano": nanos(start),
+            "durationUnixNano": 0,
+            "traceId": format!("{id:0>32}"),
+            "spanId": format!("{id:0>16}"),
+            "sessionId": session,
+            "attributes": attributes,
+            "events": "[]",
+            "links": "[]",
+            "name": "AppStart",
+            "kind": "SPAN_KIND_INTERNAL",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": ch(start)
+        })
+    };
+    let spans = [
+        span(
+            "1",
+            600,
+            "sess-android-1",
+            json!({"resource.app.installation.id": "install-android-1"}),
+        ),
+        span(
+            "2",
+            500,
+            "sess-android-2",
+            json!({"resource.app.installation.id": "install-android-1"}),
+        ),
+        span(
+            "3",
+            400,
+            "sess-ios-2x",
+            json!({"resource.device.id": "idfv-ios-2x"}),
+        ),
+        span(
+            "4",
+            300,
+            "sess-ios-3",
+            json!({
+                "resource.app.installation.id": "idfv-ios-3",
+                "resource.device.id": "idfv-ios-3"
+            }),
+        ),
+        span(
+            "5",
+            200,
+            "sess-own-device",
+            json!({"device.id": "set-by-the-span"}),
+        ),
+        span("6", 100, "", json!({})),
+    ];
+    ch_client
+        .insert_json_each_row_bytes("SpanItemV3Local", ndjson(&spans).as_bytes())
+        .await?;
+
+    // The crashes, as ingest writes them (`withAppInstallationId`): one on the Android install,
+    // two on the iOS 2.x device, one whose `device.id` is its own, and a repeat of the first
+    // (`duplicateOf`), which is no occurrence of its own.
+    let exception = |id: &str, seconds_ago: i64, session: &str, attributes: Value, of: &str| {
+        let time = at(seconds_ago);
+        json!({
+            "_id": id,
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": app,
+            "primaryEntityType": "RealUserMonitor",
+            "time": ch64(time),
+            "timeUnixNano": nanos(time),
+            "exceptionType": "java.lang.IllegalStateException",
+            "message": "crash",
+            "fingerprint": "fp-15491",
+            "sessionId": session,
+            "escaped": true,
+            "duplicateOf": of,
+            "attributes": attributes,
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": ch(time)
+        })
+    };
+    let exceptions = [
+        exception(
+            "ex-android",
+            590,
+            "sess-android-1",
+            json!({"exception.source": "span", "resource.app.installation.id": "install-android-1"}),
+            "",
+        ),
+        exception(
+            "ex-ios-a",
+            390,
+            "sess-ios-2x",
+            json!({"exception.source": "log", "resource.device.id": "idfv-ios-2x"}),
+            "",
+        ),
+        exception(
+            "ex-ios-b",
+            380,
+            "sess-ios-2x",
+            json!({"exception.source": "log", "resource.device.id": "idfv-ios-2x"}),
+            "",
+        ),
+        exception(
+            "ex-own-device",
+            190,
+            "sess-own-device",
+            json!({"exception.source": "span", "device.id": "set-by-the-span"}),
+            "",
+        ),
+        exception(
+            "ex-repeat",
+            580,
+            "sess-android-1",
+            json!({"exception.source": "span", "resource.app.installation.id": "install-android-1"}),
+            "ex-android",
+        ),
+    ];
+    ch_client
+        .insert_json_each_row_bytes("ExceptionItemV3Local", ndjson(&exceptions).as_bytes())
+        .await?;
+
+    let state = Arc::new(AnalyticsApiState::new(ch_client, Arc::new(HeaderCallers)));
+    let router = analytics_router(state);
+    let with_installs = |mut body: Value| {
+        body["countInstalls"] = json!(true);
+        body
+    };
+
+    // Five sessions, six spans, three installs: the Android one, the iOS 2.x device and the
+    // iOS 3.0 install (its two keys name the same one).
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/traces/session-count",
+            with_installs(window.clone())
+        )
+        .await?,
+        (
+            StatusCode::OK,
+            json!({"sessions": 5, "spans": 6, "installs": 3})
+        )
+    );
+    // Not asked, not counted.
+    assert_eq!(
+        read(&router, "/telemetry/traces/session-count", window.clone()).await?,
+        (StatusCode::OK, json!({"sessions": 5, "spans": 6}))
+    );
+
+    // Four occurrences in three sessions, on two installs; three of them name theirs.
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/exceptions/session-count",
+            with_installs(window.clone())
+        )
+        .await?,
+        (
+            StatusCode::OK,
+            json!({
+                "sessions": 3,
+                "occurrences": 4,
+                "installs": 2,
+                "occurrencesWithInstall": 3
+            })
+        )
+    );
+    assert_eq!(
+        read(&router, "/telemetry/exceptions/session-count", window).await?,
+        (StatusCode::OK, json!({"sessions": 3, "occurrences": 4}))
+    );
+    Ok(())
+}
+
 /// The PostgreSQL/Valkey-backed session replay and hashed-address search routes
 /// (`#14250`) are mounted and enforce authentication, project scoping, and input
 /// validation before touching downstream stores.
