@@ -23,6 +23,7 @@ pub mod monitor;
 pub mod monitor_records;
 pub mod plan_limits;
 pub mod reads;
+pub mod runner;
 pub mod service_monitor;
 pub mod service_recommendations;
 pub mod slo;

@@ -139,7 +139,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "SecurityWatchlistItem",
     "AutoRemediationRule",
     "CodeRepository",
     "Team",
@@ -223,12 +222,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional(
-        "SecurityWatchlistItem",
-        Arc::new(SecurityWatchlistItemHooks {
-            postgres: deps.postgres.clone(),
-        }),
-    )?;
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
     registry.register_additional("CodeRepository", Arc::new(CodeRepositoryHooks))?;
     registry.register_additional("Team", Arc::new(TeamBuiltInProtectionHooks))?;
@@ -1532,182 +1525,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
         validate_reminder_interval(&update_by.data)?;
         Ok(OnUpdate::new(update_by))
     }
-}
-
-#[derive(Debug, Clone)]
-struct SecurityWatchlistItemHooks {
-    postgres: Option<PgPool>,
-}
-
-struct WatchlistDeleteCarry(Vec<String>);
-
-#[async_trait]
-impl ModelHooks for SecurityWatchlistItemHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let Some(raw_val) = extract_str(create_by.data.get("value")) else {
-            return Err(DbError::BadData(
-                "Watchlist item value is required.".to_string(),
-            ));
-        };
-        let trimmed = raw_val.trim().to_string();
-        if trimmed.is_empty() {
-            return Err(DbError::BadData(
-                "Watchlist item value is required.".to_string(),
-            ));
-        }
-        create_by
-            .data
-            .insert("value".to_string(), Value::String(trimmed.clone()));
-
-        if let Some(wl_id) = create_by
-            .data
-            .get("securityWatchlistId")
-            .and_then(relation_id::read)
-        {
-            let mut root = InteractionProps::root();
-            root.ignore_hooks = true;
-            if !create_by.props.is_root {
-                if let Some(wl_table) = find_table("SecurityWatchlist") {
-                    let mut wq = Map::new();
-                    wq.insert("_id".to_string(), Value::String(wl_id.clone()));
-                    let mut wsel = Map::new();
-                    wsel.insert("_id".to_string(), Value::Bool(true));
-                    if ou_db_pg::find_column(wl_table, "sourceType").is_some() {
-                        wsel.insert("sourceType".to_string(), Value::Bool(true));
-                    }
-                    let wl_rows = ctx
-                        .service
-                        .find_by(wl_table, wq, Some(&wsel), None, 0, 1, &root, false)
-                        .await?;
-                    if let Some(src) = wl_rows
-                        .rows
-                        .first()
-                        .and_then(|r| extract_str(r.get("sourceType")))
-                    {
-                        if !src.eq_ignore_ascii_case("Manual") && !src.trim().is_empty() {
-                            return Err(DbError::BadData(
-                                "Items cannot be added manually to a feed-managed watchlist."
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                }
-            }
-            let mut dup_q = Map::new();
-            dup_q.insert("securityWatchlistId".to_string(), Value::String(wl_id));
-            dup_q.insert("value".to_string(), Value::String(trimmed));
-            let mut dsel = Map::new();
-            dsel.insert("_id".to_string(), Value::Bool(true));
-            let dup = ctx
-                .service
-                .find_by(ctx.table, dup_q, Some(&dsel), None, 0, 1, &root, false)
-                .await?;
-            if !dup.rows.is_empty() {
-                return Err(DbError::BadData(
-                    "This value is already in the watchlist.".to_string(),
-                ));
-            }
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        if let (Some(pool), Some(wl_id)) = (
-            self.postgres.as_ref(),
-            created
-                .get("securityWatchlistId")
-                .and_then(relation_id::read),
-        ) {
-            refresh_watchlist_value_count(pool, &wl_id).await?;
-        }
-        Ok(created)
-    }
-
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        let mut sel = Map::new();
-        sel.insert("_id".to_string(), Value::Bool(true));
-        sel.insert("securityWatchlistId".to_string(), Value::Bool(true));
-        let mut root = InteractionProps::root();
-        root.ignore_hooks = true;
-        let rows = ctx
-            .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&sel),
-                None,
-                0,
-                1_000,
-                &root,
-                false,
-            )
-            .await?;
-        let wl_ids: Vec<String> = rows
-            .rows
-            .iter()
-            .filter_map(|r| r.get("securityWatchlistId").and_then(relation_id::read))
-            .collect();
-        if wl_ids.is_empty() {
-            Ok(OnDelete::new(delete_by))
-        } else {
-            Ok(OnDelete::with_carry_forward(
-                delete_by,
-                CarryForward::new(WatchlistDeleteCarry(wl_ids)),
-            ))
-        }
-    }
-
-    async fn on_delete_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if let (Some(pool), Some(WatchlistDeleteCarry(ids))) = (
-            self.postgres.as_ref(),
-            on_delete.carry_forward.take::<WatchlistDeleteCarry>(),
-        ) {
-            let mut seen = HashSet::new();
-            for id in ids {
-                if seen.insert(id.to_ascii_lowercase()) {
-                    refresh_watchlist_value_count(pool, &id).await?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-async fn refresh_watchlist_value_count(pool: &PgPool, wl_id: &str) -> Result<(), DbError> {
-    let Ok(id) = Uuid::parse_str(wl_id) else {
-        return Ok(());
-    };
-    sqlx::query(
-        r#"UPDATE "SecurityWatchlist"
-           SET "valueCount" = (
-               SELECT COUNT(*)::integer FROM "SecurityWatchlistItem"
-               WHERE "securityWatchlistId" = $1 AND "deletedAt" IS NULL
-           ), "updatedAt" = now()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(id)
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    Ok(())
 }
 
 #[derive(Debug, Default)]
