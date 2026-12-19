@@ -3052,13 +3052,12 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_sign_in_entry_says_why_how_and_from_where_never_what_was_typed() {
+    fn a_failed_sign_in_entry_says_why_how_and_from_where_never_what_was_typed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         use ou_db_pg::session_audit::SignInFailureReason;
         let project = Uuid::from_u128(1);
         let other_project = Uuid::from_u128(2);
-        let first = DateTime::parse_from_rfc3339("2026-12-19T09:00:00Z")
-            .map(|at| at.with_timezone(&Utc))
-            .unwrap_or_else(|_| Utc::now());
+        let first = DateTime::parse_from_rfc3339("2026-12-19T09:00:00Z")?.with_timezone(&Utc);
         let refused = SignInFailureAuditEvent {
             user_id: Uuid::from_u128(3),
             attempt_id: Uuid::from_u128(4),
@@ -3106,5 +3105,6 @@ mod tests {
                 json!({ "field": "ipAddress", "newValue": "203.0.113.9" }),
             ]
         );
+        Ok(())
     }
 }
