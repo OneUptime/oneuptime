@@ -560,3 +560,122 @@ async fn a_phone_subscriber_is_texted_through_its_page_s_sms_config_or_the_serve
     );
     Ok(())
 }
+
+/// #15502: a phone subscriber's texts are written in its language, else its page's Default
+/// Language. On a page whose default is Russian, a visitor whose request names no language
+/// follows it, and the page's name - typographic quotes and a dash - goes out as written
+/// (UCS-2, Node's `writeSmsMessage`); the manage link asked for in English is OneUptime's words
+/// in GSM-7's look-alikes; and once the page has its own template of the manage link's text,
+/// that goes out as written. Each is what Twilio was asked to send.
+#[tokio::test]
+async fn a_phone_subscriber_is_texted_in_its_page_s_language_or_the_page_s_own_template(
+) -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seeded = seed(&pool).await?;
+    let page_name = "Acme \u{201C}Cloud\u{201D} \u{2014} EU";
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "defaultLanguage" = 'ru', "pageTitle" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(seeded.owned_page_id)
+    .bind(page_name)
+    .execute(&pool)
+    .await?;
+    let (twilio, asked) = fake_twilio().await?;
+    let router = server(&pool, &twilio);
+    let to = "+14155550111";
+
+    let signed_up = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{}", seeded.owned_page_id),
+        &[],
+        &json!({ "subscriberPhone": to }),
+    )
+    .await?;
+    assert_eq!(signed_up.status, StatusCode::OK, "{:?}", signed_up.text());
+    let confirmation = settled_text_to(&pool, seeded.project_id, to, 0).await?;
+    assert!(
+        confirmation.sms_text.starts_with(&format!(
+            "Подтвердите SMS-подписку на {page_name} в течение 24 ч."
+        )),
+        "{}",
+        confirmation.sms_text
+    );
+
+    confirm(&router, &pool, &asked, seeded.owned_page_id, to).await?;
+    let welcome = settled_text_to(&pool, seeded.project_id, to, 1).await?;
+    assert!(
+        welcome.sms_text.starts_with(&format!(
+            "Вы подписались на {page_name}. Чтобы отписаться, откройте ссылку: https://"
+        )),
+        "{}",
+        welcome.sms_text
+    );
+
+    let manage_link = |accept_language: Option<&'static str>| {
+        let router = router.clone();
+        let page_id = seeded.owned_page_id;
+        async move {
+            let headers: Vec<(&str, &str)> = accept_language
+                .map(|language| vec![("accept-language", language)])
+                .unwrap_or_default();
+            let asked_for = send_json(
+                &router,
+                Method::POST,
+                &format!("/api/status-page/manage-subscription/{page_id}"),
+                &headers,
+                &json!({ "subscriberPhone": to }),
+            )
+            .await?;
+            assert_eq!(asked_for.status, StatusCode::OK);
+            TestResult::Ok(())
+        }
+    };
+    manage_link(Some("en-US,en;q=0.9")).await?;
+    let in_english = settled_text_to(&pool, seeded.project_id, to, 2).await?;
+    assert!(
+        in_english.sms_text.starts_with(
+            "You have selected to manage your subscription for the status page: Acme \"Cloud\" - EU. You can manage your subscription here: https://oneuptime.example.test/status-page/"
+        ),
+        "{}",
+        in_english.sms_text
+    );
+
+    // The page's own template of the manage link's text.
+    let template_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSubscriberNotificationTemplate"
+               ("_id", "version", "projectId", "templateName", "eventType", "notificationMethod",
+                "templateBody", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Manage link', 'Subscriber Manage Subscription', 'SMS', $3,
+                   NOW(), NOW())"#,
+    )
+    .bind(template_id)
+    .bind(seeded.project_id)
+    .bind("Manage {{statusPageName}} \u{2192} {{manageSubscriptionUrl}}")
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSubscriberNotificationTemplateStatusPage"
+               ("_id", "version", "projectId", "statusPageId",
+                "statusPageSubscriberNotificationTemplateId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(seeded.owned_page_id)
+    .bind(template_id)
+    .execute(&pool)
+    .await?;
+    manage_link(None).await?;
+    let templated = settled_text_to(&pool, seeded.project_id, to, 3).await?;
+    assert!(
+        templated.sms_text.starts_with(&format!(
+            "Manage {page_name} \u{2192} https://oneuptime.example.test/status-page/"
+        )),
+        "{}",
+        templated.sms_text
+    );
+    assert!(templated.sms_text.contains("/update-subscription/"));
+    Ok(())
+}
