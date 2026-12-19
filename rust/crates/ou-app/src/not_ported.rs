@@ -460,6 +460,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
     },
     NotPortedHook {
+        table: "SecurityBlockCloudWaf",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14524,
+        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
+    },
+    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create],
         gap: Gap::Partial,

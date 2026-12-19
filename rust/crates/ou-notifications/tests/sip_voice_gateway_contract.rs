@@ -5,7 +5,9 @@
 //! outcome the gateway signs comes back to the app's own status callback
 //! route, which marks the call a success and takes the keypad's 1 as the
 //! acknowledgement of the on-call page. The gateway's OPTIONS check answers
-//! the app's test, and a request signed with another secret is refused.
+//! the app's test, and a request signed with another secret is refused. And
+//! a call the gateway answers runs the app's Incoming Call Policy, in the
+//! gateway's steps.
 
 mod router_support;
 
@@ -26,11 +28,16 @@ use ou_notifications::router::{
     PgNotificationDataStore, ProjectCallSmsConfigRecord,
 };
 use ou_notifications::{AlternativeTelephonyDispatcher, TelephonyError, TelephonyProviderKind};
+use ou_sip_gateway::inbound::{SipInboundServer, SipInboundServerConfig, SipInboundTransportMode};
 use ou_sip_gateway::rtp::{encode_rfc4733_event_packet, Rfc4733Event};
 use ou_sip_gateway::sdp::parse_sdp_answer;
 use ou_sip_gateway::server::{GatewayServerConfig, SipVoiceGatewayServer};
-use ou_sip_gateway::sip_message::{parse_sip_message, serialize_sip_response, SipMessage};
-use ou_sip_gateway::tts::{TtsBackendKind, TtsPreference};
+use ou_sip_gateway::sign_gateway_body;
+use ou_sip_gateway::sip_message::{
+    parse_sip_message, serialize_sip_request, serialize_sip_response, SipMessage,
+};
+use ou_sip_gateway::transport::SipEndpointConfig;
+use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
 use router_support::{keyed_router, TestResult};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -448,6 +455,409 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
     }
 
     gateway.stop().await;
+    app_task.abort();
+    Ok(())
+}
+
+/// An Incoming Call Policy of two rules, on the project's SIP Voice Gateway
+/// settings: the first responder by their incoming-call number, the second by
+/// their call number. Its phone number.
+async fn seed_incoming_call_policy(
+    pool: &PgPool,
+    project: Uuid,
+    responders: [(Uuid, &str); 2],
+) -> Result<String, sqlx::Error> {
+    let (config, policy, team) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let digits: String = project
+        .simple()
+        .to_string()
+        .chars()
+        .map(|c| if c.is_ascii_digit() { c } else { '7' })
+        .take(7)
+        .collect();
+    let policy_phone = format!("+1415{digits}");
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'SIP Gateway Hotline', $2, NOW(), NOW(), 1)"#,
+    )
+    .bind(project)
+    .bind(format!("sip-hotline-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'SRE', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("team-{}", team.simple()))
+    .execute(pool)
+    .await?;
+    for (user, _) in responders {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, true, NOW(), NOW(), 1)"#,
+        )
+        .bind(user)
+        .bind(format!("responder-{}@example.com", user.simple()))
+        .bind(format!("user-{}", user.simple()))
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "UserIncomingCallNumber" ("_id", "projectId", "userId", "phone", "isVerified", "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, '123456', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(responders[0].0)
+    .bind(responders[0].1)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserCall" ("_id", "projectId", "userId", "phone", "isVerified", "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, '654321', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(responders[1].0)
+    .bind(responders[1].1)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig" (
+               "_id", "projectId", "name", "slug", "providerType", "usedFor",
+               "providerConfig", "providerSecrets", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'On-prem PBX', $3, 'SipVoiceGateway', 'Calls and SMS', $4, $5, NOW(), NOW(), 1)"#,
+    )
+    .bind(config)
+    .bind(project)
+    .bind(format!("cfg-{}", config.simple()))
+    .bind(json!({ "gatewayUrl": "http://127.0.0.1:9", "fromNumber": policy_phone }))
+    .bind(json!({ "gatewaySecret": SECRET }).to_string())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingCallPolicy" (
+               "_id", "projectId", "name", "slug", "isEnabled", "projectCallSMSConfigId",
+               "greetingMessage", "noAnswerMessage", "repeatPolicyIfNoOneAnswers",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'Hotline', $3, TRUE, $4, 'Connecting you to SRE.', 'All engineers busy.', FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(policy)
+    .bind(project)
+    .bind(format!("icp-{}", policy.simple()))
+    .bind(config)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingCallPolicyPhoneNumber" (
+               "_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
+               "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(policy)
+    .bind(config)
+    .bind(&policy_phone)
+    .bind(format!("sip:{policy_phone}"))
+    .execute(pool)
+    .await?;
+    for (order, (user, _)) in (1..).zip(responders) {
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicyEscalationRule" (
+                   "_id", "projectId", "incomingCallPolicyId", "order", "escalateAfterSeconds", "userId",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, $4, 10, $5, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(policy)
+        .bind(order)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    }
+    Ok(policy_phone)
+}
+
+/// The PBX the gateway dials the responders through: the first is busy, the
+/// second answers and hangs up a second later. The numbers it was asked for.
+async fn responders_pbx(
+    busy: &'static str,
+) -> Result<(u16, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+    let sip = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+    let rtp = UdpSocket::bind("127.0.0.1:0").await?;
+    let (port, rtp_port) = (sip.local_addr()?.port(), rtp.local_addr()?.port());
+    let dialed = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&dialed);
+    tokio::spawn(async move {
+        let _rtp = rtp;
+        let mut buf = vec![0_u8; 65_536];
+        while let Ok(Ok((len, from))) =
+            tokio::time::timeout(Duration::from_secs(60), sip.recv_from(&mut buf)).await
+        {
+            let Ok(msg) = parse_sip_message(&buf[..len]) else {
+                continue;
+            };
+            if msg.method.as_deref() != Some("INVITE") {
+                continue;
+            }
+            let uri = msg.request_uri.clone().unwrap_or_default();
+            if let Ok(mut seen) = seen.lock() {
+                seen.push(uri.clone());
+            }
+            let to = msg.header("to").unwrap_or_default().to_string();
+            if uri.contains(busy) {
+                let answer = reply(&msg, 486, "Busy Here", &format!("{to};tag=busy"), &[], None);
+                let _ = sip.send_to(&answer, from).await;
+                continue;
+            }
+            let tagged = format!("{to};tag=answered");
+            let sdp = format!(
+                "v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio {rtp_port} RTP/AVP 0 101\r\na=rtpmap:101 telephone-event/8000\r\n"
+            );
+            let answer = reply(
+                &msg,
+                200,
+                "OK",
+                &tagged,
+                &[("Content-Type", "application/sdp")],
+                Some(&sdp),
+            );
+            let _ = sip.send_to(&answer, from).await;
+            let socket = Arc::clone(&sip);
+            let gateway = msg.header("from").unwrap_or_default().to_string();
+            let call_id = msg.header("call-id").unwrap_or_default().to_string();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1_200)).await;
+                let bye = serialize_sip_request(
+                    "BYE",
+                    &format!("sip:oneuptime@{from}"),
+                    &[
+                        ("Via", "SIP/2.0/UDP 127.0.0.1:1;branch=z9hG4bKresponderbye"),
+                        ("From", &tagged),
+                        ("To", &gateway),
+                        ("Call-ID", &call_id),
+                        ("CSeq", "1 BYE"),
+                    ],
+                    None,
+                );
+                let _ = socket.send_to(&bye, from).await;
+            });
+        }
+    });
+    Ok((port, dialed))
+}
+
+/// The gateway's inbound calls run the app's Incoming Call Policies (#15581):
+/// a call the gateway answers asks the app's own `/incoming-call/voice` route,
+/// which answers in the gateway's steps (not TwiML); the gateway greets the
+/// caller and dials the first responder, who is busy; the app's dial-status
+/// route answers with the next responder, who answers and is bridged until
+/// they hang up; the app records the call as answered by them, and the
+/// gateway hangs up on the caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call_policy(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let (project, first, second) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let policy_phone = seed_incoming_call_policy(
+        &pool,
+        project,
+        [(first, "+14155550101"), (second, "+14155550102")],
+    )
+    .await?;
+
+    // The app's notification routes, at the URL its answers name.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let app_url = format!("http://{}", listener.local_addr()?);
+    let state = Arc::new(
+        NotificationRouterState {
+            twilio_public_base_url: app_url.clone(),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), service, None),
+    );
+    let app = Router::new().nest("/notification", keyed_router(state));
+    let app_task = tokio::spawn(axum::serve(listener, app).into_future());
+
+    // The gateway's inbound side, dialing the responders through their PBX.
+    let (pbx_port, dialed) = responders_pbx("+14155550101").await?;
+    let caller = UdpSocket::bind("127.0.0.1:0").await?;
+    let caller_port = caller.local_addr()?.port();
+    let caller_rtp = UdpSocket::bind("127.0.0.1:0").await?;
+    let inbound = SipInboundServer::new(SipInboundServerConfig {
+        listen_host: Some("127.0.0.1".to_string()),
+        listen_port: 0,
+        transport: SipInboundTransportMode::Udp,
+        local_ip: Some("127.0.0.1".to_string()),
+        allowed_ips: vec!["127.0.0.1".to_string()],
+        incoming_call_webhook_url: format!("{app_url}/notification/incoming-call/voice"),
+        gateway_secret: Some(SECRET.to_string()),
+        outbound_sip: Some(SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_string(),
+            pbx_port: f64::from(pbx_port),
+            ..SipEndpointConfig::default()
+        }),
+        rtp_port_min: None,
+        rtp_port_max: None,
+        srtp_mode: None,
+        frame_interval_ms: Some(5.0),
+        tts: Arc::new(TtsEngine::new(TtsEngineConfig {
+            engine_preference: TtsPreference::Only(TtsBackendKind::Synthetic),
+            ..TtsEngineConfig::default()
+        })),
+    });
+    let (inbound_port, _) = inbound.start().await?;
+
+    // The caller's PBX calls the policy's number.
+    let offer = format!(
+        "v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio {} RTP/AVP 0 101\r\na=rtpmap:101 telephone-event/8000\r\n",
+        caller_rtp.local_addr()?.port()
+    );
+    let from = "<sip:+19998887777@pbx.example>;tag=caller";
+    let invite = serialize_sip_request(
+        "INVITE",
+        &format!("sip:{policy_phone}@127.0.0.1:{inbound_port}"),
+        &[
+            (
+                "Via",
+                &format!("SIP/2.0/UDP 127.0.0.1:{caller_port};branch=z9hG4bKcaller"),
+            ),
+            ("From", from),
+            ("To", &format!("<sip:{policy_phone}@127.0.0.1>")),
+            ("Call-ID", "hotline-call@pbx.example"),
+            ("CSeq", "1 INVITE"),
+            (
+                "Contact",
+                &format!("<sip:+19998887777@127.0.0.1:{caller_port}>"),
+            ),
+            ("Content-Type", "application/sdp"),
+        ],
+        Some(&offer),
+    );
+    caller.send_to(&invite, ("127.0.0.1", inbound_port)).await?;
+
+    let mut buf = vec![0_u8; 65_536];
+    let mut hung_up = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !hung_up && tokio::time::Instant::now() < deadline {
+        let Ok(Ok((len, gateway))) =
+            tokio::time::timeout(Duration::from_secs(30), caller.recv_from(&mut buf)).await
+        else {
+            break;
+        };
+        let msg = parse_sip_message(&buf[..len])?;
+        if msg.is_response && msg.code() == 200 {
+            let ack = serialize_sip_request(
+                "ACK",
+                &format!("sip:{policy_phone}@127.0.0.1:{inbound_port}"),
+                &[
+                    (
+                        "Via",
+                        &format!("SIP/2.0/UDP 127.0.0.1:{caller_port};branch=z9hG4bKack"),
+                    ),
+                    ("From", from),
+                    ("To", msg.header("to").unwrap_or_default()),
+                    ("Call-ID", "hotline-call@pbx.example"),
+                    ("CSeq", "1 ACK"),
+                ],
+                None,
+            );
+            caller.send_to(&ack, gateway).await?;
+        } else if msg.method.as_deref() == Some("BYE") {
+            let to = msg.header("to").unwrap_or_default().to_string();
+            caller
+                .send_to(&reply(&msg, 200, "OK", &to, &[], None), gateway)
+                .await?;
+            hung_up = true;
+        }
+    }
+    assert!(hung_up, "the gateway never hung up on the caller");
+
+    // The responders were dialed in the policy's order.
+    let asked = dialed.lock().map(|d| d.clone()).map_err(|_| "poisoned")?;
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0].starts_with("sip:+14155550101@"), "{asked:?}");
+    assert!(asked[1].starts_with("sip:+14155550102@"), "{asked:?}");
+
+    // The app recorded the call, answered by the second responder.
+    let log = sqlx::query(
+        r#"SELECT "_id", "status", "answeredByUserId", "callerPhoneNumber", "callProviderCallId"
+           FROM "IncomingCallLog" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(log.get::<String, _>("status"), "Completed");
+    assert_eq!(log.get::<Option<Uuid>, _>("answeredByUserId"), Some(second));
+    assert_eq!(log.get::<String, _>("callerPhoneNumber"), "+19998887777");
+    assert!(log
+        .get::<Option<String>, _>("callProviderCallId")
+        .is_some_and(|id| !id.is_empty()));
+    let items: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "status" FROM "IncomingCallLogItem" WHERE "incomingCallLogId" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(log.get::<Uuid, _>("_id"))
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(items, vec!["Busy".to_owned(), "Connected".to_owned()]);
+
+    // The route answers the gateway's own steps, and refuses another secret.
+    let raw = json!({"callId": "direct", "from": "+19998887777", "to": policy_phone}).to_string();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let answered = client
+        .post(format!("{app_url}/notification/incoming-call/voice"))
+        .header("content-type", "application/json")
+        .header("x-oneuptime-signature", sign_gateway_body(&raw, SECRET))
+        .body(raw.clone())
+        .send()
+        .await?;
+    assert_eq!(answered.status().as_u16(), 200);
+    assert_eq!(
+        answered
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+    let steps: Value = answered.json().await?;
+    assert_eq!(steps[0]["action"], "say", "{steps}");
+    assert_eq!(steps[0]["text"], "Connecting you to SRE.", "{steps}");
+    assert_eq!(steps[1]["action"], "dial", "{steps}");
+    assert_eq!(steps[1]["to"], "+14155550101", "{steps}");
+    assert_eq!(steps[1]["timeoutSeconds"], 10, "{steps}");
+    let forged = client
+        .post(format!("{app_url}/notification/incoming-call/voice"))
+        .header("content-type", "application/json")
+        .header(
+            "x-oneuptime-signature",
+            sign_gateway_body(&raw, "another-secret"),
+        )
+        .body(raw)
+        .send()
+        .await?;
+    assert_eq!(forged.status().as_u16(), 403);
+
+    inbound.stop().await;
     app_task.abort();
     Ok(())
 }
