@@ -11,6 +11,8 @@
 //!   against the events since its last check ([`indicator_matches`], [`range_sql`]).
 
 pub mod enricher;
+pub mod google_secops_ioc;
+pub mod google_secops_source;
 pub mod indicator_list;
 pub mod indicator_matches;
 pub mod indicator_range;

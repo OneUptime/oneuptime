@@ -289,11 +289,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
     partial(
-        "SecurityEvents:ForwardSecurityEvents",
-        14511,
-        "Sends security events to Splunk, Microsoft Sentinel and Elastic Security as Node did, but not to Google SecOps: a destination of it says so and keeps its place.",
-    ),
-    partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
         "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told.",
@@ -316,7 +311,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
-        "Polls TAXII collections and lists at an address as Node did; Google SecOps and CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
+        "Polls TAXII collections, lists at an address and Google SecOps feeds as Node did; CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
     ),
 ];
 
