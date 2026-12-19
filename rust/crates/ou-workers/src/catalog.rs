@@ -597,6 +597,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
     "DataSecurity:AiEvaluateIssue",
+    "DataSecurity:AssessExposure",
     "DataSecurity:Discover",
     "DataSecurity:DiscoverProject",
     "DataSecurity:EvaluateAll",
@@ -1094,7 +1095,7 @@ pub fn register_catalog(
 #[cfg(test)]
 mod tests {
     use super::{
-        find_job_spec, register_catalog, DomainExecutorRegistry, InMemoryDomainExecutor,
+        find_job_spec, register_catalog, DomainExecutorRegistry, InMemoryDomainExecutor, JobKind,
         INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS, INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
     };
     use crate::cron::JobDictionary;
@@ -1126,6 +1127,71 @@ mod tests {
                 INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS,
                 "expected JobDictionary timeout of 30m for {name}"
             );
+        }
+    }
+
+    /// The one-off jobs whose Node function set a time limit of its own
+    /// (`JobDictionary.setTimeoutInMs` next to the job, at `9d77202ce4e`), with that limit: the
+    /// worker cuts a run off at its catalog time limit, so a run Node let finish is not cut off
+    /// here (#15580). The constants Node used are resolved: `DATA_SECURITY_TURN_TIME_LIMIT_IN_MS`
+    /// (8 minutes) + 60 s, the connection reads' 9 minutes, `EMAIL_JOB_TIMEOUT_IN_MS`'s 2 minutes,
+    /// `TOOL_IMPORT_RUN_TIMEOUT_MS`'s 70.
+    const NODE_ONE_OFF_TIME_LIMITS_MS: &[(&str, u64)] = &[
+        ("CloudConnection:Read", 540_000),
+        ("CloudStream:ReadEventHubs", 55_000),
+        ("DataObservability:CollectStore", 300_000),
+        ("DataObservability:DiscoverTableUsage", 300_000),
+        ("DataSecurity:DiscoverProject", 600_000),
+        ("DataSecurity:ScanProjectTelemetry", 540_000),
+        ("DataSecurity:EvaluateProject", 600_000),
+        ("DataSecurity:ScanStore", 540_000),
+        ("DataSecurity:ReadConnection", 540_000),
+        ("DataSecurity:DiscoverDataTypes", 600_000),
+        ("DataSecurity:SuggestFieldTypes", 300_000),
+        ("DataSecurity:JudgeFindings", 300_000),
+        ("DataSecurity:TuneScans", 300_000),
+        ("DataSecurity:AiEvaluateIssue", 300_000),
+        ("DataSecurity:NotifyOwners", 300_000),
+        ("DataSecurity:ProposeProjectStoreOwners", 900_000),
+        ("DataSecurity:DraftRecords", 1_800_000),
+        ("DataSecurity:AssessExposure", 300_000),
+        ("DataSecurity:ProposeOwnerRules", 300_000),
+        ("DataSecurity:GroupIssues", 600_000),
+        ("DataSecurity:ProposeTelemetryFixes", 600_000),
+        ("DetectionRules:EvaluateRealTime", 300_000),
+        ("DeviceManagementConnection:Read", 540_000),
+        ("LlmObservability:PullConnection", 540_000),
+        ("MonitorTemplate:RunTemplateChanges", 3_600_000),
+        ("NetworkControllerConnection:AddDevices", 3_600_000),
+        ("NetworkControllerConnection:Read", 540_000),
+        ("NetworkDeviceDiscovery:RunDiscoveryImports", 3_600_000),
+        ("SecurityAutomaticResponse:Decide", 300_000),
+        ("SecurityEvents:RunSecurityEventConnection", 600_000),
+        ("SecurityPlaybooks:RunPlaybook", 600_000),
+        ("SignInSettingsCleared:SendEmail", 120_000),
+        ("ToolImport:RunToolImport", 4_200_000),
+    ];
+
+    #[test]
+    fn one_off_jobs_run_under_the_time_limits_node_gave_them() {
+        let dict = JobDictionary::new();
+        let registry = Arc::new(DomainExecutorRegistry::new(Arc::new(
+            InMemoryDomainExecutor::new(),
+        )));
+        let queues = read_worker_queues(None, None);
+        let _ = register_catalog(&dict, registry, false, false, false, &queues, false);
+        for &(name, node_ms) in NODE_ONE_OFF_TIME_LIMITS_MS {
+            let spec = find_job_spec(name, false);
+            assert_eq!(
+                spec.map(|spec| (spec.timeout_ms, spec.kind == JobKind::OneOff)),
+                Some((node_ms, true)),
+                "{name}: Node ran it as a one-off job under {node_ms} ms"
+            );
+            // One this release does not run yet is not in the dictionary: the
+            // day it runs, it runs under its catalog limit.
+            if !crate::not_ported::is_not_run(name) {
+                assert_eq!(dict.timeout_ms(name), node_ms, "{name}");
+            }
         }
     }
 }

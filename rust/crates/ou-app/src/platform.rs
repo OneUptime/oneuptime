@@ -130,6 +130,10 @@ where
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
     .with_trial_gate(context.database.trial_gate())
+    .with_watched_table_billing(crate::data_observability_desk::watched_table_billing(
+        env,
+        context.database,
+    ))
     .with_rule_runs(Arc::new(RecordRuleRuns::new(
         context.datastores.postgres.clone(),
         context.database.service(),

@@ -2774,18 +2774,35 @@ async fn refuse_custom_field_rename(
             json!({ "_type": "NotEqual", "value": field_id }),
         ),
     ]);
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
     let clashes = ctx
         .service
-        .count_by(ctx.table, query, Some(1), &InteractionProps::root(), false)
+        .find_by(
+            ctx.table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
         .await?;
-    if clashes.count > 0 {
-        return Err(DbError::NameTaken {
-            message: CUSTOM_FIELD_NAME_TAKEN_REFUSAL.to_string(),
-            key_columns: vec!["projectId".to_string(), "name".to_string()],
-            constraint: None,
-        });
-    }
-    Ok(())
+    let Some(clash) = clashes.rows.first() else {
+        return Ok(());
+    };
+    // The field that has the name, where the caller may read it (`NameTakenBy.find`).
+    let holder = clash.get("_id").and_then(relation_id::read);
+    let taken_by = ctx
+        .service
+        .taken_by(ctx.table, holder.as_deref(), false, &update_by.props)
+        .await;
+    Err(DbError::NameTaken {
+        message: CUSTOM_FIELD_NAME_TAKEN_REFUSAL.to_string(),
+        key_columns: vec!["projectId".to_string(), "name".to_string()],
+        constraint: None,
+        taken_by: Some(Box::new(taken_by)),
+    })
 }
 
 /// `IncidentCustomField` hooks (`IncidentCustomFieldService`): generates a unique

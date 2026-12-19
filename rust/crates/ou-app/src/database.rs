@@ -1738,6 +1738,12 @@ impl AppDatabase {
         }
     }
 
+    /// How a project's way to pay is read where billing is on (`PayAsYouGoBillingService
+    /// .canUsePayAsYouGo`): `None` on a server without billing.
+    pub fn payg_admission(&self) -> Option<Arc<PgBillingProjectAdmission>> {
+        self.payg_admission.clone()
+    }
+
     /// Whether a project may run what is billed as it is used, as a monitor's create asks
     /// (`PayAsYouGoBillingService`): on OneUptime Cloud only; none on a self-hosted server.
     pub fn pay_as_you_go(&self) -> Option<Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>> {

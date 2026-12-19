@@ -1270,6 +1270,22 @@ const SETTINGS = {
     path: "billing.allowedActiveMonitorCountInFreePlan",
     as: asInteger,
   },
+  WATCHED_TABLES_INCLUDED_PER_PROJECT: {
+    path: "billing.watchedTables.includedPerProject",
+    as: asInteger,
+  },
+  WATCHED_TABLE_PRICE_IN_USD: {
+    path: "billing.watchedTables.pricePerTableInUSD",
+    as: asNumber,
+  },
+  WATCHED_TABLE_VOLUME_THRESHOLD: {
+    path: "billing.watchedTables.volumeThreshold",
+    as: asInteger,
+  },
+  WATCHED_TABLE_VOLUME_PRICE_IN_USD: {
+    path: "billing.watchedTables.volumePricePerTableInUSD",
+    as: asNumber,
+  },
   WATCHED_TABLE_STRIPE_PRICE_ID: {
     path: "billing.watchedTables.stripePriceId",
   },
