@@ -3865,7 +3865,7 @@ impl AlternativeTelephonyDispatcher {
         })
     }
 
-    /// Calls `POST {base}/test` on a SIP Voice Gateway (`packages/SipVoiceGateway/src/Server.ts`).
+    /// Calls `POST {base}/test` on a SIP Voice Gateway (`rust/crates/ou-sip-gateway/src/server.rs`).
     pub async fn test_sip_voice_gateway(
         &self,
         cfg: &AlternativeProviderConfig,

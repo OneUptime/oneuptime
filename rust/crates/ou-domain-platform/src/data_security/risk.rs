@@ -270,6 +270,11 @@ const PERSONAL_DATA_CATEGORIES: [&str; 5] = [
     "Special category",
 ];
 
+/// `isPersonalDataCategory`: a category of data about people.
+pub fn is_personal_data_category(category: &str) -> bool {
+    PERSONAL_DATA_CATEGORIES.contains(&category)
+}
+
 /// `getSubjectCountries`: the countries whose people's data the data types say a store holds.
 pub fn subject_countries(data_type_ids: &[String]) -> Vec<String> {
     data_type_ids
