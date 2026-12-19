@@ -456,9 +456,10 @@ impl TwinStore {
             sqlx::query(
                 r#"INSERT INTO "StatusPageHeaderLink" (
                        "_id", "projectId", "statusPageId", "title", "link", "order",
+                       "navigationPath", "isHidden",
                        "version", "createdByActorType", "createdAt", "updatedAt"
                    )
-                   VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())"#,
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, now(), now())"#,
             )
             .bind(uuid(&link.id)?)
             .bind(project)
@@ -466,6 +467,8 @@ impl TwinStore {
             .bind(&link.title)
             .bind(&link.link)
             .bind(link.order.unwrap_or(0))
+            .bind(&link.navigation_path)
+            .bind(link.is_hidden)
             .bind(SYSTEM_ACTOR)
             .execute(pool)
             .await?;

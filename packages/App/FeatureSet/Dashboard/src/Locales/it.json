@@ -70255,5 +70255,9 @@
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Cosa chiedono le tue persone agli strumenti di IA che la tua azienda paga, come conversazioni per persona. Solo i Proprietari del progetto e gli Amministratori del progetto possono leggerle, a meno che tu non scelga diversamente.",
   "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs, product funnel drops or feature flag regressions.": "Questo server non cerca ancora le risposte sbagliate degli LLM, i cicli di strumenti degli LLM, i costi degli LLM in aumento, i cali nei funnel di prodotto né le regressioni dovute ai flag delle funzionalità.",
   "Blocked Email Domains": "Domini email bloccati",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Cosa ha usato e quanto è costato ogni account, per giorno, modello, progetto, chiave e persona. Una chiave e un clic, senza codice. L'utilizzo arriva in Utilizzo, sotto Account provider."
+  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Cosa ha usato e quanto è costato ogni account, per giorno, modello, progetto, chiave e persona. Una chiave e un clic, senza codice. L'utilizzo arriva in Utilizzo, sotto Account provider.",
+  "Enter one destination: a link or a navigation path.": "Inserisci una destinazione: un collegamento o un percorso di navigazione.",
+  "Navigation Path": "Percorso di navigazione",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Inserisci /incidents, /announcements o /scheduled-events per aggiungere una scheda. Lascia vuoto il campo Collegamento.",
+  "Use a status page path such as /incidents?category=security.": "Usa un percorso della pagina di stato come /incidents?category=security."
 }

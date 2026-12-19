@@ -70255,5 +70255,9 @@
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Что ваши сотрудники спрашивают у ИИ-инструментов, за которые платит ваша компания, в виде разговоров по людям. Читать их могут только Владельцы проекта и Администраторы проекта, если вы не выберете иное.",
   "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs, product funnel drops or feature flag regressions.": "Этот сервер пока не ищет плохие ответы LLM, циклы вызовов инструментов LLM, рост расходов на LLM, провалы в воронках продукта и регрессии из-за флагов функций.",
   "Blocked Email Domains": "Заблокированные почтовые домены",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Что использовал каждый аккаунт и сколько это стоило, по дням, моделям, проектам, ключам и людям. Ключ и клик, без кода. Использование появляется в разделе «Использование», во вкладке «Аккаунты провайдеров»."
+  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Что использовал каждый аккаунт и сколько это стоило, по дням, моделям, проектам, ключам и людям. Ключ и клик, без кода. Использование появляется в разделе «Использование», во вкладке «Аккаунты провайдеров».",
+  "Enter one destination: a link or a navigation path.": "Укажите одно место назначения: ссылку или путь навигации.",
+  "Navigation Path": "Путь навигации",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Введите /incidents, /announcements или /scheduled-events, чтобы добавить вкладку. Оставьте поле «Ссылка» пустым.",
+  "Use a status page path such as /incidents?category=security.": "Используйте путь страницы статуса, например /incidents?category=security."
 }

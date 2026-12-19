@@ -70255,5 +70255,9 @@
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "आपकी कंपनी जिन AI टूल का भुगतान करती है, उनसे आपके लोग क्या पूछते हैं, व्यक्ति के अनुसार बातचीत के रूप में। जब तक आप कुछ और न चुनें, केवल प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन ही उन्हें पढ़ सकते हैं।",
   "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs, product funnel drops or feature flag regressions.": "यह सर्वर अभी LLM के ख़राब जवाब, LLM टूल लूप, बढ़ती LLM लागत, प्रोडक्ट फ़नल में गिरावट या फ़ीचर फ़्लैग से हुए रिग्रेशन नहीं खोजता।",
   "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "हर खाते ने क्या उपयोग किया और कितनी लागत आई, दिन, मॉडल, प्रोजेक्ट, कुंजी और व्यक्ति के अनुसार। एक कुंजी और एक क्लिक, कोई कोड नहीं। उपयोग, उपयोग में प्रदाता खातों के अंतर्गत आता है।"
+  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "हर खाते ने क्या उपयोग किया और कितनी लागत आई, दिन, मॉडल, प्रोजेक्ट, कुंजी और व्यक्ति के अनुसार। एक कुंजी और एक क्लिक, कोई कोड नहीं। उपयोग, उपयोग में प्रदाता खातों के अंतर्गत आता है।",
+  "Enter one destination: a link or a navigation path.": "एक गंतव्य दर्ज करें: लिंक या नेविगेशन पाथ।",
+  "Navigation Path": "नेविगेशन पाथ",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "टैब जोड़ने के लिए /incidents, /announcements या /scheduled-events दर्ज करें। लिंक खाली छोड़ें।",
+  "Use a status page path such as /incidents?category=security.": "/incidents?category=security जैसा स्थिति पृष्ठ पाथ इस्तेमाल करें।"
 }

@@ -1934,12 +1934,16 @@ fn keep_owned_status_page_image<'a>(
 }
 
 fn serialize_master_page_link(link: &StatusPageMasterPageLink) -> Value {
-    json!({
+    let mut value = json!({
         "_id": link.id,
         "title": link.title,
-        "link": { "_type": "URL", "value": link.link },
+        "link": link.link.as_ref().map(|target| json!({ "_type": "URL", "value": target })),
         "order": link.order,
-    })
+    });
+    if let Some(path) = &link.navigation_path {
+        value["navigationPath"] = json!(path);
+    }
+    value
 }
 
 fn opt_str_value(value: &Option<String>) -> Value {
@@ -2163,6 +2167,7 @@ fn build_master_page_payload(
     let header_links: Vec<Value> = page
         .header_links
         .iter()
+        .filter(|link| !link.is_hidden)
         .map(serialize_master_page_link)
         .collect();
 

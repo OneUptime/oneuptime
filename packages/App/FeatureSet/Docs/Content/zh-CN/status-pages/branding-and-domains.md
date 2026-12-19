@@ -69,6 +69,12 @@
 
 **页眉链接** 表包含状态页页眉中的链接，例如您的网站、文档或支持门户。每个链接都有 **标题** 和 **链接**（一个 URL，占位符 `https://link.com`），您可以拖动它们来调整顺序。没有链接时，表格会说明这些链接的用途，下方是 **添加页眉链接**。
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### 简介文字
 
 **简介文字** 是访客在状态页概览上最先读到的内容，位于公告、总体状态和您的资源之上。**编辑简介文字** 会打开一个 markdown 字段。它以前叫 **概览页面描述**。用它写一句背景说明：这个页面涵盖什么，以及去哪里获取支持。您放进去的图片会显示给页面的每位访客。

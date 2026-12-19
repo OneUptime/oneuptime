@@ -895,9 +895,9 @@ impl PgPlatformStore {
         .map_err(failed)?;
 
         let header_rows = sqlx::query(
-            r#"SELECT "_id", "title", "link", "order"
+            r#"SELECT "_id", "title", "link", "navigationPath", "order"
                FROM "StatusPageHeaderLink"
-               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL AND "isHidden" = false
                ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
                LIMIT 10000"#,
         )
@@ -912,6 +912,8 @@ impl PgPlatformStore {
                     id: id_text(r, "_id")?,
                     title: r.try_get("title")?,
                     link: r.try_get("link")?,
+                    navigation_path: r.try_get("navigationPath")?,
+                    is_hidden: false,
                     order: r.try_get("order")?,
                 })
             })
@@ -937,6 +939,7 @@ impl PgPlatformStore {
                     title: r.try_get("title")?,
                     link: r.try_get("link")?,
                     order: r.try_get("order")?,
+                    ..Default::default()
                 })
             })
             .collect::<Result<Vec<_>, _>>()

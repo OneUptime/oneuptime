@@ -69,6 +69,12 @@ OneUptime 上のページのアドレス `/status-page/:id` では、**ライト
 
 **ヘッダーリンク** の表には、自社の Web サイト、ドキュメント、サポートポータルなど、ステータスページのヘッダーにあるリンクが入ります。各リンクには **タイトル** と **リンク**（URL。プレースホルダーは `https://link.com`）があり、ドラッグで並べ替えます。リンクがないときは、表に何のためのリンクかが表示され、その下に **ヘッダーリンクを追加** があります。
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### 紹介文
 
 **紹介文** は、訪問者がステータスページの概要で、お知らせ、全体のステータス、リソースより上に最初に読むものです。**紹介文を編集** で markdown の項目が開きます。以前は **概要ページの説明** という名前でした。このページが何を対象にしているか、サポートはどこに求めればよいかといった、文脈を伝える 1 文に使ってください。中に入れた画像は、ページのすべての訪問者に表示されます。
