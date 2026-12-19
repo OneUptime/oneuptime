@@ -636,8 +636,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "SecurityCases:ReviewAiHolds",
         "SecurityCases:WorkCasesWithAi",
         "SecurityCases:CheckResponseTargets",
-        "SecurityCases:CheckResponseSteps",
-        "SecurityCases:CheckResponseStepsNow",
         "SecurityCases:SendAiWeeklyDigest",
         "SecurityCases:SendNotification",
         "SecurityCases:CloseSourceAlerts",
