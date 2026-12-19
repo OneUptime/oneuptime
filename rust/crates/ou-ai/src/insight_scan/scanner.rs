@@ -43,6 +43,8 @@ use super::{
     METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
     TRACE_SLOW_OPERATION,
 };
+use crate::adaptive_autonomy::detectors::LOWEST_BAR;
+use crate::adaptive_autonomy::kept::Kept;
 use crate::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
 use crate::code_fix::telemetry_ai_routing::start_waiting_fixes;
 use crate::code_task::telemetry::TelemetryReads;
@@ -606,11 +608,42 @@ impl InsightScanner {
             now,
             telemetry: self.telemetry.as_deref(),
             cache: self.look_claims.as_deref(),
+            sensitivity_multiplier: LOWEST_BAR,
+            suppressed_fingerprints: &[],
         };
+        let kept = self.cache.as_deref().map(Kept);
         let mut candidates: Vec<InsightCandidate> = Vec::new();
         for detector in project.detectors(&is_due) {
-            match detector.detect(&ctx).await {
-                Ok(found) => candidates.extend(found),
+            let insight_type = detector.insight_type();
+            // How people's verdicts on what the detector filed tuned it (Node's
+            // `getAllDetectorTunings`): as nobody judged it when nothing is kept, or no cache answers.
+            let tuning = match kept {
+                Some(kept) => kept.detector_tuning(project.id, insight_type).await,
+                None => None,
+            };
+            if tuning.as_ref().is_some_and(|tuning| tuning.is_silenced) {
+                tracing::debug!(
+                    project_id = %project.id,
+                    insight_type,
+                    "AI Insights: the detector is silenced by people's verdicts on what it filed"
+                );
+                continue;
+            }
+            let silenced: &[String] = tuning
+                .as_ref()
+                .map_or(&[], |tuning| tuning.silenced_findings.as_slice());
+            let tuned = DetectorContext {
+                sensitivity_multiplier: tuning.as_ref().map_or(LOWEST_BAR, |tuning| tuning.bar),
+                suppressed_fingerprints: silenced,
+                ..ctx
+            };
+            match detector.detect(&tuned).await {
+                // A finding people silenced is not filed again.
+                Ok(found) => candidates.extend(
+                    found
+                        .into_iter()
+                        .filter(|candidate| !silenced.contains(&candidate.fingerprint)),
+                ),
                 Err(error) => tracing::error!(
                     project_id = %project.id,
                     insight_type = detector.insight_type(),

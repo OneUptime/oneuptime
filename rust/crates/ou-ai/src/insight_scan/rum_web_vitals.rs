@@ -823,7 +823,7 @@ impl InsightDetector for RumWebVitalsRegressionDetector {
             .into_iter()
             .filter_map(|row| {
                 let app = by_id.get(&row.rum_application_id.to_lowercase())?;
-                let decision = evaluate_web_vital_regression(&row, 1.0)?;
+                let decision = evaluate_web_vital_regression(&row, ctx.sensitivity_multiplier)?;
                 decision.is_regression.then(|| Qualifying {
                     app: (*app).clone(),
                     row,
