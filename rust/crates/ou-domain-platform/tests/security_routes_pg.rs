@@ -585,6 +585,9 @@ async fn the_protected_entities_page_lists_fifty_addresses_of_a_source_and_says_
     Ok(())
 }
 
+/// A kept event as its evidence row holds it: name, id, snapshot, who kept it and when it was.
+type KeptEvent = (String, String, Value, Option<Uuid>, Option<DateTime<Utc>>);
+
 /// A case of `project` to keep events on, with the status and priority a case opens at.
 async fn seed_case(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
     let case = Uuid::new_v4();
@@ -789,7 +792,7 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
         kept,
         json!({ "added": ["evt-1", "evt-2"], "alreadyOnCase": [], "notFound": ["evt-3", "nobody"] })
     );
-    let rows: Vec<(String, String, Value, Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let rows: Vec<KeptEvent> = sqlx::query_as(
         r#"SELECT "name", "eventUid", "eventSnapshot", "createdByUserId", "eventTime"
            FROM "SecurityCaseEvidence" WHERE "securityCaseId" = $1 AND "kind" = 'Event'
            ORDER BY "eventUid""#,
