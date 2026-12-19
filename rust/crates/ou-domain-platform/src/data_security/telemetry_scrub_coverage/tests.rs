@@ -707,10 +707,17 @@ fn a_named_attributes_rule_hides_the_whole_value_of_an_attribute_it_names() {
             "{location}"
         );
     }
-    // A trace rule reads its own fields' attributes.
+    // A trace rule reads its own fields' attributes: an event's attribute is the last part of
+    // its place, and an event's own name is no attribute.
     let mut events = rule(ScrubRuleSignal::Trace, "namedKeys", "events");
     events.attribute_keys = vec!["customer".to_string()];
     assert!(covered(
+        &events,
+        kind::TELEMETRY_TRACES,
+        "events.checkout.customer",
+        "person-name"
+    ));
+    assert!(!covered(
         &events,
         kind::TELEMETRY_TRACES,
         "events.customer",

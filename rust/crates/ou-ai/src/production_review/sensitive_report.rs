@@ -437,91 +437,6 @@ pub fn merge_caught_leaks(
     Value::Array(merged.into_iter().skip(skip).collect())
 }
 
-#[cfg(test)]
-mod tests {
-    use chrono::TimeZone;
-    use serde_json::json;
-
-    use super::*;
-
-    fn point(key: &str, fails_check: bool) -> ProductionReviewLeakJson {
-        ProductionReviewLeakJson {
-            key: key.to_string(),
-            kind: "Telemetry".to_string(),
-            check_id: "sensitive-data-in-telemetry".to_string(),
-            fails_check,
-            is_blocking: fails_check,
-            ..ProductionReviewLeakJson::default()
-        }
-    }
-
-    #[test]
-    fn a_section_is_read_and_written_with_nodes_keys() {
-        let stored = json!({
-            "points": [{
-                "key": "0123456789abcdef", "kind": "Telemetry", "checkId": "sensitive-data-in-telemetry",
-                "sink": "Log", "path": "src/a.ts", "line": 12, "subject": "email", "where": "logger.info",
-                "dataTypeIds": ["email"], "dataTypeNames": ["Email address"], "sensitivity": "Confidential",
-                "severity": "Medium", "isBlocking": false, "failsCheck": false, "text": "It logs the email.",
-                "fix": "Leave it out.", "isAiWorded": false,
-                "suggestion": { "startLine": 12, "endLine": 12, "original": ["log(email)"], "replacement": ["log(id)"], "isByAi": false },
-                "production": { "maskedAtIngestBy": "Emails" }
-            }],
-            "moreCount": 0, "droppedCount": 1, "isFailOn": true, "isAiRead": true, "aiNote": "DailyLimit"
-        });
-        let section: Result<ProductionReviewSensitiveDataJson, _> =
-            serde_json::from_value(stored.clone());
-        assert!(section.is_ok());
-        let Ok(section) = section else { return };
-        assert_eq!(section.points[0].where_.as_deref(), Some("logger.info"));
-        assert_eq!(section.ai_note, Some(SensitiveDataAiNoteCode::DailyLimit));
-        assert_eq!(serde_json::to_value(&section).ok(), Some(stored));
-    }
-
-    #[test]
-    fn a_check_fails_only_on_a_point_that_failed_it() {
-        let section = ProductionReviewSensitiveDataJson {
-            points: vec![point("a", false), point("b", true)],
-            ..ProductionReviewSensitiveDataJson::default()
-        };
-        assert_eq!(points(Some(&section)).len(), 2);
-        assert_eq!(failing_points(Some(&section)).len(), 1);
-        assert!(fails_check(Some(&section)));
-        assert!(!fails_check(None));
-        assert!(points(None).is_empty());
-    }
-
-    #[test]
-    fn a_caught_leak_is_kept_once_fixed_when_gone_and_open_when_back() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 12, 18, 10, 0, 0)
-            .single()
-            .unwrap_or_default();
-        let previous = json!([
-            { "key": "a", "kind": "Telemetry", "checkId": "c", "isBlocking": false, "at": "2026-12-17T10:00:00.000Z" },
-            { "key": "b", "kind": "Telemetry", "checkId": "c", "isBlocking": true, "at": "2026-12-17T10:00:00.000Z", "fixedAt": "2026-12-17T12:00:00.000Z" },
-            { "key": "a", "kind": "Telemetry", "checkId": "c", "isBlocking": false, "at": "again" },
-            { "kind": "Telemetry" }
-        ]);
-        let merged =
-            merge_caught_leaks(Some(&previous), &[point("b", true), point("c", false)], now);
-        assert_eq!(
-            merged,
-            json!([
-                { "key": "a", "kind": "Telemetry", "checkId": "c", "isBlocking": false, "at": "2026-12-17T10:00:00.000Z", "fixedAt": "2026-12-18T10:00:00.000Z" },
-                { "key": "b", "kind": "Telemetry", "checkId": "c", "isBlocking": true, "at": "2026-12-17T10:00:00.000Z" },
-                { "key": "c", "kind": "Telemetry", "checkId": "sensitive-data-in-telemetry", "isBlocking": false, "at": "2026-12-18T10:00:00.000Z" }
-            ])
-        );
-        let many: Vec<ProductionReviewLeakJson> = (0..60)
-            .map(|index| point(&format!("k{index}"), false))
-            .collect();
-        let kept = merge_caught_leaks(None, &many, now);
-        assert_eq!(kept.as_array().map(Vec::len), Some(50));
-        assert_eq!(kept[0]["key"], json!("k10"));
-    }
-}
-
 /// The severity each infrastructure check gives a store of each sensitivity
 /// (`getDataSecurityCheck(checkId).severityBySensitivity`), for the checks a pull request's
 /// infrastructure points are of: on a Restricted, a Confidential, an Internal and a Public store.
@@ -630,4 +545,89 @@ pub fn infrastructure_severity(check_id: &str, sensitivity: &str) -> Option<&'st
         .iter()
         .find(|(id, _)| *id == check_id)
         .and_then(|(_, severities)| severities[index])
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    use super::*;
+
+    fn point(key: &str, fails_check: bool) -> ProductionReviewLeakJson {
+        ProductionReviewLeakJson {
+            key: key.to_string(),
+            kind: "Telemetry".to_string(),
+            check_id: "sensitive-data-in-telemetry".to_string(),
+            fails_check,
+            is_blocking: fails_check,
+            ..ProductionReviewLeakJson::default()
+        }
+    }
+
+    #[test]
+    fn a_section_is_read_and_written_with_nodes_keys() {
+        let stored = json!({
+            "points": [{
+                "key": "0123456789abcdef", "kind": "Telemetry", "checkId": "sensitive-data-in-telemetry",
+                "sink": "Log", "path": "src/a.ts", "line": 12, "subject": "email", "where": "logger.info",
+                "dataTypeIds": ["email"], "dataTypeNames": ["Email address"], "sensitivity": "Confidential",
+                "severity": "Medium", "isBlocking": false, "failsCheck": false, "text": "It logs the email.",
+                "fix": "Leave it out.", "isAiWorded": false,
+                "suggestion": { "startLine": 12, "endLine": 12, "original": ["log(email)"], "replacement": ["log(id)"], "isByAi": false },
+                "production": { "maskedAtIngestBy": "Emails" }
+            }],
+            "moreCount": 0, "droppedCount": 1, "isFailOn": true, "isAiRead": true, "aiNote": "DailyLimit"
+        });
+        let section: Result<ProductionReviewSensitiveDataJson, _> =
+            serde_json::from_value(stored.clone());
+        assert!(section.is_ok());
+        let Ok(section) = section else { return };
+        assert_eq!(section.points[0].where_.as_deref(), Some("logger.info"));
+        assert_eq!(section.ai_note, Some(SensitiveDataAiNoteCode::DailyLimit));
+        assert_eq!(serde_json::to_value(&section).ok(), Some(stored));
+    }
+
+    #[test]
+    fn a_check_fails_only_on_a_point_that_failed_it() {
+        let section = ProductionReviewSensitiveDataJson {
+            points: vec![point("a", false), point("b", true)],
+            ..ProductionReviewSensitiveDataJson::default()
+        };
+        assert_eq!(points(Some(&section)).len(), 2);
+        assert_eq!(failing_points(Some(&section)).len(), 1);
+        assert!(fails_check(Some(&section)));
+        assert!(!fails_check(None));
+        assert!(points(None).is_empty());
+    }
+
+    #[test]
+    fn a_caught_leak_is_kept_once_fixed_when_gone_and_open_when_back() {
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 18, 10, 0, 0)
+            .single()
+            .unwrap_or_default();
+        let previous = json!([
+            { "key": "a", "kind": "Telemetry", "checkId": "c", "isBlocking": false, "at": "2026-12-17T10:00:00.000Z" },
+            { "key": "b", "kind": "Telemetry", "checkId": "c", "isBlocking": true, "at": "2026-12-17T10:00:00.000Z", "fixedAt": "2026-12-17T12:00:00.000Z" },
+            { "key": "a", "kind": "Telemetry", "checkId": "c", "isBlocking": false, "at": "again" },
+            { "kind": "Telemetry" }
+        ]);
+        let merged =
+            merge_caught_leaks(Some(&previous), &[point("b", true), point("c", false)], now);
+        assert_eq!(
+            merged,
+            json!([
+                { "key": "a", "kind": "Telemetry", "checkId": "c", "isBlocking": false, "at": "2026-12-17T10:00:00.000Z", "fixedAt": "2026-12-18T10:00:00.000Z" },
+                { "key": "b", "kind": "Telemetry", "checkId": "c", "isBlocking": true, "at": "2026-12-17T10:00:00.000Z" },
+                { "key": "c", "kind": "Telemetry", "checkId": "sensitive-data-in-telemetry", "isBlocking": false, "at": "2026-12-18T10:00:00.000Z" }
+            ])
+        );
+        let many: Vec<ProductionReviewLeakJson> = (0..60)
+            .map(|index| point(&format!("k{index}"), false))
+            .collect();
+        let kept = merge_caught_leaks(None, &many, now);
+        assert_eq!(kept.as_array().map(Vec::len), Some(50));
+        assert_eq!(kept[0]["key"], json!("k10"));
+    }
 }

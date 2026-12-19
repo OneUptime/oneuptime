@@ -11,6 +11,8 @@ use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_ai::code_fix::telemetry_scope::{RepositoryServices, ScopedService};
 use ou_ai::code_task::readiness::ResolvableRepository;
+use ou_ai::production_review::report::ProductionReviewDataChange;
+use ou_ai::production_review::sensitive_report::ProductionReviewSensitiveDataJson;
 use ou_ai::production_review::runner::{RepositoryPrivacy, SensitiveDataInput};
 use ou_ai::production_review::scope::{ProductionReviewScope, RumApplicationFacts, ScopeReads};
 use ou_code_host::hosts::types::CodeHostChangedFile;
@@ -206,6 +208,25 @@ async fn the_sensitive_data_section_knows_where_productions_telemetry_held_it_an
     Ok(())
 }
 
+async fn migration_section(
+    section: &SensitiveDataSection,
+    project_id: Uuid,
+    files: &[CodeHostChangedFile],
+    privacy: &Privacy,
+) -> Result<ProductionReviewSensitiveDataJson, String> {
+    section
+        .find(SensitiveDataInput {
+            project_id,
+            code_repository_id: Uuid::new_v4(),
+            files,
+            services: &[],
+            is_fail_on: true,
+            now: Utc::now(),
+            privacy,
+        })
+        .await
+}
+
 const SSN_MIGRATION: &str =
     "@@ -0,0 +1,1 @@\n+ALTER TABLE customers ADD COLUMN customer_ssn VARCHAR(11);";
 
@@ -242,27 +263,8 @@ async fn a_migrations_table_is_known_for_a_private_repository_alone() -> TestRes
         "db/migrations/20261124_add_customer_ssn.sql",
         SSN_MIGRATION,
     )];
-    let read = |privacy: &Privacy| {
-        let section = section.clone();
-        let files = files.clone();
-        let project_id = h.project;
-        let privacy: &Privacy = privacy;
-        async move {
-            section
-                .find(SensitiveDataInput {
-                    project_id,
-                    code_repository_id: Uuid::new_v4(),
-                    files: &files,
-                    services: &[],
-                    is_fail_on: true,
-                    now: Utc::now(),
-                    privacy,
-                })
-                .await
-        }
-    };
     let private = Privacy::new(true);
-    let known = read(&private).await?;
+    let known = migration_section(&section, h.project, &files, &private).await?;
     assert_eq!(private.asked.load(Ordering::SeqCst), 1);
     let production = known
         .points
@@ -291,7 +293,7 @@ async fn a_migrations_table_is_known_for_a_private_repository_alone() -> TestRes
     );
     // A public repository's point says only what the diff shows.
     let public = Privacy::new(false);
-    let unknown = read(&public).await?;
+    let unknown = migration_section(&section, h.project, &files, &public).await?;
     assert_eq!(public.asked.load(Ordering::SeqCst), 1);
     assert_eq!(
         unknown
@@ -381,18 +383,18 @@ async fn a_dropped_column_names_who_reads_the_table_what_is_built_from_it_and_it
     assert_eq!(impacts.len(), 1, "{impacts:?}");
     let impact = &impacts[0];
     assert_eq!(
+        (impact.table.as_str(), impact.change, impact.column.as_deref()),
         (
-            impact.table.as_str(),
-            impact.change.as_str(),
-            impact.column.as_deref()
-        ),
-        ("public.orders", "DropColumn", Some("total"))
+            "public.orders",
+            ProductionReviewDataChange::DropColumn,
+            Some("total")
+        )
     );
     assert_eq!(
         impact
             .services
             .iter()
-            .map(|service| (service.service_name.as_str(), service.reads, service.writes))
+            .map(|service| (service.name.as_str(), service.reads, service.writes))
             .collect::<Vec<_>>(),
         vec![("checkout-api", true, false)]
     );
