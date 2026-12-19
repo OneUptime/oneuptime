@@ -28,6 +28,8 @@ pub enum SentenceValue {
     Percent(f64),
     /// Sentences listed as the reader's language lists them (`AIActionList`).
     List(Vec<Sentence>),
+    /// A word the reader's language says its own way (`AIActionTerm`): "Untitled".
+    Term(&'static str),
 }
 
 /// One sentence of a card (`AIActionSentence`).
@@ -98,6 +100,7 @@ impl Sentence {
                         SentenceValue::List(items) => {
                             json!({ "list": items.iter().map(Sentence::to_json).collect::<Vec<_>>() })
                         }
+                        SentenceValue::Term(term) => json!({ "term": term }),
                     };
                     ((*name).to_string(), value)
                 })
@@ -132,6 +135,7 @@ impl Sentence {
                     .map(Sentence::english)
                     .collect::<Vec<_>>()
                     .join(", "),
+                SentenceValue::Term(term) => (*term).to_string(),
             };
             text = text.replace(&format!("{{{{{name}}}}}"), &written);
         }
@@ -174,6 +178,12 @@ pub fn number(value: f64) -> SentenceValue {
 /// A share of a hundred that fills a placeholder (`aiActionFigure(figure, { isPercent })`).
 pub fn percent(value: f64) -> SentenceValue {
     SentenceValue::Percent(value)
+}
+
+/// A word that fills a placeholder, which the reader's language says its own way
+/// (`aiActionTerm`).
+pub fn term(value: &'static str) -> SentenceValue {
+    SentenceValue::Term(value)
 }
 
 /// Sentences that fill a placeholder as a list (`aiActionList`).

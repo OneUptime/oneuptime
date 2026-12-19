@@ -3,10 +3,14 @@
 //!
 //! - A rule that runs runbooks starts them, or proposes them: when it asks first, and when it
 //!   started as many in the last hour as it may.
-//! - A rule OneUptime AI fixes with - it picks a runbook, composes commands, works through a
-//!   cluster's or a host's AI agent or an MCP server - starts nothing on this server yet
-//!   (#14876): its entry says that its AI run did not start, and the runbooks it was to pick
-//!   from are never started in its stead.
+//! - A rule that leaves the fix to OneUptime AI has it pick the runbook that fits - one the
+//!   rule names, or any of the project's when it names none - and propose it, or start it when
+//!   the rule fixes without asking and names its runbooks ([`crate::auto_remediation::plan_runner`]).
+//!   With no rule set up, OneUptime AI picks from the project's runbooks for every new record,
+//!   and proposes what it picks. The rest of such a fix - commands on the rule's Runner or
+//!   through a cluster's or a host's AI agent, changes through MCP servers - starts nothing on
+//!   this server yet (#14876, #14877): a rule that gets none of it says that its AI run did not
+//!   start.
 //! - A rule acts once on an incident or alert, and one gets at most
 //!   [`MAX_SUGGESTIONS_PER_SUBJECT`] fixes.
 //!
@@ -124,17 +128,83 @@ struct Subject<'p> {
     budget: i64,
 }
 
+/// What the lanes of one decision know of each other (`applyRules`' locals).
+struct Lanes {
+    /// How many rounds of an AI agent on a cluster or host fix the record.
+    agent_rounds_started: usize,
+    /// Whether a pick from any of the project's runbooks was started for the record.
+    any_runbook_pick_started: bool,
+    /// Whether a matching OneUptime AI rule asks before fixing.
+    another_rule_asks_first: bool,
+    /// Whether AI can run, by the LLM provider picked.
+    ai_available: Vec<(Option<Uuid>, bool)>,
+}
+
 /// A rule, as it is applied.
 struct Rule {
     id: Uuid,
     name: String,
     is_unattended: bool,
     fixes: bool,
-    /// Whether OneUptime AI works the fix out, rather than its runbooks being run.
-    is_ai_fix: bool,
+    /// How it fixes what it matches.
+    kind: FixKind,
+    /// The Runner it picks for OneUptime AI's commands.
+    runner_id: Option<Uuid>,
+    /// The LLM provider it picks.
+    llm_provider_id: Option<Uuid>,
     verification_window_minutes: i64,
     resolves_on_recovery: bool,
     runbooks: Vec<(Uuid, String)>,
+}
+
+/// How a rule fixes what it matches (`AutoRemediationFixKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixKind {
+    /// OneUptime AI fixes: with the rule's runbooks (any when it names none), and with commands
+    /// on the rule's Runner when it picks one. What every new rule is.
+    OneUptimeAi,
+    /// The rule starts every runbook it names, every time ("Run them every time").
+    RunbooksEveryTime,
+    /// Saved before rules were simplified: OneUptime AI composes commands on Runners, and does
+    /// nothing else for it.
+    CommandsOnRunners,
+    /// Saved before rules were simplified: OneUptime AI picks one of the rule's runbooks (any
+    /// when it names none) and proposes it.
+    AiPicksRunbook,
+}
+
+impl FixKind {
+    /// `getAutoRemediationFixKind`: a rule saved without the column reads as OneUptime AI, and
+    /// one with both of the old flags composes commands.
+    fn of(remediation_action: Option<&str>, composes: bool, selects: bool) -> Self {
+        if remediation_action == Some("Runbooks") {
+            Self::RunbooksEveryTime
+        } else if composes {
+            Self::CommandsOnRunners
+        } else if selects {
+            Self::AiPicksRunbook
+        } else {
+            Self::OneUptimeAi
+        }
+    }
+}
+
+/// What a runbook pick made for no rule carries as its rule's name
+/// (`DEFAULT_RUNBOOK_PICK_NAME`).
+pub const DEFAULT_RUNBOOK_PICK_NAME: &str = "OneUptime AI";
+
+/// Whether a runbook OneUptime AI picks for a OneUptime AI rule starts at once
+/// (`mayAiPickedRunbookStartWithoutAsking`): the rule fixes without asking, names its runbooks -
+/// a pick made from text an attacker can write is never started from any of the project's
+/// runbooks without a person's approval - no other matching OneUptime AI rule asks first, and
+/// no AI agent already fixes the record on a cluster or host.
+fn may_picked_runbook_start_without_asking(
+    is_unattended: bool,
+    names_runbooks: bool,
+    another_rule_asks_first: bool,
+    agent_round_started: bool,
+) -> bool {
+    is_unattended && names_runbooks && !another_rule_asks_first && !agent_round_started
 }
 
 /// One entry of a decision (`AutoRemediationDecisionEntry`).
@@ -204,26 +274,52 @@ impl Subject<'_> {
         }
 
         let sql = format!(
-            r#"SELECT "autoRemediationRuleId" FROM "AutoRemediationSuggestion"
+            r#"SELECT "autoRemediationRuleId", "kubernetesClusterId", "resourceId", "suggestionType"
+                 FROM "AutoRemediationSuggestion"
                 WHERE "projectId" = $1 AND {} = $2 AND "deletedAt" IS NULL"#,
             subject_column(self.entity)
         );
-        let acted: Vec<Option<Uuid>> = sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
+        type Existing = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>);
+        let existing: Vec<Existing> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
             .bind(self.project_id)
             .bind(self.id)
             .fetch_all(self.pool)
             .await
             .map_err(|error| format!("could not read the fixes it already has: {error}"))?;
-        self.budget -= i64::try_from(acted.len()).unwrap_or(i64::MAX);
+        self.budget -= i64::try_from(existing.len()).unwrap_or(i64::MAX);
         if self.budget <= 0 {
             self.entries
                 .push(Value::Object(entry("Project", "SuggestionLimitReached")));
             return Ok(());
         }
-        let acted: HashSet<Uuid> = acted.into_iter().flatten().collect();
+        let acted: HashSet<Uuid> = existing.iter().filter_map(|fix| fix.0).collect();
+        let mut lanes = Lanes {
+            // An AI agent fixes the record on a cluster or host already: a runbook OneUptime AI
+            // picks then waits for approval.
+            agent_rounds_started: existing
+                .iter()
+                .filter(|fix| fix.1.is_some() || fix.2.is_some())
+                .count(),
+            // One pick from any runbook per record (`isDefaultRunbookPick`).
+            any_runbook_pick_started: existing.iter().any(|fix| {
+                fix.0.is_none()
+                    && fix.1.is_none()
+                    && fix.2.is_none()
+                    && !matches!(fix.3.as_deref(), Some("CommandPlan" | "McpToolCalls"))
+            }),
+            another_rule_asks_first: false,
+            ai_available: Vec::new(),
+        };
 
         let rules = self.rules().await?;
         if rules.is_empty() {
+            // No rule is set up: OneUptime AI fixes every record, and may pick any of the
+            // project's runbooks for it - proposed, never started on its own.
+            if !lanes.any_runbook_pick_started
+                && self.start_default_runbook_pick(&mut lanes).await?
+            {
+                return Ok(());
+            }
             self.entries
                 .push(Value::Object(entry("Rule", "NoRulesConfigured")));
             return Ok(());
@@ -247,10 +343,262 @@ impl Subject<'_> {
             self.entries.push(Value::Object(only_investigate));
             return Ok(());
         }
-        for rule in matching.iter().filter(|rule| rule.fixes) {
-            self.apply(rule, &acted).await?;
+        let fixing: Vec<&Rule> = matching.iter().filter(|rule| rule.fixes).collect();
+        let ai_fix_rules: Vec<&&Rule> = fixing
+            .iter()
+            .filter(|rule| rule.kind == FixKind::OneUptimeAi)
+            .collect();
+        if ai_fix_rules.is_empty() {
+            self.entries
+                .push(Value::Object(entry("Rule", "NoAiFixRuleMatched")));
+        }
+        // Of several matching OneUptime AI rules, one that asks before fixing makes the others'
+        // fixes ask too.
+        lanes.another_rule_asks_first = ai_fix_rules.iter().any(|rule| !rule.is_unattended);
+        for rule in fixing {
+            self.apply(rule, &acted, &mut lanes).await?;
         }
         Ok(())
+    }
+
+    /// Whether the project has an enabled runbook to pick from - one of `runbook_ids` when it
+    /// names some (`hasRunbooksToPick`).
+    async fn has_runbooks_to_pick(&self, runbook_ids: &[Uuid]) -> Result<bool, String> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "Runbook"
+                    WHERE "projectId" = $1 AND "isEnabled" = TRUE AND "deletedAt" IS NULL
+                      AND (cardinality($2::uuid[]) = 0 OR "_id" = ANY($2::uuid[])))"#,
+        )
+        .bind(self.project_id)
+        .bind(runbook_ids)
+        .fetch_one(self.pool)
+        .await
+        .map_err(|error| format!("could not read the runbooks to pick from: {error}"))
+    }
+
+    /// Whether AI can run for a rule that picks `llm_provider_id`: a provider to run on - the
+    /// pick, or what it falls back to, the project's default, else a global one
+    /// (`LlmProviderChoice.decide`, `getLLMProviderForProject`). Read once per pick.
+    async fn is_ai_available(
+        &self,
+        lanes: &mut Lanes,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<bool, String> {
+        if let Some((_, known)) = lanes
+            .ai_available
+            .iter()
+            .find(|(pick, _)| *pick == llm_provider_id)
+        {
+            return Ok(*known);
+        }
+        let is_available: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "LlmProvider" p
+                    WHERE p."deletedAt" IS NULL
+                      AND (($2::uuid IS NOT NULL AND p."_id" = $2
+                             AND (p."projectId" = $1 OR COALESCE(p."isGlobalLlm", FALSE)))
+                        OR (p."projectId" = $1 AND COALESCE(p."isDefault", FALSE))
+                        OR (p."projectId" IS NULL AND COALESCE(p."isGlobalLlm", FALSE))))"#,
+        )
+        .bind(self.project_id)
+        .bind(llm_provider_id)
+        .fetch_one(self.pool)
+        .await
+        .map_err(|error| format!("could not read the project's LLM providers: {error}"))?;
+        lanes.ai_available.push((llm_provider_id, is_available));
+        Ok(is_available)
+    }
+
+    /// The project's own pick when no rule is set up (`startDefaultRunbookPick`): OneUptime AI
+    /// picks any of the project's runbooks, and proposes it. Nothing is started, and nothing is
+    /// said, without an enabled runbook or an LLM provider. Whether it said anything.
+    async fn start_default_runbook_pick(&mut self, lanes: &mut Lanes) -> Result<bool, String> {
+        if !self.has_runbooks_to_pick(&[]).await? || !self.is_ai_available(lanes, None).await? {
+            return Ok(false);
+        }
+        let is_started = self.start_ai_planning(None, false, false).await?;
+        self.entries.push(Value::Object(entry(
+            "Project",
+            if is_started {
+                "AiPickingRunbook"
+            } else {
+                "AiRunbookPickNotStarted"
+            },
+        )));
+        Ok(true)
+    }
+
+    /// A OneUptime AI rule's fix: the runbook that fits - one it names, or any of the project's
+    /// when it names none - and the commands on the Runner it picks. Of those, the commands are
+    /// not composed on this server yet (#14877), nor the changes through MCP servers and the
+    /// commands through a cluster's or a host's AI agent (#14876): a rule that gets none of its
+    /// fix says that its AI run did not start.
+    async fn apply_ai_fix(&mut self, rule: &Rule, lanes: &mut Lanes) -> Result<(), String> {
+        let runbook_ids: Vec<Uuid> = rule.runbooks.iter().map(|(id, _)| *id).collect();
+        let names_runbooks = !runbook_ids.is_empty();
+        let mut got_something = false;
+        if (names_runbooks || !lanes.any_runbook_pick_started)
+            && self.has_runbooks_to_pick(&runbook_ids).await?
+        {
+            if !self.is_ai_available(lanes, rule.llm_provider_id).await? {
+                self.entries
+                    .push(Value::Object(rule.entry("RuleSkippedNoLlmProvider")));
+                return Ok(());
+            }
+            let is_full_auto = may_picked_runbook_start_without_asking(
+                rule.is_unattended,
+                names_runbooks,
+                lanes.another_rule_asks_first,
+                lanes.agent_rounds_started > 0,
+            );
+            let is_started = self
+                .start_ai_planning(Some(rule), is_full_auto, false)
+                .await?;
+            self.entries.push(Value::Object(rule.entry(if is_started {
+                "RuleAiPickingRunbook"
+            } else {
+                "RuleAiRunNotStarted"
+            })));
+            self.budget -= 1;
+            if !names_runbooks {
+                lanes.any_runbook_pick_started = true;
+            }
+            got_something = true;
+        }
+        if rule.runner_id.is_some() {
+            if self.budget <= 0 {
+                self.entries
+                    .push(Value::Object(rule.entry("RuleSkippedLimit")));
+                return Ok(());
+            }
+            if !self.is_ai_available(lanes, rule.llm_provider_id).await? {
+                self.entries
+                    .push(Value::Object(rule.entry("RuleSkippedNoLlmProvider")));
+                return Ok(());
+            }
+            tracing::warn!(rule_id = %rule.id, subject_id = %self.id, "AI: an AI rule picks a Runner for OneUptime AI's commands, and this server does not compose them yet (#14877); nothing was run there.");
+            self.entries
+                .push(Value::Object(rule.entry("RuleAiRunNotStarted")));
+            self.budget -= 1;
+            return Ok(());
+        }
+        if !got_something {
+            tracing::warn!(rule_id = %rule.id, subject_id = %self.id, "AI: an AI rule matched with no runbook to pick, and this server does not fix through AI agents or MCP servers yet (#14876); nothing was started.");
+            self.entries
+                .push(Value::Object(rule.entry("RuleAiRunNotStarted")));
+        }
+        Ok(())
+    }
+
+    /// Makes the fix OneUptime AI picks a runbook for, and queues its run (`startAiPlanning`):
+    /// for `rule`, or for the project when no rule is set up. `is_full_auto`: the runbook picked
+    /// starts at once, once the run reads the rule and its breaker again; otherwise it is
+    /// proposed. `is_announced`: the feed says the rule matched and AI is picking, as a rule
+    /// saved before rules were simplified says. Whether the run was queued; a fix whose run
+    /// could not be is settled at once, saying so.
+    async fn start_ai_planning(
+        &mut self,
+        rule: Option<&Rule>,
+        is_full_auto: bool,
+        is_announced: bool,
+    ) -> Result<bool, String> {
+        let suggestion_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let rule_name: String = match rule {
+            Some(rule) if !rule.name.is_empty() => rule.name.chars().take(100).collect(),
+            Some(_) => "AI rule".to_string(),
+            None => DEFAULT_RUNBOOK_PICK_NAME.to_string(),
+        };
+        let window = rule.map_or(DEFAULT_VERIFICATION_WINDOW_MINUTES, |rule| {
+            rule.verification_window_minutes
+        });
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" (
+                   "_id", "version", "projectId", "autoRemediationRuleId", "ruleNameSnapshot",
+                   "incidentId", "alertId", "status", "executionMode", "suggestionType",
+                   "verificationWindowMinutes", "autoResolveOnRecovery"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'Runbook', $8, $9)"#,
+        )
+        .bind(suggestion_id)
+        .bind(self.project_id)
+        .bind(rule.map(|rule| rule.id))
+        .bind(&rule_name)
+        .bind(self.incident_id())
+        .bind(self.alert_id())
+        .bind(if is_full_auto { "FullAuto" } else { "Suggest" })
+        .bind(i32::try_from(window).unwrap_or(i32::MAX))
+        .bind(rule.is_some_and(|rule| rule.resolves_on_recovery))
+        .execute(self.pool)
+        .await
+        .map_err(|error| {
+            format!("could not make the fix OneUptime AI picks a runbook for: {error}")
+        })?;
+        self.suggestion_ids.push(suggestion_id);
+
+        // The run, named on the fix in one go: a fix never names a run that is not there.
+        let queued = async {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query(
+                r#"INSERT INTO "AIRun" (
+                       "_id", "version", "projectId", "runType", "status", "attemptCount",
+                       "handedBackCount", "codeFixRecommendation", "triggeredByIncidentId",
+                       "triggeredByAlertId", "triggeredByAutoRemediationSuggestionId", "llmProviderId"
+                   )
+                   VALUES ($1, 1, $2, 'RemediationPlan', 'Queued', 0, 0, 'NotRecommended',
+                           $3, $4, $5, $6)"#,
+            )
+            .bind(run_id)
+            .bind(self.project_id)
+            .bind(self.incident_id())
+            .bind(self.alert_id())
+            .bind(suggestion_id)
+            .bind(rule.and_then(|rule| rule.llm_provider_id))
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"UPDATE "AutoRemediationSuggestion" SET "aiRunId" = $2, "updatedAt" = now()
+                    WHERE "_id" = $1"#,
+            )
+            .bind(suggestion_id)
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await
+        };
+        if let Err(error) = queued.await {
+            tracing::error!(%suggestion_id, "AI: could not queue the run that picks a fix's runbook: {error}");
+            // Never left waiting for a run that does not exist.
+            sqlx::query(
+                r#"UPDATE "AutoRemediationSuggestion"
+                      SET "status" = 'NoneApplicable', "rationaleMarkdown" = $2,
+                          "updatedAt" = now(), "version" = "version" + 1
+                    WHERE "_id" = $1 AND "status" = 'Planning'"#,
+            )
+            .bind(suggestion_id)
+            .bind("AI planning could not be started — the daily autonomous AI budget is exhausted or no run could be queued. Re-enable by raising the budget or waiting for the daily reset.")
+            .execute(self.pool)
+            .await
+            .map_err(|error| format!("could not settle a fix whose run was not queued: {error}"))?;
+            return Ok(false);
+        }
+        // A free worker claims it within seconds; one that cannot be sent is sent again by the
+        // queue's poller.
+        if let Err(error) =
+            crate::run_queue::send_to_workers(self.pool, run_id, self.project_id, "RemediationPlan")
+                .await
+        {
+            tracing::error!(%run_id, "AI: could not send a fix's run to the workers; the poller sends it again: {error}");
+        }
+        if let (true, Some(rule)) = (is_announced, rule) {
+            self.tell(&format!(
+                "⚡ **AI rule \"{}\" matched.** AI is picking the most applicable runbook — a suggestion will appear here shortly.",
+                ou_markdown::escape_markdown_inline(&rule.name)
+            ))
+            .await;
+        }
+        Ok(true)
     }
 
     /// The project's enabled rules for this kind of record, by name.
@@ -258,6 +606,7 @@ impl Subject<'_> {
         let failed = |error: sqlx::Error| format!("could not read the AI rules: {error}");
         let rows = sqlx::query(
             r#"SELECT r."_id", r."name", r."fixes", r."executionMode", r."remediationAction",
+                      r."aiComposesCommands", r."aiSelectsRunbook", r."runnerId", r."llmProviderId",
                       r."verificationWindowMinutes", r."autoResolveOnVerifiedRecovery",
                       ARRAY(SELECT b."_id" FROM "AutoRemediationRuleRunbook" j
                               JOIN "Runbook" b ON b."_id" = j."runbookId"
@@ -290,7 +639,13 @@ impl Subject<'_> {
                     name: text("name")?.unwrap_or_default(),
                     is_unattended: text("executionMode")?.as_deref() == Some("FullAuto"),
                     fixes: flag("fixes")? != Some(false),
-                    is_ai_fix: text("remediationAction")?.as_deref() != Some("Runbooks"),
+                    kind: FixKind::of(
+                        text("remediationAction")?.as_deref(),
+                        flag("aiComposesCommands")? == Some(true),
+                        flag("aiSelectsRunbook")? == Some(true),
+                    ),
+                    runner_id: row.try_get("runnerId")?,
+                    llm_provider_id: row.try_get("llmProviderId")?,
                     verification_window_minutes: row
                         .try_get::<Option<i32>, _>("verificationWindowMinutes")?
                         .map(i64::from)
@@ -305,15 +660,55 @@ impl Subject<'_> {
     }
 
     /// One matching rule that fixes; `acted` are the rules that acted on the record before.
-    async fn apply(&mut self, rule: &Rule, acted: &HashSet<Uuid>) -> Result<(), String> {
-        let reason = if self.budget <= 0 {
-            Some("RuleSkippedLimit")
-        } else if acted.contains(&rule.id) {
-            Some("RuleAlreadyProposed")
-        } else if rule.is_ai_fix {
-            tracing::warn!(rule_id = %rule.id, subject_id = %self.id, "AI: a rule OneUptime AI fixes with matched, and this server does not run those fixes yet (#14876); nothing was started.");
-            Some("RuleAiRunNotStarted")
-        } else if rule.runbooks.is_empty() {
+    async fn apply(
+        &mut self,
+        rule: &Rule,
+        acted: &HashSet<Uuid>,
+        lanes: &mut Lanes,
+    ) -> Result<(), String> {
+        if self.budget <= 0 {
+            self.entries
+                .push(Value::Object(rule.entry("RuleSkippedLimit")));
+            return Ok(());
+        }
+        if acted.contains(&rule.id) {
+            self.entries
+                .push(Value::Object(rule.entry("RuleAlreadyProposed")));
+            return Ok(());
+        }
+        match rule.kind {
+            FixKind::OneUptimeAi => return self.apply_ai_fix(rule, lanes).await,
+            FixKind::CommandsOnRunners => {
+                if !self.is_ai_available(lanes, rule.llm_provider_id).await? {
+                    self.entries
+                        .push(Value::Object(rule.entry("RuleSkippedNoLlmProvider")));
+                    return Ok(());
+                }
+                tracing::warn!(rule_id = %rule.id, subject_id = %self.id, "AI: an AI rule composes commands on Runners, and this server does not compose them yet (#14877); nothing was run.");
+                self.entries
+                    .push(Value::Object(rule.entry("RuleAiRunNotStarted")));
+                self.budget -= 1;
+                return Ok(());
+            }
+            FixKind::AiPicksRunbook => {
+                if !self.is_ai_available(lanes, rule.llm_provider_id).await? {
+                    self.entries
+                        .push(Value::Object(rule.entry("RuleSkippedNoLlmProvider")));
+                    return Ok(());
+                }
+                // Saved before rules were simplified: its pick is always proposed.
+                let is_started = self.start_ai_planning(Some(rule), false, true).await?;
+                self.entries.push(Value::Object(rule.entry(if is_started {
+                    "RuleAiPickingRunbook"
+                } else {
+                    "RuleAiRunNotStarted"
+                })));
+                self.budget -= 1;
+                return Ok(());
+            }
+            FixKind::RunbooksEveryTime => {}
+        }
+        let reason = if rule.runbooks.is_empty() {
             Some("RuleHasNoRunbooks")
         } else {
             None

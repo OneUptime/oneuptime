@@ -16,7 +16,7 @@ use crate::types::WorkflowError;
 
 /// A comparison that needs a value to compare with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Comparison {
+pub(crate) enum Comparison {
     EqualTo,
     NotEqualTo,
     StrictEqualTo,
@@ -34,7 +34,7 @@ enum Comparison {
 /// A comparison a step can store: `ConditionOperator`, and the strict two
 /// that workflows written as JavaScript hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Operator {
+pub(crate) enum Operator {
     IsEmpty,
     IsNotEmpty,
     Compare(Comparison),
@@ -73,7 +73,7 @@ fn normalize_operator_text(raw: &str) -> String {
 /// `resolveConditionOperator`. Nothing stored (a falsy value, or blank text)
 /// is `==`. Anything else must name a comparison; when it does not, the
 /// error holds the stored value as `String()` writes it.
-fn resolve_operator(raw: Option<&Value>) -> Result<Operator, String> {
+pub(crate) fn resolve_operator(raw: Option<&Value>) -> Result<Operator, String> {
     let Some(raw) = raw.filter(|value| js::is_truthy(value)) else {
         return Ok(Operator::Compare(Comparison::EqualTo));
     };
@@ -91,7 +91,7 @@ fn resolve_operator(raw: Option<&Value>) -> Result<Operator, String> {
 
 /// `ConditionValueType`: how a value is compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueType {
+pub(crate) enum ValueType {
     Text,
     Boolean,
     Number,
@@ -102,7 +102,7 @@ enum ValueType {
 impl ValueType {
     /// `getConditionValueType`: only the exact names count; anything else is
     /// text.
-    fn parse(raw: Option<&Value>) -> Self {
+    pub(crate) fn parse(raw: Option<&Value>) -> Self {
         match raw.and_then(Value::as_str) {
             Some("boolean") => Self::Boolean,
             Some("number") => Self::Number,
@@ -127,7 +127,7 @@ impl ValueType {
 
 /// `getEffectiveConditionTypes`: two different types meet at the more
 /// specific one, unless either is null or undefined.
-fn effective_types(first: ValueType, second: ValueType) -> (ValueType, ValueType) {
+pub(crate) fn effective_types(first: ValueType, second: ValueType) -> (ValueType, ValueType) {
     if first == second || first.is_nullish() || second.is_nullish() {
         return (first, second);
     }
@@ -368,11 +368,11 @@ const SENTENCE_VALUE_MAX_LENGTH: usize = 60;
 
 /// One case as `parseSwitchCases` reads it: each field as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SwitchCase {
-    id: String,
-    comparison: String,
-    value: String,
-    compare_as: String,
+pub(crate) struct SwitchCase {
+    pub(crate) id: String,
+    pub(crate) comparison: String,
+    pub(crate) value: String,
+    pub(crate) compare_as: String,
 }
 
 /// `textOf`: nothing as "", objects and lists as JSON, anything else as
@@ -397,7 +397,7 @@ fn is_case_id(id: &str) -> bool {
 /// JSON; None when the cases are not a list. Items that are not objects are
 /// left out. A case without a usable id (missing, malformed, reserved or
 /// taken by an earlier case) gets the first free `case-N`.
-fn parse_switch_cases(raw: Option<&Value>) -> Option<Vec<SwitchCase>> {
+pub(crate) fn parse_switch_cases(raw: Option<&Value>) -> Option<Vec<SwitchCase>> {
     let parsed;
     let list = match raw {
         None | Some(Value::Null) => return Some(Vec::new()),
@@ -453,7 +453,7 @@ fn parse_switch_cases(raw: Option<&Value>) -> Option<Vec<SwitchCase>> {
 
 /// Cuts text longer than `max` UTF-16 units to `max - 1` characters and an
 /// ellipsis, never splitting a character (`shorten` in `SwitchCases.ts`).
-fn shorten(text: &str, max: usize) -> String {
+pub(crate) fn shorten(text: &str, max: usize) -> String {
     if js::utf16_len(text) <= max {
         return text.to_string();
     }
