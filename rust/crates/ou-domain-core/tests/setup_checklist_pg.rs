@@ -12,13 +12,19 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_admin::server_setup::{
+    setup_findings, with_scrubbed_reasons, ServerSetupSource, MASTER_ADMIN_WITHOUT_2FA,
+    OUTAGE_NOTIFICATIONS_REACH_NOBODY,
+};
+use ou_admin::status_health::InstallationHealthLevel;
 use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::setup_checklist::HealthServerSetup;
 use ou_domain_core::state::BrowserPushKeys;
-use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState};
+use ou_domain_core::{build_router, CommunityEditionFeatures, CoreDomainConfig, CoreDomainState};
 use ou_testkit::or_skip;
 use ou_workers::executors::server_alert_test::LiveServerAlertTests;
 use ou_workers::ExecutorDeps;
@@ -120,14 +126,9 @@ async fn world(pool: PgPool) -> Result<World, AnyError> {
 }
 
 impl World {
-    /// The routes of a server whose settings `config` says, reading whom its
-    /// outage notifications reach as the Outage Notifications card does.
-    fn app(&self, config: CoreDomainConfig) -> Router {
-        let mut state = CoreDomainState::with_in_memory_providers(
-            config,
-            self.resolver.clone(),
-            Arc::new(PgCoreStore::new(self.pool.clone())),
-        );
+    /// Whom the server's outage notifications reach, read as the Outage
+    /// Notifications card reads it.
+    fn server_alert_tests(&self) -> Arc<LiveServerAlertTests> {
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
             PgServiceConfig::default(),
@@ -141,7 +142,17 @@ impl World {
             "HOST",
             "status.example.test",
         )])));
-        state.server_alert_tests = Arc::new(LiveServerAlertTests::new(deps));
+        Arc::new(LiveServerAlertTests::new(deps))
+    }
+
+    /// The routes of a server whose settings `config` says.
+    fn app(&self, config: CoreDomainConfig) -> Router {
+        let mut state = CoreDomainState::with_in_memory_providers(
+            config,
+            self.resolver.clone(),
+            Arc::new(PgCoreStore::new(self.pool.clone())),
+        );
+        state.server_alert_tests = self.server_alert_tests();
         build_router(Arc::new(state))
     }
 
@@ -540,5 +551,67 @@ async fn a_fact_that_cannot_be_read_is_named_and_taken_as_none() -> TestResult {
         .and_then(|checks| checks.iter().find(|check| check["id"] == "ai-provider"))
         .ok_or("no ai-provider row")?;
     assert_eq!(ai["status"], "not-set-up");
+    Ok(())
+}
+
+/// OneUptime Health reads the same checklist (`server-setup`, Node's
+/// `setupFindings`) through `HealthServerSetup`: a required step that is
+/// open is something to fix, in the checklist's words; a recommended one is
+/// worth a look; the master admins a password alone signs in are named; and
+/// outage notifications that reach nobody are said in words of their own.
+#[tokio::test]
+async fn oneuptime_health_says_the_open_steps_of_the_same_checklist() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let source = HealthServerSetup::new(
+        Arc::new(PgCoreStore::new(world.pool.clone())),
+        CoreDomainConfig::default(),
+        Arc::new(CommunityEditionFeatures),
+        world.server_alert_tests(),
+        "",
+    );
+    let answer = with_scrubbed_reasons(source.checklist().await?);
+    let found = setup_findings(&answer, ou_config::setup::InstallKind::DockerCompose);
+    let level_of = |id: &str| {
+        found
+            .iter()
+            .find(|finding| finding.id == id)
+            .map(|finding| finding.level)
+    };
+    // HTTP_PROTOCOL is http and anyone may sign up: required, so to fix.
+    assert_eq!(
+        level_of("setup-https"),
+        Some(InstallationHealthLevel::Fix),
+        "{found:?}"
+    );
+    assert_eq!(
+        level_of("setup-signups"),
+        Some(InstallationHealthLevel::Fix)
+    );
+    // No global probe reports, and nothing backs the server up: worth a look.
+    assert_eq!(
+        level_of("setup-probes"),
+        Some(InstallationHealthLevel::Warn)
+    );
+    assert_eq!(
+        level_of("setup-backups"),
+        Some(InstallationHealthLevel::Warn)
+    );
+    // Ada is a master admin a password alone signs in, and nobody is told when email stops.
+    let named = found
+        .iter()
+        .find(|finding| finding.id == MASTER_ADMIN_WITHOUT_2FA)
+        .ok_or_else(|| format!("no {MASTER_ADMIN_WITHOUT_2FA}: {found:?}"))?;
+    assert_eq!(
+        named.values.get("emails").map(String::as_str),
+        Some("ada@example.test")
+    );
+    assert_eq!(
+        level_of(OUTAGE_NOTIFICATIONS_REACH_NOBODY),
+        Some(InstallationHealthLevel::Warn)
+    );
+    // An optional step that is not set up is a choice, not a fault.
+    assert_eq!(level_of("setup-ai-provider"), None);
+    assert_eq!(level_of("setup-master-admin-two-factor"), None);
     Ok(())
 }

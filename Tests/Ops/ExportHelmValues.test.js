@@ -1019,6 +1019,7 @@ describe("what the export carries", () => {
         POSTGRES_SHM_SIZE: "256m",
         WORKER_CONCURRENCY: "lots",
         DISABLE_SIGNUP: "yes please",
+        WATCHED_TABLE_PRICE_IN_USD: "1.5",
       }),
       TEMPLATE,
     );
@@ -1036,6 +1037,9 @@ describe("what the export carries", () => {
     expect(
       valueAt(result.values, "postgresql.primary.shmVolume.sizeLimit"),
     ).toBe("256Mi");
+    expect(
+      valueAt(result.values, "billing.watchedTables.pricePerTableInUSD"),
+    ).toBe(1.5);
     expect(reasonFor(result, "WORKER_CONCURRENCY")).toBe(
       '"lots" is not a whole number',
     );

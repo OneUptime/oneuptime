@@ -792,7 +792,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     // 13. Security Events (OCSF + UDM + CrowdSec)
     let sec_payload = json!([
         {"class_uid":3002,"category_uid":3,"message":"SSH brute force","severity":"High","src_endpoint":{"ip":"203.0.113.5"}},
-        {"metadata":{"event_type":"USER_LOGIN"},"security_result":{"severity":"CRITICAL"}},
+        {"metadata":{"event_type":"USER_LOGIN"},"security_result":[{"severity":"CRITICAL"}]},
         {"scenario":"crowdsecurity/http-probing","decisions":[{"type":"ban"}]}
     ]);
     let (st, _, _) = send(

@@ -117,10 +117,9 @@ impl FakeMarketplace {
     }
 }
 
-/// An origin nothing listens on.
+/// An origin nothing listens on: port 1, which only root may listen on and nothing here does.
+/// A free port picked and let go could be taken by another test's server meanwhile, which
+/// would then answer.
 pub async fn closed_origin() -> Result<String, Box<dyn std::error::Error>> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
-    Ok(format!("http://{addr}"))
+    Ok("http://127.0.0.1:1".to_string())
 }

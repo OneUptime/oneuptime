@@ -9,6 +9,7 @@ mod crowdsec_scenarios;
 mod crowdstrike_falcon;
 mod google_secops;
 mod google_workspace;
+mod ingest_dialects;
 mod microsoft;
 mod neuvector;
 mod okta;

@@ -16,6 +16,12 @@
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
 #   COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer
 #
+# Valkey: the overlay alone starts none, and `app` keeps its cache, locks and
+# live updates in its own process, as the stock install's does. With any
+# profile in COMPOSE_PROFILES, the overlay starts the bundled `valkey`, and
+# `app` and the tiers keep them there together, unless config.env's
+# VALKEY_HOST names another Valkey (#14660).
+#
 # Tier wiring (set in config.env when enabling a profile; npm start stops
 # while config.env hands work to a tier that would not run, and
 # Scripts/Install/ScaleTiers.js says why):
@@ -125,26 +131,44 @@ services:
       CLICKHOUSE_MARK_CACHE_SIZE: "${CLICKHOUSE_MARK_CACHE_SIZE:-1073741824}"
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: "${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-536870912}"
 
+  # Started with every profile there is: the app below reaches it whenever
+  # config.env's COMPOSE_PROFILES names one, as Compose cannot tell it which
+  # profiles start it, and the tiers keep their state in it with the app's.
+  # Never with the overlay alone, whose app reaches no Valkey (#14660).
+  # Tests/Ops/ComposeScaleValkey.test.js holds the list to the profiles of
+  # every file the overlay goes with.
   valkey:
     profiles:
       - ha
       - worker
       - critical-worker
       - telemetry-writer
+      - pgbouncer
+      - clamav
+      - browser-synthetics
+      - sip-voice-gateway
+      - full-stack
     stop_grace_period: 60s
     environment:
       # Larger queue/cache headroom on high-RAM hosts; read inside the container
       # via sh -c in docker-compose.base.yml so it overrides the 2gb default.
       VALKEY_MAX_MEMORY: "${SCALE_VALKEY_MAX_MEMORY:-4gb}"
 
-  # Multi-container scale profiles default VALKEY_HOST to the bundled
-  # Valkey service so queue workers share state.
+  # The app reaches the Valkey config.env names. With VALKEY_HOST (and
+  # REDIS_HOST) empty, it reaches the bundled valkey while COMPOSE_PROFILES
+  # names a profile, each of which starts it above, so it shares its cache,
+  # locks and live updates with the tiers below, which run only with their
+  # profiles and default to it too. With no profile it reaches none, and
+  # keeps them in its own process: the overlay alone starts no Valkey, and
+  # used to point the app at it all the same, which then waited for it as it
+  # started, and never came up (#14660). Name profiles in COMPOSE_PROFILES,
+  # not with --profile, which the app does not see.
   app:
     environment:
       # The capacity plan reads that this server runs the overlay (#15298).
       ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
-      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
-      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-${COMPOSE_PROFILES:+valkey}}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-${COMPOSE_PROFILES:+valkey}}}
 
   # Dedicated worker tier (opt-in: --profile worker).
   # Runs the same oneuptime/app image with queue consumers enabled, no ingress

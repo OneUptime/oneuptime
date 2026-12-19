@@ -23,10 +23,14 @@ use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
 use super::lane_look::{LookKindDetector, SharedLook};
 use super::latency::TraceLatencyRegressionDetector;
+use super::llm_bad_answers::LlmBadAnswerSpikeDetector;
+use super::llm_costs::LlmCostRegressionDetector;
+use super::llm_tool_loops::LlmToolLoopDetector;
 use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
 use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
 use super::metrics::MetricLook;
+use super::product_funnel::ProductFunnelDropDetector;
 use super::profiles::ProfileHotspotDetector;
 use super::rum_frustration::RumFrustrationSpikeDetector;
 use super::rum_web_vitals::RumWebVitalsRegressionDetector;
@@ -124,8 +128,9 @@ impl ScannedProject {
     }
 
     /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on - its metric and data drift only
-    /// when their daily look is due - then each lane's while that is
+    /// `getDetectorsForProject`): AI Insights' while it is on, in Node's order - the likeliest
+    /// code problems first, so the per-scan cap drops the softest findings - its metric and
+    /// data drift only when their daily look is due; then each lane's while that is
     /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
     /// failing, slow and untraced operations, the three sharing one look at the project's
     /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
@@ -144,8 +149,12 @@ impl ScannedProject {
             detectors.push(Box::new(TraceLatencyRegressionDetector));
             detectors.push(Box::new(ErrorLogSpikeDetector));
             detectors.push(Box::new(DeployRegressionDetector));
+            detectors.push(Box::new(LlmBadAnswerSpikeDetector));
+            detectors.push(Box::new(LlmToolLoopDetector));
+            detectors.push(Box::new(LlmCostRegressionDetector));
             detectors.push(Box::new(RumFrustrationSpikeDetector));
             detectors.push(Box::new(RumWebVitalsRegressionDetector));
+            detectors.push(Box::new(ProductFunnelDropDetector));
             // Two weeks of every series: read once a day, not every scan.
             if is_due(METRIC_DRIFT_LOOK) {
                 detectors.push(Box::new(MetricDriftDetector));
@@ -767,8 +776,12 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift",
                 "ExceptionMissingStackTrace"
@@ -782,8 +795,12 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift"
             ]
@@ -807,8 +824,12 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
                 "RumFrustrationSpike",
-                "RumWebVitalsRegression"
+                "RumWebVitalsRegression",
+                "ProductFunnelDrop"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.
