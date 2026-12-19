@@ -4297,6 +4297,9 @@ pub struct PlatformDomainState {
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
+    /// The way out to the BI tools Read Now reads; `None` for the server's own, over the egress
+    /// guard (`crate::data_observability::bi::server_bi_transport`).
+    pub bi_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
     /// Where a decided playbook step's approval messages are drawn again, in Slack and Microsoft
     /// Teams; `None` where no server composed it, whose copies then stay as they were.
     pub workspace_messaging: Option<Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>>,
@@ -4392,6 +4395,7 @@ impl PlatformDomainState {
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
+            bi_transport: None,
             workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
@@ -4554,6 +4558,16 @@ impl PlatformDomainState {
     /// Runs and tests the project's connections to security products through `connections`.
     pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
         self.security_connections = Some(Arc::new(connections));
+        self
+    }
+
+    /// Reads the BI tools through `transport`: a test's fake tools.
+    #[must_use]
+    pub fn with_bi_transport(
+        mut self,
+        transport: Arc<dyn ou_security_connectors::ConnectorTransport>,
+    ) -> Self {
+        self.bi_transport = Some(transport);
         self
     }
 
