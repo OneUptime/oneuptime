@@ -3965,10 +3965,13 @@ async fn handle_verify_security_key_enrolment(
     let registered = async {
         let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
             .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
-        verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload).await
+        let verified =
+            verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
+                .await?;
+        Ok::<_, AuthError>((payload, verified))
     }
     .await;
-    let (cred_id, cose_bytes, counter, is_passkey) = match registered {
+    let (payload, (cred_id, cose_bytes, counter, is_passkey)) = match registered {
         Ok(registered) => registered,
         Err(error) => {
             record_if_key_refused(&state, &user, &error, data, &meta.origin);
