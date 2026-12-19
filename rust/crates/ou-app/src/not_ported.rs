@@ -139,7 +139,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
             "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
     },
@@ -161,7 +160,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
             "POST /api/data-security/compliance",
-            "POST /api/data-security/issue-groups",
             "POST /api/data-security/resource-compliance",
             "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
@@ -215,13 +213,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/evidence",
-        ],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
@@ -383,7 +374,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
-        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
+        missing: "Said on the case's timeline that OneUptime then checks the attack is turned away; a case's steps are not checked on this server yet.",
     },
 ];
 

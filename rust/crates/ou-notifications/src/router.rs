@@ -39,7 +39,9 @@ use chrono::Utc;
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::PgService;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_http_kit::SsrfPolicy;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
@@ -119,6 +121,7 @@ pub use stores::{
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
+pub use workspace_handlers::CHAT_AI_NOT_AVAILABLE;
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
@@ -1812,7 +1815,8 @@ async fn handle_sms_send(
     if let Some(mut alt) = alt_cfg {
         // A config the body names, or the project's own: the project's account, never paid
         // from its balance.
-        let mut delivery = route_delivery(DeliveryChannel::Sms, &body, DeliveryConfig::Project);
+        let mut delivery = route_delivery(DeliveryChannel::Sms, &body, DeliveryConfig::Project)
+            .via(alt.kind.delivery_provider());
         let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
         let from_number = (!alt.from.is_empty()).then(|| alt.from.clone());
         if let Some(held) =
@@ -1931,6 +1935,7 @@ async fn handle_sms_send(
             &request_id,
         );
     };
+    delivery.set_provider(DeliveryProvider::Twilio);
 
     // On the server's account where it bills, every segment is paid from the project's
     // balance (`shouldChargeForSMS`), at the high-risk price for a high-risk number.
@@ -2321,7 +2326,8 @@ async fn handle_call_make(
         }
         // A config the body names, or the project's own: the project's account, never paid
         // from its balance.
-        let mut delivery = route_delivery(DeliveryChannel::Call, &body, DeliveryConfig::Project);
+        let mut delivery = route_delivery(DeliveryChannel::Call, &body, DeliveryConfig::Project)
+            .via(alt.kind.delivery_provider());
         let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
         let from_number = (!alt.from.is_empty()).then(|| alt.from.clone());
         let call_data = if is_sensitive {
@@ -2464,6 +2470,7 @@ async fn handle_call_make(
             &request_id,
         );
     };
+    delivery.set_provider(DeliveryProvider::Twilio);
 
     let call_data = if is_sensitive {
         json!({ "sensitive": true })
@@ -3613,6 +3620,8 @@ async fn handle_telegram_send(
     {
         return answer;
     }
+    // Past the block, the Notification service's `TelegramService` sends it with the bot.
+    delivery.set_provider(DeliveryProvider::TelegramBotApi);
     let cost_cents = send_checks::costs(&state).telegram_default_cents;
     let should_charge = send_checks::is_billed(&state, false) && cost_cents > 0;
     if let Some(held) = send_checks::held_for_project(
@@ -4224,6 +4233,8 @@ async fn handle_whatsapp_send(
     {
         return answer;
     }
+    // Past the block, the Notification service's `WhatsAppService` sends it through Meta.
+    delivery.set_provider(DeliveryProvider::MetaWhatsApp);
     let logged_text =
         body_wire_str(&body, &["templateText", "template_text", "body"]).unwrap_or_default();
     let not_sent = |why: &str| message_log_of(&body, &to, &logged_text, "Error", why.to_owned());
@@ -4594,7 +4605,8 @@ async fn handle_outgoing_webhook_send(
         Err(resp) => return resp,
     };
     // On its own endpoint, as `WebhookService` counted it.
-    let mut delivery = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Project);
+    let mut delivery = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Project)
+        .via(DeliveryProvider::Webhook);
     let req: OutgoingWebhookRequest = match serde_json::from_value(body.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -4674,8 +4686,10 @@ async fn handle_slack_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    // On the project's own workspace connection.
-    let mut delivery = route_delivery(DeliveryChannel::Slack, &body, DeliveryConfig::Project);
+    // On the project's own workspace connection, into the channel it names.
+    let mut delivery = route_delivery(DeliveryChannel::Slack, &body, DeliveryConfig::Project)
+        .via(DeliveryProvider::Slack)
+        .to_destination(DeliveryDestination::Channel);
     let req: SlackSendRequest = match serde_json::from_value(body.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -4797,12 +4811,14 @@ async fn handle_teams_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    // On the project's own workspace connection.
+    // On the project's own workspace connection, into the conversation it names.
     let mut delivery = route_delivery(
         DeliveryChannel::MicrosoftTeams,
         &body,
         DeliveryConfig::Project,
-    );
+    )
+    .via(DeliveryProvider::MicrosoftTeams)
+    .to_destination(DeliveryDestination::Channel);
     let req: TeamsSendRequest = match serde_json::from_value(body.clone()) {
         Ok(r) => r,
         Err(e) => {
