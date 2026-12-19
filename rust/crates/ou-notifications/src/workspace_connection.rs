@@ -4,14 +4,20 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::{extract_uuid, find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 use crate::workspace_user_groups::teams::TeamsConnection;
 
 /// A project's connection to a workspace: the newest.
 #[derive(Clone, PartialEq)]
 pub struct ProjectAuth {
+    /// The connection's row (`_id`); none for one that was never stored.
+    pub id: Option<Uuid>,
+    /// Whether it was marked as no longer taking posts when it was read (`brokenSince`,
+    /// #12939).
+    pub is_broken: bool,
     /// The workspace's own id of the project's connection (a Slack team or
     /// Enterprise organization, a Microsoft Entra tenant).
     pub workspace_project_id: String,
@@ -27,6 +33,8 @@ pub struct ProjectAuth {
 impl fmt::Debug for ProjectAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProjectAuth")
+            .field("id", &self.id)
+            .field("is_broken", &self.is_broken)
             .field("workspace_project_id", &self.workspace_project_id)
             .field("auth_token_expires_at", &self.auth_token_expires_at)
             .field("misc_data", &self.misc_data)
@@ -93,6 +101,7 @@ pub async fn read_project_auth(
         "workspaceProjectId",
         "miscData",
         "workspaceType",
+        "brokenSince",
     ]
     .into_iter()
     .map(|column| (column.to_string(), Value::Bool(true)))
@@ -119,6 +128,8 @@ pub async fn read_project_auth(
                 .to_string()
         };
         ProjectAuth {
+            id: row.get("_id").and_then(|id| extract_uuid(id).ok()),
+            is_broken: row.get("brokenSince").is_some_and(|since| !since.is_null()),
             workspace_project_id: text("workspaceProjectId"),
             auth_token: text("authToken"),
             auth_token_expires_at: read_date(row.get("authTokenExpiresAt")),
