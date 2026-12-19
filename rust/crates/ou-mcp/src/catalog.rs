@@ -359,8 +359,6 @@ pub struct WaitsOn {
 
 /// Where the Data Security routes and Ask AI's Data Security actions are tracked.
 const DATA_ROUTES_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14516";
-/// Where the Code product's routes, a pull request's production watch among them, are tracked.
-const CODE_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14464";
 /// Where Ask AI's setup actions that are not ported yet are tracked.
 const SETUP_ACTIONS_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/15674";
 
@@ -381,10 +379,6 @@ pub fn waits_on(name: &str) -> WaitsOn {
         | "who_is_told" => waits(
             "the Ask AI setup action it runs has not been ported to this server yet.",
             SETUP_ACTIONS_ISSUE,
-        ),
-        "get_pull_request_production_verdict" | "watch_pull_request_in_production" => waits(
-            "following an outside pull request through its deploy (POST /api/ai-agent-task-pull-request/watch-pull-request and get-production-verdict) has not been ported to this server yet.",
-            CODE_ISSUE,
         ),
         "sre_trace_waterfall" => renamed("it is this server's earlier name for get_trace: call get_trace instead."),
         "sre_metric_anomaly" => renamed("it is this server's earlier name for baseline_anomaly: call baseline_anomaly instead."),
@@ -416,10 +410,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "set_how_to_reach_me",
     "add_monitors_to_status_page",
     "who_is_told",
-    // Closed loop (ClosedLoopTools): an outside pull request's production watch is not ported
-    // (#14464).
-    "get_pull_request_production_verdict",
-    "watch_pull_request_in_production",
     // Data Security (DataSecurityTools): Ask AI's Data Security actions and their route are not
     // ported (#14516).
     "query_data_security_proposals",
@@ -480,6 +470,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "list_code_tasks"
                         | "list_auto_remediation_suggestions"
                         | "get_ai_outcomes"
+                        | "get_pull_request_production_verdict"
                 )
         }
         "closed-loop" => matches!(
@@ -493,6 +484,8 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 | "start_code_task"
                 | "trigger_runbook"
                 | "trigger_workflow"
+                | "get_pull_request_production_verdict"
+                | "watch_pull_request_in_production"
         ),
         "incidents" => {
             table.starts_with("Incident")
