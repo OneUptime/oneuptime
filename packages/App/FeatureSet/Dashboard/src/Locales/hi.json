@@ -70253,7 +70253,7 @@
   "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "यह सर्वर अभी तक Claude Enterprise पढ़ता है; Microsoft 365 Copilot से अभी कोई बातचीत नहीं आती।",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "यह सर्वर अभी तक OpenAI, Anthropic, Azure OpenAI, Google Vertex AI और Amazon Bedrock के खाते पढ़ता है; बाकी खातों से अभी कोई उपयोग या लागत नहीं आती।",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "आपकी कंपनी जिन AI टूल का भुगतान करती है, उनसे आपके लोग क्या पूछते हैं, व्यक्ति के अनुसार बातचीत के रूप में। जब तक आप कुछ और न चुनें, केवल प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन ही उन्हें पढ़ सकते हैं।",
-  "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "अभी यह सर्वर केवल नए और बढ़ते अपवाद तथा त्रुटि लॉग में स्पाइक खोजता है; धीमापन, रिग्रेशन, ड्रिफ़्ट या दूसरी समस्याएँ यह अभी नहीं खोजता।",
+  "So far this server looks only for new and rising exceptions, error log spikes, slowdowns and drift, not yet for regressions or other problems.": "अभी यह सर्वर केवल नए और बढ़ते अपवाद, त्रुटि लॉग में स्पाइक, धीमापन और ड्रिफ़्ट खोजता है; रिग्रेशन या दूसरी समस्याएँ यह अभी नहीं खोजता।",
   "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन",
   "What each account used and what it cost, by day, model, project, key and person.": "हर खाते ने क्या उपयोग किया और कितनी लागत आई, दिन, मॉडल, प्रोजेक्ट, कुंजी और व्यक्ति के अनुसार।"
 }
