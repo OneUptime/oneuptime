@@ -2847,16 +2847,22 @@ pub async fn apply_creator_checks_and_contact(
                 .await?
                 .rows;
             let wanted_lower = project_name.to_ascii_lowercase();
-            let has_dup = existing.iter().any(|row| {
+            let duplicate = existing.iter().find(|row| {
                 row.get("name")
                     .and_then(Value::as_str)
                     .is_some_and(|n| n.trim().to_ascii_lowercase() == wanted_lower)
             });
-            if has_dup {
+            if let Some(duplicate) = duplicate {
+                // The project that has the name, where the caller may read it (`NameTakenBy`).
+                let holder = duplicate.get("_id").and_then(ou_db_pg::relation_id::read);
+                let taken_by = service
+                    .taken_by(project_table, holder.as_deref(), false, props)
+                    .await;
                 return Err(DbError::NameTaken {
                     message: DUPLICATE_PROJECT_NAME_MESSAGE.to_string(),
                     key_columns: vec!["name".to_string()],
                     constraint: None,
+                    taken_by: Some(Box::new(taken_by)),
                 });
             }
         }

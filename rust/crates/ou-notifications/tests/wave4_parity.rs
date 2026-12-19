@@ -506,7 +506,15 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     )
     .await?;
 
-    // Also test direct send via OutgoingEmail increments MailDeliveryMetrics.
+    // Each email is recorded in `notification.send.count` by the mail service that took it.
+    let smtp_sent = [
+        ("notification.channel", "email"),
+        ("notification.provider", "smtp"),
+        ("notification.provider.config", "project"),
+        ("notification.on_call_page", "false"),
+        ("outcome", "success"),
+    ];
+    let recorded_before = ou_runtime::app_metrics::notification::SEND_COUNT.sum_of(&smtp_sent);
     mail.send(
         &OutgoingEmail {
             to_email: "bob@acme.example".to_owned(),
@@ -521,11 +529,10 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     )
     .await?;
     assert_eq!(
-        mail.delivery_metrics()
-            .sent_total
-            .load(std::sync::atomic::Ordering::Relaxed),
-        2
+        ou_runtime::app_metrics::notification::SEND_COUNT.sum_of(&smtp_sent) - recorded_before,
+        1.0
     );
+    assert!(ou_runtime::app_metrics::notification::SEND_DURATION.count_of(&smtp_sent) >= 2);
     {
         let sent_msgs = captured.lock();
         assert_eq!(sent_msgs.len(), 2);

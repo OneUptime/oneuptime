@@ -132,6 +132,21 @@ pub enum MailTransportType {
 }
 
 impl MailTransportType {
+    /// The mail service an email through it goes out with, as `notification.send.count`
+    /// names it (`getMailProvider`).
+    pub fn delivery_provider(self) -> ou_delivery_ledger::DeliveryProvider {
+        use ou_delivery_ledger::DeliveryProvider;
+        match self {
+            Self::Smtp => DeliveryProvider::Smtp,
+            Self::MicrosoftGraph => DeliveryProvider::MicrosoftGraph,
+            Self::AmazonSes => DeliveryProvider::AmazonSes,
+            Self::SendGrid => DeliveryProvider::SendGrid,
+            Self::Mailgun => DeliveryProvider::Mailgun,
+            Self::Postmark => DeliveryProvider::Postmark,
+            Self::Resend => DeliveryProvider::Resend,
+        }
+    }
+
     const ALL: [Self; 7] = [
         Self::Smtp,
         Self::MicrosoftGraph,

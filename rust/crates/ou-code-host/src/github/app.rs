@@ -30,6 +30,7 @@ use serde_json::{json, Map, Value};
 
 pub mod check_runs;
 pub mod code;
+pub mod code_writer;
 pub mod commit_compare;
 pub mod commits;
 pub mod conversation;

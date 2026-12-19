@@ -235,6 +235,10 @@ pub fn router(
         .database
         .keypad_answers()
         .fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&state))));
+    // A deleted call takes back through it what was posted of its transcript.
+    context
+        .database
+        .set_call_transcripts(transcripts_of_calls.clone());
     state.set_call_transcripts(transcripts_of_calls);
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(context.env),

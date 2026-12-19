@@ -21,6 +21,7 @@ use ou_config::EnvSource;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::app_metrics::notification::{SEND_COUNT, SEND_DURATION};
 use ou_workers::user_notifications::{
     record_timeline_send_result_from, ChannelDispatcher, NotificationAbout,
 };
@@ -322,7 +323,32 @@ async fn each_sender_counts_what_it_sends_with_why_it_failed() -> TestResult {
             ("webhook|project|0|sent|".to_string(), 1),
         ]
     );
+    // And in OneUptime's own metrics, by the provider each was handed to, with how long it
+    // took (`notification.send.count`, `.duration`).
+    let sms_failed = sent_as("sms", "twilio", "global", "true", "failure");
+    assert_eq!(SEND_COUNT.sum_of(&sms_failed), 1.0);
+    assert_eq!(SEND_DURATION.count_of(&sms_failed), 1);
+    let webhook_sent = sent_as("webhook", "webhook", "project", "false", "success");
+    assert_eq!(SEND_COUNT.sum_of(&webhook_sent), 1.0);
+    assert_eq!(SEND_DURATION.count_of(&webhook_sent), 1);
     Ok(())
+}
+
+/// The attributes `notification.send.count` records a message of `channel` with.
+fn sent_as<'a>(
+    channel: &'a str,
+    provider: &'a str,
+    config: &'a str,
+    on_call_page: &'a str,
+    outcome: &'a str,
+) -> [(&'static str, &'a str); 5] {
+    [
+        ("notification.channel", channel),
+        ("notification.provider", provider),
+        ("notification.provider.config", config),
+        ("notification.on_call_page", on_call_page),
+        ("outcome", outcome),
+    ]
 }
 
 /// A custom channel's service, on this machine: the path of each post it is sent.
@@ -464,5 +490,19 @@ async fn a_page_to_a_custom_channel_is_sent_only_while_custom_channels_are_activ
         (1, 0, 1),
         "{read:?}"
     );
+    // In OneUptime's own metrics: the page not sent was handed to nothing and took no time, and
+    // the one sent was handed to the custom channel and timed.
+    let not_sent = sent_as("custom_channel", "none", "global", "true", "not_sent");
+    assert_eq!(SEND_COUNT.sum_of(&not_sent), 1.0);
+    assert_eq!(SEND_DURATION.count_of(&not_sent), 0);
+    let sent = sent_as(
+        "custom_channel",
+        "custom_channel",
+        "global",
+        "true",
+        "success",
+    );
+    assert_eq!(SEND_COUNT.sum_of(&sent), 1.0);
+    assert_eq!(SEND_DURATION.count_of(&sent), 1);
     Ok(())
 }

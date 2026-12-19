@@ -21,8 +21,10 @@
 //! noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's high-cardinality
 //! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
 //! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
-//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`).
-//! What Node did with a new finding after filing it does not run here: its fix pull request, the
+//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`). A
+//! finding's fix pull request opens on its own as the product's AI rules or AI Insights' fix switch
+//! say ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]); what
+//! Node did besides with a new finding after filing it does not: a deploy regression's revert, the
 //! priority ranking before the cap, the correlation of findings into one episode and the detector
 //! tuning learnt from verdicts.
 
