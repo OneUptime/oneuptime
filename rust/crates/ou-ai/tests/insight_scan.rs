@@ -2416,10 +2416,10 @@ async fn seed_rum_application(
     Ok(id)
 }
 
-/// One write of a session's header, as the session replay ingest writes it.
+/// One write of the header of a session of a project's RUM application, as the session replay
+/// ingest writes it.
 fn rum_session_row(
-    project_id: Uuid,
-    application_id: Uuid,
+    (project_id, application_id): (Uuid, Uuid),
     session_id: &str,
     start: DateTime<Utc>,
     version: u64,
@@ -2467,8 +2467,7 @@ async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -
         for index in 0..64_i64 {
             let session = format!("{application_id}-before-{index}");
             sessions.push(rum_session_row(
-                project_id,
-                application_id,
+                (project_id, application_id),
                 &session,
                 now - Duration::hours(2) - Duration::minutes(index * 20),
                 2,
@@ -2485,8 +2484,7 @@ async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -
             let rage_clicks = if index % 2 == 0 { 2 } else { 0 };
             for (version, clicks) in [(1, 0), (2, rage_clicks)] {
                 sessions.push(rum_session_row(
-                    project_id,
-                    application_id,
+                    (project_id, application_id),
                     &session,
                     start,
                     version,
