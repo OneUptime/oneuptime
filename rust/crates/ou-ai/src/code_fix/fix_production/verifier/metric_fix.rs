@@ -6,8 +6,8 @@
 //! The insight is read once, on the fix's first check, and measured before the merge - over the
 //! day before it for a cardinality fix, so its distinct counts compare with an equal day after
 //! the deploy, else over the week - and kept (`productionBaseline.metricHealth`). Then the
-//! deploy that ships it is found like any fix's, and once it has run a day - about hourly after
-//! - the deployed fix's metrics are measured the same way, in the deploy's version when the
+//! deploy that ships it is found like any fix's, and once it has run a day (about hourly after)
+//! the deployed fix's metrics are measured the same way, in the deploy's version when the
 //! service reports it, for [`decide_metric_verdict`] to decide. A verified fix resolves its
 //! insight; a regressed one reopens it.
 

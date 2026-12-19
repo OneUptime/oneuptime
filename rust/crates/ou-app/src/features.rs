@@ -3514,10 +3514,92 @@ pub(crate) fn runbook_step_executor_on(
 
 /// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
 /// and the queued AI investigations call the provider through it, as the API's do.
+/// What the AI of the background jobs is made of: its store, usage, billing, notifier and
+/// model (`build_ai_core`, from the composition the jobs have).
+pub(crate) struct AiParts {
+    pub(crate) store: Arc<ou_ai::store::pg::PgAiStore>,
+    pub(crate) usage: ou_ai::usage::AiUsage,
+    pub(crate) billing: ou_ai::billing::AiBilling,
+    notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
+    dashboard_url: String,
+}
+
 pub(crate) fn build_ai_service_for_composition(
     composition: &Composition,
     signing_key: &TokenSigningKey,
 ) -> Arc<ou_ai::AiService> {
+    let parts = ai_parts_for_composition(composition, signing_key);
+    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
+    Arc::new(
+        ou_ai::AiService::new(
+            parts.store.clone(),
+            parts.store.clone(),
+            parts.store,
+            parts.usage,
+            parts.billing,
+            llm,
+        )
+        .with_notifier(parts.notifier)
+        .with_dashboard_url(Some(parts.dashboard_url)),
+    )
+}
+
+/// Code's tasks for the background jobs (`CodeTaskRuns` as the Workers start them): the state
+/// Code's own routes run on, built from the composition the jobs have - for the second round
+/// the production checks start on their own for a regressed fix (#14464). It starts tasks as
+/// OneUptime, so its resolver is never asked who is calling.
+pub(crate) fn code_tasks_for_jobs(
+    composition: &Composition,
+    resolver: Arc<dyn AuthResolver>,
+    signing_key: &TokenSigningKey,
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
+    let parts = ai_parts_for_composition(composition, signing_key);
+    let mut warnings = Vec::new();
+    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+        composition.database.service(),
+        &composition.env,
+        &mut warnings,
+    );
+    let block_private = code_hosts_block_private_addresses(&composition.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let keeps_tokens_off_global_runners = crate::billing_enabled(&composition.env)
+        || composition
+            .env
+            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
+        resolver,
+        composition.database.service(),
+        composition.datastores.postgres.clone(),
+        parts.store.clone(),
+        parts.store.clone(),
+        parts.usage.clone(),
+        parts.billing.clone(),
+    )
+    .with_server_products(server_products)
+    .with_try_again_counters(composition.datastores.atomic_cache())
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        composition.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(keeps_tokens_off_global_runners)
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        composition.database.service(),
+        block_private,
+    ))
+    .with_live(ou_ai::code_fix::live::CodeTaskLive::new(
+        composition.datastores.postgres.clone(),
+        composition.database.emitters().realtime,
+    ))
+    .with_clickhouse(composition.datastores.clickhouse.clone());
+    if let Some(github_app) = github_app(&composition.env) {
+        code_state = code_state.with_github_app(Arc::new(github_app));
+    }
+    Arc::new(code_state)
+}
+
+fn ai_parts_for_composition(composition: &Composition, signing_key: &TokenSigningKey) -> AiParts {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -3563,12 +3645,13 @@ pub(crate) fn build_ai_service_for_composition(
         .with_notifier(Arc::clone(&notifier))
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(composition.datastores.atomic_cache());
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    Arc::new(
-        ou_ai::AiService::new(store.clone(), store.clone(), store, usage, billing, llm)
-            .with_notifier(notifier)
-            .with_dashboard_url(Some(dashboard_url)),
-    )
+    AiParts {
+        store,
+        usage,
+        billing,
+        notifier,
+        dashboard_url,
+    }
 }
 
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
