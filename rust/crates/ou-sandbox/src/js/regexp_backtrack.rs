@@ -852,7 +852,6 @@ impl<'a> Parser<'a> {
 }
 
 struct Matcher<'a> {
-    re: &'a BacktrackRegex,
     text: &'a str,
     chars: Vec<(usize, char)>,
     steps: usize,
@@ -862,9 +861,8 @@ struct Matcher<'a> {
 }
 
 impl<'a> Matcher<'a> {
-    fn new(re: &'a BacktrackRegex, text: &'a str) -> Self {
+    fn new(re: &BacktrackRegex, text: &'a str) -> Self {
         Self {
-            re,
             text,
             chars: text.char_indices().collect(),
             steps: 0,
