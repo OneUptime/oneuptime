@@ -18,7 +18,7 @@ use crate::state::{
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
+    SubscriberMessageTemplate, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
     UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
@@ -1744,6 +1744,26 @@ impl PlatformStore for TwinStore {
             None => {
                 self.memory
                     .get_status_page_subscriber_policy(status_page_id)
+                    .await
+            }
+        }
+    }
+
+    async fn get_subscriber_message_template(
+        &self,
+        status_page_id: &str,
+        event_type: &str,
+        method: &str,
+    ) -> StoreResult<Option<SubscriberMessageTemplate>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .get_subscriber_message_template(status_page_id, event_type, method)
+                    .await
+            }
+            None => {
+                self.memory
+                    .get_subscriber_message_template(status_page_id, event_type, method)
                     .await
             }
         }

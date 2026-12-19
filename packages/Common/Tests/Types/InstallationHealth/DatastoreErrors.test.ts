@@ -89,8 +89,9 @@ const FULL_POOL: InstallationHealthPostgresPool = {
   max: 50,
   total: 50,
   idle: 0,
-  waitingAtStart: 3,
-  waiting: 4,
+  isFullAtStart: true,
+  isFullAtEnd: true,
+  waitedInMs: 1400,
 };
 
 describe("why a datastore did not answer (#12767)", () => {
@@ -436,7 +437,7 @@ describe("why a datastore did not answer (#12767)", () => {
 });
 
 describe("OneUptime's pool, full as the check began and as it ended (#12767)", () => {
-  test("is worth a look while PostgreSQL answers, with how many queries waited", () => {
+  test("is worth a look while PostgreSQL answers, with how long a new query waited", () => {
     const finding: InstallationHealthFinding | undefined = findingOf(
       InstallationHealthFindingId.PostgresPoolExhausted,
       {
@@ -448,22 +449,22 @@ describe("OneUptime's pool, full as the check began and as it ended (#12767)", (
     expect(finding?.level).toBe(InstallationHealthLevel.Warn);
     expect(finding?.title).toBe("PostgreSQL connection pool");
     expect(finding?.sentence).toBe(
-      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all 50 connections this process may open were in use, and 4 queries waited for one.",
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all 50 connections this process may open were in use, and a new query waited up to 2 seconds for one.",
     );
     expect(finding?.fixSentence).toContain(
       "deployment.databaseMaxOpenConnections",
     );
   });
 
-  test("says nothing of a burst - one wait, at the start or at the end - or while PostgreSQL does not answer", () => {
+  test("says nothing of a burst - full at the start or at the end alone - or while PostgreSQL does not answer", () => {
     expect(
       findingOf(InstallationHealthFindingId.PostgresPoolExhausted, {
-        postgresPool: { ...FULL_POOL, waitingAtStart: 0 },
+        postgresPool: { ...FULL_POOL, isFullAtStart: false },
       }),
     ).toBeUndefined();
     expect(
       findingOf(InstallationHealthFindingId.PostgresPoolExhausted, {
-        postgresPool: { ...FULL_POOL, waiting: 0 },
+        postgresPool: { ...FULL_POOL, isFullAtEnd: false },
       }),
     ).toBeUndefined();
     expect(
@@ -474,11 +475,11 @@ describe("OneUptime's pool, full as the check began and as it ended (#12767)", (
     ).toBeUndefined();
   });
 
-  test("one query waiting is said as one", () => {
+  test("a wait shorter than a second is said as up to 1 second", () => {
     expect(
       findingOf(InstallationHealthFindingId.PostgresPoolExhausted, {
-        postgresPool: { ...FULL_POOL, waiting: 1 },
+        postgresPool: { ...FULL_POOL, waitedInMs: 40 },
       })?.sentence,
-    ).toContain("and 1 query waited for one.");
+    ).toContain("and a new query waited up to 1 second for one.");
   });
 });
