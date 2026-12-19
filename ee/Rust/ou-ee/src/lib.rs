@@ -63,6 +63,7 @@ mod scim_routes;
 pub mod self_hosted_billing;
 pub mod server;
 pub mod session_length;
+pub mod session_length_change;
 mod stripe_api;
 mod stripe_calls;
 pub mod team_compliance;

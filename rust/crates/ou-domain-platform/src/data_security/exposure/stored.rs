@@ -95,6 +95,17 @@ impl DraftPart {
             Self::InternalSummary => "Internal Summary",
         }
     }
+
+    /// `EXPOSURE_DRAFT_PART_ASKS`: what OneUptime AI is asked to write in it.
+    pub const fn ask(self) -> &'static str {
+        match self {
+            Self::Explanation => "two to four short sentences for the person working the case: what happened, what it means for the people the data is about, and what to do first - name the obligation that is due first, with its deadline as the facts give it",
+            Self::OwnerNotice => "a notice to the organization the data is held for, the data's owner, from the organization that holds it: what happened and when it was found, when the exposure started and ended, which kinds of the owner's data and about how many records the facts give, whether reads were logged, the secrets to rotate, and what was done - then each notice owed to the data's owner that may apply, with its law, its deadline exactly as the fact words it, and what the fact says the notice must carry; the owner's own notices, to regulators and to the people, are the owner's to send, so never say they were sent - with a placeholder in square brackets for what only the team knows, such as [name of your contact at the data's owner]",
+            Self::RegulatorNotice => "a notice to the regulator of the obligation that is due first (or, when none is, the first that may apply): the nature of the breach, the categories and approximate numbers of people and records the facts give, when it started and ended, its likely consequences, and the measures taken - with a placeholder in square brackets for each thing only the team knows, such as [contact details of your data protection officer]",
+            Self::PeopleNotice => "a notice to the people the data is about, in plain words: what happened and when, which kinds of their data, what was done, what they can do to protect themselves (rotate passwords, watch for phishing), and who to contact - a placeholder in square brackets for what only the team knows",
+            Self::InternalSummary => "an internal summary for the case's closing note and leadership: what was exposed, for how long and to whom, whether reads were logged, whose data it was, the secrets to rotate, each obligation that may apply with its deadline, and what is still open",
+        }
+    }
 }
 
 /// Who started the assessment (`ExposureAssessmentStarter`).

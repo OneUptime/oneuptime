@@ -8,9 +8,13 @@
 //! amphorae and load balancers on a host, what it reaches beyond the cloud) is for an incident's
 //! description, which is #15543's.
 
+/// What the rules on the projects and domains a record reaches add to it, for the crates that
+/// open records on a cloud's parts.
+pub use ou_model_hooks::openstack_scoped_rules;
+use ou_model_hooks::openstack_scoped_rules::ReachedProject;
 use ou_openstack::alert_context::{is_check_monitor, part_of_series, project_of_series};
 use ou_openstack::blast_radius::{
-    build_blast_radius, merge_blast_radii, BlastRadius, Count, CountByProject,
+    build_blast_radius, describe_holdings, merge_blast_radii, BlastRadius, Count, CountByProject,
 };
 use ou_openstack::health_rules::short_host_name;
 use ou_openstack::js::parse_int;
@@ -491,8 +495,50 @@ pub struct AlertContext {
     pub radius: Option<BlastRadius>,
     /// A project the series itself names, or the part's own.
     pub project_id: Option<String>,
+    /// That project's domain, when the inventory holds the project and says.
+    pub domain_id: Option<String>,
     /// The part, when the series names one with a row.
     pub part: Option<FoundPart>,
+}
+
+impl AlertContext {
+    /// `getOpenStackProjectsReached`: every project an alert or incident reaches - the one its
+    /// series names, and each its part holds something of, with its name and what it holds on
+    /// the part - past what a description lists.
+    pub fn projects_reached(&self) -> Vec<ReachedProject> {
+        let mut reached: Vec<ReachedProject> = Vec::new();
+        if let Some(project_id) = &self.project_id {
+            reached.push(ReachedProject::new(
+                project_id.clone(),
+                self.domain_id.clone(),
+            ));
+        }
+        let projects = self
+            .radius
+            .as_ref()
+            .map(BlastRadius::every_named_project)
+            .unwrap_or_default();
+        for project in projects {
+            let holdings = describe_holdings(&project.holdings);
+            let at = reached
+                .iter()
+                .position(|known| known.project_id == project.project_id);
+            let domain_id = at
+                .and_then(|at| reached[at].domain_id.clone())
+                .or_else(|| project.domain_id.clone());
+            let one = ReachedProject {
+                project_id: project.project_id.clone(),
+                domain_id,
+                name: project.name.clone().filter(|name| !name.is_empty()),
+                holdings: Some(holdings).filter(|holdings| !holdings.is_empty()),
+            };
+            match at {
+                Some(at) => reached[at] = one,
+                None => reached.push(one),
+            }
+        }
+        reached
+    }
 }
 
 /// `OpenStackAlertContext.read`, up to the radius: the part a series is about (the first of its
@@ -551,7 +597,37 @@ pub async fn alert_context(
         });
         break;
     }
+    if let Some(open_stack_project) = context.project_id.as_deref() {
+        context.domain_id =
+            domain_of_project(pool, project_id, cloud_id, open_stack_project).await?;
+    }
     Ok(context)
+}
+
+/// The domain a project of the cloud is in, as the inventory's row of it says (`facts.domainId`).
+async fn domain_of_project(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    open_stack_project: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let facts: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "facts" FROM "OpenStackResource"
+           WHERE "projectId" = $1 AND "openStackCloudId" = $2
+             AND "kind" = 'Project' AND "externalId" = $3 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(open_stack_project)
+    .fetch_optional(pool)
+    .await?;
+    Ok(facts
+        .flatten()
+        .as_ref()
+        .and_then(|facts| facts.get("domainId"))
+        .and_then(Value::as_str)
+        .map(str::to_string))
 }
 
 /// `OpenStackMaintenanceParts.readHostsOfZone`: the hosts the inventory has in a zone now.
