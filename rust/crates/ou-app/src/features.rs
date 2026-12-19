@@ -2482,7 +2482,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
 
 /// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
 /// this deployment's key, under its timeouts and its rules for outgoing requests.
-pub(crate) fn external_mcp_access(
+pub fn external_mcp_access(
     env: &EnvSource,
     datastores: &Datastores,
     database: &AppDatabase,

@@ -40,7 +40,7 @@ flowchart TB
 
 ## 네이티브 SMPP v3.4
 
-OneUptime의 순수 Node SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터프라이즈 SMSC, 프라이빗 LTE/5G 코어 또는 통신사 MPLS 바인드에 직접 연결하세요.
+OneUptime의 SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터프라이즈 SMSC, 프라이빗 LTE/5G 코어 또는 통신사 MPLS 바인드에 직접 연결하세요.
 
 - 사용자 지정 내부 CA PEM 검증을 포함한 TCP(기본 포트 `2775`) 및 TLS(기본 포트 `2776`)를 지원합니다.
 - GSM-7 및 UCS-2 유니코드 인코딩을 자동으로 협상하고 긴 경고 메시지를 멀티파트 UDH 연결 세그먼트로 분할합니다.
@@ -57,7 +57,7 @@ OneUptime의 순수 Node SMPP v3.4 트랜시버 클라이언트를 사용해 내
 
 ## 오프라인 SIP Voice Gateway
 
-독립형 **SIP Voice Gateway**(`packages/SipVoiceGateway`)는 클라우드 TTS나 CPaaS 호출 없이 모든 온프레미스 SIP PBX(Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio)를 완전한 대화형 OneUptime 음성 공급자로 바꿔 줍니다.
+독립형 **SIP Voice Gateway**(`rust/crates/ou-sip-gateway`)는 클라우드 TTS나 CPaaS 호출 없이 모든 온프레미스 SIP PBX(Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio)를 완전한 대화형 OneUptime 음성 공급자로 바꿔 줍니다.
 
 - **신호:** RFC 2617 MD5 및 RFC 7616 SHA-256 다이제스트 인증을 지원하는 UDP, TCP 또는 TLS 기반 RFC 3261 SIP.
 - **미디어:** RFC 3550 8 kHz G.711 PCMU(`PT 0`) 및 PCMA(`PT 8`) RTP 스트리밍.
