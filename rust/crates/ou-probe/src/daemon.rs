@@ -37,6 +37,7 @@ use crate::network_device::{
     NetworkDeviceBatcherConfig, NetworkDevicePollReport, NetworkDeviceResponseBatcher,
     DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
+use crate::packet_capture::describe_packet_capture_settings;
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::receivers::flow_address_namer::FlowAddressNamer;
 use crate::receivers::netflow::{bind_flow_port, NetFlowReceiver};
@@ -81,6 +82,7 @@ struct DaemonWakeups {
     network_devices: Arc<Notify>,
     fast_aux: Arc<Notify>,
     slow_aux: Arc<Notify>,
+    packet_captures: Arc<Notify>,
     /// The timer of each feature woken when its work comes due (`arm_due_wakes`).
     due_wakes: Arc<parking_lot::Mutex<BTreeMap<ProbePendingWorkFeature, JoinHandle<()>>>>,
 }
@@ -114,8 +116,8 @@ impl DaemonWakeups {
                 ProbePendingWorkFeature::MonitorTests => self.monitor_tests.notify_one(),
                 ProbePendingWorkFeature::NetworkDevices
                 | ProbePendingWorkFeature::DiscoveryScans => self.network_devices.notify_one(),
+                ProbePendingWorkFeature::PacketCaptures => self.packet_captures.notify_one(),
                 ProbePendingWorkFeature::NetworkDeviceDiagnostics
-                | ProbePendingWorkFeature::PacketCaptures
                 | ProbePendingWorkFeature::HostCollection
                 | ProbePendingWorkFeature::VMware
                 | ProbePendingWorkFeature::XcpNg
@@ -1263,12 +1265,6 @@ impl ProbeDaemon {
             Box::pin(self.poll_and_execute_network_device_diagnostics_once()),
         )
         .await;
-        let _ = cron_runs::counted_carrying_on(
-            self.config.packet_capture_enabled,
-            cron_runs::PACKET_CAPTURES,
-            self.agentless.poll_packet_captures_once(now_ms),
-        )
-        .await;
         let collects = self.agentless.is_agentless_allowed();
         let _ = cron_runs::counted_carrying_on(
             collects,
@@ -1386,15 +1382,6 @@ impl ProbeDaemon {
     async fn run_slow_auxiliary_tick(&self) {
         let now_ms = now_epoch_ms();
         let _ = self.executor.sync_browser_runner_concurrency().await;
-        if let Err(err) = cron_runs::counted_carrying_on(
-            true,
-            cron_runs::REPORT_PACKET_CAPTURE_CAPABILITY,
-            self.agentless.report_packet_capture_capability_once(),
-        )
-        .await
-        {
-            tracing::debug!(error = %err, "packet capture capability report failed");
-        }
         let collects = self.agentless.is_agentless_allowed();
         let env = |k: &str| std::env::var(k).ok();
         if let Err(err) = cron_runs::counted_carrying_on(
@@ -1441,6 +1428,15 @@ impl ProbeDaemon {
             tracing::warn!("{}: {}", warning.key, warning.message);
         }
         if let Some(warning) = self.config.inverted_monitor_batching_warning() {
+            tracing::warn!("{warning}");
+        }
+        // Whether this probe may capture packets is its operator's call, so say which it is at
+        // every start, with any setting it could not use (`Index.ts`).
+        tracing::info!(
+            "{}",
+            describe_packet_capture_settings(&self.config.packet_capture)
+        );
+        for warning in &self.config.packet_capture.warnings {
             tracing::warn!("{warning}");
         }
 
@@ -1891,6 +1887,65 @@ impl ProbeDaemon {
                             () = wake.notified() => {}
                         }
                         daemon.run_slow_auxiliary_tick().await;
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        // 7. Packet captures, on a schedule of their own as Node's `Probe:PacketCaptures` was:
+        // every ten seconds while captures are on, at once at start, and when the pending-work
+        // hints say one was asked for. Never behind other work: the list request names the
+        // captures this probe runs, which is what keeps them alive on the server.
+        if self.config.packet_capture.is_enabled {
+            let daemon = self.clone();
+            let wake = Arc::clone(&wakeups.packet_captures);
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut tick = tokio::time::interval(daemon.auxiliary_fast_interval);
+                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = tick.tick() => {}
+                            () = wake.notified() => {}
+                        }
+                        let _ = cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::PACKET_CAPTURES,
+                            daemon.agentless.poll_packet_captures_once(now_epoch_ms()),
+                        )
+                        .await;
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        // 8. What this probe can capture on, at start and every five minutes, whether or not
+        // captures are on (`Probe:ReportPacketCaptureCapability`): interfaces come and go, and
+        // a probe with captures off says so, so the dashboard says "off", not "not reported".
+        {
+            let daemon = self.clone();
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut tick = tokio::time::interval(daemon.auxiliary_slow_interval);
+                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = tick.tick() => {}
+                        }
+                        let _ = cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::REPORT_PACKET_CAPTURE_CAPABILITY,
+                            daemon.agentless.report_packet_capture_capability_once(),
+                        )
+                        .await;
                     }
                 }
                 .with_current_subscriber(),
@@ -2727,6 +2782,92 @@ mod tests {
         shutdown.trigger(&gate);
         let stopped = joined(run).await??;
         assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
+        Ok(())
+    }
+
+    /// What the stand-in for OneUptime heard about packet captures.
+    #[derive(Clone, Default)]
+    struct CaptureRoutes {
+        capabilities: Arc<Mutex<Vec<Value>>>,
+        lists: Arc<AtomicUsize>,
+    }
+
+    async fn heard_capability(
+        State(routes): State<CaptureRoutes>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        routes
+            .capabilities
+            .lock()
+            .push(body["packetCaptureCapability"].clone());
+        Json(json!({ "isPacketCaptureAvailable": false }))
+    }
+
+    async fn heard_capture_list(State(routes): State<CaptureRoutes>) -> Json<Value> {
+        routes.lists.fetch_add(1, Ordering::SeqCst);
+        Json(json!({ "packetCaptures": [], "stopPacketCaptureIds": [] }))
+    }
+
+    /// Node's probe ran both packet capture jobs on start (`runOnStartup`): what it can capture
+    /// on is reported at once, captures on or off, and with captures on the first request for
+    /// work comes at once too - not ten seconds, or five minutes, later.
+    #[tokio::test]
+    async fn packet_capture_is_reported_and_asked_for_as_the_probe_starts() -> TestResult {
+        for enabled in [true, false] {
+            let routes = CaptureRoutes::default();
+            let app = Router::new()
+                .route("/probe-ingest/alive", post(|| async { Json(json!({})) }))
+                .route(
+                    "/probe-ingest/probe/packet-capture/capability",
+                    post(heard_capability),
+                )
+                .route(
+                    "/probe-ingest/probe/packet-capture/list",
+                    post(heard_capture_list),
+                )
+                .with_state(routes.clone());
+            let base = format!("http://{}", serve(app).await?);
+            let cfg = daemon_config(
+                &base,
+                &[(
+                    "PROBE_PACKET_CAPTURE_ENABLED",
+                    if enabled { "true" } else { "false" },
+                )],
+            )?;
+            let exec = executor_asking(&cfg, Vec::new());
+            let daemon = ProbeDaemon::new(cfg)?
+                .with_executor(exec)
+                .with_passive_receivers(false);
+            let (runtime, shutdown) = runtime_and_shutdown();
+            let gate = runtime.gate().clone();
+            let started = Instant::now();
+            let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+
+            wait_until(&|| {
+                !routes.capabilities.lock().is_empty()
+                    && (!enabled || routes.lists.load(Ordering::SeqCst) > 0)
+            })
+            .await?;
+            assert!(
+                started.elapsed() < Duration::from_secs(8),
+                "took {:?}",
+                started.elapsed()
+            );
+            let reported = routes.capabilities.lock().first().cloned();
+            assert_eq!(
+                reported.map(|capability| capability["isEnabled"].clone()),
+                Some(json!(enabled))
+            );
+            if !enabled {
+                // With captures off, nothing is asked for.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(routes.lists.load(Ordering::SeqCst), 0);
+            }
+
+            shutdown.trigger(&gate);
+            let stopped = joined(run).await??;
+            assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
+        }
         Ok(())
     }
 
