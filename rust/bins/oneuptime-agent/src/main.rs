@@ -15,13 +15,14 @@ use ou_agent::config::{
 use ou_agent::framework::{build_http_client_with_proxy, CollectorContext, CollectorRegistry};
 use ou_agent::health::{start_health_server, HealthState};
 use ou_agent::openstack_ai::{
-    evaluate_openstack_auto_execution, execute_openstack_guarded_command, format_resource_output,
-    get_openstack_dry_run_command, read_openstack_change_reach, OPENSTACK_COMMAND_ROUTES,
+    execute_openstack_guarded_command, format_resource_output, get_openstack_dry_run_command,
+    read_openstack_change_reach, OPENSTACK_COMMAND_ROUTES,
 };
 use ou_agent::otlp::{OtlpExporter, OtlpExporterConfig};
 use ou_agent::redact::mask_secret;
 use ou_agent::resource_ai::{
-    evaluate_resource_argv, AiResourceType, PrepareGuard, ResourceAiConfig, ResourceCommandJob,
+    evaluate_for_auto_execution, evaluate_resource_argv, AiResourceType, PrepareGuard,
+    ResourceAiConfig, ResourceCommandJob,
 };
 use ou_config::EnvSource;
 use serde_json::json;
@@ -1335,12 +1336,20 @@ async fn handle_resource_ai_command(
             .map_err(|e| e.to_string())
         }
         ResourceAiAction::AutoExec(auto_args) => {
-            let eval = evaluate_openstack_auto_execution(
+            // Node's ladder (`evaluateForAutoExecution`), the one the agent judges a job by.
+            let eval = evaluate_for_auto_execution(
+                AiResourceType::OpenStackCloud,
                 &auto_args.command,
                 &auto_args.allowlist,
                 auto_args.bypass_approval,
             );
-            serde_json::to_string(&eval).map_err(|e| e.to_string())
+            serde_json::to_string(&json!({
+                "verdict": eval.verdict,
+                "requiresHuman": eval.requires_human,
+                "tier": eval.tier.as_str(),
+                "reason": eval.reason,
+            }))
+            .map_err(|e| e.to_string())
         }
         ResourceAiAction::DryRunCommand(dry_args) => {
             let dry = get_openstack_dry_run_command(&dry_args.command);

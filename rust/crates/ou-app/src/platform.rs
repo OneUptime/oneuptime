@@ -129,6 +129,10 @@ where
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
     .with_trial_gate(context.database.trial_gate())
+    .with_watched_table_billing(crate::data_observability_desk::watched_table_billing(
+        env,
+        context.database,
+    ))
     .with_rule_runs(Arc::new(RecordRuleRuns::new(
         context.datastores.postgres.clone(),
         context.database.service(),
@@ -147,11 +151,12 @@ where
     .with_security_connections(SecurityConnections::new(stores))
     // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
     .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
-    // OneUptime AI converts an imported dashboard's query through the project's model.
+    // OneUptime AI converts an imported dashboard's query, and writes a check from a sentence,
+    // through the project's model.
     let state = match project_llm {
-        Some(llm) => {
-            state.with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm)))
-        }
+        Some(llm) => state
+            .with_project_llm(Arc::clone(&llm))
+            .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm))),
         None => state,
     };
     let wiring = state.wiring();
