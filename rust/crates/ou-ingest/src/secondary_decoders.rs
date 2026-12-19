@@ -1230,7 +1230,9 @@ pub async fn kubernetes_cost_retention(
         Uuid::parse_str(project_id),
         Uuid::parse_str(cluster_id),
     ) {
-        let read: Result<Option<(Option<i32>, Option<Value>)>, sqlx::Error> = sqlx::query_as(
+        // The cluster's own retention: its days and its telemetry retention config.
+        type ClusterRetentionRow = (Option<i32>, Option<Value>);
+        let read: Result<Option<ClusterRetentionRow>, sqlx::Error> = sqlx::query_as(
             r#"SELECT "retainTelemetryDataForDays", "telemetryRetentionConfig"
                FROM "KubernetesCluster"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
