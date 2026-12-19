@@ -324,19 +324,107 @@ pub fn fill_saml_provider_defaults(row: &mut PgRow) {
     fill_sso_provider_description(row);
 }
 
-/// Fills missing `discoveryURL`, `scopes`, `emailClaimName`, `nameClaimName`, and `description`
-/// on an OIDC provider create row.
+/// JavaScript's line terminators, which a regular expression's `.` does not match.
+fn is_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// An issuer pasted as its discovery document's address, as its issuer and that address, any
+/// query kept and a fragment dropped (`splitOidcDiscoveryUrl`:
+/// `^(.+?)\/\.well-known\/openid-configuration\/?(\?[^#]*)?(#.*)?$`, in any case, of the trimmed
+/// text). `None` for anything else, and for an issuer that would be nothing but slashes.
+pub fn split_oidc_discovery_url(value: &str) -> Option<(String, String)> {
+    let text = crate::account_links::js_trim(value);
+    let lower = text.to_ascii_lowercase();
+    // `.+?` takes at least the first character.
+    let mut from = text.chars().next().map_or(1, char::len_utf8);
+    while let Some(found) = lower
+        .get(from..)
+        .and_then(|rest| rest.find(OIDC_WELL_KNOWN_SUFFIX))
+    {
+        let at = from + found;
+        from = at + 1;
+        let issuer = &text[..at];
+        if issuer.chars().any(is_line_terminator) {
+            return None;
+        }
+        let rest = &text[at + OIDC_WELL_KNOWN_SUFFIX.len()..];
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        let (query, fragment) = match rest.find('#') {
+            Some(hash) => rest.split_at(hash),
+            None => (rest, ""),
+        };
+        let query_ok = query.is_empty() || query.starts_with('?');
+        if !query_ok || fragment.chars().any(is_line_terminator) {
+            continue;
+        }
+        let base = issuer.trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        return Some((
+            issuer.to_string(),
+            format!("{base}{OIDC_WELL_KNOWN_SUFFIX}{query}"),
+        ));
+    }
+    None
+}
+
+/// The address of an issuer's discovery document (`getOidcDiscoveryUrl`).
+pub fn oidc_discovery_url(issuer: &str) -> String {
+    if let Some((_, discovery)) = split_oidc_discovery_url(issuer) {
+        return discovery;
+    }
+    let trimmed = crate::account_links::js_trim(issuer);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!("{}{OIDC_WELL_KNOWN_SUFFIX}", trimmed.trim_end_matches('/'))
+}
+
+/// Whether an issuer is written as an http(s) URL (`isOidcIssuerUrl`: `^https?:\/\/\S+`, in any
+/// case).
+fn is_oidc_issuer_url(value: &str) -> bool {
+    let text = crate::account_links::js_trim(value);
+    let lower = text.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    rest.and_then(|rest| rest.chars().next())
+        .is_some_and(|c| !is_js_space(c))
+}
+
+/// JavaScript's white space and line terminators, as a regular expression's `\s` reads them.
+fn is_js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// Fills an OIDC provider's defaults as it is made (`fillOidcProviderDefaults`): an issuer pasted
+/// as its discovery document's address is taken apart, an issuer is kept trimmed, a discovery
+/// URL left out is the issuer's own when the issuer is an http(s) URL, and the scopes, the claim
+/// names and the description each have theirs.
 pub fn fill_oidc_provider_defaults(row: &mut PgRow) {
-    if is_blank_field(row, "discoveryURL") {
-        if let Some(issuer) = read_text_field(row, "issuerURL") {
-            let trimmed = issuer.trim_end_matches('/');
-            let discovery = if trimmed.ends_with(OIDC_WELL_KNOWN_SUFFIX) {
-                trimmed.to_string()
-            } else {
-                format!("{trimmed}{OIDC_WELL_KNOWN_SUFFIX}")
-            };
+    if let Some(Value::String(issuer)) = row.get("issuerURL").cloned() {
+        let split = split_oidc_discovery_url(&issuer);
+        let kept = match &split {
+            Some((issuer, _)) => issuer.clone(),
+            None => crate::account_links::js_trim(&issuer).to_string(),
+        };
+        row.insert("issuerURL".to_string(), Value::String(kept));
+        if let Some((_, discovery)) = split.filter(|_| is_blank_field(row, "discoveryURL")) {
             row.insert("discoveryURL".to_string(), Value::String(discovery));
         }
+    }
+    let issuer = row
+        .get("issuerURL")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if is_blank_field(row, "discoveryURL") && is_oidc_issuer_url(&issuer) {
+        row.insert(
+            "discoveryURL".to_string(),
+            Value::String(oidc_discovery_url(&issuer)),
+        );
     }
     if is_blank_field(row, "scopes") {
         row.insert(
@@ -1567,6 +1655,8 @@ pub fn register_sso_model_hooks(registry: &mut PgHookRegistry) -> Result<(), Hoo
     )?;
     // When a provider is turned off, its dashboard and form defaults, and its teams.
     crate::sso_provider_writes::register_sso_provider_write_hooks(registry)?;
+    // An OpenID Connect provider set to sign people out of itself too can.
+    crate::oidc_sign_out_check::register_oidc_sign_out_checks(registry)?;
     Ok(())
 }
 

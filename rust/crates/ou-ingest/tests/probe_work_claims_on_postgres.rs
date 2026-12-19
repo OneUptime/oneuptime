@@ -1320,3 +1320,234 @@ async fn a_host_test_is_handed_its_credential_profiles_credentials() -> TestResu
     );
     Ok(())
 }
+
+/// A capture of `probe_id` in `status`, created `created_minutes_ago` and last written
+/// `updated_minutes_ago`.
+#[allow(clippy::too_many_arguments)]
+async fn insert_packet_capture(
+    pool: &PgPool,
+    project_id: Uuid,
+    probe_id: Uuid,
+    status: &str,
+    created_minutes_ago: i64,
+    updated_minutes_ago: i64,
+    stop_requested: bool,
+    deleted: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "PacketCapture"
+             ("_id", "version", "projectId", "probeId", "name", "interfaceName", "bpfFilter",
+              "maxDurationInSeconds", "maxPackets", "maxFileSizeInMB", "status",
+              "createdAt", "updatedAt", "stopRequestedAt", "deletedAt")
+           VALUES ($1, 1, $2, $3, 'eth0: host 10.0.0.5', 'eth0', '  host   10.0.0.5 ',
+                   60, 0, 10, $4, $5, $6, $7, $8)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(status)
+    .bind(now - chrono::Duration::minutes(created_minutes_ago))
+    .bind(now - chrono::Duration::minutes(updated_minutes_ago))
+    .bind(stop_requested.then_some(now))
+    .bind(deleted.then_some(now))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn capture_row(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<(String, chrono::DateTime<Utc>), sqlx::Error> {
+    let row = sqlx::query(r#"SELECT "status", "updatedAt" FROM "PacketCapture" WHERE "_id" = $1"#)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Ok((row.try_get("status")?, row.try_get("updatedAt")?))
+}
+
+/// `POST /probe/packet-capture/list` as Node's route answered it (`ProbeIngest/PacketCapture.ts`):
+/// the running captures a probe names are heard from - the stale-capture sweep fails one not
+/// heard from in two minutes - and every other one it names is a stop; a probe with no slot free
+/// is answered without a claim; a claim hands out the oldest Pending capture inside the pickup
+/// window as the probe's `PacketCaptureJob`; and a busy server answers with the stops alone,
+/// never a 429, so neither a heartbeat nor a Stop is lost.
+#[tokio::test]
+async fn packet_capture_list_hears_from_running_captures_and_hands_out_jobs_as_node_did(
+) -> TestResult {
+    let Some((_db, pool, state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let other_probe_id = insert_probe(
+        &pool,
+        Some(project_id),
+        &format!("ok-{}", Uuid::new_v4()),
+        false,
+    )
+    .await?;
+
+    let heard =
+        insert_packet_capture(&pool, project_id, probe_id, "Running", 3, 3, false, false).await?;
+    let stopped =
+        insert_packet_capture(&pool, project_id, probe_id, "Running", 3, 3, true, false).await?;
+    let deleted =
+        insert_packet_capture(&pool, project_id, probe_id, "Running", 3, 3, false, true).await?;
+    let others = insert_packet_capture(
+        &pool,
+        project_id,
+        other_probe_id,
+        "Running",
+        3,
+        3,
+        false,
+        false,
+    )
+    .await?;
+    let failed =
+        insert_packet_capture(&pool, project_id, probe_id, "Failed", 3, 3, false, false).await?;
+    let unknown = Uuid::new_v4();
+    let pending =
+        insert_packet_capture(&pool, project_id, probe_id, "Pending", 1, 1, false, false).await?;
+    let too_old =
+        insert_packet_capture(&pool, project_id, probe_id, "Pending", 6, 6, false, false).await?;
+
+    let named = json!([
+        heard.to_string().to_uppercase(),
+        heard.to_string(),
+        stopped.to_string(),
+        deleted.to_string(),
+        others.to_string(),
+        failed.to_string(),
+        unknown.to_string(),
+        "not-a-capture",
+        "   ",
+        7,
+    ]);
+    let stops = json!([
+        stopped.to_string(),
+        deleted.to_string(),
+        others.to_string(),
+        failed.to_string(),
+        unknown.to_string(),
+        "not-a-capture",
+    ]);
+
+    // No slot free: heard from and told what to stop, and nothing claimed.
+    let before = Utc::now();
+    let (status, answer) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "limit": 0,
+            "runningPacketCaptureIds": named,
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        json!({ "packetCaptures": [], "stopPacketCaptureIds": stops })
+    );
+    let (heard_status, heard_at) = capture_row(&pool, heard).await?;
+    assert_eq!(heard_status, "Running");
+    assert!(
+        heard_at >= before - chrono::Duration::seconds(5),
+        "{heard_at}"
+    );
+    let (_, others_at) = capture_row(&pool, others).await?;
+    assert!(others_at < before - chrono::Duration::minutes(2));
+    assert_eq!(capture_row(&pool, pending).await?.0, "Pending");
+
+    // A request that says nothing of its slots is handed nothing either.
+    let (_, answer) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(
+        answer,
+        json!({ "packetCaptures": [], "stopPacketCaptureIds": [] })
+    );
+    assert_eq!(capture_row(&pool, pending).await?.0, "Pending");
+
+    // A claim: the capture inside the pickup window, as the probe runs it - a limit below one
+    // held to the hard maximum, the file size in bytes, the filter trimmed.
+    let (status, answer) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "limit": 2,
+            "runningPacketCaptureIds": [heard.to_string()],
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        json!({
+            "packetCaptures": [{
+                "id": pending.to_string(),
+                "interfaceName": "eth0",
+                "bpfFilter": "host 10.0.0.5",
+                "maxDurationInSeconds": 60,
+                "maxPackets": 1_000_000,
+                "maxFileSizeInBytes": 10 * 1024 * 1024,
+            }],
+            "stopPacketCaptureIds": [],
+        })
+    );
+    assert_eq!(capture_row(&pool, pending).await?.0, "Running");
+    assert_eq!(capture_row(&pool, too_old).await?.0, "Pending");
+
+    // Busy, even to a probe that retries when busy: the stops alone, and the heartbeat kept.
+    let refusing = ou_ingest::probe_scheduling::KeyedLimits {
+        max_running: 0,
+        max_running_per_key: 0,
+        max_waiting: 0,
+        max_waiting_per_key: 0,
+        max_wait: std::time::Duration::from_millis(10),
+    };
+    let busy_router = probe_ingest::router(state.clone().with_scheduling_limiter(
+        ou_ingest::probe_scheduling::ProbeSchedulingLimiter::with_limits(
+            refusing, refusing, refusing, refusing,
+        ),
+    ));
+    sqlx::query(r#"UPDATE "PacketCapture" SET "updatedAt" = $2 WHERE "_id" = $1"#)
+        .bind(heard)
+        .bind(Utc::now() - chrono::Duration::minutes(3))
+        .execute(&pool)
+        .await?;
+    let another =
+        insert_packet_capture(&pool, project_id, probe_id, "Pending", 1, 1, false, false).await?;
+    let before = Utc::now();
+    let (status, answer) = post_json(
+        &busy_router,
+        "/probe/packet-capture/list",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "probeCapabilities": ["retryWhenBusy", "retryAllWorkWhenBusy"],
+            "limit": 1,
+            "runningPacketCaptureIds": [heard.to_string(), stopped.to_string()],
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        json!({ "packetCaptures": [], "stopPacketCaptureIds": [stopped.to_string()] })
+    );
+    assert!(capture_row(&pool, heard).await?.1 >= before - chrono::Duration::seconds(5));
+    assert_eq!(capture_row(&pool, another).await?.0, "Pending");
+    Ok(())
+}

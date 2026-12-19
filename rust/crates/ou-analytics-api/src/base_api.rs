@@ -849,6 +849,12 @@ async fn handle_create_item(
             )
         })?;
 
+    // A `retentionDate` sent as null is none sent: the server sets it, and the column check never
+    // sees it (`setRetentionDateOnCreate`).
+    if item.get("retentionDate").is_some_and(Value::is_null) {
+        item.remove("retentionDate");
+    }
+
     let mut scope_query = Map::new();
     let cols: Vec<String> = item.keys().cloned().collect();
     authorize_and_scope_query(
@@ -878,16 +884,39 @@ async fn handle_create_item(
         Value::String(format_clickhouse_datetime(now)),
     );
     if table.find_column("retentionDate").is_some() && !item.contains_key("retentionDate") {
-        // A change event is kept as long as what it marks (`ChangeEventService`); every other
-        // row the route's default window.
-        let kept_until = if table.table_name == crate::change_event_retention::CHANGE_EVENT_TABLE {
-            crate::change_event_retention::change_event_retention_date(state.pg_pool(), &item, now)
+        // The retention its table's service gives the row (`getRetentionDateOnCreate`): a
+        // telemetry row its resource's, a cost allocation its cluster's, a monitor log the
+        // installation's, a change event what it marks'. Where no PostgreSQL holds the
+        // retentions (a route built without one), the route's default window.
+        let kept_until = match state.pg_pool() {
+            Some(pool) => {
+                crate::created_row_retention::retention_date_on_create(
+                    pool,
+                    table.table_name,
+                    &item,
+                    now,
+                )
                 .await?
-        } else {
-            None
+            }
+            None => {
+                let year = if table.table_name == crate::change_event_retention::CHANGE_EVENT_TABLE
+                {
+                    crate::change_event_retention::change_event_retention_date(None, &item, now)
+                        .await?
+                } else {
+                    None
+                };
+                Some(
+                    year.unwrap_or_else(|| {
+                        now + ChronoDuration::days(state.default_retention_days)
+                    }),
+                )
+            }
         };
-        let retention =
-            kept_until.unwrap_or_else(|| now + ChronoDuration::days(state.default_retention_days));
+        // A table whose service gives none, or a row that lacks what it is worked out from,
+        // must send one, as only the server may (`checkRequiredFields`).
+        let retention = kept_until
+            .ok_or_else(|| AnalyticsApiError::BadData("retentionDate is required".to_string()))?;
         item.insert(
             "retentionDate".to_string(),
             Value::String(format_clickhouse_datetime(retention)),

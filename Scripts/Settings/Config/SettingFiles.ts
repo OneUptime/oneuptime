@@ -34,6 +34,7 @@ export const SETTING_FILES: {
   read: string;
   readByEnterprise: string;
   notRead: string;
+  list: string;
   reference: string;
 } = {
   template: "config.example.env",
@@ -44,6 +45,7 @@ export const SETTING_FILES: {
   read: "rust/crates/ou-config/src/settings_read.txt",
   readByEnterprise: ENTERPRISE_READS_FILE,
   notRead: "rust/crates/ou-config/src/settings_not_read.txt",
+  list: "rust/crates/ou-config/src/settings_list.json",
   reference:
     "packages/App/FeatureSet/Docs/Content/en/self-hosted/settings-reference.md",
 };
@@ -530,6 +532,116 @@ export const renderReadByEnterprise: (
       ...Array.from(new Set(names)).sort(),
     ].join("\n") + "\n"
   );
+};
+
+/*
+ * rust/crates/ou-config/src/settings_list.json: each setting of the list,
+ * in its order, with what the Rust services need to read its value as
+ * OneUptime reads it (ou_config::settings_list, as SettingValues.ts and
+ * EffectiveSettings.ts read it): its type, its default and the values it
+ * takes, whether it is a secret, whose it is, and the setting that replaced
+ * it. A setting's other spellings are pairs, in their order. With it each
+ * server process tells the others the settings it runs with (#14998).
+ *
+ * And what Admin Dashboard > Settings > Configuration says of it, as
+ * ConfigurationPage.ts said it (#15575): its group, its description, what it
+ * takes in words, what a change needs, its guide, the page that holds or
+ * that it overrides, and the Helm value that sets it; with the groups, in
+ * their order.
+ */
+export const renderSettingList: (
+  groups: ReadonlyArray<SettingGroupDefinition>,
+) => string = (groups: ReadonlyArray<SettingGroupDefinition>): string => {
+  const settings: Array<string> = [];
+
+  for (const group of groups) {
+    for (const setting of group.settings) {
+      const entry: Record<string, unknown> = {
+        name: setting.name,
+        type: setting.type,
+        group: group.id,
+      };
+
+      if (setting.defaultValue !== undefined) {
+        entry["default"] = setting.defaultValue;
+      }
+
+      for (const key of [
+        "min",
+        "max",
+        "isMinExcluded",
+        "isAnyNumberForm",
+        "values",
+      ] as const) {
+        if (setting[key] !== undefined) {
+          entry[key] = setting[key];
+        }
+      }
+
+      if (setting.aliases !== undefined) {
+        entry["aliases"] = Object.entries(setting.aliases);
+      }
+
+      if (setting.isExact !== undefined) {
+        entry["isExact"] = setting.isExact;
+      }
+
+      if (isSecretSetting(setting)) {
+        entry["secret"] = true;
+      }
+
+      entry["owner"] = getSettingOwner(setting);
+
+      if (setting.replacedBy !== undefined) {
+        entry["replacedBy"] = setting.replacedBy;
+      }
+
+      // What the Configuration page says of it (#15575).
+      if (setting.description) {
+        entry["description"] = setting.description;
+      }
+
+      entry["takes"] = describeSettingValues(setting);
+      entry["restart"] = getSettingRestart(setting);
+
+      for (const key of [
+        "guide",
+        "startingValueOf",
+        "overridesPage",
+      ] as const) {
+        if (setting[key] !== undefined) {
+          entry[key] = setting[key];
+        }
+      }
+
+      const helmValue: string | undefined = getSettingHelmValues(setting)[0];
+
+      if (helmValue !== undefined) {
+        entry["helmValue"] = helmValue;
+      }
+
+      settings.push(`    ${JSON.stringify(entry)}`);
+    }
+  }
+
+  const groupEntries: Array<string> = groups.map(
+    (group: SettingGroupDefinition): string => {
+      return `    ${JSON.stringify({ id: group.id, title: group.title })}`;
+    },
+  );
+
+  return [
+    "{",
+    `  "about": "Every setting of the list, as the Rust services read its value and the Configuration page says it: made by ${GENERATE_SETTINGS_COMMAND} from Scripts/Settings/Config/Settings.ts, never edit it.",`,
+    `  "groups": [`,
+    groupEntries.join(",\n"),
+    "  ],",
+    `  "settings": [`,
+    settings.join(",\n"),
+    "  ]",
+    "}",
+    "",
+  ].join("\n");
 };
 
 // A value a line of a tab-separated file cannot hold.

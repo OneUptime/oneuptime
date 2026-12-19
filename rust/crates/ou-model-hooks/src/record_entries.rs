@@ -20,8 +20,9 @@ use crate::monitor_owner_feeds::MONITOR_FEED;
 use crate::DashboardUrl;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::{
-    NotPortedWorkspaceMessaging, WorkspaceChannelToSkip, WorkspaceEventType, WorkspaceMessaging,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
+    NotPortedWorkspaceMessaging, WorkspaceChannelToSkip, WorkspaceEventType,
+    WorkspaceMessageBlocks, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_markdown::MarkdownText;
@@ -135,6 +136,8 @@ struct Post {
     channel_markdown: Option<String>,
     /// What a workspace hears in place of that, with its people named as it knows them.
     markdown_by_workspace_type: Vec<(WorkspaceType, String)>,
+    /// What the message carries under its words: a row of buttons (`appendMessageBlocks`).
+    blocks: Vec<WorkspaceMessageBlocks>,
 }
 
 /// An entry of a record's feed.
@@ -276,6 +279,14 @@ impl RecordEntry {
         let post = self.post.get_or_insert_default();
         post.channel_markdown = Some(markdown).filter(|markdown| !markdown.is_empty());
         post.markdown_by_workspace_type = by_workspace_type;
+        self
+    }
+
+    /// Posted with `blocks` under its words, such as a call's Join button
+    /// (`appendMessageBlocks`).
+    #[must_use]
+    pub fn with_blocks(mut self, blocks: Vec<WorkspaceMessageBlocks>) -> Self {
+        self.post.get_or_insert_default().blocks = blocks;
         self
     }
 }
@@ -466,6 +477,7 @@ impl RecordFeeds {
                 message.created_card_facts = Some(post.created_card_facts);
             }
             message.except_channel = post.except_channel;
+            message.blocks = post.blocks;
             posted = self.workspace_messaging.post_message(&message).await;
         }
         if is_shown_on_card(record.event_type, event_type) {

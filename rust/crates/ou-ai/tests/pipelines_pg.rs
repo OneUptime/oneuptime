@@ -22,7 +22,6 @@ use ou_ai::store::{
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt as _;
@@ -267,6 +266,24 @@ async fn send_json(
     let bytes = resp.into_body().collect().await?.to_bytes();
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok((status, parsed))
+}
+
+/// The pull requests runs were told to have opened, as they were first recorded.
+#[derive(Default)]
+struct OpenedPullRequests {
+    told: parking_lot::Mutex<Vec<(String, String, String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl ou_ai::auto_remediation::pull_request_notes::PullRequestOpened for OpenedPullRequests {
+    async fn opened(&self, project_id: &str, run_id: &str, pull_request_url: &str, title: &str) {
+        self.told.lock().push((
+            project_id.to_string(),
+            run_id.to_string(),
+            pull_request_url.to_string(),
+            title.to_string(),
+        ));
+    }
 }
 
 #[tokio::test]
@@ -1935,9 +1952,11 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             93, 184, 216, 34,
         ))],
     );
+    let opened = Arc::new(OpenedPullRequests::default());
     let state = Arc::new(
         AiState::with_pipeline_store(default_provider(), billing, llm, pg_store.clone())
-            .with_dns_lookup(dns),
+            .with_dns_lookup(dns)
+            .with_pull_request_opened(opened.clone()),
     );
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
@@ -2073,9 +2092,9 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Dismissed".to_string())
     );
 
-    // A fix saved as a runbook: the runbook takes its project's label and owner rules, as
-    // `RunbookService.create` applied them to the one it made (#14664).
-    let rules = rules_for_every_new(&pool, &project_id.to_string(), "Runbook").await?;
+    // Only a fix that worked is saved as a runbook: this one was never verified. A verified
+    // fix is saved, with its project's label and owner rules, in
+    // `tests/auto_remediation/fix_card.rs`.
     let (st, saved) = send_json(
         &app,
         Method::POST,
@@ -2086,9 +2105,11 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{saved}");
-    let runbook = saved["runbookId"].as_str().ok_or("no runbookId")?;
-    assert_eq!(ruled(&pool, "Runbook", runbook).await?, took(&rules));
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{saved}");
+    let runbooks: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Runbook""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(runbooks, 0);
 
     // 4. AI Insights persisted to AIInsight.
     let insight_id = Uuid::new_v4().to_string();
@@ -2381,6 +2402,16 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["pullRequestId"], first["pullRequestId"]);
+    // Told once, as it was first recorded: a fix the run was asked from links it.
+    assert_eq!(
+        opened.told.lock().clone(),
+        [(
+            project_id.to_string(),
+            task_id.clone(),
+            "https://gitlab.example.com/acme/web/-/merge_requests/10".to_string(),
+            "Fix nil pointer".to_string(),
+        )]
+    );
     let row: Value = sqlx::query_scalar(
         r#"SELECT jsonb_build_object(
                   'pullRequestUrl', "pullRequestUrl",

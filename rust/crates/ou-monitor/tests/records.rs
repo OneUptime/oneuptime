@@ -32,6 +32,7 @@ use ou_monitor::records::{
     MonitorRecordResources, MonitorRecords, OpenRecord, Opening, ProjectStates, RecordEvidence,
     RecordKind, RecordsError, Resolving, StateRow,
 };
+use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -2018,6 +2019,16 @@ async fn an_on_call_policy_run_that_could_not_start_is_counted() -> TestResult {
         valkey.delete(&ledger.hours_key(hour)).await?;
     }
     assert_eq!(i64::try_from(counted)?, paged);
+    // And for whoever runs OneUptime, by the policy's role and the kind of record: a policy a
+    // record holds pages as responders. The counts are this process's, and nextest runs each
+    // test in a process of its own.
+    assert_eq!(
+        ON_CALL_POLICY_START_FAILURE_COUNT.sum_of(&[
+            ("on_call.page.role", "responder"),
+            ("notification.trigger.type", "incident"),
+        ]),
+        paged as f64
+    );
     Ok(())
 }
 

@@ -442,11 +442,21 @@ pub struct AnalysisFacts {
 
 /// `effectiveSensitivity`.
 pub(crate) fn effective_sensitivity(store: &StoreRecord) -> String {
-    let level = store
-        .sensitivity_override
-        .as_deref()
+    effective_sensitivity_of(
+        store.sensitivity.as_deref(),
+        store.sensitivity_override.as_deref(),
+    )
+}
+
+/// `effectiveSensitivity` of a store's two columns: a person's word, else the scans'; Public for
+/// anything else.
+pub(crate) fn effective_sensitivity_of(
+    sensitivity: Option<&str>,
+    sensitivity_override: Option<&str>,
+) -> String {
+    let level = sensitivity_override
         .filter(|level| !level.is_empty())
-        .or(store.sensitivity.as_deref())
+        .or(sensitivity)
         .unwrap_or_default();
     if ["Public", "Internal", "Confidential", "Restricted"].contains(&level) {
         level.to_string()
@@ -472,7 +482,7 @@ fn remediation_steps(check_id: &str, kind: &str) -> Option<&'static [&'static st
 }
 
 /// `fillRemediationText`.
-fn fill_remediation_text(text: &str, name: &str, region: &str) -> String {
+pub(crate) fn fill_remediation_text(text: &str, name: &str, region: &str) -> String {
     text.replace("{name}", name).replace(
         "{region}",
         if region.is_empty() {
@@ -783,7 +793,7 @@ pub fn store_facts(store: &StoreRecord, namer: &DataTypeNamer, marks: &mut Marks
 
 /// `placeFacts`: where a telemetry issue's data was found - the data type and the attribute, log
 /// body or prompt it sits in; never a sample of what it wrote.
-fn place_facts(
+pub(crate) fn place_facts(
     finding: &FindingRecord,
     namer: &DataTypeNamer,
     path: &str,

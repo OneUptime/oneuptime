@@ -8,7 +8,8 @@
 //!
 //! The object a kubectl command changes is read just before it runs and just after: who declares
 //! it, and what the command changed on it, are kept with the command for its verification
-//! ([`super::git_ops_inspector`]).
+//! ([`super::git_ops_inspector`]). A change Argo CD or Flux puts back on its own has its lasting
+//! pull request proposed as it ran ([`super::lasting_fix`]).
 
 use chrono::Utc;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -23,6 +24,7 @@ use super::command_plan::{
 };
 use super::feed::{say, FixNote};
 use super::git_ops_inspector::{inspect, Inspection};
+use super::lasting_fix::{for_temporary_mutation, is_temporary_git_ops_mutation};
 use super::stored_plan::{change, hold, write, Held};
 use super::suggestion::{Suggestion, SuggestionType};
 use super::{iso_time, RemediationServices};
@@ -89,8 +91,22 @@ async fn run(services: &RemediationServices, id: Uuid) -> Result<(), sqlx::Error
                     .settle(&mut run, false, Utc::now());
                 let has_succeeded = run.status == CommandRunStatus::Succeeded;
                 let run = keep_run(services, id, sequence, run).await?;
-                if let Some(inspection) = inspection {
-                    keep_inspection(services, &fix, command, &inspection, has_succeeded).await?;
+                let kept = match inspection {
+                    Some(inspection) => {
+                        keep_inspection(services, &fix, command, &inspection, has_succeeded).await?
+                    }
+                    None => None,
+                };
+                if has_succeeded {
+                    // A change Argo CD or Flux puts back on its own: its lasting pull request is
+                    // proposed now, as the fix is still watched.
+                    let ran = kept
+                        .as_ref()
+                        .and_then(|plan| with_sequence_of(plan, sequence))
+                        .unwrap_or(command);
+                    if is_temporary_git_ops_mutation(ran.git_ops.as_ref()) {
+                        for_temporary_mutation(services, &fix, ran).await;
+                    }
                 }
                 run.unwrap_or_else(|| CommandRun::new(CommandRunStatus::Failed))
             }
@@ -238,14 +254,15 @@ async fn keep_run(
 }
 
 /// Keeps who declares the object a command changed, as it was read just before, and - for one
-/// that succeeded - what it changed, for its verification to watch.
+/// that succeeded - what it changed, for its verification to watch: the plan as it is stored
+/// then.
 async fn keep_inspection(
     services: &RemediationServices,
     fix: &Suggestion,
     command: &PlanCommand,
     inspection: &Inspection,
     has_succeeded: bool,
-) -> Result<(), sqlx::Error> {
+) -> Result<Option<CommandPlan>, sqlx::Error> {
     let watch = if has_succeeded {
         inspection.changed(&services.pool, fix, command).await
     } else {
@@ -260,8 +277,14 @@ async fn keep_inspection(
             stored.revert_watch = watch;
         }
     })
-    .await?;
-    Ok(())
+    .await
+}
+
+/// The command `sequence` of `plan`.
+fn with_sequence_of(plan: &CommandPlan, sequence: i64) -> Option<&PlanCommand> {
+    plan.commands
+        .iter()
+        .find(|command| command.sequence == sequence)
 }
 
 /// Ends the run of the plan, its commands that never started skipped: the plan, and whether the

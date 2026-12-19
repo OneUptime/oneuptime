@@ -623,3 +623,74 @@ async fn a_trial_without_a_card_reads_its_databases_but_connects_and_collects_no
     );
     Ok(())
 }
+
+/// A project's way to pay, as the test says it is.
+#[derive(Debug)]
+struct CannotPay;
+
+#[async_trait::async_trait]
+impl ou_domain_platform::data_observability::watched_tables::PaysAsItGoes for CannotPay {
+    async fn can_use_pay_as_you_go(&self, _project_id: Uuid) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn the_watched_tables_page_reads_what_the_project_s_tables_cost() -> TestResult {
+    use ou_domain_platform::data_observability::watched_tables::{
+        WatchedTableBilling, WatchedTablePricing,
+    };
+    let billing = WatchedTableBilling {
+        billing_enabled: true,
+        has_price: true,
+        pricing: WatchedTablePricing {
+            included_tables: 1.0,
+            ..WatchedTablePricing::default()
+        },
+        pays_as_it_goes: Some(std::sync::Arc::new(CannotPay)),
+    };
+    let Some(platform) = Platform::start_with_watched_table_billing(billing).await? else {
+        return Ok(());
+    };
+    let viewer = platform.member("DataObservabilityViewer").await?;
+    let store = Uuid::new_v4();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "isTableHealthEnabled")
+                   VALUES ('{store}', 1, '{{project}}', 'Shop database', 'a', 'PostgreSQL', true)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "assetKey", "name", "assetKind")
+                   VALUES (1, '{{project}}', '{store}', 'public.orders', 'orders', 'Table'),
+                          (1, '{{project}}', '{store}', 'public.refunds', 'refunds', 'Table'),
+                          (1, '{{project}}', '{store}', 'public.revenue', 'revenue', 'View')"#
+            ),
+        ])
+        .await?;
+    let answer = platform.ask(&viewer, "/watched-tables", json!({})).await?;
+    assert_eq!(
+        answer,
+        json!({
+            "isBilled": true,
+            "isCharging": true,
+            "tableCount": 2,
+            "monthlyCostInUSD": 1,
+            "pricing": {
+                "includedTables": 1,
+                "pricePerTableInUSD": 1,
+                "volumeThresholdInTables": 1000,
+                "volumePricePerTableInUSD": 0.25,
+            },
+            "canAddTables": false,
+        })
+    );
+    // Someone outside Data Observability's readers is refused as Node refused them.
+    let outsider = platform.member("ReadIncident").await?;
+    let (status, _) = platform
+        .post(&outsider, "/watched-tables", json!({}))
+        .await?;
+    assert_ne!(status, StatusCode::OK);
+    Ok(())
+}

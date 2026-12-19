@@ -21,8 +21,8 @@ use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
-    LocalCacheBackend, LockLease, PacedAttempt, PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts,
-    ValkeyTls,
+    FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, PacedAttempt,
+    PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use ou_config::{
     ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
@@ -148,6 +148,18 @@ impl AtomicCacheBackend for AppCache {
             Self::Local(l) => l.start_paced_attempt(key, now_ms, pace).await,
         }
     }
+
+    async fn count_failed_sign_in(
+        &self,
+        key: &str,
+        now_ms: i64,
+        bound: &FailedSignInBound,
+    ) -> Result<FailedSignInCount, CacheError> {
+        match self {
+            Self::Valkey(v) => v.count_failed_sign_in(key, now_ms, bound).await,
+            Self::Local(l) => l.count_failed_sign_in(key, now_ms, bound).await,
+        }
+    }
 }
 
 #[async_trait]
@@ -187,6 +199,17 @@ impl PubSubBackend for AppCache {
         match self {
             Self::Valkey(v) => v.publish(channel, payload).await,
             Self::Local(l) => l.publish(channel, payload).await,
+        }
+    }
+
+    async fn publish_counted(
+        &self,
+        channel: &str,
+        payload: String,
+    ) -> Result<Option<u64>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.publish_counted(channel, payload).await,
+            Self::Local(l) => l.publish_counted(channel, payload).await,
         }
     }
 

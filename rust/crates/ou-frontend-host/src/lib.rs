@@ -13,6 +13,7 @@ pub mod feeds;
 pub mod ingress;
 pub mod pg_resolver;
 pub mod public_pages;
+pub mod site_links;
 pub mod spa;
 #[cfg(feature = "testing")]
 pub mod testing;

@@ -16,6 +16,7 @@
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
 pub mod caller;
+pub mod connect_callback;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
@@ -55,7 +56,10 @@ pub mod rule_run_permission;
 pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
 pub mod security_arrivals;
+pub mod security_automatic_response;
+mod security_block_check;
 pub mod security_blocklist_feed_health;
+mod security_case_entity_activity;
 mod security_case_event_evidence;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
@@ -66,28 +70,35 @@ pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
+pub mod security_entity_risk;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
 pub mod security_event_forward;
 pub mod security_event_rows;
 mod security_event_scope;
 pub mod security_hunts;
+mod security_incident_security;
 mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
 pub mod security_protected_addresses;
 pub mod security_protected_entities;
+pub mod security_protected_indicators;
 pub mod security_sensitive_files;
 pub mod security_signals;
 pub mod security_telemetry_scan;
 pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
+mod security_user_erasure_progress;
 pub mod security_value_match;
+pub mod security_watchlists;
 mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
 pub mod sigma_correlations;
+pub mod slack_connect;
+pub mod slack_settings;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
@@ -104,10 +115,13 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+pub mod teams_app;
+pub mod teams_connect;
 pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;
@@ -648,7 +662,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "SecurityBlocklist:ExpireSecurityBlocks",
         "SecurityAutomaticResponse:RecordBlocksTakingHold",
         "SecurityAutomaticResponse:LiftOnDoubt",
-        "SecurityAutomaticResponse:Decide",
         "SecurityAutomaticResponse:FinishTrials",
     ] {
         registry.register_job(job_name, Arc::clone(&playbooks_blocks));
