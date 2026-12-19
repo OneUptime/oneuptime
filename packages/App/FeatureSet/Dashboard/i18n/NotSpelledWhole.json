@@ -862,7 +862,6 @@
   "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert, and the Criteria step shows who is told.",
   "Plan execution: {{status}}",
   "Planned to end at ",
-  "Planned to start at ",
   "Play voicemail message",
   "Please check this if you do not want to follow redirects.",
   "Please create a new OneUptime project to get started.",

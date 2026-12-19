@@ -250,7 +250,7 @@ impl Answer {
 
 /// The tables a reference means (`findTables`): an id, a `schema.table` key, or a table's name
 /// alone; one still in its database first.
-async fn find_tables(
+pub(crate) async fn find_tables(
     pool: &PgPool,
     project_id: Uuid,
     reference: &str,

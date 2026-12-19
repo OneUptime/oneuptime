@@ -555,14 +555,35 @@ async fn route(
         }
 
         // The call goes on after the 202.
+        let placed_call_id = call_id.clone();
         tokio::spawn(async move {
-            let _ = execute_call(
+            let placed = execute_call(
                 &client,
                 input,
                 status_callback_url.as_deref(),
                 secret.as_deref(),
             )
             .await;
+            // The call never started: its transport to the PBX could not be
+            // opened (a refused or timed-out connection, a certificate not
+            // trusted, a host that does not resolve). The 202 is answered, so
+            // the status callback is told it failed and why, else the app's
+            // call would stay calling.
+            if let (Err(error), Some(url)) = (placed, status_callback_url.as_deref()) {
+                post_callback(
+                    url,
+                    &StatusCallback {
+                        call_id: &placed_call_id,
+                        status: CallOutcome::Failed,
+                        status_message: &error.to_string(),
+                        sip_status_code: 0,
+                        dtmf_digit: None,
+                        duration_seconds: 0,
+                    },
+                    secret.as_deref(),
+                )
+                .await;
+            }
         });
         return Ok(json_response(
             202,
