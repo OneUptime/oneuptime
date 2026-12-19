@@ -6,12 +6,11 @@ use crate::oncall_calendar_feed::{segments_from_materialized, ScheduleSegments, 
 use crate::pg_store::{failed, id_of, id_text, ip_allowlist_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::public_dashboard::extract_stored_promql_queries;
 use crate::state::{
-    CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule,
-    CalendarShiftEvent, DashboardRecord, DataSourceRecord, HashedSecret, ShortLinkRecord,
-    StoreResult,
+    CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord,
+    DataSourceRecord, HashedSecret, ShortLinkRecord, StoreResult, UserShiftSchedule,
 };
 use crate::PlatformError;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::PlanType;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedules;
@@ -861,107 +860,100 @@ impl PgPlatformStore {
         Ok(())
     }
 
-    pub(crate) async fn pg_list_calendar_shifts(
+    /// `ProjectMembership.getMemberProjectIds`: the projects of the person's accepted
+    /// memberships that are not deleted, each once.
+    pub(crate) async fn pg_list_member_project_ids(
         &self,
-        project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>> {
-        let Some(project_uuid) = id_of(project_id) else {
+        user_id: &str,
+    ) -> StoreResult<Vec<String>> {
+        let Some(user_uuid) = id_of(user_id) else {
             return Ok(Vec::new());
         };
-        let user_uuid = match user_id {
-            Some(u) => match id_of(u) {
-                Some(uuid) => Some(uuid),
-                None => return Ok(Vec::new()),
-            },
-            None => None,
-        };
-        let schedule_uuid = match schedule_id {
-            Some(s) => match id_of(s) {
-                Some(uuid) => Some(uuid),
-                None => return Ok(Vec::new()),
-            },
-            None => None,
-        };
-
-        let rows = sqlx::query(
-            r#"SELECT tl."_id", tl."onCallDutyPolicyScheduleId", tl."userId",
-                      tl."startsAt", tl."endsAt", tl."moreInfo", tl."updatedAt",
-                      s."name" AS "scheduleName",
-                      u."name" AS "userName", u."email" AS "userEmail"
-               FROM "OnCallDutyPolicyTimeLog" tl
-               LEFT JOIN "OnCallDutyPolicySchedule" s
-                 ON s."_id" = tl."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
-               LEFT JOIN "User" u
-                 ON u."_id" = tl."userId" AND u."deletedAt" IS NULL
-               WHERE tl."projectId" = $1
-                 AND tl."deletedAt" IS NULL
-                 AND ($2::uuid IS NULL OR tl."userId" = $2)
-                 AND ($3::uuid IS NULL OR tl."onCallDutyPolicyScheduleId" = $3)
-               ORDER BY tl."startsAt" ASC, tl."_id" ASC"#,
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            r#"SELECT DISTINCT "projectId" FROM "TeamMember"
+               WHERE "userId" = $1 AND "hasAcceptedInvitation" = true
+                 AND "deletedAt" IS NULL AND "projectId" IS NOT NULL
+               ORDER BY "projectId""#,
         )
-        .bind(project_uuid)
         .bind(user_uuid)
-        .bind(schedule_uuid)
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;
+        Ok(rows.into_iter().map(|(id,)| id.to_string()).collect())
+    }
 
-        let mut events = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let id = id_text(row, "_id").map_err(failed)?;
-            let schedule_id_str = row
-                .try_get::<Option<Uuid>, _>("onCallDutyPolicyScheduleId")
-                .map_err(failed)?
-                .map(|u| u.to_string())
-                .unwrap_or_default();
-            let schedule_name = row
-                .try_get::<Option<String>, _>("scheduleName")
-                .map_err(failed)?
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "On-Call".to_string());
-            let user_id_str = id_text(row, "userId").map_err(failed)?;
-            let user_name = row
-                .try_get::<Option<String>, _>("userName")
-                .map_err(failed)?
-                .filter(|s| !s.trim().is_empty())
-                .or(row
-                    .try_get::<Option<String>, _>("userEmail")
-                    .map_err(failed)?
-                    .filter(|s| !s.trim().is_empty()))
-                .unwrap_or_default();
-            let start: DateTime<Utc> = row.try_get("startsAt").map_err(failed)?;
-            let end = row
-                .try_get::<Option<DateTime<Utc>>, _>("endsAt")
-                .map_err(failed)?
-                .unwrap_or_else(|| Utc::now().max(start) + Duration::hours(1));
-            let summary = if user_name.is_empty() {
-                format!("On-Call: {schedule_name}")
-            } else {
-                format!("{schedule_name} - {user_name}")
-            };
-            let description = row
-                .try_get::<Option<String>, _>("moreInfo")
-                .map_err(failed)?
-                .filter(|s| !s.is_empty());
-            let last_modified: DateTime<Utc> = row.try_get("updatedAt").map_err(failed)?;
-
-            events.push(CalendarShiftEvent {
-                uid: format!("on-call-shift-{id}@oneuptime"),
-                schedule_id: schedule_id_str,
-                schedule_name,
-                user_id: user_id_str,
-                user_name,
-                start,
-                end,
-                summary,
-                description,
-                url: None,
-                last_modified,
-            });
+    /// `getCandidateScheduleIdsForUser` over `project_ids`, with the shifts the person covers
+    /// for, then `loadSchedules`: the schedules of those projects whose layers have them or
+    /// someone they cover for through an override overlapping the window, each with its
+    /// project's name.
+    pub(crate) async fn pg_list_user_shift_schedules(
+        &self,
+        user_id: &str,
+        project_ids: &[String],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>> {
+        let Some(user_uuid) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let projects: Vec<Uuid> = project_ids.iter().filter_map(|id| id_of(id)).collect();
+        if projects.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(events)
+        type ScheduleRow = (
+            Uuid,
+            Uuid,
+            Option<String>,
+            i32,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<ScheduleRow> = sqlx::query_as(
+            r#"SELECT s."_id", s."projectId", p."name", s."shiftConfigVersion", s."name",
+                      s."timezone"
+               FROM "OnCallDutyPolicySchedule" s
+               LEFT JOIN "Project" p ON p."_id" = s."projectId" AND p."deletedAt" IS NULL
+               WHERE s."projectId" = ANY($2) AND s."deletedAt" IS NULL
+                 AND s."_id" IN (
+                     SELECT lu."onCallDutyPolicyScheduleId"
+                     FROM "OnCallDutyPolicyScheduleLayerUser" lu
+                     WHERE lu."userId" = $1 AND lu."projectId" = ANY($2)
+                       AND lu."deletedAt" IS NULL
+                     UNION
+                     SELECT lu."onCallDutyPolicyScheduleId"
+                     FROM "OnCallDutyPolicyUserOverride" o
+                     JOIN "OnCallDutyPolicyScheduleLayerUser" lu
+                       ON lu."userId" = o."overrideUserId"
+                      AND lu."projectId" = o."projectId"
+                      AND lu."deletedAt" IS NULL
+                     WHERE o."routeAlertsToUserId" = $1 AND o."projectId" = ANY($2)
+                       AND o."deletedAt" IS NULL
+                       AND o."startsAt" <= $4 AND o."endsAt" >= $3
+                 )
+               ORDER BY s."projectId", s."_id""#,
+        )
+        .bind(user_uuid)
+        .bind(&projects)
+        .bind(window_start)
+        .bind(window_end)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, project_id, project_name, version, name, timezone)| UserShiftSchedule {
+                    project_id: project_id.to_string(),
+                    project_name: project_name.filter(|name| !name.is_empty()),
+                    schedule: CalendarFeedSchedule {
+                        id: id.to_string(),
+                        shift_config_version: i64::from(version),
+                        name: name.unwrap_or_default(),
+                        timezone: timezone.filter(|zone| !zone.is_empty()),
+                    },
+                },
+            )
+            .collect())
     }
 
     /// `resolveContext`'s reads: the owner (and their zone), the project (and its name), the

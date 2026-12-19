@@ -18,8 +18,8 @@ use crate::state::{
     CalendarFeedSchedule, PlatformDomainState, ShortLinkRecord, StoreResult,
 };
 use crate::{
-    assert_authenticated_project_member, assert_can_write, assert_on_plan, PlatformError,
-    RequestHeaders,
+    assert_authenticated_project_member, assert_can_write, assert_credentials_present,
+    assert_on_plan, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -36,7 +36,7 @@ use ou_security::{OnCallCalendarFeedRateLimit, RateLimitDecision};
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1150,8 +1150,14 @@ async fn render_from_schedules(
     keys: &FeedCacheKeys,
     now: DateTime<Utc>,
 ) -> Result<Option<OnCallOutcome>, PlatformError> {
-    let segments =
-        load_schedule_segments(state, &feed.project_id, &context.schedules, window, now).await?;
+    let segments = load_schedule_segments(
+        state,
+        &feed.project_id,
+        &context.schedules,
+        (window.start, window.end),
+        now,
+    )
+    .await?;
     let capped: Vec<&oncall::ScheduleSegments> = segments
         .iter()
         .filter(|segment| segment.truncated)
@@ -1262,17 +1268,18 @@ async fn render_from_schedules(
     }))
 }
 
-/// Each of `schedules`' shifts over the feed's window, in their order
-/// (`loadScheduleSegmentsBatch`): those kept, those another fetch of this process is
-/// working out, and the rest worked out together in one pass and kept for the next feed
-/// that reads them (`getOrRenderScheduleSegmentsBatch`).
+/// Each of `schedules`' shifts over `window`, in their order (`loadScheduleSegmentsBatch`):
+/// those kept, those another fetch of this process is working out, and the rest worked out
+/// together in one pass and kept for the next feed or `/my-shifts` that reads them
+/// (`getOrRenderScheduleSegmentsBatch`).
 async fn load_schedule_segments(
     state: &PlatformDomainState,
     project_id: &str,
     schedules: &[CalendarFeedSchedule],
-    window: &FeedWindow,
+    window: (DateTime<Utc>, DateTime<Utc>),
     now: DateTime<Utc>,
 ) -> Result<Vec<oncall::ScheduleSegments>, PlatformError> {
+    let (window_start, window_end) = window;
     let cache = &state.calendar_feed_cache;
     let mut found: HashMap<String, oncall::ScheduleSegments> = HashMap::new();
     let mut missing: Vec<CalendarFeedSchedule> = Vec::new();
@@ -1286,8 +1293,8 @@ async fn load_schedule_segments(
         let key = segments_key(
             &schedule.id,
             schedule.shift_config_version,
-            window.start,
-            window.end,
+            window_start,
+            window_end,
         );
         if let Some(kept) = cache.schedule_segments(&key).await {
             found.insert(schedule.id.clone(), kept);
@@ -1305,7 +1312,7 @@ async fn load_schedule_segments(
         // Failing, every claim is dropped unfinished: whoever waits is told it failed.
         let worked_out = state
             .store
-            .materialize_calendar_schedules(project_id, &missing, window.start, window.end, now)
+            .materialize_calendar_schedules(project_id, &missing, window_start, window_end, now)
             .await?;
         for (id, key, render) in mine {
             let segments = worked_out
@@ -1867,20 +1874,112 @@ async fn on_call_project_feed_rotate(
     )))
 }
 
+/// The caller's own shifts between `from` and `to` (`MY_SHIFTS_ROUTE`): in the project of
+/// their `tenantid` when they send one (the Dashboard), else in every project they are a
+/// member of now (the mobile app), worked out from each schedule's layers and overrides
+/// through the schedules the feeds keep, those to come as well as the current one, by start
+/// (`materializeUserShifts`). Held to half the render slots, so the feeds' calendar clients
+/// always have the other half: none free is a 503 the mobile app answers with its roster.
 async fn on_call_my_shifts(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    let shifts = state
+    let principal = assert_credentials_present(&headers)?;
+    let Some(user_id) = principal.user_id.clone() else {
+        return Err(PlatformError::NotAuthorized(
+            "A logged-in user is required.".to_string(),
+        ));
+    };
+    let project_ids = match principal.project_id.clone() {
+        Some(_) if !principal.is_project_member => {
+            return Err(PlatformError::NotAuthorized(
+                "You are not authorized to access this project's data.".to_string(),
+            ));
+        }
+        Some(project_id) => vec![project_id],
+        // Never one they left, even while a layer or an override of it still names them.
+        None => state.store.list_member_project_ids(&user_id).await?,
+    };
+    let now = state.config.now();
+    let (from, to) = oncall::my_shifts_window(
+        query.get("from").map(String::as_str),
+        query.get("to").map(String::as_str),
+        now,
+        i64::from(MAX_ON_CALL_PAST_DAYS),
+        i64::from(MAX_ON_CALL_FUTURE_DAYS),
+    )
+    .map_err(|message| PlatformError::BadData(message.to_string()))?;
+    if project_ids.is_empty() {
+        return Ok(Json(json!({
+            "shifts": [],
+            "truncated": false,
+            "generatedAt": oncall::iso_millis(now),
+        })));
+    }
+    let Some(_slot) = session_render_slot(&state) else {
+        return Err(PlatformError::ServiceUnavailable {
+            message: "The calendar feed cannot be rendered right now. Please try again later."
+                .to_string(),
+            retry_after_secs: Some(oncall::RENDER_CAP_RETRY_AFTER_SECONDS),
+        });
+    };
+    let window = oncall::my_shifts_days(from, to);
+    let mut by_project: BTreeMap<String, Vec<CalendarFeedSchedule>> = BTreeMap::new();
+    let mut project_names: HashMap<String, String> = HashMap::new();
+    for found in state
         .store
-        .list_calendar_shifts(&project_id, Some(&user_id), None)
-        .await?;
+        .list_user_shift_schedules(&user_id, &project_ids, window.0, window.1)
+        .await?
+    {
+        if let Some(name) = found.project_name {
+            project_names.insert(found.project_id.clone(), name);
+        }
+        by_project
+            .entry(found.project_id)
+            .or_default()
+            .push(found.schedule);
+    }
+    let mut segments = Vec::new();
+    for (project_id, schedules) in &by_project {
+        segments.extend(load_schedule_segments(&state, project_id, schedules, window, now).await?);
+    }
+    let mut shifts: Vec<MaterializedShift> = segments
+        .iter()
+        .flat_map(|segment| segment.shifts.iter())
+        .filter(|shift| shift.user_id.eq_ignore_ascii_case(&user_id))
+        .filter(|shift| shift.start < to && shift.end > from)
+        .cloned()
+        .collect();
+    oncall::sort_by_start(&mut shifts);
+    let shifts: Vec<Value> = shifts
+        .iter()
+        .map(|shift| {
+            let project_name = project_names
+                .get(&shift.project_id.to_string())
+                .map(String::as_str);
+            oncall::my_shift_json(shift, project_name, now)
+        })
+        .collect();
     Ok(Json(json!({
         "shifts": shifts,
-        "truncated": false,
-        "generatedAt": state.config.now().to_rfc3339(),
+        "truncated": segments.iter().any(|segment| segment.truncated),
+        "generatedAt": oncall::iso_millis(now),
     })))
+}
+
+/// A render slot for a signed-in person's read (`tryAcquireRenderSlot` leaving half the slots
+/// free): taken only while more than half of them are free, so the feeds' calendar clients,
+/// which answer a 503 with a stale or empty calendar, always have half of them.
+fn session_render_slot(state: &PlatformDomainState) -> Option<tokio::sync::SemaphorePermit<'_>> {
+    let slots = state.config.calendar_render_concurrency.max(1);
+    let kept_for_feeds = (slots / 2).min(slots - 1);
+    let slot = state.calendar_render_semaphore.try_acquire().ok()?;
+    // One of those kept for the feeds: given back at once.
+    if state.calendar_render_semaphore.available_permits() < kept_for_feeds {
+        return None;
+    }
+    Some(slot)
 }
 
 async fn maintenance_project_feed_current(

@@ -14,13 +14,18 @@ mod common;
 use axum::http::{Method, StatusCode};
 use axum::response::IntoResponse as _;
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use common::{labelled_member_headers, member_headers, send, send_json, user_headers, TestResult};
+use common::{
+    api_key_headers, bearer, labelled_member_headers, member_headers, outsider_headers, send,
+    send_json, user_headers, TestResult,
+};
 use ou_domain_platform::ical_shortlink_import_ops::{
     hash_calendar_feed_token, ics_escape_text, ics_fold_line, ics_unfold,
     is_valid_calendar_token_shape, mint_calendar_feed_token, new_short_link_record,
     serialize_icalendar, validate_iso_duration, ICalendarEvent, ICalendarMeta, CALENDAR_MAX_EVENTS,
-    ICALENDAR_MAX_LINE_OCTETS, STALE_WARNING_HEADER,
+    ICALENDAR_MAX_LINE_OCTETS, MAX_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_PAST_DAYS,
+    STALE_WARNING_HEADER,
 };
+use ou_domain_platform::oncall_calendar_feed::my_shifts_window;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     CalendarFeedKind, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
@@ -32,6 +37,7 @@ use ou_runtime::app_metrics::notification::{
     ON_CALL_CALENDAR_RENDER_DURATION, ON_CALL_CALENDAR_RENDER_EVENTS,
 };
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -3119,5 +3125,333 @@ async fn an_uploaded_backup_answers_a_run_to_review_and_is_not_kept() -> TestRes
     ] {
         assert!(!kept.to_string().contains(secret), "{secret} is kept");
     }
+    Ok(())
+}
+
+/// `/my-shifts`'s window (`readMyShiftsWindow`): thirty days from now by default, moved into
+/// what a feed can reach and cut to 120 days, never refused for that; refused in Node's
+/// words for a date it cannot read or a `to` not after `from`.
+#[test]
+fn my_shifts_answers_nodes_window() -> TestResult {
+    let now = dt(2026, 3, 10, 13, 0, 0)?;
+    let window = |from: Option<&str>, to: Option<&str>| {
+        my_shifts_window(
+            from,
+            to,
+            now,
+            i64::from(MAX_ON_CALL_PAST_DAYS),
+            i64::from(MAX_ON_CALL_FUTURE_DAYS),
+        )
+    };
+    assert_eq!(window(None, None), Ok((now, now + Duration::days(30))));
+    assert_eq!(
+        window(Some(" "), Some("")),
+        Ok((now, now + Duration::days(30)))
+    );
+    assert_eq!(
+        window(Some("2026-03-01T00:00:00.000Z"), None),
+        Ok((dt(2026, 3, 1, 0, 0, 0)?, dt(2026, 3, 31, 0, 0, 0)?))
+    );
+    // Wider than 120 days: cut to 120.
+    assert_eq!(
+        window(Some("2026-03-10T13:00:00Z"), Some("2026-12-01T00:00:00Z")),
+        Ok((now, now + Duration::days(120)))
+    );
+    // Further back than 60 days, or on past 180 days ahead: moved in.
+    assert_eq!(
+        window(Some("2025-01-01T00:00:00Z"), Some("2025-01-02T00:00:00Z")),
+        Ok((now - Duration::days(60), now + Duration::days(-30)))
+    );
+    assert_eq!(
+        window(Some("2500-01-01T00:00:00Z"), Some("2500-02-01T00:00:00Z")),
+        Ok((now + Duration::days(179), now + Duration::days(180)))
+    );
+    for (from, to, refusal) in [
+        (Some("next tuesday"), None, "from must be an ISO 8601 date."),
+        (None, Some("soon"), "to must be an ISO 8601 date."),
+        (
+            Some("2026-03-12T00:00:00Z"),
+            Some("2026-03-11T00:00:00Z"),
+            "to must be after from.",
+        ),
+        (
+            Some("2026-03-12T00:00:00Z"),
+            Some("2026-03-12T00:00:00Z"),
+            "to must be after from.",
+        ),
+    ] {
+        assert_eq!(window(from, to), Err(refusal), "{from:?} {to:?}");
+    }
+    Ok(())
+}
+
+/// `/my-shifts` refuses as Node's route did: no session, someone not in the `tenantid`'s
+/// project, a date it cannot read; and with no render slot it may take (half of them are
+/// the feeds'), a 503 to come back in a minute.
+#[tokio::test]
+async fn my_shifts_refuses_in_nodes_words_and_leaves_the_feeds_half_the_render_slots() -> TestResult
+{
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let router = common::router(Arc::clone(&state));
+    let project_id = Uuid::new_v4().to_string();
+    let project = project_id.as_str();
+    let mine = user_headers("the-member", project);
+    let path = "/api/on-call-calendar/my-shifts";
+
+    for (headers, uri, status, message) in [
+        (
+            api_key_headers(project),
+            path.to_string(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A logged-in user is required.",
+        ),
+        (
+            outsider_headers("not-a-member", project),
+            path.to_string(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not authorized to access this project's data.",
+        ),
+        (
+            mine.clone(),
+            format!("{path}?from=yesterday"),
+            StatusCode::BAD_REQUEST,
+            "from must be an ISO 8601 date.",
+        ),
+        (
+            mine.clone(),
+            format!("{path}?from=2026-03-12T00:00:00Z&to=2026-03-11T00:00:00Z"),
+            StatusCode::BAD_REQUEST,
+            "to must be after from.",
+        ),
+    ] {
+        let refused = send(&router, Method::GET, &uri, &headers, None).await?;
+        assert_eq!(refused.status, status, "{message}");
+        assert_eq!(refused.json()?["message"], message);
+    }
+
+    // Half the slots taken: none is left for a session.
+    let taken = state.calendar_render_semaphore.try_acquire_many(2)?;
+    let busy = send(&router, Method::GET, path, &mine, None).await?;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(busy.header("retry-after"), Some("60"));
+    assert_eq!(
+        busy.json()?["message"],
+        "The calendar feed cannot be rendered right now. Please try again later."
+    );
+    assert_eq!(state.calendar_render_semaphore.available_permits(), 2);
+    drop(taken);
+    let one_taken = state.calendar_render_semaphore.try_acquire()?;
+    let answered = send(&router, Method::GET, path, &mine, None).await?;
+    assert_eq!(answered.status, StatusCode::OK);
+    assert_eq!(answered.json()?["shifts"], json!([]));
+    drop(one_taken);
+    assert_eq!(state.calendar_render_semaphore.available_permits(), 4);
+    Ok(())
+}
+
+/// Makes `user` a member of `project` too.
+async fn join(pool: &sqlx::PgPool, project: Uuid, user: Uuid) -> TestResult<Uuid> {
+    let membership = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "userId", "hasAcceptedInvitation",
+               "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, true, 1, 'System', now(), now())"#,
+    )
+    .bind(membership)
+    .bind(project)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(membership)
+}
+
+/// `/my-shifts` of a session, without a `tenantid` when `project` is `None`.
+async fn my_shifts(
+    router: &axum::Router,
+    user: Uuid,
+    project: Option<Uuid>,
+    query: &str,
+) -> TestResult<Value> {
+    let user = user.to_string();
+    let project = project.map(|project| project.to_string());
+    let headers = match &project {
+        Some(project) => user_headers(&user, project),
+        None => vec![("authorization", bearer(&user))],
+    };
+    let answer = send(
+        router,
+        Method::GET,
+        &format!("/api/on-call-calendar/my-shifts{query}"),
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.text());
+    answer.json()
+}
+
+/// The start of each shift `answer` gives, by schedule.
+fn starts_of(answer: &Value) -> TestResult<Vec<(String, String)>> {
+    answer["shifts"]
+        .as_array()
+        .ok_or("no shifts")?
+        .iter()
+        .map(|shift| {
+            Ok((
+                shift["scheduleName"]
+                    .as_str()
+                    .ok_or("no schedule")?
+                    .to_string(),
+                shift["start"].as_str().ok_or("no start")?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// A person on a schedule's layer is answered their shifts between `from` and `to`, the
+/// current one and those to come, in Node's shape (`MaterializedShiftJson`, with Node's
+/// content hash), from the Dashboard's project or, without one, from every project they are
+/// a member of; someone on no layer, and someone who left the project, none. On PostgreSQL,
+/// with the rows Node keeps.
+#[tokio::test]
+async fn my_shifts_are_a_persons_shifts_to_come_from_the_layers_in_nodes_shape() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    ensure_project(&pool, first).await?;
+    ensure_project(&pool, second).await?;
+    let ola = oncall_member(&pool, first, "Ola Oncall", Some("Europe/Oslo")).await?;
+    let vic = oncall_member(&pool, first, "Vic Standby", None).await?;
+    let pat = oncall_member(&pool, first, "Pat Offroster", None).await?;
+    join(&pool, second, ola).await?;
+    let now = dt(2026, 3, 10, 13, 0, 0)?;
+    // Ola and Vic take a day each at noon, Ola from thirty days ago: Ola has today's.
+    let (primary, weekdays) = schedule_with_layer(
+        &pool,
+        first,
+        "Primary",
+        dt(2026, 2, 8, 12, 0, 0)?,
+        &[ola, vic],
+    )
+    .await?;
+    // Ola alone on another project's schedule, a day at a time from 18:00.
+    let (secondary, _) = schedule_with_layer(
+        &pool,
+        second,
+        "Secondary",
+        dt(2026, 2, 8, 18, 0, 0)?,
+        &[ola],
+    )
+    .await?;
+    let state = feeds_on(&pool, now);
+    let router = common::router(Arc::clone(&state));
+    let until = "?to=2026-03-14T13:00:00.000Z";
+
+    // From the Dashboard: Primary's alone, today's (started) and those to come.
+    let dashboard = my_shifts(&router, ola, Some(first), until).await?;
+    assert_eq!(dashboard["truncated"], json!(false));
+    assert_eq!(dashboard["generatedAt"], json!("2026-03-10T13:00:00.000Z"));
+    assert_eq!(
+        starts_of(&dashboard)?,
+        [
+            "2026-03-10T12:00:00.000Z",
+            "2026-03-12T12:00:00.000Z",
+            "2026-03-14T12:00:00.000Z"
+        ]
+        .map(|start| ("Primary".to_string(), start.to_string()))
+    );
+    let today = &dashboard["shifts"][0];
+    let start = dt(2026, 3, 10, 12, 0, 0)?;
+    let hashed = format!(
+        r#"{{"scheduleId":"{primary}","scheduleName":"Primary","scheduleTimezone":"UTC","projectName":"Project","userId":"{ola}","userName":"Ola Oncall","start":"2026-03-10T12:00:00.000Z","end":"2026-03-11T12:00:00.000Z","coverageSeconds":86400,"layerId":"{weekdays}","layerName":"Weekdays","override":null,"policyVariantOf":null,"policies":[]}}"#
+    );
+    let last_modified_at = today["lastModifiedAt"].as_str().ok_or("lastModifiedAt")?;
+    assert!(
+        DateTime::parse_from_rfc3339(last_modified_at).is_ok() && last_modified_at.ends_with('Z'),
+        "{last_modified_at}"
+    );
+    assert_eq!(
+        today,
+        &json!({
+            "shiftKey": format!("{primary}:{}", start.timestamp()),
+            "contentHash": hex::encode(Sha256::digest(hashed.as_bytes())),
+            "projectId": first.to_string(),
+            "projectName": "Project",
+            "scheduleId": primary.to_string(),
+            "scheduleName": "Primary",
+            "scheduleTimezone": "UTC",
+            "userId": ola.to_string(),
+            "userName": "Ola Oncall",
+            "start": "2026-03-10T12:00:00.000Z",
+            "end": "2026-03-11T12:00:00.000Z",
+            "coverageSeconds": 86400,
+            "layerId": weekdays.to_string(),
+            "layerName": "Weekdays",
+            "policies": [],
+            "isPast": true,
+            "lastModifiedAt": last_modified_at,
+            "shiftConfigVersion": today["shiftConfigVersion"].as_i64().ok_or("version")?,
+        })
+    );
+    assert_eq!(dashboard["shifts"][1]["isPast"], json!(false));
+
+    // From the mobile app, with no project: every project Ola is a member of, by start.
+    let everywhere = my_shifts(&router, ola, None, until).await?;
+    let primary_day = |day: u32| {
+        (
+            "Primary".to_string(),
+            format!("2026-03-{day:02}T12:00:00.000Z"),
+        )
+    };
+    let secondary_day = |day: u32| {
+        (
+            "Secondary".to_string(),
+            format!("2026-03-{day:02}T18:00:00.000Z"),
+        )
+    };
+    assert_eq!(
+        starts_of(&everywhere)?,
+        vec![
+            secondary_day(9),
+            primary_day(10),
+            secondary_day(10),
+            secondary_day(11),
+            primary_day(12),
+            secondary_day(12),
+            secondary_day(13),
+            primary_day(14),
+        ]
+    );
+    assert_eq!(
+        everywhere["shifts"][0]["scheduleId"],
+        json!(secondary.to_string())
+    );
+    assert_eq!(
+        everywhere["shifts"][0]["projectId"],
+        json!(second.to_string())
+    );
+
+    // Someone on no layer has none, from either.
+    for project in [Some(first), None] {
+        assert_eq!(
+            my_shifts(&router, pat, project, "").await?["shifts"],
+            json!([])
+        );
+    }
+
+    // Vic has theirs until they leave the project; after, none of it, though the layer
+    // still names them.
+    let vic_days = starts_of(&my_shifts(&router, vic, None, until).await?)?;
+    assert_eq!(vic_days, vec![primary_day(11), primary_day(13)]);
+    sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = $1"#)
+        .bind(vic)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        my_shifts(&router, vic, None, until).await?["shifts"],
+        json!([])
+    );
+
+    pool.close().await;
+    drop(database);
     Ok(())
 }
