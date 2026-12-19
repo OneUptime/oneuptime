@@ -29,7 +29,7 @@ async fn a_translated_guide_names_itself_and_a_resource_its_english_page() -> Te
     assert!(TRANSLATED_REFERENCE_PAGES.contains(&"authentication"));
 
     let guide = engine
-        .render_page_html("de", "authentication")
+        .render_page_html("de", "authentication", None)
         .await
         .ok_or("the guide is a page")?;
     assert!(guide.contains(&format!(
@@ -43,7 +43,7 @@ async fn a_translated_guide_names_itself_and_a_resource_its_english_page() -> Te
     )));
 
     let resource = engine
-        .render_page_html("de", "monitor")
+        .render_page_html("de", "monitor", None)
         .await
         .ok_or("the monitor is a page")?;
     assert!(resource.contains(&format!(
@@ -103,7 +103,7 @@ async fn reference_pages_render_non_empty_escaped_meta_description() -> TestResu
     // Every page in the navigation catalog has a non-empty meta description.
     for page in engine.catalog.navigation_pages() {
         let html = engine
-            .render_page_html("en", page)
+            .render_page_html("en", page, None)
             .await
             .ok_or_else(|| format!("missing page {page}"))?;
         let description = meta_description_of(&html)
