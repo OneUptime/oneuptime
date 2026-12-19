@@ -47,6 +47,7 @@
 //! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
 //! - `ThreatIntelFeed` (`ThreatIntelFeedService`): [`threat_intel_feed`].
 //! - `SecurityWatchlist` (`SecurityWatchlistService`): [`security_watchlist`].
+//! - `SecurityWatchlistItem` (`SecurityWatchlistItemService`): [`security_watchlist_item`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -103,6 +104,7 @@ pub mod security_protected_entity;
 pub mod security_record_hooks;
 pub mod security_telemetry_source;
 pub mod security_watchlist;
+pub mod security_watchlist_item;
 pub mod slo_hooks;
 pub mod threat_intel_feed;
 
@@ -147,6 +149,7 @@ use security_record_hooks::{
 };
 use security_telemetry_source::SecurityTelemetrySourceHooks;
 use security_watchlist::SecurityWatchlistHooks;
+use security_watchlist_item::SecurityWatchlistItemHooks;
 use slo_hooks::{
     SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
 };
@@ -215,6 +218,10 @@ pub fn register_model_hooks(
     )?;
     registry.register("ThreatIntelFeed", Arc::new(ThreatIntelFeedHooks::default()))?;
     registry.register_additional("SecurityWatchlist", Arc::new(SecurityWatchlistHooks))?;
+    registry.register_additional(
+        "SecurityWatchlistItem",
+        Arc::new(SecurityWatchlistItemHooks),
+    )?;
     registry.register_additional(
         "SecurityCase",
         Arc::new(SecurityCaseHooks::new(deps.clone())),

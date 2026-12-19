@@ -58,6 +58,7 @@ pub mod project_defaults;
 pub mod projects;
 pub mod reauthentication;
 pub mod server_config;
+pub mod setup_checklist;
 pub mod shown_image_access;
 pub(crate) mod sign_in_clearing;
 pub mod state;
