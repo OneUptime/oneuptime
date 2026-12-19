@@ -126,6 +126,19 @@ pub struct MatchResult {
     pub cases_opened: u64,
 }
 
+impl MatchResult {
+    /// Another check's counts added to these.
+    fn add(&mut self, other: &Self) {
+        self.matched_indicators += other.matched_indicators;
+        self.overflow_indicators += other.overflow_indicators;
+        self.total_matches += other.total_matches;
+        self.alerts_created += other.alerts_created;
+        self.incidents_created += other.incidents_created;
+        self.findings_written += other.findings_written;
+        self.cases_opened += other.cases_opened;
+    }
+}
+
 /// `ocsfSeverityForConfidence`: the severity an indicator's confidence earns.
 pub fn severity_for_confidence(confidence: f64) -> &'static str {
     if !confidence.is_finite() || confidence <= 0.0 {
@@ -457,11 +470,7 @@ impl ThreatIntelMatches {
             match turn {
                 Ok((feeds, result)) => {
                     checked += feeds;
-                    total.matched_indicators += result.matched_indicators;
-                    total.alerts_created += result.alerts_created;
-                    total.incidents_created += result.incidents_created;
-                    total.findings_written += result.findings_written;
-                    total.cases_opened += result.cases_opened;
+                    total.add(&result);
                 }
                 Err(error) => tracing::error!("ThreatIntelMatcher: {error}"),
             }
@@ -523,11 +532,7 @@ impl ThreatIntelMatches {
             }
             checked += 1;
             if let Some(result) = self.evaluate_feed_recording_failure(feed).await {
-                total.matched_indicators += result.matched_indicators;
-                total.alerts_created += result.alerts_created;
-                total.incidents_created += result.incidents_created;
-                total.findings_written += result.findings_written;
-                total.cases_opened += result.cases_opened;
+                total.add(&result);
             }
         }
         Ok((checked, total))

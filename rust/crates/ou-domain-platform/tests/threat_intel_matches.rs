@@ -101,7 +101,7 @@ async fn seed_feed(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,
-    flags: [Option<bool>; 4],
+    flags: [bool; 4],
 ) -> TestResult<Uuid> {
     let feed_id = Uuid::new_v4();
     sqlx::query(
@@ -219,7 +219,8 @@ async fn findings(ch: &ClickHouseClient, project_id: Uuid) -> TestResult<Vec<(St
     statement.push_identifier(ch.database());
     statement.push_sql(".SecurityEventItemV1 WHERE projectId = ");
     statement.push_param(ChParamType::String, project_id.to_string());
-    statement.push_sql(" AND classUid = 2004 AND productName = 'OneUptime Threat Intel' ORDER BY value");
+    statement
+        .push_sql(" AND classUid = 2004 AND productName = 'OneUptime Threat Intel' ORDER BY value");
     let rows = ch
         .query_statement_json_values(&statement, &QuerySettings::default())
         .await?;
@@ -249,8 +250,8 @@ async fn a_check_records_each_matched_indicator_as_the_feed_asks_and_reads_a_win
         return Ok(());
     };
     let project_id = seed_project(&pool).await?;
-    // Alerts (unset: on), incidents (on), findings (unset: on), cases (unset: on).
-    let feed_id = seed_feed(&pool, project_id, "Known bad", [None, Some(true), None, None]).await?;
+    // Alerts, incidents (off unless turned on), findings and cases.
+    let feed_id = seed_feed(&pool, project_id, "Known bad", [true, true, true, true]).await?;
     seed_indicators(
         &ch,
         project_id,
@@ -290,8 +291,18 @@ async fn a_check_records_each_matched_indicator_as_the_feed_asks_and_reads_a_win
     assert_eq!(result.findings_written, 3);
 
     // An alert and an incident a value, a detection a value through the case ingest.
-    let alerts = count(&pool, r#"SELECT COUNT(*)::bigint FROM "Alert" WHERE "projectId" = $1"#, project_id).await?;
-    let incidents = count(&pool, r#"SELECT COUNT(*)::bigint FROM "Incident" WHERE "projectId" = $1"#, project_id).await?;
+    let alerts = count(
+        &pool,
+        r#"SELECT COUNT(*)::bigint FROM "Alert" WHERE "projectId" = $1"#,
+        project_id,
+    )
+    .await?;
+    let incidents = count(
+        &pool,
+        r#"SELECT COUNT(*)::bigint FROM "Incident" WHERE "projectId" = $1"#,
+        project_id,
+    )
+    .await?;
     assert_eq!((alerts, incidents), (3, 3));
     let detections = sqlx::query(
         r#"SELECT "title", "severity", "matchedEvents" FROM "SecurityDetection"
@@ -307,8 +318,14 @@ async fn a_check_records_each_matched_indicator_as_the_feed_asks_and_reads_a_win
     assert_eq!(
         titles,
         vec![
-            ("Known bad — 198.51.100.0/24".to_string(), "High".to_string()),
-            ("Known bad — 203.0.113.7".to_string(), "Critical".to_string()),
+            (
+                "Known bad — 198.51.100.0/24".to_string(),
+                "High".to_string()
+            ),
+            (
+                "Known bad — 203.0.113.7".to_string(),
+                "Critical".to_string()
+            ),
             ("Known bad — evil.example".to_string(), "Medium".to_string()),
         ]
     );
@@ -353,14 +370,23 @@ async fn a_check_records_each_matched_indicator_as_the_feed_asks_and_reads_a_win
     .bind(feed_id)
     .fetch_one(&pool)
     .await?;
-    assert!(feed.try_get::<Option<DateTime<Utc>>, _>("lastEvaluatedAt")?.is_some());
-    assert!(feed.try_get::<Option<DateTime<Utc>>, _>("lastMatchAt")?.is_some());
+    assert!(feed
+        .try_get::<Option<DateTime<Utc>>, _>("lastEvaluatedAt")?
+        .is_some());
+    assert!(feed
+        .try_get::<Option<DateTime<Utc>>, _>("lastMatchAt")?
+        .is_some());
     assert_eq!(feed.try_get::<Option<String>, _>("lastMatchError")?, None);
 
     // The next check reads from where this one ended: nothing new, nothing opened again.
     let (_, _, again) = matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
     assert_eq!(again.matched_indicators, 0);
-    let alerts = count(&pool, r#"SELECT COUNT(*)::bigint FROM "Alert" WHERE "projectId" = $1"#, project_id).await?;
+    let alerts = count(
+        &pool,
+        r#"SELECT COUNT(*)::bigint FROM "Alert" WHERE "projectId" = $1"#,
+        project_id,
+    )
+    .await?;
     assert_eq!(alerts, 3);
     Ok(())
 }
@@ -380,7 +406,7 @@ async fn a_feed_that_opens_nothing_still_adds_risk_and_records_its_check() -> Te
         &pool,
         project_id,
         "Quiet feed",
-        [Some(false), Some(false), Some(false), Some(false)],
+        [false, false, false, false],
     )
     .await?;
     seed_indicators(
@@ -392,7 +418,12 @@ async fn a_feed_that_opens_nothing_still_adds_risk_and_records_its_check() -> Te
     .await?;
     store_events(
         &ch,
-        &[event(project_id, &["203.0.113.9"], 3002, Utc::now() - Duration::minutes(1))],
+        &[event(
+            project_id,
+            &["203.0.113.9"],
+            3002,
+            Utc::now() - Duration::minutes(1),
+        )],
     )
     .await?;
     let (_, _, result) = matches(&pool, &ch)?
@@ -400,7 +431,12 @@ async fn a_feed_that_opens_nothing_still_adds_risk_and_records_its_check() -> Te
         .await?;
     assert_eq!((result.matched_indicators, result.total_matches), (1, 1));
     assert_eq!(
-        (result.alerts_created, result.incidents_created, result.findings_written, result.cases_opened),
+        (
+            result.alerts_created,
+            result.incidents_created,
+            result.findings_written,
+            result.cases_opened
+        ),
         (0, 0, 0, 0)
     );
     for table in ["Alert", "Incident", "SecurityDetection", "SecurityCase"] {

@@ -22,6 +22,7 @@ use super::range_sql::{
     stored_range_family_sql, stored_range_length_sql, RANGE_OBSERVABLE_PARAMETER,
     RANGE_PREFIX_PARAMETER,
 };
+use crate::security_data_hooks::network_address_block::canonical_address;
 use crate::security_threat_intel_lookup::{
     IPV4_RANGE_MIN_PREFIX_LENGTH, IPV6_RANGE_MIN_PREFIX_LENGTH,
 };
@@ -133,9 +134,19 @@ fn match_group_of(row: &Value) -> IndicatorMatchGroup {
         match_count: number_of(row, "matchCount") as u64,
         sample_message: text_of(row, "sampleMessage"),
         sample_observables: texts_of(row, "sampleObservables"),
-        range_addresses: row
-            .get("rangeAddresses")
-            .map(|_| texts_of(row, "rangeAddresses")),
+        // Written as indicators are kept, once each: an IPv4 address an event wrote IPv4-mapped
+        // is the address itself. (Node kept each as the event wrote it, so one address was two
+        // entities, its risk split between them.)
+        range_addresses: row.get("rangeAddresses").map(|_| {
+            let mut addresses: Vec<String> = Vec::new();
+            for address in texts_of(row, "rangeAddresses") {
+                let canonical = canonical_address(&address).unwrap_or(address);
+                if !addresses.contains(&canonical) {
+                    addresses.push(canonical);
+                }
+            }
+            addresses
+        }),
     }
 }
 
