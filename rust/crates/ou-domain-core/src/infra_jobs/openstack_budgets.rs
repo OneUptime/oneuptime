@@ -10,15 +10,16 @@
 //! row says it hasn't been checked. That's a budget with no figures. It isn't a budget in good
 //! shape.
 //!
-//! Not ported: what the owner and label rules on an OpenStack project or domain add to a project
-//! budget's alert (Node's `OpenStackScopedRules`), which no alert or incident here gets yet
-//! (#15514; the register's `OpenStack:RefreshUsage` entry says so).
+//! A project's budget alert reaches whoever that project's alerts go to: the owner and label rules
+//! on the project, or on its domain, add to it as to any other alert of the project's (Node's
+//! `OpenStackScopedRules`).
 
 use crate::cloud_budgets::alerts::{
     create_alert, open_alert, resolve_alert, severity_id, NewAlert,
 };
 use crate::cloud_budgets::decide::{decide, AlertKind, AlertState, DecideInput, Spend};
 use crate::cloud_budgets::words::{format_amount as format_currency_amount, to_fixed};
+use crate::openstack_reach::openstack_scoped_rules::{self, ReachedProject, ScopedRecord};
 use chrono::{DateTime, Datelike, Utc};
 use ou_db_pg::DbError;
 use ou_kubernetes::js_builtins::math_round;
@@ -353,6 +354,28 @@ async fn evaluate(
             },
             &kind,
         );
+        // And it reaches whoever a project's alerts go to: the same rules as any other alert of
+        // its, by the project and the domain this reading has it in.
+        let reached: Vec<ReachedProject> = budget
+            .open_stack_project_id
+            .as_ref()
+            .map(|project| {
+                let domain_id = reading
+                    .projects
+                    .iter()
+                    .find(|entry| &entry.open_stack_project_id == project)
+                    .and_then(|entry| entry.domain_id.clone());
+                vec![ReachedProject::new(project.clone(), domain_id)]
+            })
+            .unwrap_or_default();
+        let rules = openstack_scoped_rules::read(
+            &deps.service,
+            &deps.pool,
+            budget.project_id,
+            Some(cloud.cloud_id),
+            &reached,
+        )
+        .await;
         // On the cloud's own Alerts page, among everything else that's happening there, and to
         // whoever the budget's on-call policies page.
         let alert_id = create_alert(
@@ -368,11 +391,24 @@ async fn evaluate(
                 owner_user_ids: Vec::new(),
                 owner_teams_ids: Vec::new(),
                 open_stack_cloud_ids: vec![cloud.cloud_id],
-                label_ids: Vec::new(),
+                label_ids: rules
+                    .label_ids
+                    .iter()
+                    .filter_map(|id| Uuid::parse_str(id).ok())
+                    .collect(),
             },
         )
         .await?;
         if let Some(alert_id) = alert_id {
+            openstack_scoped_rules::finish(
+                &deps.service,
+                &deps.pool,
+                ScopedRecord::Alert,
+                budget.project_id,
+                alert_id,
+                &rules,
+            )
+            .await;
             decision.state.alert_ids.push(alert_id.to_string());
         }
     }

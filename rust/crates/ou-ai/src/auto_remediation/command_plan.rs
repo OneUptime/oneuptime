@@ -444,6 +444,25 @@ impl CommandPlan {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
 
+    /// Whether the fix did not work and was rolled back (`isFixRolledBack`): its undo settled,
+    /// whether every undo ran or one failed - or, not settled yet, is under way: the rollback arm
+    /// beat, or an undo was recorded. A fix none of whose commands had an undo was not.
+    pub fn is_fix_rolled_back(&self) -> bool {
+        match self.rollback_status {
+            Some(RollbackStatus::Completed | RollbackStatus::Failed) => true,
+            Some(RollbackStatus::NotApplicable) => false,
+            Some(RollbackStatus::NotAttempted) | None => {
+                self.rollback_heartbeat_at
+                    .as_deref()
+                    .is_some_and(|at| !at.is_empty())
+                    || self
+                        .commands
+                        .iter()
+                        .any(|command| command.rollback_execution.is_some())
+            }
+        }
+    }
+
     /// How many of its commands were started: each is recorded before it is sent, so one with a
     /// record may have changed something.
     pub fn started_commands(&self) -> usize {
@@ -715,5 +734,55 @@ mod tests {
             && command.track_record.is_none()
             && command.execution.is_none()));
         assert_eq!(plan.map(|plan| plan.started_commands()), Some(0));
+    }
+
+    #[test]
+    fn a_fix_was_rolled_back_once_its_undo_settled_or_started() {
+        let rolled_back =
+            |plan: Value| CommandPlan::parse(Some(&plan)).map(|plan| plan.is_fix_rolled_back());
+        let undone = with(
+            kubectl(1),
+            "rollbackExecution",
+            json!({ "status": "Running" }),
+        );
+        for (plan, is_rolled_back) in [
+            (json!({ "commands": [kubectl(1)] }), false),
+            (
+                json!({ "commands": [kubectl(1)], "rollbackStatus": "NotAttempted" }),
+                false,
+            ),
+            (
+                json!({ "commands": [kubectl(1)], "rollbackStatus": "Completed" }),
+                true,
+            ),
+            (
+                json!({ "commands": [kubectl(1)], "rollbackStatus": "Failed" }),
+                true,
+            ),
+            // Nothing had an undo: whatever else the plan says, nothing was rolled back.
+            (
+                json!({ "commands": [undone.clone()], "rollbackStatus": "NotApplicable", "rollbackHeartbeatAt": "2026-12-17T08:00:00.000Z" }),
+                false,
+            ),
+            // Not settled yet, and under way.
+            (
+                json!({ "commands": [kubectl(1)], "rollbackHeartbeatAt": "2026-12-17T08:00:00.000Z" }),
+                true,
+            ),
+            (
+                json!({ "commands": [kubectl(1)], "rollbackHeartbeatAt": "" }),
+                false,
+            ),
+            (
+                json!({ "commands": [undone], "rollbackStatus": "NotAttempted" }),
+                true,
+            ),
+            (
+                json!({ "commands": [kubectl(1)], "rollbackStatus": "Undone" }),
+                false,
+            ),
+        ] {
+            assert_eq!(rolled_back(plan.clone()), Some(is_rolled_back), "{plan}");
+        }
     }
 }

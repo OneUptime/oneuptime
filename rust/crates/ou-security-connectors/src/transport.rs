@@ -36,6 +36,9 @@ use url::Url;
 pub const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
 /// The most of a refusal a message quotes (`getDataSourceHttpStatusError`).
 pub const MAX_QUOTED_BODY_LENGTH: usize = 500;
+/// What the egress guard's refusals call an address no request names otherwise
+/// (`DEFAULT_TARGET_LABEL`).
+pub const DEFAULT_TARGET_LABEL: &str = "Data source";
 
 /// What a request carries.
 #[derive(Clone, PartialEq, Eq)]
@@ -77,6 +80,9 @@ pub struct HttpRequest {
     pub tls: TlsOptions,
     /// The most of its answer that is read, where it is not [`MAX_RESPONSE_BYTES`].
     pub max_response_bytes: Option<usize>,
+    /// What the egress guard's refusals call the address (`targetLabel`), where it is not
+    /// [`DEFAULT_TARGET_LABEL`].
+    pub target_label: Option<&'static str>,
 }
 
 impl HttpRequest {
@@ -90,7 +96,16 @@ impl HttpRequest {
             timeout,
             tls: TlsOptions::default(),
             max_response_bytes: None,
+            target_label: None,
         }
+    }
+
+    /// The same, its address called `label` in the egress guard's refusals (`targetLabel`): a
+    /// watchlist's file, say, rather than a data source.
+    #[must_use]
+    pub fn labelled(mut self, label: &'static str) -> Self {
+        self.target_label = Some(label);
+        self
     }
 
     /// The same, reading at most `bytes` of its answer: for a product whose answers are larger
@@ -332,16 +347,17 @@ impl GuardedTransport {
         self
     }
 
-    /// `url`, read, with the addresses its host may be reached at
-    /// (`assertUrlAllowedAndPin`).
-    async fn allowed(&self, url: &str) -> Result<(Url, Vec<IpAddr>), String> {
+    /// `url`, read, with the addresses its host may be reached at, its refusals calling it
+    /// `label` (`assertUrlAllowedAndPin`).
+    async fn allowed(&self, url: &str, label: &str) -> Result<(Url, Vec<IpAddr>), String> {
+        let lower = label.to_lowercase();
         if url.trim().is_empty() {
-            return Err("Data source URL is required.".to_owned());
+            return Err(format!("{label} URL is required."));
         }
-        let parsed = Url::parse(url).map_err(|_| format!("Invalid data source URL: {url}"))?;
+        let parsed = Url::parse(url).map_err(|_| format!("Invalid {lower} URL: {url}"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(format!(
-                "Data source URL must use http or https (got {}).",
+                "{label} URL must use http or https (got {}).",
                 parsed.scheme()
             ));
         }
@@ -352,7 +368,7 @@ impl GuardedTransport {
             .unwrap_or(host)
             .to_owned();
         if host.is_empty() {
-            return Err("Data source host is required.".to_owned());
+            return Err(format!("{label} host is required."));
         }
         let block = self.block_private_addresses;
         let refusal = |ip: IpAddr| {
@@ -365,7 +381,7 @@ impl GuardedTransport {
         if let Some(ip) = ip_literal(&host) {
             return match refusal(ip) {
                 Some(blocked) => Err(format!(
-                    "Data source host {host} is not allowed: {}.",
+                    "{label} host {host} is not allowed: {}.",
                     blocked.reason
                 )),
                 None => Ok((parsed, vec![ip])),
@@ -374,14 +390,12 @@ impl GuardedTransport {
         // What a name resolved to maps the network it was looked up on: said only where whoever
         // types it also runs the network (`shouldIncludeResolutionDetail`).
         let says_why = !block;
-        let unreachable = format!("Data source host {host} could not be reached.");
+        let unreachable = format!("{label} host {host} could not be reached.");
         let addresses = match look_up(&host).await {
             Ok(addresses) if !addresses.is_empty() => addresses,
-            Ok(_) if says_why => return Err(format!("Could not resolve data source host {host}.")),
+            Ok(_) if says_why => return Err(format!("Could not resolve {lower} host {host}.")),
             Err(error) if says_why => {
-                return Err(format!(
-                    "Could not resolve data source host {host}: {error}"
-                ))
+                return Err(format!("Could not resolve {lower} host {host}: {error}"))
             }
             _ => return Err(unreachable),
         };
@@ -391,7 +405,7 @@ impl GuardedTransport {
         match blocked {
             None => Ok((parsed, addresses)),
             Some((ip, blocked)) if says_why => Err(format!(
-                "Data source host {host} resolves to {ip}, which is not allowed: {}.",
+                "{label} host {host} resolves to {ip}, which is not allowed: {}.",
                 blocked.reason
             )),
             Some(_) => Err(unreachable),
@@ -488,8 +502,9 @@ fn friendly(error: &PinnedRequestError) -> String {
 #[async_trait]
 impl ConnectorTransport for GuardedTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let label = request.target_label.unwrap_or(DEFAULT_TARGET_LABEL);
         let (url, addresses) = self
-            .allowed(&request.url)
+            .allowed(&request.url, label)
             .await
             .map_err(TransportError::new)?;
         let headers = self.headers_of(&request)?;
@@ -546,7 +561,7 @@ impl ConnectorTransport for GuardedTransport {
     }
 
     async fn assert_url_allowed(&self, url: &str) -> Result<(), TransportError> {
-        self.allowed(url)
+        self.allowed(url, DEFAULT_TARGET_LABEL)
             .await
             .map(|_| ())
             .map_err(TransportError::new)

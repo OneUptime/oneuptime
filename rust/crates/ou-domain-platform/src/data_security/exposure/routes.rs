@@ -6,12 +6,16 @@
 //!
 //! A person who may change it also says where the people the data is about live
 //! (`.../exposure-assessment/people`) and whether the organization holds the data for another
-//! (`.../exposure-assessment/held-for`). OneUptime AI's write-up, a person's edit of a part, and the
-//! store's access logs read are not served yet (#14516).
+//! (`.../exposure-assessment/held-for`), asks OneUptime AI to write it up
+//! (`.../exposure-assessment/draft`) and writes a part in their own words
+//! (`.../exposure-assessment/edit`). The store's access logs read (`.../read-logs`) is not served
+//! yet (#14516).
 
 use super::assessment::{
-    assess, read, set_data_held_for_person, set_people_places_for_person, Desk,
+    assess, draft_for_person, edit_part, read, set_data_held_for_person,
+    set_people_places_for_person, Desk,
 };
+use super::stored::DraftPart;
 use crate::security_data::{DS_ASSESS_EXPOSURE, EXPOSURE_ASSESSMENT};
 use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
@@ -107,6 +111,70 @@ pub(crate) async fn assess_exposure(
     answer(result, request_id_of(&headers))
 }
 
+/// `/security-case/:id/exposure-assessment/draft`: OneUptime AI writes the assessment up, every
+/// part a person edited kept as written. A server without OneUptime AI refuses it as not served.
+pub(crate) async fn draft_exposure(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(params): Path<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let call = match Call::begin(&ASSESS_GUARD, &state, &headers, &params, &body).await {
+        Ok(call) => call,
+        Err(refused) => return refused,
+    };
+    let Some(llm) = state.project_llm.clone() else {
+        return ASSESS_GUARD
+            .answer_with_state(&state, &headers, &params, &call.body)
+            .await;
+    };
+    let result = match case_id(&params) {
+        Ok(security_case_id) => {
+            draft_for_person(&desk(&call), llm.as_ref(), security_case_id, &call.props).await
+        }
+        Err(error) => Err(error),
+    };
+    answer(result, request_id_of(&headers))
+}
+
+/// What a part to save is refused with when it is not one of the assessment's, or has no words.
+const EDIT_MESSAGE: &str = "Say which part of the assessment to save, and its words.";
+
+/// The part and the words a person saves (`{ part, markdown }`).
+fn edited(body: &Value) -> Result<(DraftPart, &str), DbError> {
+    let part = body
+        .get("part")
+        .and_then(Value::as_str)
+        .and_then(DraftPart::parse);
+    let markdown = body.get("markdown").and_then(Value::as_str);
+    match (part, markdown) {
+        (Some(part), Some(markdown)) => Ok((part, markdown)),
+        _ => Err(DbError::BadData(EDIT_MESSAGE.to_string())),
+    }
+}
+
+/// `/security-case/:id/exposure-assessment/edit`: one part, in a person's own words - theirs from
+/// then on, never drafted again.
+pub(crate) async fn edit_exposure(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(params): Path<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let call = match Call::begin(&ASSESS_GUARD, &state, &headers, &params, &body).await {
+        Ok(call) => call,
+        Err(refused) => return refused,
+    };
+    let result = async {
+        // The body is read before the path, as Node read them.
+        let (part, markdown) = edited(&call.body)?;
+        let security_case_id = case_id(&params)?;
+        edit_part(&desk(&call), security_case_id, &call.props, part, markdown).await
+    }
+    .await;
+    answer(result, request_id_of(&headers))
+}
+
 /// What a list of places is refused with when it is none.
 const PLACES_MESSAGE: &str = "Say where the people the data is about live, as a list of places.";
 
@@ -182,6 +250,31 @@ mod tests {
             assert!(matches!(
                 picked_store(&json!({ "dataStoreId": wrong })),
                 Err(DbError::BadData(message)) if message == PICK_BY_ID_MESSAGE
+            ));
+        }
+    }
+
+    #[test]
+    fn a_part_is_saved_by_its_key_with_its_words() {
+        assert_eq!(
+            edited(&json!({ "part": "regulatorNotice", "markdown": "To the regulator." })).ok(),
+            Some((DraftPart::RegulatorNotice, "To the regulator."))
+        );
+        // An empty part is saved too: it takes the part out.
+        assert_eq!(
+            edited(&json!({ "part": "ownerNotice", "markdown": "" })).ok(),
+            Some((DraftPart::OwnerNotice, ""))
+        );
+        for wrong in [
+            json!({ "part": "closingNote", "markdown": "Words." }),
+            json!({ "part": "explanation" }),
+            json!({ "part": "explanation", "markdown": 7 }),
+            json!({ "markdown": "Words." }),
+            json!("explanation"),
+        ] {
+            assert!(matches!(
+                edited(&wrong),
+                Err(DbError::BadData(message)) if message == EDIT_MESSAGE
             ));
         }
     }

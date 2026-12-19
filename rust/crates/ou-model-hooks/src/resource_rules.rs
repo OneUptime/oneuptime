@@ -717,7 +717,7 @@ impl Applied {
     }
 }
 
-fn table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
+pub(crate) fn table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
     find_table(name).ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
 }
 
@@ -725,12 +725,12 @@ fn refused(message: &str) -> DbError {
     DbError::BadData(message.to_string())
 }
 
-fn database(error: &sqlx::Error) -> DbError {
+pub(crate) fn database(error: &sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
 
 /// The ids a list column of `row` holds, each once, in order.
-fn list_ids(row: &PgRow, column: &str) -> Vec<String> {
+pub(crate) fn list_ids(row: &PgRow, column: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for entry in row
         .get(column)
@@ -764,7 +764,7 @@ fn rule_name(rule: &PgRow) -> String {
 }
 
 /// A rule's name as a monitor's feed names it.
-fn monitor_rule_name(rule: &PgRow) -> String {
+pub(crate) fn monitor_rule_name(rule: &PgRow) -> String {
     text_of(rule, "name")
         .filter(|name| !name.is_empty())
         .unwrap_or("Unnamed Rule")
@@ -845,7 +845,7 @@ async fn rule_to_run(service: &PgService, pass: &ResourceRulePass) -> Result<PgR
 /// (`MAX_RULES_EVALUATED_PER_PROJECT`), newest first as Node's `findBy` read them; a project
 /// with that many is said in the log, as the rules past them are never evaluated
 /// (`logIfRuleReadWasTruncated`).
-async fn enabled_rules(
+pub(crate) async fn enabled_rules(
     service: &PgService,
     kind: &RuledResource,
     action: ResourceRuleAction,
@@ -1160,7 +1160,7 @@ fn does_cloud_rule_apply(rule: &PgRow, resource: &PgRow) -> bool {
 }
 
 /// `isOpenStackRuleScoped`: the rule names an OpenStack project or a domain.
-fn is_open_stack_rule_scoped(rule: &PgRow) -> bool {
+pub(crate) fn is_open_stack_rule_scoped(rule: &PgRow) -> bool {
     ["openStackProjectId", "openStackDomainId"]
         .iter()
         .any(|column| !js::trim(text_of(rule, column).unwrap_or_default()).is_empty())
@@ -1174,6 +1174,17 @@ fn matches_rule(kind: &RuledResource, rule: &PgRow, resource: &PgRow) -> bool {
         Extra::OpenStackScope if is_open_stack_rule_scoped(rule) => return false,
         _ => {}
     }
+    matches_rule_conditions(kind, rule, resource)
+}
+
+/// The rule's conditions on the resource alone (`RuleCriteriaMatcher.matchesWithLegacySync`):
+/// what an OpenStack rule on a project or domain asks of its cloud
+/// (`doesOpenStackCloudMatchRule`).
+pub(crate) fn matches_rule_conditions(
+    kind: &RuledResource,
+    rule: &PgRow,
+    resource: &PgRow,
+) -> bool {
     RuleQuestions::of(rule, &kind.legacy_columns(), true)
         .matches(&|asked| Some(matches_legacy_rule(kind, asked, resource)))
         .unwrap_or(false)
@@ -1184,7 +1195,7 @@ fn matches_rule(kind: &RuledResource, rule: &PgRow, resource: &PgRow) -> bool {
 // ============================================================================
 
 /// The resource as its rules read it: what they match, and its labels; `None` when it is gone.
-async fn read_resource(
+pub(crate) async fn read_resource(
     service: &PgService,
     kind: &RuledResource,
     id: Uuid,
@@ -1212,7 +1223,7 @@ async fn read_resource(
 /// Of `ids`, the labels of the project, in the order they are named
 /// (`RuleRecordScope.keepIdsInProject`): a rule saved before its labels were checked may name
 /// another project's.
-async fn labels_of_project(
+pub(crate) async fn labels_of_project(
     pool: &PgPool,
     project_id: Uuid,
     ids: &[String],
@@ -1355,7 +1366,7 @@ async fn apply_label_rules(
 
 /// What became of one owner a rule names (`OwnerAddOutcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OwnerAdd {
+pub(crate) enum OwnerAdd {
     Added,
     AlreadyOwner,
     NotProjectMember,
@@ -1364,10 +1375,10 @@ enum OwnerAdd {
 
 /// What the project-reference check of an owner row answers for a team or a person that is not
 /// the project's (`ProjectScopedReferenceException`).
-const NOT_IN_PROJECT: &str = " references records that are not in this project: ";
+pub(crate) const NOT_IN_PROJECT: &str = " references records that are not in this project: ";
 
 /// `TeamMemberService.isUserMemberOfProject`: the person accepted a membership of the project.
-async fn is_project_member(
+pub(crate) async fn is_project_member(
     pool: &PgPool,
     project_id: Uuid,
     user_id: &str,
@@ -1471,28 +1482,28 @@ async fn owners_not_yet_assigned(
 
 /// An owner a rule named that was not added, and why (`OwnerNotAdded`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct OwnerNotAdded {
-    column: &'static str,
-    id: String,
+pub(crate) struct OwnerNotAdded {
+    pub(crate) column: &'static str,
+    pub(crate) id: String,
     /// Refused by the owner's table, rather than skipped as not the project's: an SLO's owner
     /// rule counts it as one it could not add, and its log says so.
-    refusal: Option<String>,
+    pub(crate) refusal: Option<String>,
 }
 
 /// What a run added to one resource, and what it skipped (`OwnersAdded`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct OwnersAdded {
-    user_ids: Vec<String>,
-    team_ids: Vec<String>,
-    not_added: Vec<OwnerNotAdded>,
+pub(crate) struct OwnersAdded {
+    pub(crate) user_ids: Vec<String>,
+    pub(crate) team_ids: Vec<String>,
+    pub(crate) not_added: Vec<OwnerNotAdded>,
 }
 
 impl OwnersAdded {
-    fn added(&self) -> usize {
+    pub(crate) fn added(&self) -> usize {
         self.user_ids.len() + self.team_ids.len()
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.added() == 0 && self.not_added.is_empty()
     }
 
@@ -1756,7 +1767,7 @@ fn matched_rules_line(rule_kind: &str, rule_names: &[String], in_bold: bool) -> 
 
 /// `RuleFeedMarkdown.executedLine`: `🏷️ **Monitor Label Rule executed:** **Prod**`, or "Rules"
 /// and every rule's name.
-fn executed_line(emoji: &str, rule_kind: &str, rule_names: &[String]) -> MarkdownText {
+pub(crate) fn executed_line(emoji: &str, rule_kind: &str, rule_names: &[String]) -> MarkdownText {
     let names: Vec<MarkdownText> = rule_names
         .iter()
         .map(|name| FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(name)]))
@@ -1803,7 +1814,7 @@ fn resource_feed_lines(
 }
 
 /// The names of `labels` that have one, in their order (`LabelService.findBy`).
-async fn label_names(pool: &PgPool, labels: &[Uuid]) -> Result<Vec<String>, DbError> {
+pub(crate) async fn label_names(pool: &PgPool, labels: &[Uuid]) -> Result<Vec<String>, DbError> {
     let rows: Vec<(Uuid, Option<String>)> =
         sqlx::query_as(r#"SELECT "_id", "name" FROM "Label" WHERE "_id" = ANY($1)"#)
             .bind(labels)
@@ -1912,7 +1923,7 @@ async fn read_team_names(service: &PgService, ids: &[String]) -> Result<Vec<Stri
 /// `OwnerRuleFeed.readOutcome`: "Assigned the following owners to the monitor:" with the owners
 /// added, and "Did not assign the following owners to the monitor:" with each owner skipped and
 /// why - a part with no owner in it left out.
-async fn owner_outcome(
+pub(crate) async fn owner_outcome(
     service: &PgService,
     project_id: &str,
     record_noun: &str,
