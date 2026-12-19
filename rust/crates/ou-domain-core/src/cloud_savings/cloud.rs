@@ -395,6 +395,14 @@ impl Endpoints {
         }
     }
 
+    /// Cloud Logging's API (v2), where a project's log entries are listed.
+    pub fn gcp_logging(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-logging"),
+            None => "https://logging.googleapis.com/v2".to_string(),
+        }
+    }
+
     /// Resource Manager's API (v3), where an organization's projects are searched.
     pub fn gcp_resource_manager(&self) -> String {
         match &self.local_base {
