@@ -425,7 +425,7 @@ impl ReadAudience {
     /// Whether the subject names this record itself (`isNamed`).
     pub fn is_named(&self, table: &PgTableDescriptor, id: &str) -> bool {
         let id = id.trim().to_lowercase();
-        self.named_ids(table).iter().any(|named| *named == id)
+        self.named_ids(table).contains(&id)
     }
 
     /// THE RECORDS OF A MODEL THE AUDIENCE READS, as one condition on the row (`getKeptCondition`):

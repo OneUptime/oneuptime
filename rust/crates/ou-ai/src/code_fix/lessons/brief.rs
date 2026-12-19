@@ -1590,6 +1590,9 @@ impl RunFacts {
     }
 }
 
+/// A run's context, outcome and diff, as OneUptime keeps them to itself.
+type KeptToServer = (Option<Value>, Option<Value>, Option<Value>);
+
 /// What OneUptime keeps of each run to itself - its context, outcome and diff, which nobody reads
 /// through the API (`readWhatRunsKeepToServer`): for the runs the reader's own read returned and
 /// no other, read as OneUptime. A run this read no longer returns (deleted since) is left out, as
@@ -1615,7 +1618,7 @@ async fn read_what_runs_keep_to_server(
     .bind(&ids)
     .fetch_all(pool)
     .await?;
-    let mut kept: HashMap<String, (Option<Value>, Option<Value>, Option<Value>)> = HashMap::new();
+    let mut kept: HashMap<String, KeptToServer> = HashMap::new();
     for row in &rows {
         let id: Uuid = row.try_get("_id")?;
         kept.insert(
