@@ -171,6 +171,22 @@ async fn pings_of(
     Ok((row.try_get("lastPingAt")?, row.try_get("nextPingAt")?))
 }
 
+/// How long a test that claims more than once may take from its start to its last claim.
+const CLAIMS_WITHIN: Duration = Duration::seconds(15);
+
+/// Waits, when the minute turns within [`CLAIMS_WITHIN`], until it has turned (#15605). A claim
+/// gives a row on `* * * * *` the start of the next minute as its next ping, so a later claim
+/// that expects that row not to be due yet must be made before the minute turns: one made after
+/// it hands the row out again.
+async fn clear_of_the_minute_turn() {
+    let into_the_minute = Utc::now().timestamp_millis().rem_euclid(60_000);
+    let left = 60_000 - into_the_minute;
+    if left < CLAIMS_WITHIN.num_milliseconds() {
+        let wait = u64::try_from(left).unwrap_or_default() + 100;
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+    }
+}
+
 fn port_steps() -> Result<Value, Box<dyn Error>> {
     Ok(node_case("port-default")?["row"]["monitorSteps"].clone())
 }
@@ -668,6 +684,8 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let status = monitor_status(pool, project_id).await?;
     let probe_id = probe(pool, "k1", "P1", true).await?;
     let other_probe = probe(pool, "k2", "P2", true).await?;
+    // Its website monitor is on `* * * * *`: nothing may come due again between its claims.
+    clear_of_the_minute_turn().await;
     let now = Utc::now();
 
     // The Node answer's own monitor, due longest.
@@ -917,6 +935,9 @@ async fn claims_no_more_than_asked_and_skips_rows_another_claim_holds() -> TestR
     let project_id = project(pool, Uuid::new_v4()).await?;
     let status = monitor_status(pool, project_id).await?;
     let probe_id = probe(pool, "k", "P", true).await?;
+    // The row the first claim takes is on `* * * * *`: the second claim must come before it is
+    // due again.
+    clear_of_the_minute_turn().await;
     let now = Utc::now();
     let mut rows = Vec::new();
     for minutes in [30, 20, 10] {

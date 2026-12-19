@@ -6,17 +6,15 @@
 //! - inserts held back, as the processes that write telemetry mark in Valkey;
 //! - mutations that failed, and the partition with the most active parts;
 //! - tables that went read-only, the Keeper ClickHouse cannot reach, and the
-//!   inserts it could not pass on to its shards.
+//!   inserts it could not pass on to its shards;
+//! - telemetry kept past its retention, read from every replica's
+//!   `system.parts` (`crate::clickhouse_retention`);
+//! - the inserts ClickHouse refused, by their reason, as the processes that
+//!   made them keep them in Valkey (`crate::clickhouse_insert_refusals`),
+//!   read beside the rest, whether ClickHouse answers or not.
 //!
 //! Each query fails alone: what it feeds is not judged, and the check says
 //! what could not be read and why.
-//!
-//! - telemetry kept past its retention, read from every replica's
-//!   `system.parts` (`crate::clickhouse_retention`).
-//!
-//! One of Node's findings is not looked for here: the inserts ClickHouse
-//! refused, by their reason, which the writers do not record yet. This
-//! check never says it is gone.
 
 use std::fmt::Display;
 
@@ -26,6 +24,7 @@ use ou_db_ch::ClickHouseClient;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::clickhouse_insert_refusals::CLICKHOUSE_INSERTS_REFUSED;
 use crate::clickhouse_retention::{
     format_tables, read_retention_backlog, retention_commands, RetentionBacklog,
     RETENTION_NOT_APPLIED,
@@ -38,13 +37,14 @@ use crate::text::scrub_message;
 pub const CLICKHOUSE_HEALTH_CHECK: &str = "clickhouse-health";
 
 /// The findings the check can find, by kind.
-pub const CLICKHOUSE_HEALTH_FINDINGS: [&str; 7] = [
+pub const CLICKHOUSE_HEALTH_FINDINGS: [&str; 8] = [
     "clickhouse-insert-backpressure",
     "clickhouse-failed-mutations",
     "clickhouse-too-many-parts",
     "clickhouse-replicas-read-only",
     "clickhouse-keeper-unreachable",
     "clickhouse-distribution-queue",
+    CLICKHOUSE_INSERTS_REFUSED,
     RETENTION_NOT_APPLIED,
 ];
 
