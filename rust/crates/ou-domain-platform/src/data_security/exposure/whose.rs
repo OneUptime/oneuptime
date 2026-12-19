@@ -93,7 +93,7 @@ pub fn breach_data_elements(
         if seen.contains(&id.as_str()) {
             continue;
         }
-        seen.push(id);
+        seen.push(id.as_str());
         let built_in = built_in_category(id);
         let category = built_in
             .filter(|category| !category.is_empty())

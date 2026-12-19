@@ -387,16 +387,16 @@ pub fn exposure_window(facts: &WindowFacts<'_>) -> Option<Window> {
         .collect();
     changes.sort_by_key(|(time, _, _)| *time);
 
+    // The last that qualifies (`.filter(...).pop()`).
     let exposing = changes
         .iter()
-        .filter(|(time, _, direction)| {
+        .rfind(|(time, _, direction)| {
             *direction != ChangeDirection::Closes
                 && *time <= found_at
                 && *time >= found_at - EXPOSING_CHANGE_LOOKBACK_IN_DAYS * DAY_IN_MS
                 && previous_end.is_none_or(|end| *time > end)
                 && facts.store_first_seen_at.is_some_and(|first| first < *time)
         })
-        .next_back()
         .copied();
 
     let start = exposing.map_or(found_at, |(time, _, _)| time);
@@ -412,12 +412,9 @@ pub fn exposure_window(facts: &WindowFacts<'_>) -> Option<Window> {
             .filter(|time| *time >= start && *time <= resolved_at)
             .collect();
         responses.sort_unstable();
-        let closing = changes
-            .iter()
-            .filter(|(time, _, direction)| {
-                *direction != ChangeDirection::Opens && *time >= start && *time <= resolved_at
-            })
-            .next_back();
+        let closing = changes.iter().rfind(|(time, _, direction)| {
+            *direction != ChangeDirection::Opens && *time >= start && *time <= resolved_at
+        });
         if let Some(response) = responses.last() {
             end = Some(*response);
             end_kind = WindowEndKind::ResponseAction;
