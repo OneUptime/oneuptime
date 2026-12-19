@@ -106,6 +106,7 @@ pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
+pub mod unique_name;
 pub mod user_session;
 pub mod user_totp_auth;
 pub mod user_web_authn;

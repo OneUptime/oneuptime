@@ -47,9 +47,10 @@ use tracing::{debug, info, warn};
 /// (`ou-resource-policy`), whose types and tokenizer every part of the agent shares.
 use ou_resource_policy::proxmox::{ProxmoxApiMethod, ProxmoxOutputFormat};
 pub use ou_resource_policy::{
-    get_privilege_escalation_refusal, glob_matches_target, render_resource_display_command,
-    tokenize_resource_command, AiResourceType, AiResourceTypeInfo, ResourceCommandPolicyResult,
-    ResourceCommandTier, MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS,
+    evaluate_for_auto_execution, get_privilege_escalation_refusal, glob_matches_target,
+    render_resource_display_command, tokenize_resource_command, AiResourceType, AiResourceTypeInfo,
+    ResourceCommandPolicyResult, ResourceCommandTier, MAX_COMMAND_LENGTH_CHARS,
+    MAX_RESOURCE_COMMAND_TOKENS,
 };
 
 /// RFC 3986 unreserved characters (matching JS `encodeURIComponent`) for URL path/query values.
@@ -891,15 +892,6 @@ pub fn fixes_need_a_second_opt_in(resource_type: AiResourceType) -> bool {
 /// (`describeTargetEntryProblem`).
 pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
     ou_resource_policy::describe_target_entry_problem(resource_type, entry)
-}
-
-/// A word shown inside a message, cut so a huge entry cannot flood it (`shorten`).
-pub(crate) fn shorten(text: &str) -> String {
-    if text.encode_utf16().count() > 80 {
-        format!("{}...", utf16_prefix(text, 77))
-    } else {
-        text.to_string()
-    }
 }
 
 /// What an agent of this kind still needs before it may write, each in words an operator can act
@@ -3031,7 +3023,7 @@ async fn run_resource_ai_loop(
     ]);
     // What the executor sees of its resource: once before the agent registers, then every
     // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
-    let prober = crate::posture::PostureProber::new(config.resource_type, &ctx.env);
+    let prober = crate::posture::PostureProber::new(&config, &ctx.env);
     prober.refresh().await;
     let mut posture_refresh = tokio::task::JoinSet::new();
     {
@@ -4108,7 +4100,18 @@ mod tests {
             http: http.clone(),
         };
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        // Stopped once it registered, beat and ran the job, however loaded the machine is: a
+        // fixed wait was too short for that under load.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while tokio::time::Instant::now() < deadline {
+            {
+                let snap = state.lock();
+                if snap.registered && snap.heartbeats >= 1 && !snap.results.is_empty() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let _ = tx.send(true);
         joined(handle).await??;
 

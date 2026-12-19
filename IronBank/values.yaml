@@ -46,9 +46,11 @@ probes:
 
 # The key-exchange groups the ingress offers. Iron Bank's nginx-alpine, which
 # the ingress image is built on, links an OpenSSL without ML-KEM: it refuses
-# the chart's default list, whose post-quantum hybrid groups come first, and
-# nginx does not start. So an install from Iron Bank offers the classical
-# groups only, in the default list's order, until that image has OpenSSL 3.5.
+# the chart's default list, whose post-quantum hybrid groups come first. The
+# ingress then leaves those groups out itself, and says so in its log
+# (#13985); an image from before that did not start. So an install from Iron
+# Bank offers the classical groups only, in the default list's order, until
+# that image has OpenSSL 3.5.
 nginx:
   sslEcdhCurve: "X25519:prime256v1:secp384r1:secp521r1"
 
