@@ -12,7 +12,7 @@ use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
-use crate::auto_remediation::{plan_runner, RemediationServices};
+use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
 use crate::external_mcp::toolkit::{
@@ -960,12 +960,13 @@ fn executed(
     }
 }
 
-/// Why a run that was to work out a fix ends at once.
-const FIXES_NOT_WORKED_OUT: &str =
+/// Why a run that was to work out a fix ends at once: a round of commands on a cluster, a
+/// resource or a Runner (#14877).
+pub(crate) const FIXES_NOT_WORKED_OUT: &str =
     "OneUptime AI does not work out fixes by itself on this server yet, so nothing was changed.";
 
 /// Ends a claimed run that cannot be run, for good, with why.
-async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
+pub(crate) async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
     let attempt = Attempt::load(pool, run_id).await;
     let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
     attempt.fail(pool, &activity, why, true).await;
@@ -1037,8 +1038,16 @@ pub async fn execute_queued_ai_run(
                 return plan_runner::execute_plan(services, remediation, rid, pid, pref).await;
             }
         }
-        // A run that was to compose a fix's commands or changes is no investigation: it ends
-        // saying so, and posts nothing (#14877).
+        // As is one that works out a fix's changes through MCP servers
+        // (`RemediationExecutionRunner.executeRemediation`).
+        if run_type.as_deref() == Some("RemediationExecution") {
+            if let Some(remediation) = &services.remediation {
+                return mcp_fix_runner::execute_remediation(services, remediation, rid, pid, pref)
+                    .await;
+            }
+        }
+        // A run that was to compose a fix's commands is no investigation: it ends saying so,
+        // and posts nothing (#14877).
         let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
         let (kind, sid) = if is_fix {
             return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);
