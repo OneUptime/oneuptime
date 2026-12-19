@@ -6,6 +6,8 @@
 //! [`identities`]).
 //!
 //! What a store holds is sampled by [`content_scan`]. OneUptime AI works on its issues ([`ai`]).
+//! Whether a security case's data exposure was a breach - its window, who read it, whose data
+//! it was and what the law may ask - is worked out by [`exposure`].
 //!
 //! The GDPR record of processing ([`record_of_processing`], [`record_reader`],
 //! [`record_writer`]) is read from the stores and the facts kept beside their drafts
@@ -26,6 +28,7 @@ pub mod declared_stores;
 pub mod discovery;
 pub mod evaluator;
 pub mod executor;
+pub mod exposure;
 pub mod feed;
 pub mod flows;
 pub mod grouper;

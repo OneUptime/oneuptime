@@ -545,11 +545,14 @@ async fn slow_recharge_renews_lock_so_competing_recharge_cannot_overlap() -> Tes
     let store = Arc::new(InMemoryAiStore::new());
     store.put_project(PROJECT, project(500, true));
     let cache = Arc::new(LocalCacheBackend::new(100));
+    // The lock is renewed at 80% of its lease, so the lease leaves the renewal 300 ms to be on
+    // time: a 120 ms lease left it 24, which a loaded CI runner missed, and the second recharge
+    // then took the lock and charged too (run 50382008397). The charge outlasts three leases.
     let guard = RechargeGuard::new(cache.clone(), cache.clone())
-        .with_lock_timeout(Duration::from_millis(120))
-        .with_acquire_timeout(Duration::from_secs(2));
+        .with_lock_timeout(Duration::from_millis(1500))
+        .with_acquire_timeout(Duration::from_secs(10));
     let charger = Arc::new(SlowCharger {
-        delay: Duration::from_millis(320),
+        delay: Duration::from_millis(4000),
         calls: Mutex::new(0),
     });
     let billing = AiBilling::new(store.clone(), guard, true, Some(charger.clone()));
@@ -560,8 +563,8 @@ async fn slow_recharge_renews_lock_so_competing_recharge_cannot_overlap() -> Tes
     );
     assert_eq!(a?, 3000);
     assert_eq!(b?, 3000);
-    // Because the first holder renewed its 120ms lock across the 320ms charge, the
-    // second waiter saw the updated balance after acquiring and charged nothing.
+    // Because the first holder renewed its 1.5 s lock across the 4 s charge, the second
+    // waiter saw the updated balance after acquiring and charged nothing.
     assert_eq!(*charger.calls.lock(), 1);
     Ok(())
 }

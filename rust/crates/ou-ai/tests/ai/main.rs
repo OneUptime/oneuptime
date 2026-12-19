@@ -12,6 +12,7 @@ mod external_mcp_server;
 mod external_mcp_toolkit;
 mod hooks;
 mod logged;
+mod mcp_fixes;
 mod mcp_tool_marks;
 mod prompt_text;
 mod service;

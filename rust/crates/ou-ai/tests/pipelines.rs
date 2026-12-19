@@ -293,6 +293,7 @@ async fn ask_ai_refuses_everyone_when_the_server_cannot_tell_callers_apart() -> 
         "/ai-chat/message-feedback",
         "/ai-chat/message-test-page",
         "/ai-chat/rename-conversation",
+        "/setup-actions/run",
     ] {
         let (status, reply) = post(&app, uri, json!({"content": "hello"})).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {reply}");
