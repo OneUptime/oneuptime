@@ -20,10 +20,11 @@
 //! hour, shared by the lane's three detectors, [`lane_look`]), the Logs lane's error, missing and
 //! noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's high-cardinality
 //! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
-//! its metrics an hour, [`metrics`]): every one of Node's detectors ([`NOT_PORTED_INSIGHT_TYPES`]
-//! lists none). What Node did with a new finding after filing it does not run here: its fix pull
-//! request, the priority ranking before the cap, the correlation of findings into one episode and
-//! the detector tuning learnt from verdicts.
+//! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
+//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`).
+//! What Node did with a new finding after filing it does not run here: its fix pull request, the
+//! priority ranking before the cap, the correlation of findings into one episode and the detector
+//! tuning learnt from verdicts.
 
 pub mod data_drift;
 pub mod deploys;
@@ -150,11 +151,6 @@ pub const PORTED_INSIGHT_TYPES: [&str; 26] = [
     METRIC_MISSING_METRICS,
     METRIC_MISSING_REQUEST_METRICS,
 ];
-
-/// Node's detectors that do not run on this server, by the insight type each files: AI
-/// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
-/// (`getTelemetryAiDetectors`). None: every one of them runs.
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 0] = [];
 
 /// `AIInsightSeverity.High`.
 pub const SEVERITY_HIGH: &str = "High";
