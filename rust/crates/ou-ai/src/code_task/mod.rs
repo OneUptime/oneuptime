@@ -92,7 +92,6 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{DbError, InteractionProps, PgService};
-use ou_model_hooks::DashboardUrl;
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -173,6 +172,10 @@ pub struct CodeTaskApiState {
     /// Where Try again presses are counted (Valkey, or the process's own cache); none lets
     /// every press through, as Node does without Valkey.
     counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// The Dashboard's address (`DashboardClientUrl`), which a task's links start with: a
+    /// revert's pull request and the feed of a pull request asked for from a fix link to their
+    /// task. None when it is not known.
+    dashboard_url: Option<String>,
     /// The locks a task's next turn is made under (`Semaphore`, as Node takes them).
     locks: Semaphore,
     /// Whether global Runners stay out of repositories reached with their connection's own
@@ -196,9 +199,6 @@ pub struct CodeTaskApiState {
     /// What posts to an incident's or alert's Slack, Microsoft Teams and Mattermost channels: a
     /// pull request asked for from a fix of one is said there, as on its feed.
     messaging: Arc<dyn WorkspaceMessaging>,
-    /// Where the Dashboard is (`DashboardClientUrl`): the feed links to the task it asked for,
-    /// and a revert's pull request into it.
-    dashboard_url: String,
     /// Where the name the installation goes by is read, when it has one of its own.
     product_name: Option<Arc<dyn ProductNameSource>>,
 }
@@ -227,6 +227,7 @@ impl CodeTaskApiState {
             billing,
             server_products,
             counters: None,
+            dashboard_url: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
             live: None,
@@ -235,7 +236,6 @@ impl CodeTaskApiState {
             clickhouse: None,
             production_reviews: None,
             messaging: Arc::new(NotPortedWorkspaceMessaging),
-            dashboard_url: DashboardUrl::default().as_str().to_string(),
             product_name: None,
         }
     }
@@ -267,25 +267,10 @@ impl CodeTaskApiState {
         self
     }
 
-    /// Asks for pull requests' production reviews with `reviews`: one by its number, or one
-    /// reviewed again. Without it, both are refused, saying this server does not review pull
-    /// requests.
-    pub fn with_production_reviews(mut self, reviews: ProductionReviewAsk) -> Self {
-        self.production_reviews = Some(reviews);
-        self
-    }
-
     /// Posts to the incidents' and alerts' channels with `messaging`: without it, what a feed
     /// says of a pull request asked for from a fix is said on the feed alone.
     pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
         self.messaging = messaging;
-        self
-    }
-
-    /// Links to the Dashboard at `dashboard_url` (`https://oneuptime.example.com/dashboard`);
-    /// Node's own when nothing is set, `http://localhost/dashboard`.
-    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
-        self.dashboard_url = dashboard_url.into().trim_end_matches('/').to_string();
         self
     }
 
@@ -303,6 +288,14 @@ impl CodeTaskApiState {
         }
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| crate::auto_remediation::DEFAULT_PRODUCT_NAME.to_string())
+    }
+
+    /// Asks for pull requests' production reviews with `reviews`: one by its number, or one
+    /// reviewed again. Without it, both are refused, saying this server does not review pull
+    /// requests.
+    pub fn with_production_reviews(mut self, reviews: ProductionReviewAsk) -> Self {
+        self.production_reviews = Some(reviews);
+        self
     }
 
     /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.
@@ -376,9 +369,17 @@ impl CodeTaskApiState {
         self.production_reviews.as_ref()
     }
 
-    /// The Dashboard's address a task's links start with: a revert's pull request links into it.
+    /// The Dashboard's address a task's links start with, when it is known.
     pub(crate) fn dashboard_url(&self) -> Option<&str> {
-        Some(self.dashboard_url.as_str()).filter(|url| !url.is_empty())
+        self.dashboard_url.as_deref()
+    }
+
+    /// A task's links start with the Dashboard at `dashboard_url`
+    /// (`https://oneuptime.example.com/dashboard`).
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
+        self
     }
 
     /// What the repositories' branches, files and pull requests are read with.

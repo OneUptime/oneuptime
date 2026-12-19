@@ -687,6 +687,15 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-case/{caseId}/exposure-assessment/held-for",
             post(crate::data_security::exposure::routes::data_held_for),
         )
+        // OneUptime AI writes it up when a person asks, and a person writes a part themselves.
+        .route(
+            "/security-case/{caseId}/exposure-assessment/draft",
+            post(crate::data_security::exposure::routes::draft_exposure),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/edit",
+            post(crate::data_security::exposure::routes::edit_exposure),
+        )
         .route(
             "/security-case/{caseId}/exposure-assessment/{action}",
             refusing_actions(MethodFilter::POST, &EXPOSURE_ASSESSMENT_ACTIONS),
@@ -4347,12 +4356,8 @@ pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
 );
 
 /// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
-/// `people` and `held-for` are, on paths of their own).
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 3] = [
-    ("draft", DS_ASSESS_EXPOSURE),
-    ("edit", DS_ASSESS_EXPOSURE),
-    ("read-logs", DS_ASSESS_EXPOSURE),
-];
+/// `people`, `held-for`, `draft` and `edit` are, on paths of their own).
+static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_ASSESS_EXPOSURE)];
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.

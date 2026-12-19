@@ -4389,7 +4389,8 @@ pub struct PlatformDomainState {
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
     /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
-    /// a sentence); `None` on a server without OneUptime AI, where they refuse as not served.
+    /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
+    /// where they refuse as not served.
     pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its
@@ -4405,6 +4406,10 @@ pub struct PlatformDomainState {
     /// the Data Observability actions that change what is watched. Nothing
     /// where no server composed it.
     pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// The server's Microsoft Teams app, which the project and its people
+    /// connect with (`MICROSOFT_TEAMS_APP_*`): none set up where no server
+    /// composed it.
+    pub teams_connect: crate::teams_connect::TeamsConnectApp,
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
@@ -4488,6 +4493,7 @@ impl PlatformDomainState {
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
+            teams_connect: crate::teams_connect::TeamsConnectApp::default(),
             watched_table_billing: Default::default(),
         }
     }
@@ -4555,6 +4561,7 @@ impl PlatformDomainState {
         .with_subscriber_notifier(notifier);
         state.mail_service = mail_service;
         state.external_calendar_reader = external_calendar_reader;
+        state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
