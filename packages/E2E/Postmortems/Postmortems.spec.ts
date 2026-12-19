@@ -919,7 +919,16 @@ test.describe("an incident's Postmortem page", () => {
     await openTab(page, "&incident=1&note=rich");
     await expect(editor(page)).toContainText("ran out of disk space");
 
-    const card: Locator = page.getByTestId("collaborative-editor-link-card");
+    /*
+     * The card slides in for 140ms, and the layer marks it entered once that
+     * ends. A click made while it slides is retried as "not stable", and each
+     * retry scrolls the button to another edge of the window: to the top, the
+     * link goes under the page's header and the card, drawn only while its
+     * link can be seen, goes with it.
+     */
+    const card: Locator = page
+      .locator('[data-layered-popover-entered="true"]')
+      .getByTestId("collaborative-editor-link-card");
 
     await clickLinkInView(editor(page).locator("a", { hasText: "runbook" }));
     await card.getByRole("button", { name: "Edit Link" }).click();
