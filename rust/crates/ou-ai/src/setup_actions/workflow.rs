@@ -27,6 +27,7 @@ use ou_workflow::builder::{
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{ActionCard, CardFact, LinePart};
 use super::reads::{read_as_person, row_id};
 use super::words::{term, text, CardWords, Sentence};
 use super::{
@@ -536,6 +537,45 @@ fn describe_saved(name: &str, id: &str, issues: &[WorkflowLintIssue]) -> String 
     text
 }
 
+/// A workflow's card (`AI_ACTION_CARD_KINDS.workflow`, `AI_ACTION_CARD_LINES.workflowTurnedOff`,
+/// `AI_ACTION_CARD_FACTS`).
+const WORKFLOW_CREATED: &str = "Workflow created";
+const WORKFLOW_KIND: &str = "Workflow";
+const WORKFLOW_TURNED_OFF: &str = "Turned off until someone turns it on";
+const WORKFLOW_STEPS_FACT: &str = "Workflow steps";
+const TO_FILL_IN_FACT: &str = "Still to fill in";
+
+/// The card a workflow leaves once it is made (Node's `WidgetBuilder.actionCard` of
+/// `create_workflow`): that it is turned off, its steps, and the settings still to fill in
+/// (`getCardFacts`).
+fn workflow_card(
+    name: &str,
+    id: &str,
+    draft: &WorkflowDraft,
+    issues: &[WorkflowLintIssue],
+) -> ActionCard {
+    let mut facts = vec![CardFact::text(
+        WORKFLOW_STEPS_FACT,
+        describe_step_titles(draft),
+    )];
+    let to_fill_in = settings_to_fill_in(issues);
+    if !to_fill_in.is_empty() {
+        facts.push(CardFact::text(TO_FILL_IN_FACT, to_fill_in.join(" ")));
+    }
+    ActionCard {
+        title: WORKFLOW_CREATED,
+        heading: name.to_string(),
+        kind: WORKFLOW_KIND,
+        line: vec![LinePart::Sentence(Sentence::plain(WORKFLOW_TURNED_OFF))],
+        facts: Some(facts),
+        link: Some(json!({
+            "type": "WorkflowBuilder",
+            "params": { "workflowId": id }
+        })),
+        test_page: None,
+    }
+}
+
 /// What a person is left to fill in, as opposed to what is wrong with the draft (`isToFillIn`).
 pub fn settings_to_fill_in(issues: &[WorkflowLintIssue]) -> Vec<String> {
     issues
@@ -677,6 +717,7 @@ impl SetupAction for CreateWorkflow {
                 "type": "WorkflowBuilder",
                 "params": { "workflowId": id }
             })),
+            card: Some(workflow_card(&name, &id, &draft, &issues)),
         })
     }
 }

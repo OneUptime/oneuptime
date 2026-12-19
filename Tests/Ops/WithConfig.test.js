@@ -340,6 +340,70 @@ describe("what the command gets", () => {
   });
 });
 
+describe("the .env oneuptime init makes (#14015)", () => {
+  /*
+   * `oneuptime init` makes .env a link to config.env, so a plain
+   * `docker compose` reads the install's settings. Under the loader every
+   * setting is exported already, and Compose, reading config.env again as
+   * its .env, stopped on lines the loader takes ("failed to read .env: line
+   * N"): the loader tells it not to read .env while .env is that link, and
+   * only then.
+   */
+  function composeEnvFileSetting(shell, makeEnv) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-env-"));
+
+    try {
+      fs.writeFileSync(
+        path.join(directory, "config.env"),
+        "// a note Compose refuses\nNOTE='it''s'\nHOST=oneuptime.example.com\n",
+      );
+      makeEnv(directory);
+      const result = spawnSync(
+        shell[0],
+        [...shell.slice(1), LOADER, "env", "-0"],
+        {
+          cwd: directory,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH },
+        },
+      );
+
+      expect(result.status).toBe(0);
+      const environment = environmentOf(result.stdout || "");
+      expect(environment.get("HOST")).toBe("oneuptime.example.com");
+
+      return environment.get("COMPOSE_DISABLE_ENV_FILE");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  for (const [name, shell] of SHELLS) {
+    test(`${name}: Compose reads no .env while it is the link to config.env, and its own .env as before`, () => {
+      expect(
+        composeEnvFileSetting(shell, (directory) => {
+          fs.symlinkSync("config.env", path.join(directory, ".env"));
+        }),
+      ).toBe("true");
+      expect(
+        composeEnvFileSetting(shell, (directory) => {
+          fs.writeFileSync(
+            path.join(directory, ".env"),
+            "COMPOSE_PROJECT_NAME=own\n",
+          );
+        }),
+      ).toBeUndefined();
+      expect(
+        composeEnvFileSetting(shell, (directory) => {
+          fs.writeFileSync(path.join(directory, "other.env"), "X=1\n");
+          fs.symlinkSync("other.env", path.join(directory, ".env"));
+        }),
+      ).toBeUndefined();
+      expect(composeEnvFileSetting(shell, () => {})).toBeUndefined();
+    });
+  }
+});
+
 describe("config.example.env, through the loader", () => {
   test("every setting reaches Compose exactly as readSettings reads it", () => {
     const run = withConfig({ config: TEMPLATE });

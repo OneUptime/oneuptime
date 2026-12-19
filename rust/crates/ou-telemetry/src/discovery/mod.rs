@@ -356,6 +356,14 @@ pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource
         if let Some(addresses) = normalize_host_ip_addresses(attributes) {
             host.facts.push(("hostIpAddresses", addresses));
         }
+        // An Android device names its kernel in `os.type` and Android in `os.name`: the host
+        // keeps `android` (`HostOperatingSystem.getOsType`), as its metrics batch writes it.
+        let is_android = text_label(attributes, "os.name")
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("android"));
+        if is_android {
+            host.facts.retain(|(column, _)| *column != "osType");
+            host.facts.insert(0, ("osType", "android".to_string()));
+        }
         found.push(host);
     }
 
@@ -593,6 +601,21 @@ mod tests {
             ]
             .map(|(column, value)| (column, value.to_string()))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_android_device_is_kept_as_android() -> Result<(), String> {
+        let resource = attributes(&[
+            ("host.name", "kiosk-7"),
+            ("os.type", "linux"),
+            ("os.name", "Android"),
+        ]);
+        let host = discover(&resource, Batch::of(TelemetryPillar::Metrics))
+            .into_iter()
+            .next()
+            .ok_or("the host")?;
+        assert_eq!(host.facts, [("osType", "android".to_string())]);
         Ok(())
     }
 

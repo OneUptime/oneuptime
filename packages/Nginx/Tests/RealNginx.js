@@ -22,6 +22,7 @@ const {
   readTemplate,
 } = require("./NginxConfigParser");
 const { reservePorts } = require("./ReservePorts");
+const { scriptPath } = require("./StubNginx");
 
 const SCRIPT_PATH = path.join(NGINX_DIRECTORY, "envsubst-on-templates.sh");
 
@@ -93,7 +94,7 @@ function renderTemplateWithOutput(environment) {
     const result = spawnSync("sh", [SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
         NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
         ...environment,
