@@ -5,7 +5,7 @@
 //! linked to the connection before their metrics land.
 //!
 //! - [`aws_read`]: an AWS account, from CloudWatch ([`aws_cloudwatch`]), with what it reads
-//!   ([`aws_catalog`]), each series filed by the metrics ingest's own resolver
+//!   ([`aws_catalog`]) and the metrics people added ([`aws_added`]), each series filed by the metrics ingest's own resolver
 //!   (`ou_telemetry::discovery::cloud_monitored`);
 //! - [`azure_read`]: an Azure connection's subscriptions, from Resource Manager and Azure
 //!   Monitor ([`azure_metrics`], [`azure_catalog`]), its calls made by [`azure_metric_reads`]
@@ -21,6 +21,7 @@
 //!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]) and of an AWS
 //!   account from Cloud Control ([`aws_inventory`], [`aws_inventory_catalog`]).
 
+pub mod aws_added;
 pub mod aws_catalog;
 pub mod aws_cloudwatch;
 pub mod aws_inventory;
