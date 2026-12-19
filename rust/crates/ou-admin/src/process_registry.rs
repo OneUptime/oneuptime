@@ -15,7 +15,13 @@
 //!   "probably out of memory";
 //! - asked to stop, it pushes "stopped" and takes its view away, at once and
 //!   before it exits (`ou-app` awaits it as it drains), so a stop, a rollout
-//!   or a scale to zero is never read as a crash.
+//!   or a scale to zero is never read as a crash;
+//! - a boot that fails pushes "failed to start", and a server that ends on
+//!   an error "crashed", each with the error's first line, redacted as a log
+//!   line is ([`record_fatal_end`]): through its registry when it runs one,
+//!   else through a Valkey connection of its own, for a boot that failed
+//!   before it connected. Once the cause is fixed, Health > Processes still
+//!   says why the boots before failed.
 //!
 //! Its view also says what it reads of its own settings ([`process_config`]):
 //! the runtime checks OneUptime Health makes, and a fingerprint of each
@@ -30,8 +36,7 @@
 //!
 //! This release's processes have no heap limit of their own, as a Node.js
 //! process has: their views say no heap, and their memory against their
-//! container's limit, where it has one. A failed start and a crash are not
-//! recorded yet: such a boot is read as one that ended without a word.
+//! container's limit, where it has one.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -41,7 +46,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheMode, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -49,9 +54,10 @@ use sha2::Sha256;
 
 use crate::health_history::iso;
 use crate::process_health::{
-    fleet, read_boot_record, read_view, ProcessBootEvent, ProcessBootRecord, ProcessConfig,
-    ProcessFleet, ProcessPreviousBoot, ProcessSample, ProcessView, PROCESS_COMPARED_SETTINGS,
-    PROCESS_REPORT_EVERY_MS, PROCESS_SAMPLES_KEPT, PROCESS_VIEW_KEPT_FOR_MS,
+    first_line, fleet, read_boot_record, read_view, ProcessBootEvent, ProcessBootRecord,
+    ProcessConfig, ProcessFleet, ProcessPreviousBoot, ProcessSample, ProcessView,
+    PROCESS_COMPARED_SETTINGS, PROCESS_REPORT_EVERY_MS, PROCESS_SAMPLES_KEPT,
+    PROCESS_VIEW_KEPT_FOR_MS,
 };
 use crate::runtime_config::RuntimeConfigFacts;
 
@@ -73,6 +79,8 @@ const VIEWS_KEY_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 const BOOTS_KEY_TTL: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 /// No Valkey command here may take longer than this (`COMMAND_TIMEOUT_MS`).
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
+/// A fatal end is recorded within this, or not at all (`FATAL_END_TIMEOUT_MS`).
+pub const FATAL_END_TIMEOUT: Duration = Duration::from_millis(2000);
 /// How often the stall watch looks at the clock.
 const STALL_TICK: Duration = Duration::from_millis(100);
 /// The settings that are secrets: each one's fingerprint is keyed with the
@@ -152,6 +160,15 @@ impl ProcessIdentity {
         format!("{}|{}", self.hostname, self.role)
     }
 
+    /// How it ended at `at` on `error` (`recordFatalEnd`): the error's first
+    /// line, redacted as a log line is.
+    pub fn fatal_record(&self, end: FatalEnd, at: DateTime<Utc>, error: &str) -> ProcessBootRecord {
+        ProcessBootRecord {
+            error: first_line(error).map(|line| ou_log_redaction::redact_log_string(&line)),
+            ..self.record(end.event(), at, None)
+        }
+    }
+
     fn record(
         &self,
         event: ProcessBootEvent,
@@ -168,6 +185,24 @@ impl ProcessIdentity {
             event,
             error: None,
             previous,
+        }
+    }
+}
+
+/// How a process ended on an error (`ProcessEnd.FailedToStart`, `Crashed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FatalEnd {
+    /// Its boot failed.
+    FailedToStart,
+    /// It was serving, and ended on an error.
+    Crashed,
+}
+
+impl FatalEnd {
+    fn event(self) -> ProcessBootEvent {
+        match self {
+            Self::FailedToStart => ProcessBootEvent::FailedToStart,
+            Self::Crashed => ProcessBootEvent::Crashed,
         }
     }
 }
@@ -489,15 +524,29 @@ impl ProcessRegistry {
     }
 
     /// Asked to stop: "stopped", and the view taken away, once
-    /// (`recordStopped`). A second call waits for the first.
+    /// (`recordStopped`). A second call waits for the first, and a process
+    /// that ended on an error said so already ([`Self::record_fatal_end`]).
     pub async fn record_stopped(&self) {
+        let stopped = self
+            .identity
+            .record(ProcessBootEvent::Stopped, Utc::now(), None);
+        self.end_with(stopped).await;
+    }
+
+    /// Ends on `error` (`recordFailedStart`, `recordCrash`): "failed to
+    /// start" or "crashed" with the error's first line, and the view taken
+    /// away, once. The stop that follows writes nothing more.
+    pub async fn record_fatal_end(&self, end: FatalEnd, error: &str) {
+        let ended = self.identity.fatal_record(end, Utc::now(), error);
+        self.end_with(ended).await;
+    }
+
+    /// How this process ended, once: `record` pushed, and the view taken away.
+    async fn end_with(&self, record: ProcessBootRecord) {
         self.stopped
             .get_or_init(|| async {
-                let stopped = self
-                    .identity
-                    .record(ProcessBootEvent::Stopped, Utc::now(), None);
-                if let Err(err) = self.push(&stopped).await {
-                    tracing::debug!("Could not record that this process stops: {err}");
+                if let Err(err) = self.push(&record).await {
+                    tracing::debug!("Could not record how this process ends: {err}");
                 }
                 let field = [self.identity.view_field()];
                 if let Err(err) = bounded(self.valkey.hash_delete(&self.keys.views, &field)).await {
@@ -508,14 +557,7 @@ impl ProcessRegistry {
     }
 
     async fn push(&self, record: &ProcessBootRecord) -> Result<(), String> {
-        let text = serde_json::to_string(record).map_err(|err| err.to_string())?;
-        bounded(self.valkey.list_push_front_kept(
-            &self.keys.boots,
-            &text,
-            BOOTS_KEPT_AT_MOST,
-            BOOTS_KEY_TTL,
-        ))
-        .await
+        push_boot(&self.valkey, &self.keys, record).await
     }
 
     /// The start, then a report every [`PROCESS_REPORT_EVERY_MS`] until
@@ -542,6 +584,86 @@ impl ProcessRegistry {
         }
         watch.abort();
         self.record_stopped().await;
+    }
+}
+
+/// `record` pushed onto the boots, the newest [`BOOTS_KEPT_AT_MOST`] kept.
+async fn push_boot(
+    valkey: &ValkeyCacheBackend,
+    keys: &ProcessRegistryKeys,
+    record: &ProcessBootRecord,
+) -> Result<(), String> {
+    let text = serde_json::to_string(record).map_err(|err| err.to_string())?;
+    bounded(valkey.list_push_front_kept(&keys.boots, &text, BOOTS_KEPT_AT_MOST, BOOTS_KEY_TTL))
+        .await
+}
+
+/// Whether this process said how it ended on an error already.
+static FATAL_END_RECORDED: AtomicBool = AtomicBool::new(false);
+
+/// Records that this server process ends on `error` (Node's
+/// `ProcessRegistry.recordFailedStart` and `recordCrash`, #12763), where
+/// [`record_this_process`] said it is one, and once: through its registry
+/// when it runs one, else through a Valkey connection of its own, made from
+/// `env`, for a boot that failed before it connected. At most
+/// [`FATAL_END_TIMEOUT`]; a record that cannot be written is dropped, and
+/// never what fails the exit.
+pub async fn record_fatal_end(
+    env: &EnvSource,
+    role: &str,
+    version: &str,
+    end: FatalEnd,
+    error: &str,
+) {
+    if !records_itself() || FATAL_END_RECORDED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    record_fatal_end_under(
+        env,
+        &ProcessRegistryKeys::default(),
+        running(),
+        ProcessIdentity::new(role, version, env, crate::own_work::process_started_at()),
+        end,
+        error,
+    )
+    .await;
+}
+
+/// [`record_fatal_end`] under `keys`: through `registry` when there is one,
+/// else as `identity`, through a Valkey connection of its own.
+pub async fn record_fatal_end_under(
+    env: &EnvSource,
+    keys: &ProcessRegistryKeys,
+    registry: Option<Arc<ProcessRegistry>>,
+    identity: ProcessIdentity,
+    end: FatalEnd,
+    error: &str,
+) {
+    let record = async {
+        if let Some(registry) = registry {
+            registry.record_fatal_end(end, error).await;
+            return;
+        }
+        let Ok(CacheMode::Valkey { url, tls }) = CacheMode::from_env(env) else {
+            return;
+        };
+        match ValkeyCacheBackend::connect_with_tls(&url, &tls).await {
+            Ok(valkey) => {
+                let ended = identity.fatal_record(end, Utc::now(), error);
+                if let Err(err) = push_boot(&valkey, keys, &ended).await {
+                    tracing::debug!("Could not record how this process ends: {err}");
+                }
+            }
+            Err(err) => {
+                tracing::debug!("Could not reach Valkey to record how this process ends: {err}")
+            }
+        }
+    };
+    if tokio::time::timeout(FATAL_END_TIMEOUT, record)
+        .await
+        .is_err()
+    {
+        tracing::debug!("Could not record how this process ends in time");
     }
 }
 
