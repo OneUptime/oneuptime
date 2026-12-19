@@ -792,7 +792,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     // 13. Security Events (OCSF + UDM + CrowdSec)
     let sec_payload = json!([
         {"class_uid":3002,"category_uid":3,"message":"SSH brute force","severity":"High","src_endpoint":{"ip":"203.0.113.5"}},
-        {"metadata":{"event_type":"USER_LOGIN"},"security_result":{"severity":"CRITICAL"}},
+        {"metadata":{"event_type":"USER_LOGIN"},"security_result":[{"severity":"CRITICAL"}]},
         {"scenario":"crowdsecurity/http-probing","decisions":[{"type":"ban"}]}
     ]);
     let (st, _, _) = send(
@@ -902,7 +902,9 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
             ))?,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    // A probe's syslog is filed under its devices' services, which this ingest - no database,
+    // no telemetry ingest - cannot do: refused as not stored (`probe_syslog_filed_and_read`).
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
 
     // 18. A used-up daily budget is answered 403, which no Loki client sends again, and says why
     let tight_budget = Arc::new(InMemoryBudgetGate::default());
@@ -943,8 +945,8 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
             &ch_client,
             &format!("SELECT count() AS c FROM LogItemV3 WHERE projectId = '{project_id}' AND retentionDate > now() AND severityText IN ('Fatal','Error','Warning','Information','Debug','Trace','Unspecified')")
         )
-        .await? >= 10,
-        "LogItemV3 must hold valid logs from Loki, Splunk, Datadog, Sentry, Fluent, Syslog, Firehose, PubSub, Vercel, ProbeSyslog"
+        .await? >= 9,
+        "LogItemV3 must hold valid logs from Loki, Splunk, Datadog, Sentry, Fluent, Syslog, Firehose, PubSub, Vercel"
     );
     assert!(
         ch_count(

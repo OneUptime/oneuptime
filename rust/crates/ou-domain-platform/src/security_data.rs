@@ -672,7 +672,29 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // DataSecurity exposure assessment mounted under /security-case/{caseId} (matching param name!)
         .route(
             "/security-case/{caseId}/exposure-assessment",
-            refusing(MethodFilter::POST, &EXPOSURE_ASSESSMENT),
+            post(crate::data_security::exposure::routes::read_assessment),
+        )
+        // A person starts it, and says where the people live and whose data it is.
+        .route(
+            "/security-case/{caseId}/exposure-assessment/assess",
+            post(crate::data_security::exposure::routes::assess_exposure),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/people",
+            post(crate::data_security::exposure::routes::people_places),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/held-for",
+            post(crate::data_security::exposure::routes::data_held_for),
+        )
+        // OneUptime AI writes it up when a person asks, and a person writes a part themselves.
+        .route(
+            "/security-case/{caseId}/exposure-assessment/draft",
+            post(crate::data_security::exposure::routes::draft_exposure),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/edit",
+            post(crate::data_security::exposure::routes::edit_exposure),
         )
         .route(
             "/security-case/{caseId}/exposure-assessment/{action}",
@@ -718,11 +740,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(playbook_run_block_campaign),
         )
         // -- SecurityWatchlistAPI --
-        .merge(refusing_each(
-            "/security-watchlist",
-            MethodFilter::POST,
-            &SECURITY_WATCHLIST_ACTIONS,
-        ))
+        .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
         .route(
             "/security-event/attack-campaigns",
@@ -803,7 +821,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-user-erasure-request/progress",
-            refusing(MethodFilter::POST, &ERASURE_PROGRESS),
+            post(crate::security_user_erasure_progress::post_progress),
         )
         // -- SecurityBlocklistFeedAPI (unauthenticated firewall routes + secret rotation) --
         .route("/blocklist-feed", any(blocklist_feed_fallback))
@@ -824,36 +842,14 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-observability/checks/suggest",
-            refusing(MethodFilter::POST, &DO_OPERATE),
+            post(crate::data_observability::check_from_sentence::post_check_suggest),
         )
         .route(
             "/data-observability/checks/apply",
             post(crate::data_observability::check_apply::post_check_apply),
         )
-        .route(
-            "/data-observability/bi-connections/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
-        )
-        .route(
-            "/data-observability/tables/lineage/answer",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
-            "/data-observability/tables/{action}",
-            refusing_actions(MethodFilter::POST, &DO_TABLE_ACTIONS),
-        )
-        .route(
-            "/data-observability/pipelines/lineage",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
-            "/data-observability/lineage/{action}",
-            refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
-        )
-        .route(
-            "/data-observability/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
-        )
+        .merge(crate::data_observability::bi::routes::routes())
+        .merge(crate::data_observability::lineage::routes::routes())
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
         .route(
@@ -884,9 +880,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-security-issue-group/{id}/{action}",
             refusing_actions(MethodFilter::POST, &ISSUE_GROUP_ACTIONS),
         )
+        // OneUptime AI's proposals, approved, dismissed or undone by a person.
         .route(
             "/data-security-ai-proposal/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &AI_PROPOSAL_ACTIONS),
+            post(crate::data_security::ai::proposal_routes::proposal_action),
         )
         .route(
             "/data-security-actions/run",
@@ -3760,51 +3757,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     ),
 ];
 
-/// `SecurityWatchlistAPI`'s routes. Who reads a list's readers need not be
-/// signed in to a session: that route has no sign-in middleware.
-static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "import",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreate(
-                    "SecurityWatchlistItem",
-                    "Importing values takes a role that can add values to watchlists.",
-                ),
-            ],
-            "Importing values into a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "readers",
-        Unserved::thrown(
-            &[Check::ProductOn(ProductKey::SecurityEvents), Check::Member],
-            "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "read-now",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Table("SecurityWatchlist"),
-                        DatabaseRequestType::Update,
-                    ),
-                    "Reading a list from its address takes a role that can edit watchlists.",
-                ),
-            ],
-            "Reading a list from its address is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
 /// What attack campaigns are refused with here.
 const ATTACK_CAMPAIGNS_NOT_SERVED: &str =
     "Attack campaigns are not served by this OneUptime server yet.";
@@ -3968,20 +3920,6 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
     "Finding your trusted proxies is not served by this OneUptime server yet.",
 );
 
-/// `SecurityUserErasureRequestAPI`'s `/progress`.
-static ERASURE_PROGRESS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityUserErasureRequest",
-            "Reading how far an erasure has got takes a role that can read Erasure Requests.",
-        ),
-    ],
-    "Reading how far an erasure has got is not served by this OneUptime server yet.",
-);
-
 // ---- Data Observability ----------------------------------------------------
 
 /// What Data Observability's routes are refused with here.
@@ -4101,23 +4039,8 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
-
 /// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
-    [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/bi-connections/:id/:action`.
-static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
-    [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
-
-/// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/lineage/:action`.
-static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
-    [("map", DO_READ_BY_KEY), ("expand", DO_READ_BY_KEY)];
+static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
 // ---- Data Security ----------------------------------------------------------
 
@@ -4185,7 +4108,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4238,7 +4161,7 @@ pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
 );
 
 /// `AI_PROPOSAL_PERMISSIONS`.
-const DS_AI_PROPOSAL: Unserved = data_security_route!(
+pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4248,13 +4171,12 @@ const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 5] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
-    ("issue-groups", DS_READ_ISSUES),
 ];
 
 /// `/data-security/audit-evidence/:action`.
@@ -4375,15 +4297,8 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
     ),
 ];
 
-/// `/data-security-ai-proposal/:id/:action`.
-static AI_PROPOSAL_ACTIONS: [(&str, Unserved); 3] = [
-    ("approve", DS_AI_PROPOSAL),
-    ("dismiss", DS_AI_PROPOSAL),
-    ("undo", DS_AI_PROPOSAL),
-];
-
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
-static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
+pub(crate) static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4393,7 +4308,7 @@ static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
 );
 
 /// `EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`.
-const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
+pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4401,15 +4316,9 @@ const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "EditSecurityCase",
 );
 
-/// `/security-case/:id/exposure-assessment/:action`.
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 6] = [
-    ("assess", DS_ASSESS_EXPOSURE),
-    ("draft", DS_ASSESS_EXPOSURE),
-    ("edit", DS_ASSESS_EXPOSURE),
-    ("people", DS_ASSESS_EXPOSURE),
-    ("held-for", DS_ASSESS_EXPOSURE),
-    ("read-logs", DS_ASSESS_EXPOSURE),
-];
+/// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
+/// `people`, `held-for`, `draft` and `edit` are, on paths of their own).
+static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_ASSESS_EXPOSURE)];
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.

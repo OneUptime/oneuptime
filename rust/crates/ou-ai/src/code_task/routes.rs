@@ -573,18 +573,15 @@ pub(super) async fn summarize(
         .outcomes_of(&review_ids)
         .await?
         .into_iter()
-        .map(|(id, outcome)| Turn {
+        .map(|(id, (outcome, context))| Turn {
             id,
             task_outcome: Some(outcome),
+            task_context: context,
             ..Turn::default()
         })
         .collect();
-    let had_report: HashSet<Uuid> = reviews
-        .iter()
-        .filter(|review| has_report(review.task_outcome.as_ref()))
-        .map(|review| review.id)
-        .collect();
-    present::keep_reviews_for_reader(db, project_id, &mut reviews, props).await;
+    let mut held: Vec<&mut Turn> = reviews.iter_mut().collect();
+    present::keep_reviews_for_reader(db, project_id, &mut held, None, props).await;
     let reviews: HashMap<Uuid, Option<Value>> = reviews
         .into_iter()
         .map(|review| (review.id, review.task_outcome))
@@ -596,21 +593,16 @@ pub(super) async fn summarize(
             let read = replies.get(&task.id);
             let latest = read.and_then(|read| read.newest.as_ref()).unwrap_or(task);
             let review = reviews.get(&task.id).and_then(Option::as_ref);
-            let is_withheld = had_report.contains(&task.id) && !has_report(review);
             let review_reply = review
                 .and_then(|outcome| outcome.get("summary"))
                 .and_then(Value::as_str)
                 .filter(|reply| !reply.is_empty())
                 .map(str::to_string);
-            let last_reply = if is_withheld {
-                None
-            } else {
-                review_reply.or_else(|| {
-                    outcomes
-                        .get(&task.id)
-                        .and_then(|outcome| outcome.last_reply.clone())
-                })
-            };
+            let last_reply = review_reply.or_else(|| {
+                outcomes
+                    .get(&task.id)
+                    .and_then(|outcome| outcome.last_reply.clone())
+            });
             let name = task.user_id.and_then(|user| people.get(&user));
             summary_json(SummaryFacts {
                 task,
@@ -640,13 +632,6 @@ pub(super) async fn summarize(
             })
         })
         .collect())
-}
-
-/// Whether an outcome holds a production review's report.
-fn has_report(outcome: Option<&Value>) -> bool {
-    outcome
-        .and_then(|outcome| outcome.get("productionReview"))
-        .is_some_and(|report| !report.is_null())
 }
 
 /// `POST /code-task/list` (`listTasks`).
@@ -1129,11 +1114,22 @@ async fn conversation(
         Some(id) if !turns.iter().any(|turn| turn.id == id) => runs.find_reply(task.id, id).await?,
         _ => None,
     };
-    present::keep_reviews_for_reader(&state.db, project_id, &mut turns, props).await;
-    present::keep_reviews_for_reader(&state.db, project_id, &mut not_shown, props).await;
-    if let Some((turn, _)) = linked.as_mut() {
-        present::keep_reviews_for_reader(&state.db, project_id, std::slice::from_mut(turn), props)
-            .await;
+    // Every turn read here is held to what the reader may read now, in one read, before
+    // anything is made of it.
+    let task_context = turns.first().and_then(|turn| turn.task_context.clone());
+    {
+        let mut held: Vec<&mut Turn> = turns.iter_mut().chain(not_shown.iter_mut()).collect();
+        if let Some((turn, _)) = linked.as_mut() {
+            held.push(turn);
+        }
+        present::keep_reviews_for_reader(
+            &state.db,
+            project_id,
+            &mut held,
+            task_context.as_ref(),
+            props,
+        )
+        .await;
     }
 
     let mut sent_ids: Vec<Uuid> = turns.iter().map(|turn| turn.id).collect();
@@ -1319,7 +1315,15 @@ pub(crate) async fn turns(
             .replies_before(task.id, before, limit)
             .await?
             .ok_or_else(|| DbError::NotFound(CODE_TASK_NOT_FOUND_MESSAGE.to_string()))?;
-        present::keep_reviews_for_reader(&state.db, project_id, &mut earlier, &props).await;
+        let mut held: Vec<&mut Turn> = earlier.iter_mut().collect();
+        present::keep_reviews_for_reader(
+            &state.db,
+            project_id,
+            &mut held,
+            task.task_context.as_ref(),
+            &props,
+        )
+        .await;
         let ids: Vec<Uuid> = earlier.iter().map(|turn| turn.id).collect();
         let pull_requests = runs.pull_requests(&ids).await?;
         let user_ids: Vec<Uuid> = earlier.iter().filter_map(|turn| turn.user_id).collect();

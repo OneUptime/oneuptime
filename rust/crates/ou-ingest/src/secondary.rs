@@ -11,7 +11,10 @@ use crate::auth::{
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
-use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
+use crate::dbt::{
+    read_dbt_manifest, read_dbt_node_order, DbtNodeOrder, DATA_CHECK_METRIC_DESCRIPTION,
+    DATA_CHECK_METRIC_NAME,
+};
 use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
@@ -1963,6 +1966,36 @@ fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
 }
 
 /// Counts a publish MQTT refuses (`telemetry.ingest.rejected.count`): it carries metrics.
+/// What became of a PUBLISH the broker read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishOutcome {
+    /// Taken, or dropped for good (nothing to read in it, off its device's
+    /// topics, ingestion switched off, over its budget), as MQTT 3.1.1 has
+    /// no NACK: acknowledged.
+    Taken,
+    /// The telemetry writer refused it (full, or unable to take it now): not
+    /// acknowledged, and the session ends, so the device sends it again, as
+    /// Node's broker closed a client whose publish its queue refused. The
+    /// session's Last Will is published as on any end the device did not ask
+    /// for.
+    Refused,
+    /// The session's key or device credential no longer stands, or its project
+    /// may not send: the session ends with nothing more taken from it, its Last
+    /// Will included.
+    Revoked,
+}
+
+impl PublishOutcome {
+    /// Ends the session over a publish not taken: a revoked session publishes
+    /// no Last Will. Always `true`, the `should_close` of the reply.
+    fn ends_session(self, suppress_will: &mut bool) -> bool {
+        if self == Self::Revoked {
+            *suppress_will = true;
+        }
+        true
+    }
+}
+
 fn count_mqtt_rejected(reason: &str) {
     telemetry_ingest::count_rejected("metrics", TelemetryIngestSurface::Mqtt.as_slug(), reason);
 }
@@ -2171,9 +2204,16 @@ impl MqttBroker {
         Ok(live)
     }
 
-    async fn ingest_publish(&self, auth: &MqttSessionAuth, topic: &str, payload: &[u8]) -> bool {
+    /// Takes one PUBLISH (or a session's Last Will) as Node's
+    /// `handleAuthorizePublish` took it, and says what became of it.
+    async fn ingest_publish(
+        &self,
+        auth: &MqttSessionAuth,
+        topic: &str,
+        payload: &[u8],
+    ) -> PublishOutcome {
         if !self.revalidate_session(auth).await.unwrap_or(false) {
-            return false;
+            return PublishOutcome::Revoked;
         }
         // Each publish is a request taken in, as Node counted it
         // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
@@ -2215,7 +2255,7 @@ impl MqttBroker {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
                 counted("rejected");
                 count_mqtt_rejected("device_scope_violation");
-                return true;
+                return PublishOutcome::Taken;
             }
             Some(fleet)
         } else {
@@ -2227,13 +2267,13 @@ impl MqttBroker {
             // Nothing to read in it: dropped, as MQTT has no NACK.
             counted("rejected");
             count_mqtt_rejected("malformed_payload");
-            return true;
+            return PublishOutcome::Taken;
         }
         // Ingestion switched off: taken and dropped, as every ingest path takes it, and not
         // counted as a request taken in.
         if self.is_ingestion_disabled() {
             count_mqtt_rejected("disabled");
-            return true;
+            return PublishOutcome::Taken;
         }
         let taken = ingest_otlp_metrics_raw(
             self.ingest_buffer.as_ref(),
@@ -2254,7 +2294,11 @@ impl MqttBroker {
             let (store, key_id) = (self.key_store.clone(), key_id.clone());
             tokio::spawn(async move { store.mark_key_used(&key_id).await });
         }
-        true
+        if taken {
+            PublishOutcome::Taken
+        } else {
+            PublishOutcome::Refused
+        }
     }
 
     /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection.
@@ -2351,18 +2395,18 @@ impl MqttBroker {
                         return (None, true);
                     };
                     // Exactly-once delivery: ingest only on first receipt of packet_id
-                    if qos2_inflight.insert(pid)
-                        && !self.ingest_publish(ctx, &topic, &payload).await
-                    {
-                        qos2_inflight.remove(&pid);
-                        *suppress_will = true;
-                        return (None, true);
+                    if qos2_inflight.insert(pid) {
+                        let outcome = self.ingest_publish(ctx, &topic, &payload).await;
+                        if outcome != PublishOutcome::Taken {
+                            qos2_inflight.remove(&pid);
+                            return (None, outcome.ends_session(suppress_will));
+                        }
                     }
                     return (Some(MqttPacket::PubRec { packet_id: pid }), false);
                 }
-                if !self.ingest_publish(ctx, &topic, &payload).await {
-                    *suppress_will = true;
-                    return (None, true);
+                let outcome = self.ingest_publish(ctx, &topic, &payload).await;
+                if outcome != PublishOutcome::Taken {
+                    return (None, outcome.ends_session(suppress_will));
                 }
                 let ack = if qos == 1 {
                     packet_id.map(|pid| MqttPacket::PubAck { packet_id: pid })
@@ -4825,6 +4869,12 @@ async fn dbt_artifacts_ingest(
         .get("project")
         .and_then(Value::as_str)
         .map(|s| s.trim().chars().take(200).collect::<String>());
+    // The order dbt wrote the manifest's nodes in, which the parsed body does not keep.
+    let node_order = if manifest.is_some() {
+        read_dbt_node_order(&decoded)
+    } else {
+        DbtNodeOrder::default()
+    };
 
     let summary = if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
@@ -4832,6 +4882,7 @@ async fn dbt_artifacts_ingest(
                 &policy.project_id,
                 project_name.as_deref(),
                 manifest,
+                &node_order,
                 run_results,
             )
             .await
@@ -4870,7 +4921,9 @@ async fn dbt_artifacts_ingest(
                 "Name the dbt project: send its manifest, or the project's name.",
             ));
         };
-        let read = manifest.map(read_dbt_manifest).unwrap_or_default();
+        let read = manifest
+            .map(|manifest| read_dbt_manifest(manifest, &node_order))
+            .unwrap_or_default();
         let summary = json!({
             "projectName": project,
             "tables": read.tables.len(),

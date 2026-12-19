@@ -21,10 +21,13 @@
 //! checklist was not all read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_admin::own_work::{read_global_runners, GlobalRunner, RUNNER_ALIVE_WINDOW};
 use ou_admin::receiving_history::read_receiving_history;
+use ou_admin::server_setup::ServerSetupSource;
 use ou_admin::server_setup_backups::{
     evaluate_backups, read_backup_schedule, read_backup_script_run, read_last_backup,
     read_restore_drills, restore_checks_json, with_restore_checks, BackupFacts, BackupsCheck,
@@ -1020,6 +1023,66 @@ impl SetupChecklist<'_> {
                 choice.insert("byName".to_string(), json!(name));
             }
         }
+    }
+}
+
+/// The server setup checklist as OneUptime Health reads it
+/// (`ou_admin::server_setup::ServerSetupSource`, Node's `readers.serverSetup`):
+/// for nobody in particular, through the server's own store, settings and
+/// the Outage Notifications card's reader, as
+/// `GET /global-config/setup-checklist` answers it.
+pub struct HealthServerSetup {
+    store: Arc<dyn CoreStore>,
+    config: CoreDomainConfig,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
+    server_alert_tests: Arc<dyn ServerAlertTests>,
+    server_products: String,
+}
+
+impl HealthServerSetup {
+    /// The checklist of the server `store` holds, with its settings
+    /// `config`, which Enterprise features work, whom its outage
+    /// notifications reach, and `SERVER_PRODUCTS`.
+    pub fn new(
+        store: Arc<dyn CoreStore>,
+        config: CoreDomainConfig,
+        enterprise_features: Arc<dyn EnterpriseFeatures>,
+        server_alert_tests: Arc<dyn ServerAlertTests>,
+        server_products: &str,
+    ) -> Self {
+        Self {
+            store,
+            config,
+            enterprise_features,
+            server_alert_tests,
+            server_products: server_products.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Debug for HealthServerSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HealthServerSetup")
+            .field("config", &self.config)
+            .field("server_products", &self.server_products)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl ServerSetupSource for HealthServerSetup {
+    async fn checklist(&self) -> Result<Value, String> {
+        SetupChecklist {
+            store: self.store.as_ref(),
+            config: &self.config,
+            now_ms: Utc::now().timestamp_millis(),
+            enterprise_features: self.enterprise_features.as_ref(),
+            server_alert_tests: self.server_alert_tests.as_ref(),
+            server_products: &self.server_products,
+        }
+        .answer(None)
+        .await
+        .map_err(|err| err.to_string())
     }
 }
 

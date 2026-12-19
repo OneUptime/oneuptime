@@ -237,9 +237,10 @@ async fn upsert_candidate(
     Ok(None)
 }
 
-/// Routes a new insight: it waits for a person, `ActionRequired` (Node's `routeNewInsight`,
-/// without the fix's pull request it then opened, which this server does not). Its triage
-/// starts at the end of the project's scan. A row someone already moved is left as it is.
+/// Routes a new insight: it waits for a person, `ActionRequired` (Node's `routeNewInsight`).
+/// A latency regression's fix pull request is decided next, as it is filed
+/// ([`crate::code_fix::insight_fix_routing::route_new_latency_fix`]); its triage starts at the
+/// end of the project's scan. A row someone already moved is left as it is.
 pub async fn route_new_insight(pool: &PgPool, insight_id: Uuid) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         r#"UPDATE "AIInsight"

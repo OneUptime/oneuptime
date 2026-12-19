@@ -66,12 +66,22 @@ fn bad(message: &str) -> DbError {
 }
 
 /// What a turn needs from the server: Ask AI's rows, the project's AI service, the tools, and
-/// what its actions are made with.
-pub(crate) fn turn_deps(state: &AiState, store: AskAiStore, llm: Arc<dyn ProjectLlm>) -> TurnDeps {
+/// what its actions are made with. The tools read as `reader` may in `project_id`: the company
+/// AI tools' chats only for someone who may read them (`LlmConversationPrivacy`).
+pub(crate) fn turn_deps(
+    state: &AiState,
+    store: AskAiStore,
+    llm: Arc<dyn ProjectLlm>,
+    (reader, project_id): (&InteractionProps, Uuid),
+) -> TurnDeps {
+    let tools = crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)
+        .then(|| state.observability_executor.for_company_ai_chat_readers())
+        .flatten()
+        .unwrap_or_else(|| Arc::clone(&state.observability_executor));
     TurnDeps {
         store,
         llm,
-        tools: Arc::clone(&state.observability_executor),
+        tools,
         run_limits: state.run_limits_source(),
         external_mcp: state.external_mcp_access(),
         actions: state.action_deps(),
@@ -423,7 +433,7 @@ async fn send(
     store.touch_conversation(conversation_id).await?;
 
     spawn_turn(
-        turn_deps(state, store, llm),
+        turn_deps(state, store, llm, (props, project_id)),
         TurnRequest {
             project_id,
             user_id,
@@ -570,7 +580,7 @@ async fn respond(
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
     spawn_resume(
-        turn_deps(state, store, llm),
+        turn_deps(state, store, llm, (props, project_id)),
         TurnRequest {
             project_id,
             user_id,
@@ -640,7 +650,7 @@ pub(crate) async fn resume_from_inbox(
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
     spawn_resume(
-        turn_deps(state, store, llm),
+        turn_deps(state, store, llm, (props, project_id)),
         TurnRequest {
             project_id,
             user_id,
@@ -948,6 +958,8 @@ async fn setup_action_run(
         public_origin: deps.public_origin,
         // The plan is asked before anything is set up, as before a card.
         plan_limits: deps.plan_limits,
+        // Run for an MCP client: there is no chat to answer in.
+        is_outside_chat: true,
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));

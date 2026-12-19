@@ -404,3 +404,171 @@ async fn an_owned_grant_reads_writes_and_creates_only_under_owned_parents_in_pos
     assert_eq!(written, 1);
     Ok(())
 }
+
+/// `who` in the project with `rows`, on the team.
+fn holding(who: InteractionProps, rows: Vec<UserPermission>) -> InteractionProps {
+    let mut props = who;
+    props.user_team_ids = vec![TEAM.to_string()];
+    props.current_plan = Some(PlanType::Enterprise);
+    props.is_enterprise_edition = true;
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: rows,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// The users who own monitor `id`, as its owner rows hold them.
+async fn owners_of_monitor(pool: &PgPool, id: &str) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT "userId"::text FROM "MonitorOwnerUser"
+            WHERE "monitorId" = $1::uuid AND "deletedAt" IS NULL ORDER BY 1"#,
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+}
+
+/// How many monitors are named `name`, deleted or not.
+async fn monitors_named(pool: &PgPool, name: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM "Monitor" WHERE name = $1"#)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+}
+
+/// Whoever creates a record of a kind with owners of its own becomes one of its owners, as Node's
+/// `DatabaseService.autoOwnerOnCreate` made them (#14705): a person whose grants to create
+/// monitors reach only what they own creates one and reads it at once; a person holding the grant
+/// for the whole project owns the monitor they create too (an operational resource); an API key's
+/// and OneUptime's own monitors have no owner. A creator who could not be made the owner of what
+/// their access lets them create only as its owner leaves no record behind
+/// (`makeCreatorOwnerOrUndo`), while a creator who reaches it without owning it keeps theirs.
+#[tokio::test]
+async fn whoever_creates_a_monitor_becomes_its_owner_in_postgres() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    // The creator is a member of the project, as a person who creates in it is: an owner row
+    // names only the project's people.
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(TEAM)
+    .bind(CALLER)
+    .execute(&pool)
+    .await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let monitors = table("Monitor")?;
+    let monitor = |name: &str| {
+        object(json!({
+            "projectId": PROJECT,
+            "name": name,
+            "monitorType": "Manual",
+            "currentMonitorStatusId": MONITOR_STATUS,
+        }))
+    };
+    let id_of = |record: &Map<String, Value>| -> Result<String, String> {
+        record
+            .get("_id")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| format!("no _id in {record:?}"))
+    };
+    let person = || InteractionProps::for_user(CALLER, Some(PROJECT));
+    let owned = holding(
+        person(),
+        ["CreateProjectMonitor", "ReadProjectMonitor"]
+            .iter()
+            .map(|&permission| {
+                UserPermission::allow(permission)
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(TEAM, Some("SRE"))
+            })
+            .collect(),
+    );
+    let member = holding(person(), vec![UserPermission::allow("ProjectMember")]);
+
+    // Access to what they own only: they own it, and read it at once.
+    let created = service
+        .create(monitors, monitor("Owned only")?, &owned, Vec::new())
+        .await?;
+    let id = id_of(&created.record)?;
+    assert_eq!(
+        owners_of_monitor(&pool, &id).await?,
+        vec![CALLER.to_string()]
+    );
+    let read = service
+        .find_one_by_id(monitors, Uuid::parse_str(&id)?, None, &owned)
+        .await?;
+    assert!(read.is_some(), "the creator reads the monitor they made");
+
+    // Access to every monitor of the project: a monitor is an operational resource, so its
+    // creator owns it too.
+    let created = service
+        .create(monitors, monitor("Project wide")?, &member, Vec::new())
+        .await?;
+    let id = id_of(&created.record)?;
+    assert_eq!(
+        owners_of_monitor(&pool, &id).await?,
+        vec![CALLER.to_string()]
+    );
+
+    // An API key and OneUptime own nothing they make.
+    let api_key = holding(
+        InteractionProps::for_api_key(
+            PROJECT,
+            "c3000000-0000-4000-8000-0000000000aa",
+            Some("Deploys"),
+        ),
+        vec![UserPermission::allow("ProjectOwner")],
+    );
+    for (who, name) in [
+        (&api_key, "By an API key"),
+        (&InteractionProps::root(), "By OneUptime"),
+    ] {
+        let created = service
+            .create(monitors, monitor(name)?, who, Vec::new())
+            .await?;
+        let id = id_of(&created.record)?;
+        assert!(owners_of_monitor(&pool, &id).await?.is_empty(), "{name}");
+    }
+
+    // An owner row that cannot be written.
+    for sql in [
+        r#"CREATE FUNCTION refuse_owner_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'no owner rows'; END $$"#,
+        r#"CREATE TRIGGER refuse_owner_rows BEFORE INSERT ON "MonitorOwnerUser"
+           FOR EACH ROW EXECUTE FUNCTION refuse_owner_rows()"#,
+    ] {
+        sqlx::query(sql).execute(&pool).await?;
+    }
+    // Their access needs them to own it: the create is undone, in Node's words.
+    let refused = service
+        .create(monitors, monitor("Not owned")?, &owned, Vec::new())
+        .await;
+    match refused {
+        Err(DbError::Database(message)) => assert_eq!(
+            message,
+            "This Monitor was not created: your access lets you create only the Monitors you own, and you could not be made its owner. Please try again."
+        ),
+        other => return Err(format!("expected the create to be undone, got {other:?}").into()),
+    }
+    assert_eq!(monitors_named(&pool, "Not owned").await?, 0);
+    // Their access reaches it without owning it: the monitor is kept, with no owner.
+    let created = service
+        .create(monitors, monitor("Kept")?, &member, Vec::new())
+        .await?;
+    let id = id_of(&created.record)?;
+    assert!(owners_of_monitor(&pool, &id).await?.is_empty());
+    assert_eq!(monitors_named(&pool, "Kept").await?, 1);
+    Ok(())
+}

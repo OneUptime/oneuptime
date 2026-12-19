@@ -1308,3 +1308,104 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
     server.stop().await;
     Ok(())
 }
+
+/// A call placed after its 202 whose transport to the PBX cannot be opened -
+/// a TCP PBX that refuses, a TLS PBX whose certificate is not trusted, a host
+/// that does not resolve - is reported failed to its status callback, signed,
+/// with why (a certificate's in OpenSSL's words), so the app's call is not
+/// left calling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_async_call_whose_pbx_cannot_be_reached_reports_failed_to_its_callback() -> TestResult {
+    let callbacks = HttpRecorder::start().await?;
+    let (server, url) = gateway(
+        Some(SECRET),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
+
+    // Nothing listens there.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+
+    // A TLS PBX whose certificate a CA the gateway does not trust signed.
+    let ca = ou_http_kit::testing::TestCa::new("Untrusted PBX CA")?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(ca.server_config(&["127.0.0.1"])?));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let tls_port = listener.local_addr()?.port();
+    let tls_pbx = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let _ = acceptor.accept(stream).await;
+            });
+        }
+    });
+
+    for (call_id, sip, why) in [
+        (
+            "call-refused-1",
+            json!({"pbxHost": "127.0.0.1", "pbxPort": closed, "transport": "tcp"}),
+            format!("connect ECONNREFUSED 127.0.0.1:{closed}"),
+        ),
+        (
+            "call-untrusted-1",
+            json!({"pbxHost": "127.0.0.1", "pbxPort": tls_port, "transport": "tls"}),
+            "unable to verify the first certificate".to_string(),
+        ),
+        (
+            "call-unresolvable-1",
+            json!({"pbxHost": "pbx.invalid", "pbxPort": 5061, "transport": "tcp"}),
+            "getaddrinfo ENOTFOUND pbx.invalid".to_string(),
+        ),
+    ] {
+        let path = format!("/status-{call_id}");
+        let (status, answer) = post_json(
+            &format!("{url}/call"),
+            &json!({
+                "callId": call_id,
+                "to": "5001",
+                "message": "The PBX cannot be reached",
+                "statusCallbackUrl": format!("{}{path}", callbacks.base_url),
+                "sip": sip,
+            }),
+            Some(SECRET),
+        )
+        .await?;
+        assert_eq!(status, 202, "{call_id}: {answer}");
+        assert_eq!(
+            answer,
+            json!({"ok": true, "callId": call_id, "status": "calling"})
+        );
+
+        let reported = callbacks
+            .wait_for(&path, Duration::from_secs(15))
+            .await
+            .ok_or_else(|| format!("{call_id}: no status callback"))?;
+        assert!(
+            verify_gateway_signature(
+                &reported.raw_body,
+                reported.signature.as_deref(),
+                Some(SECRET)
+            ),
+            "{call_id}: the callback is not signed"
+        );
+        assert_eq!(
+            reported.json,
+            json!({
+                "callId": call_id,
+                "status": "failed",
+                "statusMessage": why,
+                "sipStatusCode": 0,
+                "dtmfDigit": null,
+                "durationSeconds": 0,
+            }),
+            "{call_id}"
+        );
+    }
+
+    tls_pbx.abort();
+    server.stop().await;
+    Ok(())
+}

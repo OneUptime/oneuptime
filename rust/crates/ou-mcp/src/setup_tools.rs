@@ -17,7 +17,7 @@
 //! Node's other setup tools - `apply_setup_health_fix`, `set_up_paging`,
 //! `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`,
 //! `add_monitors_to_status_page` and `who_is_told` - wait for their actions to be ported to this
-//! server (`TOOLS_NOT_OFFERED_YET`, #14784).
+//! server (`TOOLS_NOT_OFFERED_YET`, #15674).
 
 use serde_json::{json, Map, Value};
 

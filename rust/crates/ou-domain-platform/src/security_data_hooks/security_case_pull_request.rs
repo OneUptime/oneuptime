@@ -15,6 +15,7 @@ use super::security_case_feed::{
 use super::security_case_lines as lines;
 use super::security_case_step_checks::request_check;
 use super::security_case_task::changed;
+use crate::security_case_pull_request_follower::SecurityCasePullRequestFollower;
 use async_trait::async_trait;
 use ou_code_host::pull_request_link::{
     parse_pull_request_link, pull_request_link_name, PullRequestLink,
@@ -22,10 +23,11 @@ use ou_code_host::pull_request_link::{
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, PgRow,
+    ModelHooks, OnCreate, OnDelete, PgRow, PgService,
 };
 use ou_model_hooks::feed::GRAY_500;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub use super::pull_request_links::{
@@ -67,6 +69,26 @@ impl SecurityCasePullRequestHooks {
     /// The hooks, reaching `deps`: the linked pull requests' reader among them.
     pub fn new(deps: SecurityDataHookDeps) -> Self {
         Self { deps }
+    }
+
+    /// The link `id` of `project_id`, merged already, followed to its deploy now: found, it is
+    /// written on the link and said on the case's timeline through `service`. Never fails.
+    async fn follow_now(&self, service: &PgService, project_id: &str, id: Option<&str>) {
+        let (Some(pool), Some(reader), Some(deploys)) = (
+            self.deps.postgres.as_ref(),
+            self.deps.linked_pull_requests.as_ref(),
+            self.deps.linked_fix_deploys.as_ref(),
+        ) else {
+            return;
+        };
+        let (Ok(project), Some(Ok(id))) = (Uuid::parse_str(project_id), id.map(Uuid::parse_str))
+        else {
+            return;
+        };
+        SecurityCasePullRequestFollower::new(pool.clone(), Arc::clone(reader))
+            .with_deploys(Arc::clone(deploys))
+            .follow_by_id(service, project, id, now())
+            .await;
     }
 }
 
@@ -237,9 +259,12 @@ impl ModelHooks for SecurityCasePullRequestHooks {
             )
             .await;
         }
-        // Node matched a merged link to its deploy at once here
-        // (`SecurityCasePullRequestFollower.followById`): deploys are not matched on this server
-        // yet, as its register entry says.
+        // Merged already: matched to its deploy now, not at the follower's next round
+        // (`SecurityCasePullRequestFollower.followById`).
+        if text_of(&created, "pullRequestState") == Some(PullRequestState::Merged.as_str()) {
+            self.follow_now(ctx.service, &project_id, id_of(&created, "_id").as_deref())
+                .await;
+        }
         request_check(self.deps.postgres.as_ref(), &project_id, &case_id).await;
         Ok(created)
     }
