@@ -168,7 +168,21 @@ const RULES: [Rule; 14] = [
     Rule::Pattern(Pattern::KeyValueSecret),
 ];
 
+/// The placeholders the rules write in place of what they hide, in their order
+/// (`REDACTION_PLACEHOLDERS`).
+pub fn redaction_placeholders() -> Vec<&'static str> {
+    RULES.iter().map(|rule| rule.placeholder()).collect()
+}
+
 impl Rule {
+    /// What it writes in place of what it hides.
+    fn placeholder(self) -> &'static str {
+        match self {
+            Rule::Pattern(pattern) => pattern.placeholder(),
+            Rule::Ranges(ranges) => ranges.placeholder(),
+        }
+    }
+
     /// Node's `SECURITY_OBSERVABLE_RULE_NAMES`.
     fn is_security_observable(self) -> bool {
         matches!(
@@ -538,7 +552,7 @@ impl Ranges {
 /// Node's `findPrivateKeyBlocks`: each `-----BEGIN ... PRIVATE KEY-----` through the
 /// `-----END ... PRIVATE KEY-----` after it. A block with no end, and every one after it, is
 /// left as it is, as Node leaves it.
-fn private_key_blocks(text: &str) -> Vec<(usize, usize)> {
+pub fn private_key_blocks(text: &str) -> Vec<(usize, usize)> {
     let mut blocks = Vec::new();
     let mut position = 0usize;
     while let Some((start, header_end)) = key_line(text, position, "-----BEGIN ") {
