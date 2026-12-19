@@ -208,6 +208,15 @@ pub trait HttpBridge: Send + Sync + Debug {
     /// Executes a validated HTTP request under the host's SSRF and network policy.
     async fn execute(&self, request: HttpBridgeRequest)
         -> Result<HttpBridgeResponse, SandboxError>;
+
+    /// Whether this bridge makes its requests from this process, on sockets of its own, as the
+    /// default `PinnedHttpBridge` does: the script's runtime then has an I/O driver. A bridge
+    /// that hands each request to another process says not, and the script then runs where a
+    /// process may open no socket (a global Runner's JavaScript step, under its no-network
+    /// filter): an I/O driver opens a socket pair as it starts.
+    fn opens_sockets(&self) -> bool {
+        true
+    }
 }
 
 /// DNS lookup abstraction for `PinnedHttpBridge` so unit tests can inject deterministic IPs.

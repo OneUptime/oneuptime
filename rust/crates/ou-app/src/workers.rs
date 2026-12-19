@@ -800,6 +800,12 @@ fn executor_deps_watching(
                 composition.datastores.postgres.clone(),
                 |name| composition.env.get(name).map(str::to_string),
             ),
+        )))
+        .with_device_poll_capacity(Some(Arc::new(
+            ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+                composition.datastores.postgres.clone(),
+                Some(Arc::clone(&cache)),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(

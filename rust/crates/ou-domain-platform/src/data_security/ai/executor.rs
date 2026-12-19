@@ -3,6 +3,10 @@
 //!
 //! - OneUptime AI's work on one issue that opened, or opened again (`DataSecurity:AiEvaluateIssue`).
 //!   The owners' email it holds is sent by [`crate::data_security::executor`].
+//! - A project's issues grouped by what made them, and each open group whose facts changed
+//!   named by OneUptime AI (`DataSecurity:GroupIssues`). It is registered here over
+//!   [`crate::data_security::executor`]'s, which groups but names nothing: a server's registry
+//!   holds this one, with the project's AI.
 //! - Every day, OneUptime AI's owners for the stores that have none, in each project with
 //!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
 //!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
@@ -11,13 +15,15 @@
 //! While Data Security is switched off on the server, its schedule queues nothing.
 
 use super::engine::evaluate_issue;
+use super::group_naming::name_groups;
 use super::jobs::{
     automatic_ai_projects, queue_store_owner_proposals, PROPOSE_OWNER_RULES_JOB,
     PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE,
 };
 use super::owners::rules::propose_owner_rules;
 use super::owners::run::run as propose_store_owners;
-use crate::data_security::jobs::AI_EVALUATE_ISSUE_JOB;
+use crate::data_security::grouper::Grouper;
+use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, GROUP_ISSUES_JOB};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ProjectLlm;
@@ -30,8 +36,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The jobs [`DataSecurityAiExecutor`] runs.
-pub const JOBS: [&str; 4] = [
+pub const JOBS: [&str; 5] = [
     AI_EVALUATE_ISSUE_JOB,
+    GROUP_ISSUES_JOB,
     PROPOSE_OWNER_RULES_JOB,
     PROPOSE_STORE_OWNERS_JOB,
     PROPOSE_STORE_OWNERS_SCHEDULE,
@@ -143,6 +150,42 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                         done(u64::from(evaluation.did_act), summary)
                     }
                 })
+            }
+            GROUP_ISSUES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let grouper = Grouper {
+                    service: &self.deps.service,
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                };
+                let now = Utc::now();
+                let outcome = grouper
+                    .group_project(project_id, now)
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                // OneUptime AI names each open group whose name is not of its facts as they are
+                // now, while the project's AI works on its Data Security issues.
+                let named = name_groups(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    &outcome.open_group_ids,
+                    now,
+                )
+                .await;
+                Ok(done(
+                    count(outcome.open_groups),
+                    format!(
+                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {named} named",
+                        outcome.open_groups,
+                        outcome.created,
+                        outcome.updated,
+                        outcome.deleted,
+                        outcome.issues_moved
+                    ),
+                ))
             }
             PROPOSE_STORE_OWNERS_SCHEDULE => {
                 if self.is_data_security_off().await {
