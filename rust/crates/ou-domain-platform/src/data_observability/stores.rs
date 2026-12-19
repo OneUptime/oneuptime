@@ -540,7 +540,7 @@ fn suggested_engine(kind: &str) -> Option<Option<&'static str>> {
 
 /// A connection string to start from. It holds nothing secret: its user and password are
 /// placeholders (`buildConnectionExample`).
-fn connection_example(
+pub(crate) fn connection_example(
     kind: Option<&str>,
     host: Option<&str>,
     port: Option<i32>,

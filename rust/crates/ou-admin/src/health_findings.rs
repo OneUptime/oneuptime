@@ -55,7 +55,7 @@ use crate::custom_channels::{
     CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING,
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
-use crate::datastore_ping::{ping, ping_postgres};
+use crate::datastore_ping::{ping, ping_postgres, PingFailure};
 use crate::datastore_versions::{datastore_version_findings, read_clickhouse_version, versions_of};
 use crate::delivery_ledger::{
     facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
@@ -93,8 +93,8 @@ use crate::own_work::{
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
 };
 use crate::postgres_health::{
-    postgres_health_findings, read_postgres_health, stopped_by_disk_finding,
-    PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
+    postgres_health_findings, read_postgres_health, read_postgres_health_outside_pool,
+    stopped_by_disk_finding, PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
     POSTGRES_HEALTH_FINDINGS,
 };
 use crate::probe_behind::read_global_probes_behind;
@@ -1113,8 +1113,17 @@ impl PgInstallationHealthFindings {
             }
             _ => None,
         };
+        // Every connection of OneUptime's pool in use while PostgreSQL answers
+        // a connection of the check's own: PostgreSQL's health is read through
+        // one such, as Node's doctor read it (#12767).
+        let is_pool_full = matches!(pg_ping, Err(PingFailure::PoolFull { .. }));
         let postgres = match pg_ping {
-            Ok(()) => {
+            Ok(full_pool) => {
+                // Full as the ping began and as it ended, its query waiting
+                // for a connection while PostgreSQL answers (#12767, #15684).
+                if let Some(full_pool) = full_pool {
+                    checks.push(full_pool.finding(self.install_kind));
+                }
                 let active_connections = sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()",
                 )
@@ -1194,10 +1203,25 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
-                if !postgres.reachable {
+                if postgres.reachable {
+                    return within_deadline(read_postgres_health(
+                        &self.pool,
+                        &self.postgres_health,
+                    ))
+                    .await;
+                }
+                if !is_pool_full {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
-                within_deadline(read_postgres_health(&self.pool, &self.postgres_health)).await
+                // The pool is full: its lock waits and long transactions are
+                // named all the same, through a connection of the check's own.
+                let read = read_postgres_health_outside_pool(&self.pool, &self.postgres_health);
+                match within_deadline(read).await {
+                    Ok(Ok(snapshot)) => Ok(snapshot),
+                    // PostgreSQL turned that connection away: its finding says why.
+                    Ok(Err(_)) => Err(UncheckedReason::DatastoreDown("postgres")),
+                    Err(timed_out) => Err(timed_out),
+                }
             }),
             Box::pin(async {
                 let client = self.clickhouse.as_deref()?;

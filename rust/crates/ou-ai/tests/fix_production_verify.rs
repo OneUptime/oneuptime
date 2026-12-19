@@ -89,9 +89,42 @@ fn answer(status: u16, body: Value) -> Response {
 #[derive(Clone, Default)]
 struct FakeGitHub {
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// Whether its repository is public.
+    public: bool,
 }
 
 impl FakeGitHub {
+    /// The comments written on pull requests: where, and what.
+    fn comments(&self) -> Vec<(String, Value)> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.method == "POST" && seen.path.ends_with("/comments"))
+            .map(|seen| (seen.path.clone(), seen.body.clone()))
+            .collect()
+    }
+
+    /// The repository's visibility, and the comment its fix pull request takes.
+    fn conversation(&self, method: &Method, path: &str) -> Option<Response> {
+        match (method.as_str(), path) {
+            ("GET", "/repos/acme/api") => Some(answer(
+                200,
+                json!({
+                    "private": !self.public,
+                    "visibility": if self.public { "public" } else { "private" },
+                }),
+            )),
+            ("POST", "/repos/acme/api/issues/41/comments") => Some(answer(
+                201,
+                json!({
+                    "id": 9001,
+                    "html_url": "https://github.com/acme/api/pull/41#issuecomment-9001",
+                }),
+            )),
+            _ => None,
+        }
+    }
+
     fn compares(&self) -> Vec<String> {
         self.seen
             .lock()
@@ -166,7 +199,8 @@ impl FakeGitHub {
                     .to_string(),
                 body: serde_json::from_slice(&body).unwrap_or(Value::Null),
             });
-            FakeGitHub::answer(&method, uri.path())
+            mock.conversation(&method, uri.path())
+                .unwrap_or_else(|| FakeGitHub::answer(&method, uri.path()))
         }
         let router = Router::new().fallback(github).with_state(self.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -957,12 +991,19 @@ async fn a_later_commit_ships_the_fix_when_github_says_it_is_ahead_and_is_asked_
             format!("/repos/acme/api/compare/{FIX_SHA}...{LATER_SHA}"),
         ]
     );
-    // One installation-wide token that reads commits and pull requests, nothing else.
+    // One installation-wide token that reads commits and pull requests; the verdict comment
+    // is written with the conversation's own.
+    let tokens = github.tokens();
     assert_eq!(
-        github.tokens(),
-        [
-            json!({ "permissions": { "contents": "read", "metadata": "read", "pull_requests": "read" } })
-        ]
+        tokens.first(),
+        Some(
+            &json!({ "permissions": { "contents": "read", "metadata": "read", "pull_requests": "read" } })
+        )
+    );
+    assert!(
+        tokens.iter().skip(1).all(|token| token
+            == &json!({ "permissions": { "issues": "write", "metadata": "read", "pull_requests": "write" } })),
+        "{tokens:?}"
     );
     assert!(
         github
@@ -2914,6 +2955,138 @@ async fn a_right_sizing_whose_workload_is_oomkilled_is_regressed_and_one_without
         (
             Some("Unverifiable"),
             Some("The task that opened this right-sizing PR carries no cost optimization target context, so realized savings cannot be verified.")
+        )
+    );
+    Ok(())
+}
+
+/// A regressed fix, checked with GitHub reached and a cache: its pull request gets the verdict
+/// comment once - the verdict, its deploy and the next steps, the repository being private -
+/// kept on the fix, and its lane in its repository loses the autonomy it earned, where the
+/// Closed Loop page reads it. A public repository's comment only links to the verdict.
+#[tokio::test]
+async fn a_regressed_fix_is_commented_on_once_and_costs_its_lane_its_autonomy() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(1_000));
+    let merged_ago = Duration::hours(30);
+    let merged_at = Utc::now() - merged_ago;
+    let exception_id = h.exception("fp-commented").await?;
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.change(
+        merged_at + Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.occurrences("fp-commented", &[merged_at + Duration::hours(3)])
+        .await?;
+    let verifier = h
+        .verifier()
+        .with_github_app(Arc::clone(&app))
+        .with_cache(Arc::clone(&cache) as Arc<dyn ou_cache::CacheBackend>)
+        .with_atomic_cache(Arc::clone(&cache) as Arc<dyn ou_cache::AtomicCacheBackend>)
+        .with_dashboard_url("https://oneuptime.example/dashboard");
+
+    h.verify(&verifier).await?;
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let comments = github.comments();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    let (path, body) = &comments[0];
+    assert_eq!(path, "/repos/acme/api/issues/41/comments");
+    let body = body["body"].as_str().unwrap_or_default();
+    assert!(
+        body.starts_with(&format!(
+            "<!-- oneuptime-fix-production-verdict:{fix_id}:Regressed -->\n\n### OneUptime: Regressed in production\n\nThis pull request regressed in production after version `2.3.2` shipped.\n\n**Summary:** "
+        )),
+        "{body}"
+    );
+    assert!(
+        body.contains("**Next steps:** Open a one-click Git revert pull request or start a Round-2 fix in OneUptime."),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!(
+            "[View verdict in OneUptime](https://oneuptime.example/dashboard/{}/code/tasks/",
+            h.project_id
+        )),
+        "{body}"
+    );
+    let kept = &row.baseline.unwrap_or_default()["verdictComment"];
+    assert_eq!(kept["status"], json!("Regressed"));
+    assert_eq!(kept["commentId"], json!(9001));
+    assert_eq!(kept["posting"], json!("Review"));
+    assert_eq!(
+        kept["commentUrl"],
+        json!("https://github.com/acme/api/pull/41#issuecomment-9001")
+    );
+    // The lane, in its repository, demoted where the Closed Loop page reads it.
+    let demotion = ou_cache::CacheBackend::get(
+        cache.as_ref(),
+        &format!(
+            "ai-autonomy-regression-demotion-{}:{}:FixException",
+            h.project_id, h.repository_id
+        ),
+    )
+    .await?
+    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    .unwrap_or_default();
+    assert_eq!(demotion["previousLevel"], json!(3));
+    assert_eq!(demotion["demotedToLevel"], json!(2));
+    assert_eq!(
+        demotion["reason"],
+        json!("Instantly demoted to Level 2: Auto-PR + CI Self-Repair after production regression on PR #41.")
+    );
+    assert_eq!(
+        demotion["regressedPullRequestId"],
+        json!(fix_id.to_string())
+    );
+
+    // Checked again: the verdict stands, and nothing more is written.
+    h.verify(&verifier).await?;
+    assert_eq!(github.comments().len(), 1);
+
+    // A public repository is only told that the verdict is in OneUptime.
+    let public = FakeGitHub {
+        public: true,
+        ..FakeGitHub::default()
+    };
+    let public_app = Arc::new(public.serve().await?);
+    let second = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.verify(&h.verifier().with_github_app(public_app)).await?;
+    assert_eq!(
+        h.fix_row(second).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    let comments = public.comments();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    let body = comments[0].1["body"].as_str().unwrap_or_default();
+    assert_eq!(
+        body,
+        format!(
+            "<!-- oneuptime-fix-production-verdict:{second} -->\n\n### OneUptime: Production verification complete\n\nProduction verification finished for this pull request. Open OneUptime to see the verdict.\n\n<sub>Production telemetry is not posted on public repositories by default.</sub>"
         )
     );
     Ok(())
