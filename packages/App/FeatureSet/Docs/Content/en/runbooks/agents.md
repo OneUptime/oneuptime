@@ -36,7 +36,7 @@ flowchart TB
 3. The Runner asks OneUptime for work every 5 seconds, and reports that it is alive every 60 seconds.
 4. When you write a JavaScript, Bash, SSH or kubectl step, you pick the Runner from a dropdown under the step's **More fields**. The step is bound to that Runner. A step that picks none runs on the project's default Runner, if you set one, and a JavaScript step otherwise on **Global Runner**.
 5. When the step runs, the Worker queues a job with `targetAgentId` set to that Runner. Only that Runner can claim it.
-6. The Runner runs the job locally — `bash -c <script>` for Bash and kubectl, an `isolated-vm` sandbox for JavaScript, an SSH connection that runs the script with bash on the machine — captures the result, hides the step's secrets in it, and posts it back. The Worker resumes the runbook with the result.
+6. The Runner runs the job locally — `bash -c <script>` for Bash and kubectl, the Runner's own JavaScript sandbox for JavaScript, an SSH connection that runs the script with bash on the machine — captures the result, hides the step's secrets in it, and posts it back. The Worker resumes the runbook with the result.
 
 The Runner only needs **outbound HTTPS** to your OneUptime instance. It does not accept any inbound connections.
 
@@ -66,7 +66,7 @@ Global Runners are the Runners OneUptime runs for every project. A JavaScript st
 
 A global Runner runs the steps of many projects, so each step is kept apart from every other:
 
-- Each step runs in an `isolated-vm` sandbox of its own, made for that step and thrown away after it: no files, no processes, no environment variables, and nothing kept from one step to the next. The sandbox itself runs in a process started for that one step, as a user of its own: the process holds none of the Runner's key, settings or files, and it ends with the step. The step's process also has no network of its own — it can open no socket — so code that got out of the sandbox reaches nothing by itself, not your cluster, your Docker Compose network, the Kubernetes API or a cloud metadata endpoint; the Runner makes the step's HTTP requests for it, through the same check. This holds on Docker Compose and in Kubernetes, including OpenShift's restricted security context, with no extra capability.
+- Each step runs in a JavaScript sandbox of its own, made for that step and thrown away after it: no files, no processes, no environment variables, and nothing kept from one step to the next. The sandbox itself runs in a process started for that one step, as a user of its own: the process holds none of the Runner's key, settings or files, and it ends with the step. The step's process also has no network of its own — it can open no socket — so code that got out of the sandbox reaches nothing by itself, not your cluster, your Docker Compose network, the Kubernetes API or a cloud metadata endpoint; the Runner makes the step's HTTP requests for it, through the same check. This holds on Docker Compose and in Kubernetes, including OpenShift's restricted security context, with no extra capability.
 - Its HTTP requests reach public internet addresses only, never a private, loopback or link-local address or a cloud metadata endpoint, so a global Runner never reaches your network.
 - It gets a secret variable only when the variable's **Global Runners can use it** switch is on, and only for a step of the variable's own project.
 - A project runs at most three steps on global Runners at once, so no project keeps them to itself.
@@ -181,7 +181,7 @@ Open the step's **More fields**: its **Runner** dropdown lists every Runner in t
 Click **Save Steps**. When a run reaches the step, the Worker queues a job for that Runner's ID, and only that Runner can claim it. A step on **Global Runner** waits for whichever global Runner is free.
 :::
 
-Bash is executed with `bash -c`. JavaScript runs in an `isolated-vm` sandbox on the Runner, with no filesystem or process access; it can call public HTTP APIs with `axios`, but not addresses on a private network. An SSH or kubectl step signs in with a secret [runbook variable](/docs/runbooks/variables), which must list the step's Runner under **Your Runners that can use it**.
+Bash is executed with `bash -c`. JavaScript runs in the Runner's own JavaScript sandbox, with no filesystem or process access; it can call public HTTP APIs with `axios`, but not addresses on a private network. An SSH or kubectl step signs in with a secret [runbook variable](/docs/runbooks/variables), which must list the step's Runner under **Your Runners that can use it**.
 
 Need more than one Runner? Create them, then point each step at the one that fits. For redundancy, run a second Runner and split your steps between them, or keep a backup runbook whose steps target the other Runner.
 
