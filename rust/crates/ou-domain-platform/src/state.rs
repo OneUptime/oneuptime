@@ -5,6 +5,7 @@ use crate::calendar_feed_cache::CalendarFeedCache;
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
@@ -47,9 +48,9 @@ use ou_workers::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSec
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{watch, Mutex, Semaphore};
 use uuid::Uuid;
@@ -2120,6 +2121,11 @@ pub struct CalendarFeedRecord {
     /// Whether a personal feed shows the shifts its owner covers for others through an override
     /// (`includeCoveringShifts`, on unless turned off); `true` for every other feed.
     pub include_covering_shifts: bool,
+    /// Whether a schedule or project feed shows where nobody is on call though a layer means
+    /// to cover (`includeCoverageGaps`); `false` for every other feed.
+    pub include_coverage_gaps: bool,
+    /// The shortest such gap it shows, in minutes (`minimumGapMinutes`, 60 by default).
+    pub minimum_gap_minutes: i64,
     /// Encrypted plaintext token (read ONLY by `/current`, never by public `.ics` routes).
     pub encrypted_token: String,
     /// Unkeyed SHA-256 hex digest of the active 43-char base64url token.
@@ -2161,6 +2167,33 @@ pub struct CalendarFeedSchedule {
     pub id: String,
     /// Its `shiftConfigVersion`, which moves on with every change to who is on call in it.
     pub shift_config_version: i64,
+    /// Its name.
+    pub name: String,
+    /// The zone it is set in, when it has one.
+    pub timezone: Option<String>,
+}
+
+/// What an on-call feed's render is decided from, read on every fetch before any cache
+/// (`OnCallCalendarFeedRenderer.resolveContext`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CalendarFeedFacts {
+    /// Whether a personal feed's owner still exists.
+    pub owner_exists: bool,
+    /// The zone they chose.
+    pub owner_timezone: Option<String>,
+    /// Whether the feed's project still exists.
+    pub project_exists: bool,
+    /// Its name.
+    pub project_name: Option<String>,
+    /// The name of the schedule a personal feed's `?schedule=` names, when it is one of the
+    /// feed's project's: no other project's schedule is ever named.
+    pub filter_schedule_name: Option<String>,
+    /// The schedules it is rendered from, each of the feed's project and not deleted: a
+    /// personal feed's owner's (`getCandidateScheduleIdsForUser`: those whose layers have
+    /// them and, unless the feed leaves them out, those of the people they cover for through
+    /// an override overlapping the window), narrowed to its `?schedule=`; a schedule feed's
+    /// schedule; a project feed's every schedule, by name. A maintenance feed has none.
+    pub schedules: Vec<CalendarFeedSchedule>,
 }
 
 /// Stored ShortLink record.
@@ -2707,20 +2740,27 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         user_id: Option<&str>,
         schedule_id: Option<&str>,
     ) -> StoreResult<Vec<CalendarShiftEvent>>;
-    /// The schedules an on-call feed is rendered from, read on every fetch
-    /// (`OnCallCalendarFeedRenderer.resolveContext`): a personal feed's owner's
-    /// (`getCandidateScheduleIdsForUser`: those whose layers have them and, unless the
-    /// feed leaves them out, those of the people they cover for through an override
-    /// overlapping `window_start` to `window_end`), narrowed to `schedule_filter`; a
-    /// schedule feed's schedule; a project feed's every schedule. Each is a schedule of
-    /// the feed's project that is not deleted. A maintenance feed has none.
-    async fn list_calendar_feed_schedules(
+    /// What an on-call feed's render is decided from ([`CalendarFeedFacts`]), its schedules
+    /// over `window_start` to `window_end`, narrowed to a personal feed's `schedule_filter`.
+    async fn read_calendar_feed_facts(
         &self,
         feed: &CalendarFeedRecord,
         schedule_filter: Option<&str>,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
-    ) -> StoreResult<Vec<CalendarFeedSchedule>>;
+    ) -> StoreResult<CalendarFeedFacts>;
+    /// Each of `schedules` worked out from its layers and overrides over `window_start` to
+    /// `window_end`, in one pass for all of them (`renderScheduleSegments` over
+    /// `OnCallShiftMaterializer.materializeForSchedules`): its shifts and where its layers
+    /// mean to cover. One that no longer exists has no shifts and `now` as its last edit.
+    async fn materialize_calendar_schedules(
+        &self,
+        project_id: &str,
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>>;
 
     // -- ShortLinks ---------------------------------------------------------
     /// Looks up a short link by its 8-char `short_id`.
@@ -2924,6 +2964,8 @@ pub struct InMemoryPlatformStore {
     dashboards: RwLock<HashMap<String, DashboardRecord>>,
     calendar_feeds: RwLock<HashMap<String, CalendarFeedRecord>>,
     calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
+    calendar_schedules: RwLock<HashMap<String, Vec<ScheduleSegments>>>,
+    calendar_materializations: AtomicUsize,
     short_links: RwLock<HashMap<String, ShortLinkRecord>>,
     inventory_items: RwLock<Vec<TopologyInventoryItemRecord>>,
     inventory_relationships: RwLock<Vec<TopologyInventoryRelationshipRecord>>,
@@ -3130,6 +3172,21 @@ impl InMemoryPlatformStore {
         self.calendar_shifts
             .write()
             .insert(project_id.to_string(), shifts);
+    }
+
+    /// Keeps an on-call schedule of `project_id`, its shifts as worked out over any window:
+    /// a personal feed is rendered from the schedules its owner has a shift on, a project
+    /// feed from all, by name.
+    pub fn seed_calendar_schedule(&self, project_id: &str, segments: ScheduleSegments) {
+        let mut schedules = self.calendar_schedules.write();
+        let kept = schedules.entry(project_id.to_string()).or_default();
+        kept.retain(|schedule| schedule.schedule_id != segments.schedule_id);
+        kept.push(segments);
+    }
+
+    /// How many times schedules were worked out for a feed.
+    pub fn calendar_materializations(&self) -> usize {
+        self.calendar_materializations.load(Ordering::SeqCst)
     }
 
     /// Keeps a short link.
@@ -4037,38 +4094,102 @@ impl PlatformStore for InMemoryPlatformStore {
             .collect())
     }
 
-    /// In memory a schedule is known by its shifts: a personal feed's are those of its
-    /// owner's shifts, a project feed's those of every shift, each at version 0.
-    async fn list_calendar_feed_schedules(
+    /// In memory every owner and project exists, and a schedule is one seeded
+    /// ([`InMemoryPlatformStore::seed_calendar_schedule`]): a personal feed's are those its
+    /// owner has a shift on, a project feed's every one, by name.
+    async fn read_calendar_feed_facts(
         &self,
         feed: &CalendarFeedRecord,
         schedule_filter: Option<&str>,
         _window_start: DateTime<Utc>,
         _window_end: DateTime<Utc>,
-    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
-        let ids: BTreeSet<String> = match feed.kind {
-            CalendarFeedKind::ScheduledMaintenanceProject => BTreeSet::new(),
-            CalendarFeedKind::OnCallSchedule => feed.schedule_id.iter().cloned().collect(),
-            CalendarFeedKind::OnCallUser | CalendarFeedKind::OnCallProject => {
-                let owner = (feed.kind == CalendarFeedKind::OnCallUser)
-                    .then(|| feed.user_id.as_deref().unwrap_or_default());
-                self.calendar_shifts
-                    .read()
-                    .get(&feed.project_id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| owner.is_none_or(|u| s.user_id == u))
-                    .filter(|s| schedule_filter.is_none_or(|sc| s.schedule_id == sc))
-                    .filter(|s| !s.schedule_id.is_empty())
-                    .map(|s| s.schedule_id.clone())
+    ) -> StoreResult<CalendarFeedFacts> {
+        let seeded = self
+            .calendar_schedules
+            .read()
+            .get(&feed.project_id)
+            .cloned()
+            .unwrap_or_default();
+        let info = |segments: &ScheduleSegments| CalendarFeedSchedule {
+            id: segments.schedule_id.clone(),
+            shift_config_version: segments.shift_config_version,
+            name: segments.schedule_name.clone(),
+            timezone: segments.schedule_timezone.clone(),
+        };
+        let mut schedules: Vec<CalendarFeedSchedule> = match feed.kind {
+            CalendarFeedKind::ScheduledMaintenanceProject => Vec::new(),
+            CalendarFeedKind::OnCallSchedule => seeded
+                .iter()
+                .filter(|segments| feed.schedule_id.as_deref() == Some(&segments.schedule_id))
+                .map(info)
+                .collect(),
+            CalendarFeedKind::OnCallProject => seeded.iter().map(info).collect(),
+            CalendarFeedKind::OnCallUser => {
+                let owner = feed.user_id.as_deref().unwrap_or_default();
+                seeded
+                    .iter()
+                    .filter(|segments| {
+                        segments
+                            .shifts
+                            .iter()
+                            .any(|shift| shift.user_id.eq_ignore_ascii_case(owner))
+                    })
+                    .filter(|segments| schedule_filter.is_none_or(|id| segments.schedule_id == id))
+                    .map(info)
                     .collect()
             }
         };
-        Ok(ids
-            .into_iter()
-            .map(|id| CalendarFeedSchedule {
-                id,
-                shift_config_version: 0,
+        schedules.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(CalendarFeedFacts {
+            owner_exists: true,
+            owner_timezone: None,
+            project_exists: true,
+            project_name: None,
+            filter_schedule_name: schedule_filter.and_then(|id| {
+                seeded
+                    .iter()
+                    .find(|segments| segments.schedule_id == id)
+                    .map(|segments| segments.schedule_name.clone())
+            }),
+            schedules,
+        })
+    }
+
+    async fn materialize_calendar_schedules(
+        &self,
+        project_id: &str,
+        schedules: &[CalendarFeedSchedule],
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        self.calendar_materializations
+            .fetch_add(1, Ordering::SeqCst);
+        let seeded = self
+            .calendar_schedules
+            .read()
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default();
+        Ok(schedules
+            .iter()
+            .map(|schedule| {
+                seeded
+                    .iter()
+                    .find(|segments| segments.schedule_id == schedule.id)
+                    .cloned()
+                    .unwrap_or_else(|| ScheduleSegments {
+                        schedule_id: schedule.id.clone(),
+                        schedule_name: schedule.name.clone(),
+                        schedule_timezone: schedule.timezone.clone(),
+                        project_id: project_id.to_string(),
+                        shift_config_version: schedule.shift_config_version,
+                        last_modified_at: now,
+                        truncated: false,
+                        shifts: Vec::new(),
+                        envelope: Vec::new(),
+                        envelope_truncated: false,
+                    })
             })
             .collect())
     }
