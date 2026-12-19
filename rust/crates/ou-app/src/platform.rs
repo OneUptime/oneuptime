@@ -23,6 +23,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
+use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
@@ -166,8 +167,12 @@ where
         None => state,
     };
     let wiring = state.wiring();
-    (
-        build_api_router(Arc::new(state), PlatformAuth::new(auth)),
-        wiring,
-    )
+    let state = Arc::new(state);
+    // A status page subscriber the team creates through the API is sent its confirmation or
+    // welcome by this domain, as a visitor's sign-up is (`onCreateSuccess`).
+    context
+        .database
+        .status_page_subscriber_messages()
+        .fill(Arc::new(NewSubscriberMessages::new(Arc::clone(&state))));
+    (build_api_router(state, PlatformAuth::new(auth)), wiring)
 }

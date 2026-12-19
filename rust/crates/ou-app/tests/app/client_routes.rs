@@ -60,9 +60,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14464: the Code product.
-    ("POST", "/api/code-task/review-again/{}", "#14464"),
-    ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
@@ -107,13 +104,9 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-security-issue/{}/explain", "#14516"),
     ("POST", "/api/data-security-issue/{}/fix-plan", "#14516"),
     ("POST", "/api/data-security-issue/{}/fix-with-ai", "#14516"),
-    ("POST", "/api/data-security/ai-input", "#14516"),
     ("POST", "/api/data-security/audit-evidence", "#14516"),
     ("POST", "/api/data-security/audit-evidence/draft", "#14516"),
     ("POST", "/api/data-security/audit-evidence/edit", "#14516"),
-    ("POST", "/api/data-security/compliance", "#14516"),
-    ("POST", "/api/data-security/resource-compliance", "#14516"),
-    ("POST", "/api/data-security/resource-scope", "#14516"),
     ("POST", "/api/data-store-finding/{}/drop-metric", "#14516"),
     ("POST", "/api/data-store-finding/{}/drop-metric-impact", "#14516"),
     ("POST", "/api/data-store-finding/{}/occurrences", "#14516"),

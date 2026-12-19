@@ -1,8 +1,11 @@
 //! Data Security's routes this server serves (of Node's `DataSecurityAPI.ts`, at `9d77202ce4e`):
 //! its Overview, scanning or checking a store now, the record of processing and a person's
 //! answer to one of its fields, what the record says of a store OneUptime declares, the groups of
-//! issues one mistake made, and Apply to similar on a finding.
+//! issues one mistake made, Apply to similar on a finding, and compliance - the project's, and a
+//! resource's own.
 
+use super::ai::ai_input::AiInput;
+use super::compliance::ResourceRef;
 use super::declared_store_record::{describe, NOT_DECLARED, STORE_NOT_FOUND as UNREAD_STORE};
 use super::issue_groups::{CodeFixState, IssueGroups};
 use super::jobs::{queue_evaluation, queue_store_scan};
@@ -10,14 +13,16 @@ use super::overview::overview;
 use super::record_of_processing::{RecordField, RecordFieldAction};
 use super::record_reader::RecordReader;
 use super::record_writer::{apply_field_action, FieldPress};
+use super::resource_compliance::{ResourceCompliance, RESOURCE_NOT_FOUND};
 use super::scan_now::{scan_now_refusal, ScanFacts, ScanProbe};
 use super::similar_findings::{apply_to_similar, list_similar};
 use crate::security_data::{DS_OPERATE, DS_READ, DS_READ_ISSUES, DS_SIMILAR};
+use crate::security_data_hooks::compliance_catalog::is_data_store_resource_kind;
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
 use axum::Router;
-use ou_database_agent::js::is_js_uuid;
+use ou_database_agent::js::{is_js_uuid, js_trim};
 use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_db_pg::{find_table, DbError};
 use serde_json::{json, Value};
@@ -29,6 +34,11 @@ use uuid::Uuid;
 const STORE_NOT_FOUND: &str = "Data store not found.";
 /// What a press on a record's field that names no field, or no way to answer it, answers.
 const RECORD_FIELD_UNREAD: &str = "Say which field of the record to change, and how: confirm its draft, write it, or take or keep a proposed change.";
+/// What a resource route answers a request that names no kind of resource it knows
+/// (`readResourceRequest`).
+const RESOURCE_KIND_UNREAD: &str = "Name the kind of resource: a Kubernetes cluster, a Docker or Podman host, a database, a cloud resource or a service.";
+/// What a resource route answers a request with no resource id (`readResourceRequest`).
+const RESOURCE_ID_UNREAD: &str = "A valid resource ID is required.";
 /// What checking a store a cloud connection found answers here.
 pub const CLOUD_STORE_NOT_READ: &str = "OneUptime does not read cloud accounts on this server yet, so this store's configuration cannot be read again. Its checks run on what was last read of it.";
 
@@ -259,6 +269,79 @@ route!(
     }
 );
 
+/// `readResourceRequest`: the resource a resource route is asked about, `{ kind, id }` in its
+/// body.
+fn resource_of(body: &Value) -> Result<ResourceRef, DbError> {
+    let Some(kind) = body
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|kind| is_data_store_resource_kind(kind))
+    else {
+        return Err(DbError::BadData(RESOURCE_KIND_UNREAD.to_string()));
+    };
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(js_trim)
+        .unwrap_or_default();
+    if !is_js_uuid(id) {
+        return Err(DbError::BadData(RESOURCE_ID_UNREAD.to_string()));
+    }
+    Ok(ResourceRef::new(kind, id))
+}
+
+route!(
+    /// `POST /data-security/compliance`: every framework, scored over the project's stores and
+    /// their open issues, less what each store's resource turned off - and, for the reader, why
+    /// and by whom, each resource named as they may see it (#9629).
+    read_compliance,
+    DS_READ,
+    |call| {
+        ResourceCompliance {
+            service: &call.service,
+            pool: &call.pool,
+        }
+        .project_compliance(call.project_id, &call.props)
+        .await
+    }
+);
+
+route!(
+    /// `POST /data-security/resource-scope` (#9547, #9555): the stores a resource's Data Security
+    /// and Compliance pages show, and the ones whose compliance it owns. The resource is read as
+    /// the caller: one they may not read is not found.
+    read_resource_scope,
+    DS_READ,
+    |call| {
+        let resource = resource_of(&call.body)?;
+        ResourceCompliance {
+            service: &call.service,
+            pool: &call.pool,
+        }
+        .scope(call.project_id, &resource, &call.props)
+        .await?
+        .ok_or_else(|| DbError::NotFound(RESOURCE_NOT_FOUND.to_string()))
+    }
+);
+
+route!(
+    /// `POST /data-security/resource-compliance`: a resource's Compliance page - every framework
+    /// scored over its stores, with what is turned off where its compliance is set. The resource
+    /// is read as the caller: one they may not read is not found.
+    read_resource_compliance,
+    DS_READ,
+    |call| {
+        let resource = resource_of(&call.body)?;
+        ResourceCompliance {
+            service: &call.service,
+            pool: &call.pool,
+        }
+        .compliance(call.project_id, &resource, &call.props)
+        .await?
+        .ok_or_else(|| DbError::NotFound(RESOURCE_NOT_FOUND.to_string()))
+    }
+);
+
 route!(
     /// `POST /data-security/issue-groups` (#10370, #10739): the project's groups of issues one
     /// mistake made, for the Issues list's Group by cause - each as the caller may read it, cut
@@ -279,6 +362,35 @@ route!(
             call.project_id,
             &call.props,
             call.body.get("groupIds"),
+            call.now,
+        )
+        .await
+    }
+);
+
+route!(
+    /// `POST /data-security/ai-input` (#10365): what OneUptime AI sees - whether the project's AI
+    /// is on, the model each feature runs on (named to who may read the project's LLM providers)
+    /// and, with `{ withExample: true }`, the exact input one issue would send (`issueId`, or the
+    /// riskiest open one), to who may read it. A read, as the caller.
+    read_ai_input,
+    DS_READ,
+    |call| {
+        let issue_id = call
+            .body
+            .get("issueId")
+            .and_then(Value::as_str)
+            .filter(|id| is_js_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok());
+        AiInput {
+            service: &call.service,
+            pool: &call.pool,
+        }
+        .read(
+            call.project_id,
+            &call.props,
+            call.body.get("withExample") == Some(&Value::Bool(true)),
+            issue_id,
             call.now,
         )
         .await
@@ -337,4 +449,11 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route("/data-store/{id}/record-field", post(apply_record_field))
         .route("/data-security/issue-groups", post(list_issue_groups))
+        .route("/data-security/ai-input", post(read_ai_input))
+        .route("/data-security/compliance", post(read_compliance))
+        .route("/data-security/resource-scope", post(read_resource_scope))
+        .route(
+            "/data-security/resource-compliance",
+            post(read_resource_compliance),
+        )
 }

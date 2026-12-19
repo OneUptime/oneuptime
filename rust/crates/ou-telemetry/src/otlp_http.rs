@@ -24,6 +24,7 @@ use crate::correlation::{
     extract_resource_entity_keys, key_for_database_endpoint, key_for_database_server_row,
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
+use crate::database_engine_readings::EngineReadingsBatch;
 use crate::decompress::{
     check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
@@ -48,8 +49,10 @@ use crate::host_readings::{
 };
 use crate::ingest_refusals::count_switched_off;
 use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
+use crate::inventory::snapshot_throttle::SnapshotThrottle;
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
+use crate::openstack_log_defaults;
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
@@ -74,7 +77,9 @@ use crate::service_resolution::{
     SERVICE_ENTITY_TYPE,
 };
 use crate::span_repair::apply_span_repairs;
-use crate::special_logs::{apply_special_log_parsers, K8sSnapshotDedupCache};
+use crate::special_logs::{
+    apply_special_log_parsers, is_openstack_log_record, K8sSnapshotDedupCache,
+};
 use crate::wal_writer::{WalBatchWriter, WalWriterError};
 use axum::body::Body;
 use axum::extract::State;
@@ -635,6 +640,9 @@ impl OtlpIngestService {
         let snapshot_dedup = k8s_snapshot_dedup_cache();
         let mut log_inventory = LogInventoryBatch::new();
         let mut openstack_events = EventBuffer::new();
+        // Whether a record of the batch is an OpenStack service's, which gives the project its
+        // OpenStack log defaults (`holdsOpenStackRecords`).
+        let mut holds_openstack_records = false;
 
         let mut log_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
@@ -662,6 +670,7 @@ impl OtlpIngestService {
                     let mut row =
                         log_record_to_row(rec, rl.resource.as_ref(), sl.scope.as_ref(), &ctx);
 
+                    holds_openstack_records |= is_openstack_log_record(&row.attributes);
                     // Special log parsers (K8s Events, OpenShift status, Proxmox notifications,
                     // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
@@ -829,6 +838,13 @@ impl OtlpIngestService {
                         "Failed to upsert TelemetryException issues from OTLP logs"
                     );
                 }
+            }
+        }
+        // Once the logs are stored, a project's first OpenStack logs give it OpenStack's default
+        // drop filters and scrub rules (`OpenStackLogDefaults.ensureForProject`).
+        if holds_openstack_records {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                openstack_log_defaults::ensure_for_project(pool, project_id).await;
             }
         }
         // Once the logs are stored: what each cloud's notifications say happened goes to its
@@ -1059,6 +1075,7 @@ impl OtlpIngestService {
         let mut swap_rate_rows: HashMap<(String, String, String), SwapRateRows> = HashMap::new();
         let mut heartbeats = HostHeartbeats::of(&req.resource_metrics);
         let mut left_out = LeftOutData::default();
+        let mut engine_readings = EngineReadingsBatch::default();
 
         for sent in &req.resource_metrics {
             if self
@@ -1179,6 +1196,14 @@ impl OtlpIngestService {
                 volume_claim.as_deref(),
                 now,
             );
+            // What a database's engine reports, as its alert templates read it.
+            if let Some(database_id) = resolved.database_id() {
+                engine_readings.observe(
+                    database_id,
+                    inventory::attributes_of(rm),
+                    &rm.scope_metrics,
+                );
+            }
             if let Some(vcenter_id) = resolved
                 .infra_ids
                 .get(&NonServiceResourceKind::VMwareVCenter)
@@ -1361,6 +1386,11 @@ impl OtlpIngestService {
                     self.store_openstack_summaries(authorized, worked_out.openstack_summaries)
                         .await;
                 }
+            }
+            if !engine_readings.is_empty() {
+                engine_readings
+                    .flush(pool, &SnapshotThrottle::global())
+                    .await;
             }
         }
         self.service_resolver

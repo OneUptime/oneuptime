@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -24,6 +25,7 @@ use ou_domain_platform::state::{
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_http_kit::testing::{run_again, TestCa};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -405,6 +407,85 @@ async fn a_postgresql_server_is_signed_in_to_once_its_certificate_is_checked() -
                 .any(|part| part == b"reporting")),
             is_signed_in_to,
             "{options}: {answer:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Set in the child: the port of the parent's stand-in PostgreSQL server.
+const CHILD_PORT: &str = "OU_DATA_SOURCE_PG_TLS_CHILD_PORT";
+
+/// With the check on, a PostgreSQL data source is dialed at the address the egress guard
+/// approved, and its certificate is checked against the data source's host name, as Node's `pg`
+/// checked it: one a CA this process trusts (as `NODE_EXTRA_CA_CERTS` adds it) signed for
+/// `localhost` is signed in to; one it signed for another host is refused. A process reads
+/// `NODE_EXTRA_CA_CERTS` once, so the client is a child process; the server is this one's.
+#[tokio::test]
+async fn a_postgresql_certificate_is_checked_against_the_host_name_not_the_address() -> TestResult {
+    if let Some(port) = std::env::var_os(CHILD_PORT) {
+        let port: u16 = port.to_str().ok_or("a port")?.parse()?;
+        let source = DataSourceRecord {
+            id: Uuid::new_v4().to_string(),
+            name: "Warehouse".to_string(),
+            data_source_type: "PostgreSQL".to_string(),
+            database_host: Some("localhost".to_string()),
+            database_port: Some(port),
+            database_name: Some("warehouse".to_string()),
+            username: Some("reporting".to_string()),
+            password: Some("a-password".to_string()),
+            additional_options: Some(json!({ "sslEnabled": true, "sslRejectUnauthorized": true })),
+            ..DataSourceRecord::default()
+        };
+        let executor = LiveDataSourceExecutor::new(
+            None,
+            SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: ["localhost", "127.0.0.1", "::1"]
+                    .into_iter()
+                    .filter_map(AllowlistEntry::parse)
+                    .collect(),
+                ..SsrfPolicy::default()
+            },
+        );
+        let answer = tokio::time::timeout(
+            StdDuration::from_secs(30),
+            executor.test_connection(&source),
+        )
+        .await?;
+        println!("the data source answered: {answer:?}");
+        return Ok(());
+    }
+
+    let test = "a_postgresql_certificate_is_checked_against_the_host_name_not_the_address";
+    let ca = TestCa::new("Data Source Root")?;
+    let trusted = ca.pem_file()?;
+    for (names, is_signed_in_to) in [(["localhost"], true), (["warehouse.example.com"], false)] {
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(ca.server_config(&names)?));
+        // Where the child dials first: the first address `localhost` resolves to.
+        let first = tokio::net::lookup_host(("localhost", 0))
+            .await?
+            .next()
+            .ok_or("localhost resolves to no address")?;
+        let listener = tokio::net::TcpListener::bind((first.ip(), 0)).await?;
+        let port = listener.local_addr()?.port();
+        let seen = tokio::spawn(startup_message_of(listener, acceptor));
+        let ran = run_again(
+            test,
+            &[
+                (CHILD_PORT, OsString::from(port.to_string())),
+                ("NODE_EXTRA_CA_CERTS", OsString::from(trusted.path())),
+            ],
+            &[],
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let seen = tokio::time::timeout(StdDuration::from_secs(30), seen).await??;
+        assert_eq!(
+            seen.is_some_and(|message| message
+                .windows(b"reporting".len())
+                .any(|part| part == b"reporting")),
+            is_signed_in_to,
+            "{names:?}: {ran}"
         );
     }
     Ok(())
