@@ -53,6 +53,7 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -1265,6 +1266,9 @@ struct HookRelays {
     schedule_change_teller: ScheduleChangeTellerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     undelivered_levels: UndeliveredLevelsRelay,
+    /// The work on incidents' call transcripts, which takes back what was posted of a deleted
+    /// call's transcript.
+    call_transcripts: CallTranscriptsRelay,
     /// What reads a pull request linked to a security case.
     linked_pull_requests: LinkedPullRequestsRelay,
     /// What answers a key pressed on another telephony provider's call (the notification
@@ -1291,7 +1295,8 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
-        .with_undelivered_levels(relays.undelivered_levels.clone());
+        .with_undelivered_levels(relays.undelivered_levels.clone())
+        .with_call_transcripts(relays.call_transcripts.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1828,6 +1833,13 @@ impl AppDatabase {
     /// undelivered to the model hooks, which ask it as a page's notification fails.
     pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
         self.relays.undelivered_levels.fill(levels);
+    }
+
+    /// Hands the work on incidents' call transcripts to the model hooks: an incident's call that
+    /// is deleted takes back through it what OneUptime AI read in its transcript, wherever it was
+    /// posted. The first one handed over stays.
+    pub fn set_call_transcripts(&self, transcripts: CallTranscripts) {
+        self.relays.call_transcripts.fill(transcripts);
     }
 
     /// Signs a playbook step's approval buttons, in the messages the workspace engine posts, under

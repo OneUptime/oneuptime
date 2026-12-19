@@ -374,13 +374,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "AlertVideoCall",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
-    },
-    NotPortedHook {
         table: "CephCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -421,13 +414,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 15134,
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "IncidentVideoCall",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
         table: "OpenStackCloud",
