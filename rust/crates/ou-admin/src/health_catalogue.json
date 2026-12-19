@@ -472,7 +472,7 @@
     },
     "postgres-pool-exhausted": {
       "title": "PostgreSQL connection pool",
-      "words": "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+      "words": "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and a new query waited up to {{waited}} for one.",
       "fix": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in config.env, or deployment.databaseMaxOpenConnections in the Helm values, within PostgreSQL's max_connections.",
       "guide": "/docs/self-hosted/oneuptime-health#postgresql-connection-pool",
       "fixOn": {
@@ -1556,6 +1556,12 @@
       "docker-compose": "Check that the global-runner service is running, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, then run npm start.",
       "docker-compose-quickstart": "Check that the global-runner service is running, and read its log for the reason: docker compose -f compose.quickstart.yml logs global-runner. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
       "kubernetes": "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade."
+    },
+    "clickhouseAuthenticationFix": {
+      "both": "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env, or the ClickHouse user and password in the Helm values, to the ones ClickHouse has, and restart OneUptime.",
+      "docker-compose": "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env to the ones ClickHouse has, and run npm start.",
+      "docker-compose-quickstart": "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in .env beside compose.quickstart.yml to the ones ClickHouse has, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads them.",
+      "kubernetes": "ClickHouse no longer takes OneUptime's user name and password. Set the ClickHouse user and password in the Helm values to the ones ClickHouse has, and run helm upgrade."
     },
     "clickhouseSchemaErrorFix": {
       "both": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: on Kubernetes, run helm upgrade, whose migrate Job syncs the schema; on Docker Compose, restart OneUptime.",

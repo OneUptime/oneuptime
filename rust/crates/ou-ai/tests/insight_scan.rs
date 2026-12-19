@@ -2391,3 +2391,514 @@ async fn ai_insights_files_a_service_that_got_worse_right_after_a_deploy() -> Te
     assert_eq!(again.created + again.refreshed, 0, "{again:?}");
     Ok(())
 }
+
+/// A RUM application of the project.
+async fn seed_rum_application(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    is_archived: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug",
+               "appIdentifier", "isArchived")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("{}-{id}", name.to_lowercase().replace(' ', "-")))
+    .bind(name.to_lowercase().replace(' ', "-"))
+    .bind(is_archived)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One write of the header of a session of a project's RUM application, as the session replay
+/// ingest writes it.
+fn rum_session_row(
+    (project_id, application_id): (Uuid, Uuid),
+    session_id: &str,
+    start: DateTime<Utc>,
+    version: u64,
+    rage_clicks: i32,
+    routes: &[String],
+    app_version: &str,
+) -> Value {
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project_id.to_string(),
+        "rumApplicationId": application_id.to_string(),
+        "primaryEntityId": application_id.to_string(),
+        "primaryEntityType": "RealUserMonitor",
+        "sessionId": session_id,
+        "startTime": ch_time(start),
+        "version": version,
+        "isFinalized": version > 1,
+        "rageClickCount": rage_clicks,
+        "entryUrl": routes.first().cloned().unwrap_or_default(),
+        "routes": routes,
+        "appVersion": app_version,
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": start.format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// AI Insights reads a project's RUM applications in Postgres, and their sessions, web vital
+/// metrics and changes in ClickHouse, and files a page whose users rage-click far more than the
+/// day before and a page whose Largest Contentful Paint crossed into Poor, each with the deploy
+/// it came with (#14466 finding 6): an archived app is not read, a vital an SDK reports twice is
+/// one insight, a steady vital is none, and the next scan refreshes both.
+#[tokio::test]
+async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let storefront = seed_rum_application(&pool, project_id, "Storefront", false).await?;
+    let archived = seed_rum_application(&pool, project_id, "Old shop", true).await?;
+    let now = Utc::now();
+    let page = |path: &str| format!("https://shop.example.com{path}");
+
+    let mut sessions = Vec::new();
+    for application_id in [storefront, archived] {
+        // The day before: 64 sessions through the checkout, 4 rage clicks among them.
+        for index in 0..64_i64 {
+            let session = format!("{application_id}-before-{index}");
+            sessions.push(rum_session_row(
+                (project_id, application_id),
+                &session,
+                now - Duration::hours(2) - Duration::minutes(index * 20),
+                2,
+                i32::from(index % 16 == 0),
+                &[page("/checkout"), page(&format!("/orders/{index}"))],
+                "2.4.0",
+            ));
+        }
+        // The last hour: 32 sessions, half of them rage-clicking twice - each session written
+        // first without its clicks, then finalized with them.
+        for index in 0..32_i64 {
+            let session = format!("{application_id}-after-{index}");
+            let start = now - Duration::minutes(55) + Duration::minutes(index);
+            let rage_clicks = if index % 2 == 0 { 2 } else { 0 };
+            for (version, clicks) in [(1, 0), (2, rage_clicks)] {
+                sessions.push(rum_session_row(
+                    (project_id, application_id),
+                    &session,
+                    start,
+                    version,
+                    clicks,
+                    &[page("/checkout?step=pay")],
+                    "2.4.1",
+                ));
+            }
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("RumSessionV1", ndjson(&sessions).as_bytes())
+        .await?;
+
+    // The checkout's LCP: 2.4 s the day before, 4.5 s in the last hour, reported under two names;
+    // its INP did not change.
+    let mut points = Vec::new();
+    for name in [
+        "web_vital.lcp",
+        "browser.largest_contentful_paint",
+        "web_vital.inp",
+    ] {
+        for (count, recent) in [(64_i64, false), (32, true)] {
+            for index in 0..count {
+                let (at, value, version) = if recent {
+                    (
+                        now - Duration::minutes(50) + Duration::minutes(index),
+                        if name == "web_vital.inp" {
+                            150.0
+                        } else {
+                            4500.0
+                        },
+                        "2.4.1",
+                    )
+                } else {
+                    (
+                        now - Duration::hours(2) - Duration::minutes(index * 20),
+                        if name == "web_vital.inp" {
+                            150.0
+                        } else {
+                            2400.0
+                        },
+                        "2.4.0",
+                    )
+                };
+                let mut point = metric_row(
+                    project_id,
+                    &storefront.to_string(),
+                    name,
+                    at,
+                    json!({ "app.route": "/checkout", "app.version": version }),
+                    json!({ "value": value }),
+                );
+                point["primaryEntityType"] = json!("RealUserMonitor");
+                points.push(point);
+            }
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", ndjson(&points).as_bytes())
+        .await?;
+
+    // The deploy of the app 40 minutes ago.
+    let deployed = now - Duration::minutes(40);
+    let change_id = Uuid::new_v4().to_string();
+    let change = json!({
+        "_id": change_id,
+        "projectId": project_id.to_string(),
+        "primaryEntityId": storefront.to_string(),
+        "primaryEntityType": "RealUserMonitor",
+        "time": ch_time(deployed),
+        "eventType": "deployment",
+        "title": "Deploy storefront 2.4.1",
+        "attributes": {
+            "service.version": "2.4.1",
+            "oneuptime.change.previous_version": "2.4.0",
+            "git.sha": "0123456789abcdef0123",
+        },
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": deployed.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1", ndjson(&[change]).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let of_type = |insight_type: &str| {
+        rows.iter().find(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some(insight_type)
+        })
+    };
+    let release = json!({
+        "changeId": change_id,
+        "changeTime": deployed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "changeTitle": "Deploy storefront 2.4.1",
+        "changeType": "deployment",
+        "commitSha": "0123456",
+        "appVersion": "2.4.1",
+        "previousAppVersion": "2.4.0",
+    });
+
+    let spike = of_type("RumFrustrationSpike").ok_or("no frustration spike filed")?;
+    assert_eq!(
+        spike.try_get::<String, _>("title")?,
+        "RUM frustration spike: rage clicks 16.0x on /checkout in Storefront"
+    );
+    assert_eq!(
+        spike.try_get::<String, _>("fingerprint")?,
+        format!("rum-frustration:{storefront}:/checkout")
+    );
+    assert_eq!(spike.try_get::<String, _>("severity")?, "High");
+    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        spike
+            .try_get::<Option<String>, _>("serviceName")?
+            .as_deref(),
+        Some("Storefront")
+    );
+    let evidence: Value = spike.try_get("evidence")?;
+    let frustration = &evidence["rumFrustration"];
+    assert_eq!(frustration["rumApplicationId"], storefront.to_string());
+    assert_eq!(frustration["dominantSignal"], "rageClick");
+    assert_eq!(frustration["recentSessionCount"], 32);
+    assert_eq!(frustration["recentFrustratedSessionCount"], 16);
+    assert_eq!(frustration["recentSignals"]["rageClicks"], 32);
+    assert_eq!(frustration["baselineSessionCount"], 64);
+    assert_eq!(frustration["baselineSignals"]["rageClicks"], 4);
+    assert_eq!(frustration["spikeMultiplier"], 16);
+    assert_eq!(frustration["recentFrustrationRatePerSession"], 1);
+    assert_eq!(frustration["baselineFrustrationRatePerSession"], 0.0625);
+    assert_eq!(
+        frustration["sampleSessionIds"].as_array().map(Vec::len),
+        Some(5)
+    );
+    assert_eq!(frustration["releaseCorrelation"], release);
+    let detail: String = spike.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**User frustration spike on `/checkout` in `Storefront`**\n\n- Dominant signal: **rage clicks** jumped **16.0x** vs prior 24h baseline\n- Recent (60m): 32 rage clicks across 32 sessions (1.00/session; 16 frustrated sessions, 50.0%)"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("- Correlated release: deployment `Deploy storefront 2.4.1`, version `2.4.0` -> `2.4.1`, commit `0123456`, at "),
+        "{detail}"
+    );
+
+    let regression = of_type("RumWebVitalsRegression").ok_or("no web vitals regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("title")?,
+        "Web Vitals regression: LCP p75 2400\u{a0}ms -> 4500\u{a0}ms (Poor) on /checkout in Storefront"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("rum-web-vitals:{storefront}:lcp:/checkout")
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    let evidence: Value = regression.try_get("evidence")?;
+    let vitals = &evidence["rumWebVitals"];
+    assert_eq!(vitals["metricName"], "web_vital.lcp");
+    assert_eq!(vitals["route"], "/checkout");
+    assert_eq!(vitals["routeAttribute"], "app.route");
+    assert_eq!(vitals["recentP75"], 4500);
+    assert_eq!(vitals["baselineP75"], 2400);
+    assert_eq!(vitals["recentSampleCount"], 32);
+    assert_eq!(vitals["baselineSampleCount"], 64);
+    assert_eq!(vitals["recentRating"], "Poor");
+    assert_eq!(vitals["baselineRating"], "Good");
+    assert_eq!(vitals["releaseCorrelation"], release);
+    let metric_name: Option<String> =
+        sqlx::query_scalar(r#"SELECT "metricName" FROM "AIInsight" WHERE "_id" = $1"#)
+            .bind(regression.try_get::<Uuid, _>("_id")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(metric_name.as_deref(), Some("web_vital.lcp"));
+
+    // Nothing of the archived app, nor of a vital that did not change.
+    assert_eq!(
+        rows.len(),
+        2,
+        "{:?}",
+        rows.iter()
+            .map(|row| row.try_get::<String, _>("title"))
+            .collect::<Vec<_>>()
+    );
+
+    // Still found on the next scan: refreshed, not filed again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((again.created, again.refreshed), (0, 2), "{again:?}");
+    Ok(())
+}
+
+/// A saved funnel of a RUM application.
+async fn seed_saved_funnel(
+    pool: &PgPool,
+    project_id: Uuid,
+    application_id: Uuid,
+    name: &str,
+    definition: Value,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RumProductAnalyticsSavedView" ("_id", "version", "projectId",
+               "rumApplicationId", "name", "viewType", "definition")
+           VALUES ($1, 1, $2, $3, $4, 'funnel', $5)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(application_id)
+    .bind(name)
+    .bind(definition)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One product analytics event, as the recorder's ingest writes it.
+fn product_event_row(
+    project_id: Uuid,
+    application_id: Uuid,
+    session_id: &str,
+    visitor_id: &str,
+    kind: &str,
+    name: &str,
+    at: DateTime<Utc>,
+) -> Value {
+    json!({
+        "projectId": project_id.to_string(),
+        "rumApplicationId": application_id.to_string(),
+        "kind": kind,
+        "name": name,
+        "time": ch_time(at),
+        "sessionId": session_id,
+        "visitorId": visitor_id,
+        "identifiedUserKey": "",
+        "page": if kind == "page" { name } else { "" },
+    })
+}
+
+/// AI Insights reads a project's RUM applications and saved funnels in Postgres, and their
+/// product analytics events, sessions and changes in ClickHouse, and files a saved funnel whose
+/// checkout step's conversion fell, with the client errors it came with, and, for an app with no
+/// saved funnel, the flow most of its people took that fell (#14466 finding 6): one insight per
+/// app, funnel and step, refreshed on the next scan.
+#[tokio::test]
+async fn ai_insights_files_product_funnel_drops_of_saved_funnels_and_flows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let storefront = seed_rum_application(&pool, project_id, "Storefront", false).await?;
+    let docs = seed_rum_application(&pool, project_id, "Docs", false).await?;
+    let funnel = seed_saved_funnel(
+        &pool,
+        project_id,
+        storefront,
+        "Checkout",
+        json!({
+            "steps": [
+                { "kind": "page", "name": "/cart" },
+                { "kind": "custom", "name": "checkout_started" },
+            ],
+            "windowMs": 3_600_000,
+        }),
+    )
+    .await?;
+    let now = Utc::now();
+
+    let mut events = Vec::new();
+    let mut sessions = Vec::new();
+    // The day before: 40 people put something in the cart, 30 of them started the checkout five
+    // minutes later; in the last hours, 40 did and 10 started it.
+    for (window, offset, converted) in [
+        ("before", Duration::hours(20), 30),
+        ("after", Duration::hours(6), 10),
+    ] {
+        for index in 0..40_i64 {
+            let session = format!("cart-{window}-{index}");
+            let visitor = format!("visitor-{window}-{index}");
+            let at = now - offset + Duration::minutes(index * 5);
+            events.push(product_event_row(
+                project_id, storefront, &session, &visitor, "page", "/cart", at,
+            ));
+            if index < converted {
+                events.push(product_event_row(
+                    project_id,
+                    storefront,
+                    &session,
+                    &visitor,
+                    "custom",
+                    "checkout_started",
+                    at + Duration::minutes(5),
+                ));
+            }
+            // Half of the last hours' sessions met an error, none the day before.
+            let mut row = rum_session_row(
+                (project_id, storefront),
+                &session,
+                at,
+                2,
+                0,
+                &["https://shop.example.com/cart".to_string()],
+                "2.4.1",
+            );
+            row["errorCount"] = json!(if window == "after" && index % 2 == 0 {
+                1
+            } else {
+                0
+            });
+            row["visitorId"] = json!(visitor);
+            sessions.push(row);
+        }
+    }
+    // Docs has no saved funnel: 30 of 40 readers went from the docs to the install guide, then
+    // 8 of 40.
+    for (window, offset, converted) in [
+        ("before", Duration::hours(20), 30),
+        ("after", Duration::hours(5), 8),
+    ] {
+        for index in 0..40_i64 {
+            let session = format!("docs-{window}-{index}");
+            let visitor = format!("reader-{window}-{index}");
+            let at = now - offset + Duration::minutes(index * 5);
+            events.push(product_event_row(
+                project_id, docs, &session, &visitor, "page", "/docs", at,
+            ));
+            if index < converted {
+                events.push(product_event_row(
+                    project_id,
+                    docs,
+                    &session,
+                    &visitor,
+                    "page",
+                    "/docs/install",
+                    at + Duration::minutes(1),
+                ));
+            }
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("RumProductAnalyticsEventV1", ndjson(&events).as_bytes())
+        .await?;
+    clickhouse
+        .insert_json_each_row_bytes("RumSessionV1", ndjson(&sessions).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+    let rows = insights(&pool, project_id).await?;
+    let fingerprint =
+        |row: &sqlx::postgres::PgRow| row.try_get::<String, _>("fingerprint").unwrap_or_default();
+
+    let saved = rows
+        .iter()
+        .find(|row| fingerprint(row) == format!("product-funnel:{storefront}:view-{funnel}:step-1"))
+        .ok_or("no drop of the saved funnel filed")?;
+    assert_eq!(
+        saved.try_get::<String, _>("insightType")?,
+        "ProductFunnelDrop"
+    );
+    assert_eq!(
+        saved.try_get::<String, _>("title")?,
+        "Funnel conversion drop: Checkout (/cart -> checkout_started) fell -50.0pp in Storefront"
+    );
+    assert_eq!(saved.try_get::<String, _>("severity")?, "High");
+    let evidence: Value = saved.try_get("evidence")?;
+    let drop = &evidence["productFunnel"];
+    assert_eq!(drop["funnelSource"], "saved-funnel");
+    assert_eq!(drop["savedViewId"], funnel.to_string());
+    assert_eq!(drop["recentEnteredCount"], 40);
+    assert_eq!(drop["recentConvertedCount"], 10);
+    assert_eq!(drop["baselineEnteredCount"], 40);
+    assert_eq!(drop["baselineConvertedCount"], 30);
+    assert_eq!(drop["percentagePointDrop"], 50);
+    assert_eq!(drop["correlation"]["recentErrorSessionRatePercent"], 50);
+    assert_eq!(drop["correlation"]["baselineErrorSessionRatePercent"], 0);
+    let detail: String = saved.try_get("detailMarkdown")?;
+    assert!(
+        detail.contains("**Correlated signals:**\n- client error session rate rose from 0.0% to 50.0% (+50.0pp)"),
+        "{detail}"
+    );
+
+    let inferred = rows
+        .iter()
+        .find(|row| {
+            fingerprint(row)
+                == format!("product-funnel:{docs}:page:/docs->page:/docs/install:step-1")
+        })
+        .ok_or("no drop of the flow filed")?;
+    assert_eq!(
+        inferred.try_get::<String, _>("title")?,
+        "Funnel conversion drop: /docs -> /docs/install (/docs -> /docs/install) fell -55.0pp in Docs"
+    );
+    let evidence: Value = inferred.try_get("evidence")?;
+    assert_eq!(
+        evidence["productFunnel"]["funnelSource"],
+        "inferred-transition"
+    );
+    assert_eq!(evidence["productFunnel"]["recentConvertedCount"], 8);
+    assert_eq!(rows.len(), 2);
+
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((again.created, again.refreshed), (0, 2), "{again:?}");
+    Ok(())
+}

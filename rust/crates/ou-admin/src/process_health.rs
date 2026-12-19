@@ -159,8 +159,10 @@ pub struct ProcessSample {
 }
 
 /// What a process reads of its own settings (`ProcessConfig`): the runtime
-/// checks OneUptime Health makes, and a keyed fingerprint of each setting
-/// every process must share - never a value, nor an unkeyed hash of a secret.
+/// checks OneUptime Health makes, a keyed fingerprint of each setting every
+/// process must share, and the settings of OneUptime's own it runs with at
+/// another value than their default - never a secret's value, nor an unkeyed
+/// hash of one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessConfig {
