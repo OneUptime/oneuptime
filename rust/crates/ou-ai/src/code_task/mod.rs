@@ -152,6 +152,8 @@ pub struct CodeTaskApiState {
     /// Where Try again presses are counted (Valkey, or the process's own cache); none lets
     /// every press through, as Node does without Valkey.
     counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// The Dashboard's address, a revert's pull request links into.
+    dashboard_url: Option<String>,
     /// The locks a task's next turn is made under (`Semaphore`, as Node takes them).
     locks: Semaphore,
     /// Whether global Runners stay out of repositories reached with their connection's own
@@ -196,6 +198,7 @@ impl CodeTaskApiState {
             billing,
             server_products,
             counters: None,
+            dashboard_url: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
             live: None,
@@ -296,6 +299,18 @@ impl CodeTaskApiState {
     /// Where exceptions' occurrences are read, when this server reads them here.
     pub(crate) fn clickhouse(&self) -> Option<&ClickHouseClient> {
         self.clickhouse.as_ref()
+    }
+
+    /// The Dashboard's address a task's links start with, when it is known.
+    pub(crate) fn dashboard_url(&self) -> Option<&str> {
+        self.dashboard_url.as_deref()
+    }
+
+    /// A task's links start with the Dashboard at `dashboard_url`.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
+        self
     }
 
     /// What the repositories' branches, files and pull requests are read with.
