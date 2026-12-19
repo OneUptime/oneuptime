@@ -336,7 +336,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### درخواست‌های HTTP
 
@@ -538,6 +538,8 @@ This release records the answers to the status checks and the lines OneUptime lo
 ### اعلان‌ها و آنکال
 
 اینکه هر متریک `notification.*` چه چیزی را می‌شمارد، و مقادیر ویژگی‌هایش، در [متریک‌های تحویل اعلان](/docs/self-hosted/notification-delivery-metrics) آمده است.
+
+This release records the notifications handed to providers, and not yet the records that trigger them, how long after their trigger or the time they were due they went out, how the providers said they ended, or the on-call work around them: `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `notification.delivery.count`, `notification.delivery.duration`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

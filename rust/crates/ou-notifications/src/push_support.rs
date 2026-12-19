@@ -486,6 +486,19 @@ pub struct SinglePushDispatchResult {
     pub error_code: Option<String>,
 }
 
+/// What a push went out through, as `notification.send.count` names it: a browser's push
+/// service, a UnifiedPush distributor, or Expo, with this server's token or through OneUptime's
+/// push relay (`PushNotificationService`'s providers).
+pub fn push_provider(result: &SinglePushDispatchResult) -> ou_delivery_ledger::DeliveryProvider {
+    use ou_delivery_ledger::DeliveryProvider;
+    match result.provider_label {
+        "Web Push" => DeliveryProvider::WebPush,
+        "UnifiedPush" => DeliveryProvider::UnifiedPush,
+        _ if result.via_relay => DeliveryProvider::PushRelay,
+        _ => DeliveryProvider::Expo,
+    }
+}
+
 /// Why a push was not sent, as OneUptime Health > Delivery counts it: Expo's code for a
 /// ticket it refused (`PushSendFailure`'s `expoCode`). `None` for a push that went, and for a
 /// browser's or a UnifiedPush distributor's refusal, which carry no code of Expo's.
