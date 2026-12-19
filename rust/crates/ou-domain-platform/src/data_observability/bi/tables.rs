@@ -48,8 +48,18 @@ pub struct BiTableDefaults {
 
 const IDENT: &str = r#"(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$#@]*)"#;
 
+/// White space as JavaScript's `\s` reads it ([`is_js_white_space`]): unlike Rust's `\s`, it holds
+/// U+FEFF and not U+0085.
+///
+/// Node's patterns fold case without their `u` flag, which folds no character outside ASCII to
+/// one inside it: so its keywords are matched with `(?i-u:...)`, and its letters are `[A-Za-z]`
+/// with no `(?i)`, which would also take the Kelvin sign for a `k` and the long s for an `s`.
+///
+/// [`is_js_white_space`]: crate::data_observability::js::is_js_white_space
+const WS: &str = r"[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
+
 fn qualified() -> String {
-    format!(r"{IDENT}(?:\s*\.\s*{IDENT}){{0,3}}")
+    format!(r"{IDENT}(?:{WS}*\.{WS}*{IDENT}){{0,3}}")
 }
 
 fn regex(pattern: &str) -> Option<Regex> {
@@ -58,14 +68,16 @@ fn regex(pattern: &str) -> Option<Regex> {
 
 static IDENTS: LazyLock<Option<Regex>> = LazyLock::new(|| regex(IDENT));
 static FROM_OR_JOIN: LazyLock<Option<Regex>> =
-    LazyLock::new(|| regex(&format!(r"(?i)(?-u:\b)(?:FROM|JOIN)\s+({})", qualified())));
+    LazyLock::new(|| regex(&format!(r"(?-u:\b)(?i-u:FROM|JOIN){WS}+({})", qualified())));
 static CTE_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    regex(r"(?i)(?:(?-u:\b)WITH\s+(?:RECURSIVE\s+)?|,\s*)([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(")
+    regex(&format!(
+        r"(?:(?-u:\b)(?i-u:WITH){WS}+(?:(?i-u:RECURSIVE){WS}+)?|,{WS}*)([A-Za-z_][A-Za-z0-9_]*){WS}+(?i-u:AS){WS}*\("
+    ))
 });
 static NEXT_IN_LIST: LazyLock<Option<Regex>> = LazyLock::new(|| {
     regex(&format!(
         // Anchored where it is searched from: `^` would be the start of the whole query.
-        r"(?i)\s*(?:(?:AS\s+)?({IDENT}))?\s*,\s*({})",
+        r"{WS}*(?:(?:(?i-u:AS){WS}+)?({IDENT}))?{WS}*,{WS}*({})",
         qualified()
     ))
 });
@@ -374,6 +386,42 @@ mod tests {
                 &BiTableDefaults::default()
             ))),
             vec!["a.b"]
+        );
+    }
+
+    #[test]
+    fn a_query_is_read_with_javascripts_white_space_and_ascii_case_folding() {
+        // Each answer is Node's: its `\s` holds U+FEFF and not U+0085, and its `/i` takes neither
+        // the Kelvin sign for a `k` nor the long s for an `s`.
+        let read = |sql: &str| names(&read_sql_tables(sql, &BiTableDefaults::default()));
+        let none: Vec<String> = Vec::new();
+        assert_eq!(read("SELECT * FROM \u{212A}elvin.t"), none);
+        assert_eq!(read("SELECT * FROM \u{17F}chema.t"), none);
+        assert_eq!(read("SELECT * FROM\u{FEFF}x.t"), vec!["x.t"]);
+        assert_eq!(read("SELECT * FROM\u{85}x.t"), none);
+        assert_eq!(
+            read("SELECT * FROM a.b\u{FEFF},\u{FEFF}c.d"),
+            vec!["a.b", "c.d"]
+        );
+        assert_eq!(read("SELECT * FROM a.b\u{85},\u{85}c.d"), vec!["a.b"]);
+        assert_eq!(read("SELECT * FROM a.b \u{212A}, c.d"), vec!["a.b"]);
+        assert_eq!(
+            read("WITH \u{212A}x AS (SELECT 1) SELECT * FROM \u{212A}x"),
+            none
+        );
+        // `a\u{17F}` is no AS, so x is no CTE.
+        assert_eq!(
+            read("with x a\u{17F} (select 1) select * from x"),
+            vec!["x"]
+        );
+        assert_eq!(
+            read("with x as (select 1) select * from x, y.z"),
+            vec!["y.z"]
+        );
+        assert_eq!(read("SELECT * FROM a .\u{FEFF} b"), vec!["a.b"]);
+        assert_eq!(
+            read("select * fRoM a.b JoIn c.d on 1=1"),
+            vec!["a.b", "c.d"]
         );
     }
 }
