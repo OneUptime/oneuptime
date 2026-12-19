@@ -2090,8 +2090,9 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
 }
 
 /// A stored maintenance feed whose refresh interval is not a duration cannot be serialized:
-/// a disabled one still answers an empty calendar, an enabled one is unavailable. An on-call
-/// feed is always refreshed hourly (`OnCallCalendarFeedUtil.REFRESH_INTERVAL`).
+/// a disabled one still answers an empty calendar, an enabled one answers an error, as a
+/// render that threw did in Node. An on-call feed is always refreshed hourly
+/// (`OnCallCalendarFeedUtil.REFRESH_INTERVAL`).
 #[tokio::test]
 async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
     let (state, _) = common::platform();
@@ -2122,7 +2123,8 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
     state.store.upsert_calendar_feed(feed.clone()).await?;
 
     let enabled = send(&router, Method::GET, &url, &[], None).await?;
-    assert_eq!(enabled.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(enabled.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(enabled.header("warning").is_none());
 
     feed.is_enabled = false;
     state.store.upsert_calendar_feed(feed).await?;
@@ -2132,6 +2134,119 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
         disabled.text()?,
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n"
     );
+    Ok(())
+}
+
+/// The maintenance calendar link at `url` for `project_id`'s owner, published or regenerated.
+async fn maintenance_link(
+    router: &axum::Router,
+    project_id: &str,
+    action: &str,
+) -> TestResult<String> {
+    let answer = send(
+        router,
+        Method::POST,
+        &format!("/api/scheduled-maintenance-calendar/project-feed/{action}"),
+        &user_headers("user-feeds", project_id),
+        None,
+    )
+    .await?
+    .json()?;
+    answer["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/api").nth(1))
+        .map(|path| format!("/api{path}"))
+        .ok_or_else(|| "no maintenance calendar url".into())
+}
+
+/// How often the maintenance link at `url` was fetched, and by what.
+async fn maintenance_fetches(
+    state: &PlatformDomainState,
+    url: &str,
+) -> TestResult<(u64, Option<String>)> {
+    let token = url.split('/').nth(4).ok_or("token")?;
+    let (row, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::ScheduledMaintenanceProject,
+            &hash_calendar_feed_token(token),
+        )
+        .await?
+        .ok_or("the maintenance link")?;
+    Ok((row.fetch_count, row.last_fetched_client))
+}
+
+/// A maintenance calendar is kept for the 300 s its `Cache-Control` promises under its link,
+/// when its token was minted and the UTC day (`MaintenanceCalendarFeedCache`,
+/// `getTeamCalendarCacheKey`): polled again it is not rendered again, a regenerated link is
+/// rendered at once, and a render that fails is an error, never the kept calendar served
+/// stale. A fetch is written down for a `GET` at most every five minutes, with the kind of
+/// calendar app (`recordFetch`).
+#[tokio::test]
+async fn a_maintenance_calendar_is_kept_five_minutes_and_a_regenerated_link_renders_at_once(
+) -> TestResult {
+    let (state, store) = common::platform();
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = common::router(Arc::clone(&state));
+    store.seed_scheduled_maintenance(maintenance(&project_id, "First", now + Duration::days(1)));
+    let url = maintenance_link(&router, &project_id, "publish").await?;
+
+    let first = send(
+        &router,
+        Method::GET,
+        &url,
+        &[("user-agent", "Microsoft Office/16.0")],
+        None,
+    )
+    .await?;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(
+        first.header("last-modified"),
+        Some("Tue, 10 Mar 2026 12:00:00 GMT")
+    );
+    let body = first.text()?;
+    assert!(body.contains("SUMMARY:First"), "{body}");
+    assert_eq!(
+        maintenance_fetches(&state, &url).await?,
+        (1, Some("Microsoft Outlook".to_string()))
+    );
+
+    // Polled again: what was rendered, though another maintenance was planned meanwhile,
+    // and not written down again within five minutes, nor for a HEAD.
+    store.seed_scheduled_maintenance(maintenance(&project_id, "Second", now + Duration::days(2)));
+    let again = send(&router, Method::GET, &url, &[], None).await?;
+    assert_eq!(again.header("etag"), first.header("etag"));
+    assert_eq!(again.text()?, body);
+    let head = send(&router, Method::HEAD, &url, &[], None).await?;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(maintenance_fetches(&state, &url).await?.0, 1);
+
+    // A regenerated link is a new key: rendered at once.
+    state.config.set_now(Some(now + Duration::minutes(1)));
+    let regenerated = maintenance_link(&router, &project_id, "rotate").await?;
+    let fresh = send(&router, Method::GET, &regenerated, &[], None)
+        .await?
+        .text()?;
+    assert!(fresh.contains("SUMMARY:Second"), "{fresh}");
+
+    // A render that fails is an error: nothing stale is served.
+    let token = regenerated.split('/').nth(4).ok_or("token")?;
+    let (mut link, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::ScheduledMaintenanceProject,
+            &hash_calendar_feed_token(token),
+        )
+        .await?
+        .ok_or("the regenerated link")?;
+    link.simulate_render_error = true;
+    state.store.upsert_calendar_feed(link).await?;
+    state.config.set_now(Some(now + Duration::days(1)));
+    let failed = send(&router, Method::GET, &regenerated, &[], None).await?;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(failed.header("warning").is_none());
     Ok(())
 }
 
